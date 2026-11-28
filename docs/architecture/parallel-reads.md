@@ -13,7 +13,7 @@ A read transaction sees one snapshot, so threads can share it without coordinati
 - The unit of work is a morsel, a contiguous run of the start nodes in ID order, and each thread takes the next morsel from a shared counter until none are left.
 - A morsel holds whole row groups, so each worker reads a group's columns once, unless there are fewer groups than the morsels the threads take, four for each thread up to the available cores and at least one for each thread.
 - A row group is then cut into equal parts, as many for each group as those morsels need, so a few uneven groups no longer leave one thread with the largest.
-- An aggregation with grouping keys counts only one morsel for each thread there, since the calling thread merges every morsel's groups.
+- An aggregation with grouping keys and a projection with `ORDER BY` count only one morsel for each thread there, since every morsel adds groups or a sorted run for the calling thread to merge.
 - A part of a cut row group reads only the column segments and deltas of its own slots, so cutting a group adds no reads of the rest of it.
 - A morsel restricts the start nodes of that one pattern part, found by identity, so later patterns, subqueries, and pattern predicates read the whole graph as before.
 - Each worker evaluates its morsels with the operators the serial path uses, the column scan, the hop aggregate, and the row-at-a-time matcher, through one environment of its own that shares only the transaction, the parameters, and the clocks, and keeps its caches across its morsels.

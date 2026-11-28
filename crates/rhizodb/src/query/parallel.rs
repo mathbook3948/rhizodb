@@ -392,12 +392,17 @@ fn split<'q, 'w, T: ReadTransaction>(
         )
     } else {
         let ids = env.scanned_nodes(&part.start).ok()?;
-        let grouped = matches!(
-            &job,
-            Job::Groups { projection, .. }
-                if matches!(&projection.items, Items::Aggregate { keys, .. } if !keys.is_empty())
-        );
-        let finely = if grouped {
+        let merged = match &job {
+            Job::Groups { projection, .. } => {
+                matches!(&projection.items, Items::Aggregate { keys, .. } if !keys.is_empty())
+            }
+            Job::Rows {
+                projection: Some(projection),
+                ..
+            } => !projection.order_by.is_empty(),
+            Job::Rows { .. } => false,
+        };
+        let finely = if merged {
             0
         } else {
             parallelism.threads.min(cores())
