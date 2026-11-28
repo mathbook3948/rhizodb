@@ -1855,3 +1855,52 @@ fn a_refusal_raised_under_the_graph_layer_keeps_its_facts() {
         Some(ReplicationFailure::Gap { expected_lsn: 7 })
     );
 }
+
+mod shared {
+    use std::sync::Arc;
+
+    use crate::database::Database;
+    use crate::engine::any_fs::AnyFs;
+    use crate::engine::sim_fs::SimFs;
+    use crate::engine::store::CheckpointMode;
+    use crate::engine::store::Engine;
+    use crate::engine::store::EngineOptions;
+    use crate::query::Statements;
+
+    fn open_shared(fs: &SimFs) -> Database {
+        let options = EngineOptions {
+            checkpoint: CheckpointMode::Inline,
+            ..EngineOptions::default()
+        };
+        let engine =
+            Engine::open_shared(Arc::new(AnyFs::Sim(fs.clone())), "graph.rhizodb", options)
+                .unwrap();
+        Database::from_parts(
+            crate::database::graph_on(engine, false).unwrap(),
+            Statements::default(),
+        )
+    }
+
+    fn terms(db: &Database) -> Vec<u64> {
+        db.history()
+            .entries()
+            .iter()
+            .map(|entry| entry.term())
+            .collect()
+    }
+
+    #[test]
+    fn the_history_of_an_idle_process_holds_a_term_another_process_began() {
+        let fs = SimFs::new();
+        let first = open_shared(&fs);
+        let second = open_shared(&fs);
+        let term = terms(&first).last().copied().unwrap_or(0) + 1;
+        second.promote(term, b"second").unwrap();
+        assert!(first.graph.storage().is_behind());
+        assert!(
+            terms(&first).contains(&term),
+            "the history {:?} lacks the term {term} another process began",
+            terms(&first)
+        );
+    }
+}

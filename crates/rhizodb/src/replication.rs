@@ -527,7 +527,9 @@ impl Database {
 
     /// The position of the last change this database holds, which every read that begins now
     /// sees. A host that must not lose a commit waits until a replica reports a position at or
-    /// past the writer's position right after that commit.
+    /// past the writer's position right after that commit. When this process cannot read the
+    /// commits of another process sharing the file, it reports the last position it read, which
+    /// can be behind but never ahead, and the next read returns the error.
     pub fn position(&self) -> Position {
         let _ = self.graph.catch_up();
         let engine = self.graph.storage();
