@@ -139,7 +139,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
 - A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
-- Catching up with any record another process wrote drops the graph's cached counts of column deltas.
+- Catching up with any record another process wrote drops the graph's cached counts of column deltas before a reader begins a snapshot that holds the record, and a reader whose snapshot is older trusts none of the counts kept after that.
 - Tokens and label sets need no refresh, since a committed one never changes and a miss reads it from the table.
 - A read-only process runs the same catch-up from a thread of its own every 100 milliseconds, so an idle process adopts each new checkpoint within a bounded time and does not hold an old tree.
 - That thread first checks, without the follow gate, whether the session published a commit or a checkpoint this process lacks, so an idle poll stalls no reader, and a catch-up that fails there makes the next read of the process run it again and fail with its error.

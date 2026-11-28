@@ -31,6 +31,7 @@ const TAG_ENV: &str = "RHIZODB_MULTI_WRITER_TAG";
 const COMPACT_ENV: &str = "RHIZODB_MULTI_WRITER_COMPACT";
 const PAD_ENV: &str = "RHIZODB_MULTI_WRITER_PAD";
 const CHURN_ENV: &str = "RHIZODB_MULTI_WRITER_CHURN";
+const STATEMENT_ENV: &str = "RHIZODB_MULTI_WRITER_STATEMENT";
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -114,9 +115,14 @@ fn multi_writer_child() {
             }
         }
         Ok("set") => {
-            let k: i64 = std::env::var(TAG_ENV).unwrap().parse().unwrap();
             let db = writer_options().open(&path).unwrap();
-            run(&db, &format!("MATCH (n:N {{i: {k}}}) SET n.x = {k}"));
+            let statement = std::env::var(STATEMENT_ENV).unwrap_or_else(|_| {
+                let k: i64 = std::env::var(TAG_ENV).unwrap().parse().unwrap();
+                format!("MATCH (n:N {{i: {k}}}) SET n.x = {k}")
+            });
+            run(&db, &statement);
+            writeln!(stdout, "ready 0").unwrap();
+            stdout.flush().unwrap();
         }
         _ => {
             let db = reader_options().open(&path).unwrap();
@@ -605,5 +611,57 @@ fn a_delta_another_process_added_survives_this_process_write() {
             .map(|k| vec![int(k), int(k), int(k + 10)])
             .collect::<Vec<_>>()
     );
+}
+
+/// The value of `p` on the node with ID `id`, read by ID, which reads the node's property
+/// columns and the deltas beside them.
+fn value_of(db: &Database, id: i64) -> Value {
+    let rows = run(db, &format!("MATCH (n) WHERE id(n) = {id} RETURN n.p"));
+    rows[0][0].clone()
+}
+
+#[test]
+fn a_change_another_process_commits_to_a_group_this_one_counted_is_read_after_catching_up() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = writer_options().open(&path).unwrap();
+    run(&db, "UNWIND range(0, 299) AS i CREATE (:N {p: i})");
+    for id in [0, 7, 150, 299] {
+        value_of(&db, id);
+    }
+    let before = db.begin_read().unwrap();
+    let (child, _) = Peer::spawn(
+        &path,
+        "set",
+        &[(
+            STATEMENT_ENV,
+            "MATCH (n) WHERE id(n) = 7 SET n.p = -7".to_owned(),
+        )],
+    );
+    drop(child);
+    assert_eq!(value_of(&db, 7), Value::Integer(-7));
+    assert_eq!(value_of(&db, 8), Value::Integer(8));
+    let old = before
+        .execute(
+            "MATCH (n) WHERE id(n) = 7 RETURN n.p",
+            &rhizodb::Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(old.rows(), [vec![Value::Integer(7)]]);
+    drop(before);
+    for id in [0, 7, 150, 299] {
+        value_of(&db, id);
+    }
+    let (child, _) = Peer::spawn(
+        &path,
+        "set",
+        &[(
+            STATEMENT_ENV,
+            "MATCH (n) WHERE id(n) = 150 SET n.p = -150".to_owned(),
+        )],
+    );
+    drop(child);
+    assert_eq!(value_of(&db, 150), Value::Integer(-150));
+    assert_eq!(value_of(&db, 7), Value::Integer(-7));
     db.check().unwrap();
 }

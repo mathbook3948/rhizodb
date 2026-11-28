@@ -1635,7 +1635,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         }
     }
 
-    fn commit(&self, writer: &mut Writer<F>, staged: Staged) -> Result<(), EngineError> {
+    fn commit(&self, writer: &mut Writer<F>, staged: Staged) -> Result<u64, EngineError> {
         let shared = &*self.shared;
         if shared.is_poisoned() {
             return Err(shared.refusal());
@@ -1644,7 +1644,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(replica::not_writer());
         }
         if staged.ops.is_empty() {
-            return Ok(());
+            return Ok(lock(&shared.published).view.snapshot);
         }
         self.drop_segments_aside(writer);
         let lsn = writer.last_lsn + 1;
@@ -1660,7 +1660,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.append(writer, record, lsn, hlc)?;
         crash_point::reached("commit-durable");
         self.publish(writer, lsn, staged);
-        Ok(())
+        Ok(lsn)
     }
 
     fn append(
@@ -3285,6 +3285,18 @@ pub(crate) struct EngineRead<'a, F: FileSystem + 'static> {
     view: View,
 }
 
+impl<F: FileSystem + 'static> EngineRead<'_, F> {
+    fn read_position(&self) -> Option<u64> {
+        Some(self.view.snapshot)
+    }
+}
+
+impl<F: FileSystem + 'static> EngineWrite<'_, F> {
+    fn read_position(&self) -> Option<u64> {
+        None
+    }
+}
+
 impl<F: FileSystem + 'static> Drop for EngineRead<'_, F> {
     fn drop(&mut self) {
         self.engine.deregister(self.view.snapshot);
@@ -3355,6 +3367,10 @@ impl<F: FileSystem + 'static> Storage for Engine<F> {
 
     fn catch_up(&self) -> Result<(), StorageError> {
         Ok(Engine::catch_up(self)?)
+    }
+
+    fn position(&self) -> Option<u64> {
+        Some(lock(&self.shared.published).view.snapshot)
     }
 
     fn follow_epoch(&self) -> u64 {
@@ -3566,6 +3582,10 @@ macro_rules! read_transaction {
                 get(self, table, key)
             }
 
+            fn position(&self) -> Option<u64> {
+                self.read_position()
+            }
+
             fn scan_prefix(&self, table: Table, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
                 let (start, end) = prefix_bounds(prefix);
                 collect(self, table, (start, end_bound(&end)))
@@ -3662,12 +3682,16 @@ impl<F: FileSystem + 'static> WriteTransaction for EngineWrite<'_, F> {
     }
 
     fn commit(self) -> Result<(), StorageError> {
+        self.commit_at().map(|_| ())
+    }
+
+    fn commit_at(self) -> Result<Option<u64>, StorageError> {
         let Self {
             engine,
             mut writer,
             staged,
         } = self;
-        Ok(engine.commit(&mut writer, staged)?)
+        Ok(Some(engine.commit(&mut writer, staged)?))
     }
 
     fn rollback(self) -> Result<(), StorageError> {

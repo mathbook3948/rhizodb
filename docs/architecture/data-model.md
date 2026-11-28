@@ -101,7 +101,11 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A write transaction takes the number of deltas a group stores from the count the last commit that changed the group left in memory, and scans the group's delta keys only for a group no commit changed since the database opened.
 - A commit holds the counts while the storage commits, so the next writer cannot read the counts from before it.
 - A commit that fails forgets every count, since the storage may hold either side of it.
-- A read of one value reads the node's delta and then the part that holds the value, and a query that reads a second node of a group loads all of the group's deltas once.
+- The counts record the position in the log of each commit that changed them, and a dropped set of counts starts over from the position the store reads then.
+- A read snapshot trusts a group's count when its position is at or past both where the counts started over and the group's last recorded change, and a count of zero lets it read the group's values without looking for deltas.
+- A read snapshot that finds no count it can trust loads the group's deltas once and records their number, when its position is at or past the group's last recorded change.
+- Starting the counts over reads the store's position while holding them, since a commit publishes while it holds them.
+- A write transaction and a store without log positions look up each node's delta on its first read, and a query that reads a second node of a group loads all of the group's deltas once.
 - A query that reads many values of one column of a group loads and checks its segments once, with one prefix scan, and a query that reads only a few, as a traversal does, reads each in place.
 - A query holds what it loaded of columns, deltas, and node meta up to a fixed budget of bytes per kind, and drops what it used longest ago, so its memory does not grow with the groups it reaches.
 - A column or node meta chunk the budget dropped is read in place for the rest of the query, since loading it again would copy it over and over when a traversal reaches more groups than the budget holds.

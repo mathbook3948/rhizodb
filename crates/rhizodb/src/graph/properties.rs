@@ -199,6 +199,23 @@ impl<T: ReadTransaction> GraphTx<T> {
             .get_with(Table::NodeColumns, &key, |bytes| Delta::load(&key, bytes))
     }
 
+    fn counted_deltas(&self) -> Option<(u64, &super::ColumnDeltas)> {
+        if !T::SEES_ONLY_COMMITTED {
+            return None;
+        }
+        Some((self.transaction.position()?, self.column_deltas.as_deref()?))
+    }
+
+    fn learned_deltas(&self, group: u64) -> Result<Deltas, GraphError> {
+        let deltas = self.load_deltas(group)?;
+        if let Some((at, counts)) = self.counted_deltas()
+            && let Ok(mut counts) = counts.try_lock()
+        {
+            counts.learn(group, at, deltas.len());
+        }
+        Ok(deltas)
+    }
+
     fn stored_delta<'r>(
         &self,
         reader: &'r mut ColumnReader,
@@ -207,10 +224,22 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Option<&'r Delta>, GraphError> {
         let read = match reader.deltas.get(&group) {
             Some(Cached::Probed((probed, _))) if *probed != slot => {
-                Some(Cached::Loaded(self.load_deltas(group)?))
+                Some(Cached::Loaded(self.learned_deltas(group)?))
             }
             Some(_) => None,
-            None => Some(Cached::Probed((slot, self.probe_delta(group, slot)?))),
+            None => match self.counted_deltas() {
+                Some((at, counts)) => {
+                    let known = counts
+                        .try_lock()
+                        .ok()
+                        .and_then(|counts| counts.at(group, at));
+                    match known {
+                        Some(0) => Some(Cached::Loaded(Deltas::new())),
+                        _ => Some(Cached::Loaded(self.learned_deltas(group)?)),
+                    }
+                }
+                None => Some(Cached::Probed((slot, self.probe_delta(group, slot)?))),
+            },
         };
         let cached = match read {
             Some(read) => Some(reader.deltas.insert(group, read)),
@@ -842,7 +871,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             let cached = self
                 .column_deltas
                 .as_ref()
-                .and_then(|counts| lock(counts).get(&group).copied());
+                .and_then(|counts| lock(counts).newest(group));
             let deltas = match cached {
                 Some(deltas) => deltas,
                 None => self.count_deltas(group)?,
