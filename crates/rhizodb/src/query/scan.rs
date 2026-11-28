@@ -1399,6 +1399,11 @@ impl<T: ReadTransaction> Env<'_, T> {
         if stops {
             self.stopping_at_limit();
         }
+        let bar = if ordered && kept.is_some() && outputs.is_none() {
+            self.morsel_bar(scan.part)
+        } else {
+            None
+        };
         let mut seen = KeySet::default();
         let mut chosen = Chosen::new(kept, ordered);
         let mut keys = Vec::with_capacity(sort_values.len());
@@ -1439,11 +1444,13 @@ impl<T: ReadTransaction> Env<'_, T> {
                         .collect::<Result<Vec<_>, _>>()?,
                 );
             }
-            if let Some(worst) = chosen.worst() {
+            if let Some(worst) = chosen
+                .worst()
+                .map(|worst| worst.keys.as_slice())
+                .or(bar.as_deref())
+            {
                 let mut ahead = false;
-                for ((value, held), direction) in
-                    sort_values.iter().zip(&worst.keys).zip(&directions)
-                {
+                for ((value, held), direction) in sort_values.iter().zip(worst).zip(&directions) {
                     let key = at.datum(value)?;
                     let ordering = sort_order(*direction, &key, held);
                     keys.push(key);
@@ -1465,6 +1472,11 @@ impl<T: ReadTransaction> Env<'_, T> {
             position += 1;
             Ok(!stops || chosen.len() < kept.unwrap_or(usize::MAX))
         })?;
+        if outputs.is_none()
+            && let Some(worst) = chosen.worst()
+        {
+            self.raise_morsel_bar(scan.part, &worst.keys);
+        }
         let mut out = Vec::new();
         for ranked in chosen
             .sorted(&directions, ordered)
