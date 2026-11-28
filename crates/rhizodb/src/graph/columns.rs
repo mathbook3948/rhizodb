@@ -158,6 +158,7 @@ pub(crate) fn parts_prefix(group: u64, token: Token<PropertyKey>, segment: usize
 }
 
 /// The prefix of every segment of one column.
+#[cfg(test)]
 pub(crate) fn column_prefix(group: u64, token: Token<PropertyKey>) -> SegmentKey {
     column_key(group, token)
 }
