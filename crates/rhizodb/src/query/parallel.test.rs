@@ -227,3 +227,68 @@ fn splits_from_many_threads_at_once_share_the_pool_and_match_one_thread() {
         "{alone}"
     );
 }
+
+#[test]
+fn a_split_over_fewer_row_groups_than_morsels_cuts_each_group_for_every_thread() {
+    let slots = crate::graph::SLOTS as u64;
+    let ids: Vec<NodeId> = (slots / 2..slots / 2 + 10_000).map(NodeId).collect();
+
+    let cut = morsels(&ids, 4, 4);
+
+    assert_eq!(cut.len(), 18, "{cut:?}");
+    assert_eq!(cut.first().map(|morsel| morsel.0), Some(0));
+    assert_eq!(cut.last().map(|morsel| morsel.1), Some(ids.len()));
+    for pair in cut.windows(2) {
+        assert_eq!(pair[0].1, pair[1].0, "{cut:?}");
+    }
+    for &(start, end) in &cut {
+        assert_eq!(
+            crate::graph::row_group(ids[start]),
+            crate::graph::row_group(ids[end - 1]),
+            "a morsel crosses a row group: {cut:?}"
+        );
+    }
+    assert_eq!(
+        morsels(&ids, 4, 0).len(),
+        6,
+        "a group is cut for each thread"
+    );
+    assert_eq!(
+        morsels(&ids, 20, 4).len(),
+        21,
+        "a group is cut for each thread"
+    );
+    assert_eq!(
+        morsels(&ids, 20, 20).len(),
+        81,
+        "a group is cut for each thread's morsels"
+    );
+}
+
+#[test]
+fn an_ordered_limit_over_many_morsels_keeps_the_rows_one_thread_keeps() {
+    let nodes = 3 * crate::graph::SLOTS;
+    let dbs = databases(
+        2,
+        &[format!(
+            "UNWIND range(0, {last}) AS i INSERT (:P {{id: i, k: CASE WHEN i % 11 = 0 THEN null ELSE i % 7 END, r: (i * 7919) % {nodes}}})",
+            last = nodes - 1
+        )],
+    );
+
+    for query in [
+        "MATCH (n:P) RETURN n.id, n.k ORDER BY n.k DESC LIMIT 5",
+        "MATCH (n:P) RETURN n.id, n.k ORDER BY n.k ASC LIMIT 5",
+        "MATCH (n:P) RETURN n.id ORDER BY n.k DESC, n.id DESC LIMIT 4",
+        "MATCH (n:P) RETURN n.id ORDER BY n.id DESC LIMIT 3",
+        "MATCH (n:P) RETURN n.id, n.r ORDER BY n.r DESC LIMIT 40",
+        "MATCH (n:P) RETURN n.id ORDER BY n.k DESC, n.r ASC LIMIT 30",
+        "MATCH (n:P) RETURN n.id ORDER BY n.id ASC SKIP 2 LIMIT 3",
+        "MATCH (n:P) WHERE n.k IS NOT NULL RETURN n.id, n.k ORDER BY n.k DESC SKIP 3000 LIMIT 4",
+    ] {
+        let (_, ran) = split_run(&dbs, query);
+        let (helpers, read) = ran.expect("the match split");
+        assert!(helpers > 0, "took no helper: {query}");
+        assert!(read > 3, "read {read} morsels: {query}");
+    }
+}

@@ -780,13 +780,13 @@ impl Ord for Heaped<'_> {
 
 enum Chosen<'d> {
     All(Vec<Ranked>),
-    Top(BinaryHeap<Heaped<'d>>, usize),
+    Top(BinaryHeap<Heaped<'d>>, usize, Option<Vec<Datum>>),
 }
 
 impl<'d> Chosen<'d> {
-    fn new(kept: Option<usize>, ordered: bool) -> Self {
+    fn new(kept: Option<usize>, ordered: bool, floor: Option<Vec<Datum>>) -> Self {
         match kept {
-            Some(kept) if ordered => Chosen::Top(BinaryHeap::new(), kept),
+            Some(kept) if ordered => Chosen::Top(BinaryHeap::new(), kept, floor),
             _ => Chosen::All(Vec::new()),
         }
     }
@@ -807,7 +807,7 @@ impl<'d> Chosen<'d> {
         };
         match self {
             Chosen::All(all) => all.push(ranked(keys, items)),
-            Chosen::Top(heap, kept) => {
+            Chosen::Top(heap, kept, _) => {
                 if heap.len() < *kept {
                     heap.push(Heaped(ranked(keys, items), directions));
                 } else if let Some(mut worst) = heap.peek_mut()
@@ -824,9 +824,15 @@ impl<'d> Chosen<'d> {
         keys.clear();
     }
 
-    fn worst(&self) -> Option<&Ranked> {
+    fn worst(&self) -> Option<&[Datum]> {
         match self {
-            Chosen::Top(heap, kept) if heap.len() >= *kept => heap.peek().map(|worst| &worst.0),
+            Chosen::Top(heap, kept, floor) => {
+                if heap.len() >= *kept {
+                    heap.peek().map(|worst| worst.0.keys.as_slice())
+                } else {
+                    floor.as_deref()
+                }
+            }
             _ => None,
         }
     }
@@ -834,14 +840,14 @@ impl<'d> Chosen<'d> {
     fn len(&self) -> usize {
         match self {
             Chosen::All(all) => all.len(),
-            Chosen::Top(heap, _) => heap.len(),
+            Chosen::Top(heap, _, _) => heap.len(),
         }
     }
 
     fn sorted(self, directions: &[SortDirection], ordered: bool) -> Vec<Ranked> {
         let mut chosen = match self {
             Chosen::All(all) => all,
-            Chosen::Top(heap, _) => heap.into_iter().map(|heaped| heaped.0).collect(),
+            Chosen::Top(heap, _, _) => heap.into_iter().map(|heaped| heaped.0).collect(),
         };
         if ordered {
             chosen.sort_unstable_by(|a, b| rank(a, b, directions));
@@ -1399,8 +1405,13 @@ impl<T: ReadTransaction> Env<'_, T> {
         if stops {
             self.stopping_at_limit();
         }
+        let floor = if ordered && kept.is_some() && outputs.is_none() {
+            self.morsel_bar(scan.part)
+        } else {
+            None
+        };
         let mut seen = KeySet::default();
-        let mut chosen = Chosen::new(kept, ordered);
+        let mut chosen = Chosen::new(kept, ordered, floor);
         let mut keys = Vec::with_capacity(sort_values.len());
         let mut position = 0usize;
         self.scan(&scan, rows, &tokens, filter.as_ref(), &mut |at, input| {
@@ -1441,9 +1452,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             }
             if let Some(worst) = chosen.worst() {
                 let mut ahead = false;
-                for ((value, held), direction) in
-                    sort_values.iter().zip(&worst.keys).zip(&directions)
-                {
+                for ((value, held), direction) in sort_values.iter().zip(worst).zip(&directions) {
                     let key = at.datum(value)?;
                     let ordering = sort_order(*direction, &key, held);
                     keys.push(key);
@@ -1465,6 +1474,11 @@ impl<T: ReadTransaction> Env<'_, T> {
             position += 1;
             Ok(!stops || chosen.len() < kept.unwrap_or(usize::MAX))
         })?;
+        if outputs.is_none()
+            && let Some(worst) = chosen.worst()
+        {
+            self.raise_morsel_bar(scan.part, worst);
+        }
         let mut out = Vec::new();
         for ranked in chosen
             .sorted(&directions, ordered)

@@ -437,9 +437,9 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// The nodes a pattern starts from when no seek serves it: those of its required label, or
     /// every node, in ascending ID order.
     pub(crate) fn scanned_nodes(&self, pattern: &NodePattern) -> Result<Vec<NodeId>, Error> {
+        let expected = usize::try_from(self.scanned_count(pattern)?).unwrap_or(0);
         Ok(match self.scanned_label(pattern)? {
-            Some(Some(label)) => self.tx.node_ids_with_label(label)?,
-            Some(None) => self.tx.node_ids()?,
+            Some(label) => self.tx.node_ids_reserving(label, expected)?,
             None => Vec::new(),
         })
     }

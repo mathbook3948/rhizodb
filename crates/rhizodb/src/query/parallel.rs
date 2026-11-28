@@ -139,6 +139,7 @@ pub(crate) struct Morsel<'a> {
     /// Set when the clause on the morsel stops at its `LIMIT` because no row past it can fail,
     /// so the rows of a morsel after it are never needed once enough rows are found.
     pub(crate) stops: Cell<bool>,
+    bar: RefCell<Option<Vec<Datum>>>,
 }
 
 /// The start nodes of a worker's morsel, borrowed from the listed start nodes or from the row
@@ -169,6 +170,21 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             Some(listed) => MorselNodes::Listed(&listed[start..end]),
             None => MorselNodes::Group(Ref::map(morsel.group.borrow(), |group| &group[start..end])),
         })
+    }
+
+    /// The keys a row of `part` must be ahead of to be kept by an ordered `LIMIT` on this
+    /// worker's morsel, when an earlier morsel of the worker kept enough rows.
+    pub(crate) fn morsel_bar(&self, part: &PatternPart) -> Option<Vec<Datum>> {
+        let morsel = self.morsel.filter(|morsel| ptr::eq(morsel.part, part))?;
+        morsel.bar.borrow().clone()
+    }
+
+    /// Keeps `keys`, the sort keys of the last row an ordered `LIMIT` kept on this worker's
+    /// morsel of `part`, for the worker's later morsels.
+    pub(crate) fn raise_morsel_bar(&self, part: &PatternPart, keys: &[Datum]) {
+        if let Some(morsel) = self.morsel.filter(|morsel| ptr::eq(morsel.part, part)) {
+            *morsel.bar.borrow_mut() = Some(keys.to_vec());
+        }
     }
 
     /// Notes that the clause on this worker's morsel stops at its `LIMIT` once it has its rows.
@@ -376,7 +392,22 @@ fn split<'q, 'w, T: ReadTransaction>(
         )
     } else {
         let ids = env.scanned_nodes(&part.start).ok()?;
-        let morsels = morsels(&ids, parallelism.threads);
+        let merged = match &job {
+            Job::Groups { projection, .. } => {
+                matches!(&projection.items, Items::Aggregate { keys, .. } if !keys.is_empty())
+            }
+            Job::Rows {
+                projection: Some(projection),
+                ..
+            } => !projection.order_by.is_empty(),
+            Job::Rows { .. } => false,
+        };
+        let finely = if merged {
+            0
+        } else {
+            parallelism.threads.min(cores())
+        };
+        let morsels = morsels(&ids, parallelism.threads, finely);
         (Source::Listed { ids, morsels }, 0)
     };
     Some(Split {
@@ -392,7 +423,12 @@ fn split<'q, 'w, T: ReadTransaction>(
     })
 }
 
-fn morsels(ids: &[NodeId], threads: usize) -> Vec<(usize, usize)> {
+fn cores() -> usize {
+    static CORES: OnceLock<usize> = OnceLock::new();
+    *CORES.get_or_init(|| thread::available_parallelism().map_or(1, NonZeroUsize::get))
+}
+
+fn morsels(ids: &[NodeId], threads: usize, finely: usize) -> Vec<(usize, usize)> {
     let mut groups = Vec::new();
     let mut start = 0;
     while let Some(first) = ids.get(start) {
@@ -402,7 +438,8 @@ fn morsels(ids: &[NodeId], threads: usize) -> Vec<(usize, usize)> {
         start = end;
     }
     let wanted = threads.saturating_mul(MORSELS_PER_THREAD);
-    let pieces = threads.div_ceil(groups.len().max(1));
+    let fine = finely.saturating_mul(MORSELS_PER_THREAD);
+    let pieces = threads.max(fine).div_ceil(groups.len().max(1));
     let size = ids.len().div_ceil(wanted).max(1);
     let mut morsels = Vec::new();
     for (start, end) in groups {
@@ -488,6 +525,7 @@ impl<'q> Split<'q, '_> {
                 group: RefCell::new(Vec::new()),
                 range: Cell::new((0, 0)),
                 stops: Cell::new(false),
+                bar: RefCell::new(None),
             };
             let worker = Env {
                 morsel: Some(&morsel),
