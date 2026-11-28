@@ -50,6 +50,7 @@ use super::update::Graveyard;
 const MORSELS_PER_THREAD: usize = 4;
 const WORKER_STACK: usize = 2 << 20;
 const DEFAULT_THRESHOLD: usize = 8192;
+const RELATIONSHIPS_PER_START_NODE: u64 = 4;
 
 /// How many threads one read query may run on, and how many start nodes a match must read
 /// before it splits them across those threads.
@@ -253,7 +254,9 @@ where
     GraphTx<T>: Sync,
 {
     let (_, next) = tx.next_ids()?;
-    let threshold = u64::try_from(parallelism.threshold.max(2)).unwrap_or(u64::MAX);
+    let threshold = u64::try_from(parallelism.threshold.max(2))
+        .unwrap_or(u64::MAX)
+        .saturating_mul(RELATIONSHIPS_PER_START_NODE);
     if tx.holds_relationship_edits() || next < threshold {
         return prepared.fold_all(tx);
     }

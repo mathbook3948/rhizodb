@@ -337,3 +337,32 @@ fn a_scan_of_relationship_chunks_splits_and_folds_as_one_thread_does() {
     );
     assert!(outcome(&dbs.1, "MATCH ()-[r:T]->() RETURN sum(r.big)").starts_with("error"));
 }
+
+#[test]
+fn a_scan_of_fewer_relationships_than_four_times_the_threshold_stays_on_one_thread() {
+    let dbs = databases(
+        4,
+        &["UNWIND range(0, 14) AS i CREATE (:A)-[:T {p: i}]->(:B)".to_owned()],
+    );
+    let query = "MATCH ()-[r:T]->() RETURN count(*), sum(r.p)";
+    let before = relationship_splits();
+    assert_eq!(outcome(&dbs.0, query), outcome(&dbs.1, query));
+    assert_eq!(relationship_splits(), before, "15 relationships split");
+    dbs.1
+        .execute(
+            "MATCH (a:A) WITH a LIMIT 1 CREATE (a)-[:T {p: 15}]->(:B)",
+            &crate::Parameters::new(),
+        )
+        .unwrap();
+    dbs.0
+        .execute(
+            "MATCH (a:A) WITH a LIMIT 1 CREATE (a)-[:T {p: 15}]->(:B)",
+            &crate::Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(outcome(&dbs.0, query), outcome(&dbs.1, query));
+    assert!(
+        relationship_splits() > before,
+        "16 relationships did not split"
+    );
+}
