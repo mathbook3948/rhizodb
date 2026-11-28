@@ -3,6 +3,8 @@
     reason = "each test binary uses a different subset of the helpers"
 )]
 
+pub mod history;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 

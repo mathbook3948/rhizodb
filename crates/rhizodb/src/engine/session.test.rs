@@ -2004,3 +2004,25 @@ fn a_session_that_drops_gives_up_its_write_checkpoint_and_peers_locks() {
         theirs.unlock(lock).unwrap();
     }
 }
+
+// ast-grep-ignore
+// The first opener of a session holds the database file exclusively for the moment it creates the side file, which another opener must wait out rather than take for an exclusive open.
+#[test]
+fn an_open_that_meets_another_creating_the_side_file_waits_for_it_and_joins() {
+    let fs = written(1);
+    let creating = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    creating.lock().unwrap();
+    let release = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(30));
+        creating.unlock().unwrap();
+        creating
+    });
+    let joined = within("an open beside a side file being created".to_owned(), {
+        let fs = fs.clone();
+        move || writer(&fs, EngineOptions::default()).map(drop)
+    });
+    drop(release.join().unwrap());
+    joined.unwrap();
+}

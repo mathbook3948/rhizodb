@@ -236,6 +236,10 @@ fn being_removed(error: &io::Error) -> bool {
 const OPEN_TRIES: usize = 200;
 
 // ast-grep-ignore
+// The first opener of a session holds the database file exclusively only while it creates the side file, so a lock refused for this long is an exclusive open's.
+const CREATING_TRIES: usize = 40;
+
+// ast-grep-ignore
 // A read-only mount or a file system without sessions may still show a file a writer elsewhere changes.
 fn alone_unless_held(
     file: &impl BlockFile,
@@ -256,6 +260,7 @@ fn open_or_create<F: FileSystem>(
     name: &str,
     file: &F::File,
 ) -> Result<Result<Box<dyn SideFile>, Joined>, EngineError> {
+    let mut blocked = 0;
     for _ in 0..OPEN_TRIES {
         match fs.open_side(name) {
             Ok(side) => return Ok(Ok(side)),
@@ -287,6 +292,11 @@ fn open_or_create<F: FileSystem>(
         match file.lock() {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if blocked < CREATING_TRIES {
+                    blocked += 1;
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
                 return Ok(Err(Joined::Alone { recheck: true }));
             }
             Err(error) => return Err(error.into()),
