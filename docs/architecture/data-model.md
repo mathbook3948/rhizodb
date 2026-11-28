@@ -105,6 +105,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A read snapshot trusts a group's count when its position is at or past both where the counts started over and the group's last recorded change, and a count of zero lets it read the group's values without looking for deltas.
 - A read snapshot that finds no count it can trust loads the group's deltas once and records their number, when its position is at or past the group's last recorded change.
 - Starting the counts over reads the store's position while holding them, since a commit publishes while it holds them.
+- Applying changes outside a graph transaction, as a replica's `apply` does, leaves no count for a reader to trust while the changes publish, and starts the counts over once they have.
 - A write transaction and a store without log positions look up each node's delta on its first read, and a query that reads a second node of a group loads all of the group's deltas once.
 - A query that reads many values of one column of a group loads and checks its segments once, with one prefix scan, and a query that reads only a few, as a traversal does, reads each in place.
 - A query holds what it loaded of columns, deltas, and node meta up to a fixed budget of bytes per kind, and drops what it used longest ago, so its memory does not grow with the groups it reaches.

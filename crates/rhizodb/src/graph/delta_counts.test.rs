@@ -126,3 +126,38 @@ fn a_snapshot_older_than_a_fold_still_reads_the_delta_its_group_held() {
     assert_eq!(old.rows(), [vec![Value::Integer(-3)]]);
     db.check().unwrap();
 }
+
+fn sync(from: &Database, to: &Database) {
+    loop {
+        let changes = from.changes_since(&to.position(), 1 << 14).unwrap();
+        if changes.is_empty() {
+            return;
+        }
+        to.apply(&changes).unwrap();
+    }
+}
+
+#[test]
+fn a_replica_reads_an_applied_change_to_a_group_an_older_snapshot_learned_meanwhile() {
+    let writer = Database::in_memory().unwrap();
+    writer.promote(1, b"w").unwrap();
+    writer
+        .execute(
+            &format!("UNWIND range(0, {}) AS i CREATE (:N {{p: i}})", NODES - 1),
+            &Parameters::new(),
+        )
+        .unwrap();
+    let replica = crate::OpenOptions::new().replica(true).in_memory().unwrap();
+    sync(&writer, &replica);
+    assert_eq!(value(read(&replica, 7)), Some(Value::Integer(7)));
+    let old = replica.begin_read().unwrap();
+    writer
+        .execute("MATCH (n) WHERE id(n) = 7 SET n.p = -7", &Parameters::new())
+        .unwrap();
+    sync(&writer, &replica);
+    let held = old.execute(READ, &Parameters::from([("id", 8)])).unwrap();
+    assert_eq!(held.rows(), [vec![Value::Integer(8)]]);
+    assert_eq!(value(read(&replica, 7)), Some(Value::Integer(-7)));
+    let held = old.execute(READ, &Parameters::from([("id", 7)])).unwrap();
+    assert_eq!(held.rows(), [vec![Value::Integer(7)]]);
+}

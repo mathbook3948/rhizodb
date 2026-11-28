@@ -847,7 +847,9 @@ impl<S: Storage> Graph<S> {
     /// Runs `work`, which changes the storage outside a graph transaction, and then reloads the
     /// index definitions when `indexes` says the work may have changed them. Readers that begin
     /// meanwhile read the definitions from their own snapshot, so none sees data and
-    /// definitions of different commits.
+    /// definitions of different commits. No reader trusts a column delta count while `work`
+    /// runs, since it publishes changes the counts do not record, and the counts start over
+    /// from the position the store reads once it returns.
     pub(crate) fn apply_outside<R>(
         &self,
         indexes: bool,
@@ -856,7 +858,17 @@ impl<S: Storage> Graph<S> {
         if lock(&self.writers.slot).writer == Some(thread::current().id()) {
             return Err(GraphError::WriterOnThisThread);
         }
+        lock(&self.committed_column_deltas).reset(None);
+        let applied = self.apply_untracked(indexes, work);
         self.start_column_deltas_over();
+        applied
+    }
+
+    fn apply_untracked<R>(
+        &self,
+        indexes: bool,
+        work: impl FnOnce(&S) -> R,
+    ) -> Result<R, GraphError> {
         if self.upgrade_pending() {
             let result = work(&self.storage);
             self.finish_pending_upgrade(false)?;

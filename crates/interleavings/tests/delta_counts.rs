@@ -5,7 +5,9 @@
 //! it then reads, and a reader trusts a count only when its snapshot is at or past both the floor
 //! and the group's last recorded change. A reader that starts the counts over reads the floor
 //! while it holds them, as `lock(&counts).reset(storage.position())` does, since a writer of
-//! this process publishes its commit while it holds them.
+//! this process publishes its commit while it holds them. A replica that applies another
+//! writer's changes, in `Graph::apply_outside`, trusts no count while it publishes them and
+//! starts the counts over once they are published.
 
 use shuttle::sync::Arc;
 use shuttle::sync::Mutex;
@@ -24,6 +26,17 @@ enum Follow {
     StartsOver,
     /// A reader keeps the counts across a catch-up.
     KeepsCounts,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Apply {
+    /// A replica starts the counts over before it publishes the changes it applies.
+    StartsOverBefore,
+    /// A replica starts the counts over only after it publishes them, so a reader of an older
+    /// snapshot can learn a count in between that a newer reader then trusts.
+    StartsOverAfter,
+    /// What `Graph::apply_outside` does: it trusts nothing while it publishes, then starts over.
+    TrustsNothingMeanwhile,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +142,12 @@ fn read(shared: &Shared, follow: Follow) {
         }
         shared.position.load(Ordering::SeqCst)
     };
+    trust(shared, at);
+}
+
+/// Reads the group in the snapshot at `at`, trusting its count when the counts allow and
+/// learning it otherwise.
+fn trust(shared: &Shared, at: u64) {
     let truth = shared.truth.lock().unwrap().get(&at).copied().unwrap_or(0);
     thread::yield_now();
     let known = shared
@@ -189,6 +208,99 @@ fn trusts(follow: Follow) {
     for thread in threads {
         thread.join().unwrap();
     }
+}
+
+fn publish(shared: &Shared, deltas: usize) {
+    let at = shared.position.load(Ordering::SeqCst) + 1;
+    shared.truth.lock().unwrap().insert(at, deltas);
+    shared.position.store(at, Ordering::SeqCst);
+}
+
+fn start_over(shared: &Shared) {
+    let mut counts = shared.counts.lock().unwrap();
+    counts.reset(Some(shared.position.load(Ordering::SeqCst)));
+}
+
+fn apply(shared: &Shared, apply: Apply, deltas: usize) {
+    match apply {
+        Apply::StartsOverBefore => {
+            start_over(shared);
+            thread::yield_now();
+            publish(shared, deltas);
+        }
+        Apply::StartsOverAfter => {
+            publish(shared, deltas);
+            thread::yield_now();
+            start_over(shared);
+        }
+        Apply::TrustsNothingMeanwhile => {
+            shared.counts.lock().unwrap().reset(None);
+            thread::yield_now();
+            publish(shared, deltas);
+            thread::yield_now();
+            start_over(shared);
+        }
+    }
+}
+
+/// A replica applies two changes to the group's count while two readers each take a snapshot,
+/// read the group in it later, and read it again in a newer snapshot, and every count a reader
+/// trusts must be the one its snapshot holds.
+fn applies(variant: Apply) {
+    let shared = Arc::new(Shared {
+        position: AtomicU64::new(0),
+        truth: Mutex::new(BTreeMap::from([(0, 0)])),
+        counts: Mutex::new(DeltaCounts {
+            floor: Some(0),
+            counted: None,
+        }),
+        gate: RwLock::new(()),
+        epoch: AtomicU64::new(0),
+        followed: AtomicU64::new(0),
+        writers: Mutex::new(()),
+    });
+    let mut threads = Vec::new();
+    {
+        let shared = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            apply(&shared, variant, 1);
+            apply(&shared, variant, 0);
+        }));
+    }
+    for _ in 0..2 {
+        let shared = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            let old = shared.position.load(Ordering::SeqCst);
+            thread::yield_now();
+            trust(&shared, old);
+            let new = shared.position.load(Ordering::SeqCst);
+            trust(&shared, new);
+        }));
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+#[should_panic(expected = "trusted a count")]
+fn starting_the_counts_over_before_an_apply_publishes_trusts_a_count_it_changed() {
+    shuttle::check_random(|| applies(Apply::StartsOverBefore), schedules());
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+#[should_panic(expected = "trusted a count")]
+fn starting_the_counts_over_only_after_an_apply_trusts_a_count_an_older_snapshot_learned() {
+    shuttle::check_random(|| applies(Apply::StartsOverAfter), schedules());
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_replica_reader_trusts_only_the_count_its_snapshot_holds() {
+    shuttle::check_random(|| applies(Apply::TrustsNothingMeanwhile), schedules());
+    shuttle::check_pct(|| applies(Apply::TrustsNothingMeanwhile), schedules(), 3);
 }
 
 #[test]
