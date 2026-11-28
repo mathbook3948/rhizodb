@@ -620,7 +620,7 @@ fn identity(
 
 // ast-grep-ignore
 // Holding the generation before checking it is still published pairs with a checkpoint's fence.
-fn held_header(session: &Session) -> Result<Header, EngineError> {
+pub(crate) fn held_header(session: &Session) -> Result<Header, EngineError> {
     loop {
         let header = session
             .published_header()?

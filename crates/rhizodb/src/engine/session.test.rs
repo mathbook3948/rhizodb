@@ -1158,12 +1158,12 @@ fn the_side_file_layout_is_pinned_to_its_version() {
     assert_eq!(LOCKS_FROM, 1 << 40);
 }
 
-type WriterStep = dyn FnMut(usize, &[AtomicU64]) + Send;
+type WriterStep = dyn FnMut(usize, &[Word]) + Send;
 
 // ast-grep-ignore
 // Words that run `writer` before each access a reader makes, so a test places a writer's steps between a reader's loads.
 struct Interleaved {
-    words: Vec<AtomicU64>,
+    words: Vec<Word>,
     writer: std::sync::Mutex<Box<WriterStep>>,
 }
 
@@ -1174,7 +1174,7 @@ impl fmt::Debug for Interleaved {
 }
 
 impl SideWords for Interleaved {
-    fn word(&self, index: usize) -> &AtomicU64 {
+    fn word(&self, index: usize) -> &Word {
         let mut writer = self
             .writer
             .lock()
@@ -1184,8 +1184,8 @@ impl SideWords for Interleaved {
     }
 }
 
-fn interleaved(writer: impl FnMut(usize, &[AtomicU64]) + Send + 'static) -> Interleaved {
-    let words = (0..WORDS).map(|_| AtomicU64::new(0)).collect();
+fn interleaved(writer: impl FnMut(usize, &[Word]) + Send + 'static) -> Interleaved {
+    let words = (0..WORDS).map(|_| Word::new(0)).collect();
     Interleaved {
         words,
         writer: std::sync::Mutex::new(Box::new(writer)),
@@ -1194,7 +1194,7 @@ fn interleaved(writer: impl FnMut(usize, &[AtomicU64]) + Send + 'static) -> Inte
 
 // ast-grep-ignore
 // Fills the copy the next version names with `value`, and publishes that version only when `publish` says so.
-fn write_copy(words: &[AtomicU64], value: u64, publish: bool) {
+fn write_copy(words: &[Word], value: u64, publish: bool) {
     let version = words[Field::TailVersion.index()].load(Ordering::SeqCst) + 1;
     let at = TAIL.copy(version);
     let sequence = words[at].load(Ordering::SeqCst);
@@ -1207,7 +1207,7 @@ fn write_copy(words: &[AtomicU64], value: u64, publish: bool) {
     }
 }
 
-fn publish(words: &[AtomicU64], value: u64) {
+fn publish(words: &[Word], value: u64) {
     write_copy(words, value, true);
 }
 
