@@ -7,6 +7,7 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use super::EndCheckpointOnDrop;
 use super::Engine;
 use super::Writer;
 use super::hybrid_clock_after;
@@ -305,6 +306,13 @@ impl<F: FileSystem + 'static> Engine<F> {
     fn write_replication(&self, change: impl FnOnce(&mut Replication)) -> Result<(), EngineError> {
         self.writable("change its replication state")?;
         let shared = &*self.shared;
+        if !shared.begin_checkpoint(true)? {
+            return Err(shared.refusal());
+        }
+        let _finish = EndCheckpointOnDrop {
+            shared,
+            completed: true,
+        };
         let mut durable = lock(&shared.durable);
         let mut replication = durable.header.replication;
         change(&mut replication);
@@ -348,7 +356,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// Makes a file that holds no change and no history a replica, and refuses a file that a
     /// writer holds.
     pub(crate) fn declare_replica(&self) -> Result<(), EngineError> {
-        let writer = lock(&self.shared.writer);
+        let writer = self.lock_writer()?;
         match self.role() {
             Role::Replica => Ok(()),
             Role::Writer if writer.last_lsn == 0 && self.epochs().is_empty() => {
@@ -452,7 +460,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     pub(crate) fn apply_changes(&self, changes: &Decoded) -> Result<(), EngineError> {
         self.writable("apply changes")?;
         let shared = &*self.shared;
-        let mut writer = lock(&shared.writer);
+        let mut writer = self.lock_writer()?;
         if shared.is_poisoned() {
             return Err(shared.refusal());
         }
@@ -683,7 +691,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     pub(crate) fn promote(&self, term: u64, writer_id: &[u8]) -> Result<(), EngineError> {
         self.writable("become the writer")?;
         let shared = &*self.shared;
-        let mut writer = lock(&shared.writer);
+        let mut writer = self.lock_writer()?;
         if shared.is_poisoned() {
             return Err(shared.refusal());
         }
@@ -915,15 +923,19 @@ pub(crate) struct Cursor {
 
 /// Hands each record of the log that `header` starts, from LSN `next` up to `until`, to
 /// `apply`, reading on from `cursor` when it points at `next`, and returns whether it reached
-/// `until`. It returns `false` when a segment it needs is gone or belongs to a newer log, since
-/// a checkpoint another process wrote since released it.
+/// `until`. It reads no segment past `last_segment`, which the session's published tail names,
+/// since a segment past it is one a writer that died started and never wrote. Every writer
+/// removes such a segment before it appends, so the bound only defends against one that
+/// outlives that removal. It returns
+/// `false` when a segment it needs is gone or belongs to a newer log, since a checkpoint
+/// another process wrote since released it.
 pub(crate) fn follow_published<F: FileSystem>(
     fs: &F,
     name: &str,
     header: &Header,
     cursor: &mut Cursor,
     next: u64,
-    until: u64,
+    (until, last_segment): (u64, u64),
     apply: &mut dyn FnMut(Record) -> Result<(), EngineError>,
 ) -> Result<bool, EngineError> {
     if next > until {
@@ -941,7 +953,7 @@ pub(crate) fn follow_published<F: FileSystem>(
             let mut holding = None;
             for sequence in segment_files(fs, name)?
                 .into_iter()
-                .filter(|sequence| *sequence >= header.wal.first_segment)
+                .filter(|sequence| (header.wal.first_segment..=last_segment).contains(sequence))
             {
                 match open_written_segment(fs, name, sequence, header.database_id) {
                     Ok(None) => break,
@@ -992,6 +1004,9 @@ pub(crate) fn follow_published<F: FileSystem>(
         if next > until {
             return Ok(true);
         }
+        if sequence >= last_segment {
+            return Ok(false);
+        }
         sequence += 1;
         match open_segment(fs, name, sequence, header.database_id) {
             Ok((_, following)) if following.salt == header.wal.salt => {
@@ -1005,14 +1020,15 @@ pub(crate) fn follow_published<F: FileSystem>(
 }
 
 /// Hands each record of the log that `header` starts, after its checkpoint and up to `until`,
-/// to `apply`, and returns whether it reached `until`. It returns `false` when a segment it
+/// to `apply`, reading no segment past `last_segment`, as [`follow_published`] does, and
+/// returns whether it reached `until`. It returns `false` when a segment it
 /// needs is gone or belongs to a newer log, since a checkpoint another process wrote since
 /// released it, so the caller starts again from a newer header.
 pub(crate) fn replay_published<F: FileSystem>(
     fs: &F,
     name: &str,
     header: &Header,
-    until: u64,
+    (until, last_segment): (u64, u64),
     apply: &mut dyn FnMut(Record) -> Result<(), EngineError>,
 ) -> Result<bool, EngineError> {
     let mut next = header.checkpoint_lsn + 1;
@@ -1022,7 +1038,7 @@ pub(crate) fn replay_published<F: FileSystem>(
     let sequences = segment_files(fs, name)?;
     for sequence in sequences
         .into_iter()
-        .filter(|sequence| *sequence >= header.wal.first_segment)
+        .filter(|sequence| (header.wal.first_segment..=last_segment).contains(sequence))
     {
         let (file, segment) = match open_segment(fs, name, sequence, header.database_id) {
             Ok(opened) => opened,
