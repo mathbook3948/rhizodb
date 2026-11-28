@@ -235,9 +235,25 @@ fn being_removed(error: &io::Error) -> bool {
 
 const OPEN_TRIES: usize = 200;
 
-// ast-grep-ignore
-// The first opener of a session holds the database file exclusively only while it creates the side file, so a lock refused for this long is an exclusive open's.
-const CREATING_TRIES: usize = 100;
+#[cfg(test)]
+thread_local! {
+    static MISSING_SIDE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+/// Runs `step` once, on this thread, right after an open of this thread finds no side file,
+/// so a test puts another process's first open between that look and the lock it takes next.
+pub(crate) fn on_missing_side(step: impl FnOnce() + 'static) {
+    MISSING_SIDE.with(|hook| *hook.borrow_mut() = Some(Box::new(step)));
+}
+
+fn missing_side() {
+    #[cfg(test)]
+    if let Some(step) = MISSING_SIDE.with(|hook| hook.borrow_mut().take()) {
+        step();
+    }
+}
 
 // ast-grep-ignore
 // A read-only mount or a file system without sessions may still show a file a writer elsewhere changes.
@@ -254,17 +270,20 @@ fn alone_unless_held(
 }
 
 // ast-grep-ignore
-// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file.
+// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file. A lock refused after no side file was found is looked at once more, since a first process that created the side file since holds the file until it is ready, and an exclusive open leaves none.
 fn open_or_create<F: FileSystem>(
     fs: &F,
     name: &str,
     file: &F::File,
 ) -> Result<Result<Box<dyn SideFile>, Joined>, EngineError> {
-    let mut blocked = 0;
+    let mut refused = false;
     for _ in 0..OPEN_TRIES {
         match fs.open_side(name) {
             Ok(side) => return Ok(Ok(side)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound && refused => {
+                return Ok(Err(Joined::Alone { recheck: true }));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => missing_side(),
             Err(error) if error.kind() == io::ErrorKind::ReadOnlyFilesystem => {
                 return alone_unless_held(file);
             }
@@ -292,12 +311,8 @@ fn open_or_create<F: FileSystem>(
         match file.lock() {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                if blocked < CREATING_TRIES {
-                    blocked += 1;
-                    thread::sleep(Duration::from_millis(5));
-                    continue;
-                }
-                return Ok(Err(Joined::Alone { recheck: true }));
+                refused = true;
+                continue;
             }
             Err(error) => return Err(error.into()),
         }

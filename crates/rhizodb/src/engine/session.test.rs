@@ -2091,23 +2091,39 @@ fn a_session_that_drops_gives_up_its_write_checkpoint_and_peers_locks() {
 }
 
 // ast-grep-ignore
-// The first opener of a session holds the database file exclusively for the moment it creates the side file, which another opener must wait out rather than take for an exclusive open.
+// A first process that creates the side file right after another open found none holds the database file until it is ready, which that open must join rather than take for an exclusive open.
 #[test]
-fn an_open_that_meets_another_creating_the_side_file_waits_for_it_and_joins() {
+fn an_open_that_finds_no_side_file_joins_the_first_process_that_creates_one_before_its_lock() {
     let fs = written(1);
-    let creating = fs
-        .open(NAME, crate::engine::store::block_size().unwrap())
-        .unwrap();
-    creating.lock().unwrap();
-    let release = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        creating.unlock().unwrap();
-        creating
-    });
-    let joined = within("an open beside a side file being created".to_owned(), {
-        let fs = fs.clone();
-        move || writer(&fs, EngineOptions::default()).map(drop)
-    });
-    drop(release.join().unwrap());
-    joined.unwrap();
+    let first = Arc::new(std::sync::Mutex::new(None));
+    let joined = within(
+        "an open beside a first process that just created the side file".to_owned(),
+        {
+            let (fs, first) = (fs.clone(), Arc::clone(&first));
+            move || {
+                let (inner, slot) = (fs.clone(), Arc::clone(&first));
+                on_missing_side(move || {
+                    *slot.lock().unwrap() = Some(writer(&inner, EngineOptions::default()).unwrap());
+                });
+                writer(&fs, EngineOptions::default()).map(|second| second.session_slot())
+            }
+        },
+    );
+    assert!(first.lock().unwrap().is_some(), "the hook never ran");
+    assert_eq!(joined.unwrap(), Some(1));
+}
+
+#[test]
+fn a_session_open_beside_an_exclusive_open_fails_at_once() {
+    let fs = written(1);
+    let exclusive = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let started = std::time::Instant::now();
+    let refused = writer(&fs, EngineOptions::default()).unwrap_err();
+    assert_eq!(kind(refused), ErrorKind::DatabaseAlreadyOpen);
+    assert!(
+        started.elapsed() < Duration::from_millis(100),
+        "a session open waited {:?} beside an exclusive open",
+        started.elapsed()
+    );
+    drop(exclusive);
 }
