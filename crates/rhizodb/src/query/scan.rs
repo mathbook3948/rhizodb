@@ -962,8 +962,11 @@ impl<T: ReadTransaction> Env<'_, T> {
                         groups.clear();
                         held = 0;
                     }
-                    let group = self.tx.scan_group(*first, tokens)?;
-                    let end = start + ids[start..].partition_point(|node| group.holds(*node));
+                    let in_group = crate::graph::row_group(*first);
+                    let end = start
+                        + ids[start..]
+                            .partition_point(|node| crate::graph::row_group(*node) == in_group);
+                    let group = self.tx.scan_nodes(*first, ids[end - 1], tokens)?;
                     groups.push((group, end));
                 }
                 let Some((group, end)) = groups.get(held) else {

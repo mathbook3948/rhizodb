@@ -1141,3 +1141,53 @@ fn a_query_reads_a_few_values_of_a_column_in_place_and_loads_the_column_to_read_
         .flatten();
     assert_eq!(value, Some(PropertyValue::Integer(299)));
 }
+
+#[test]
+fn a_scan_of_part_of_a_group_reads_only_the_segments_and_deltas_of_its_slots() {
+    let slots = meta::SLOTS as u64;
+    let (_fs, graph, mut model) = graph_of(slots, |id| {
+        Values::from([("a", PropertyValue::Integer(id as i64))])
+    });
+    let (first, last) = (200, 400);
+    let mut write = graph.write().unwrap();
+    for id in [10, 300] {
+        set(
+            &mut write,
+            &mut model,
+            id,
+            "a",
+            Some(PropertyValue::Integer(-1)),
+        );
+    }
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    assert_eq!(stored(&read).deltas, BTreeMap::from([(0, 2)]));
+    let a = read.lookup_token::<PropertyKey>("a").unwrap().unwrap();
+    let tokens = [Some(a)];
+    let part = read
+        .scan_nodes(NodeId(first), NodeId(last), &tokens)
+        .unwrap();
+    let whole = read.scan_group(NodeId(first), &tokens).unwrap();
+    let segment = columns::SEGMENT_SLOTS as u64;
+    let covered = first / segment * segment..last.div_ceil(segment) * segment;
+    for id in 0..slots {
+        let expected = &model.nodes[&id].1["a"];
+        let in_whole = whole
+            .cell(NodeId(id), 0)
+            .unwrap()
+            .unwrap()
+            .to_value()
+            .unwrap();
+        assert!(
+            same_bits(&in_whole, expected),
+            "node {id} in the whole group"
+        );
+        let in_part = part.cell(NodeId(id), 0).unwrap();
+        if (first..=last).contains(&id) {
+            let in_part = in_part.unwrap().to_value().unwrap();
+            assert!(same_bits(&in_part, expected), "node {id} in the part");
+        } else if !covered.contains(&id) {
+            assert!(in_part.is_none(), "node {id} lies outside the part");
+        }
+    }
+}
