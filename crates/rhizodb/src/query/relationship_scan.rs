@@ -2,10 +2,14 @@ use crate::error::Error;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::graph::GraphError;
+use crate::graph::GraphTx;
 use crate::graph::NodeId;
+use crate::graph::PropertyKey;
 use crate::graph::RELATIONSHIP_CHUNK_SLOTS as CHUNK_SLOTS;
 use crate::graph::RelationshipBatch;
+use crate::graph::RelationshipType;
 use crate::graph::SCANNED_RELATIONSHIP_KEYS;
+use crate::graph::Token;
 use crate::graph::relationship_slots as slots;
 use crate::storage::ReadTransaction;
 use crate::storage::StorageError;
@@ -46,7 +50,7 @@ enum Fold {
     Max(usize),
 }
 
-enum Halt {
+pub(crate) enum Halt {
     /// A value whose fold could depend on the order rows arrive in.
     Unordered,
     Failed(Error),
@@ -163,7 +167,7 @@ impl<'q> RelationshipScan<'q> {
     }
 }
 
-struct Labeled(Vec<u64>);
+pub(crate) struct Labeled(Vec<u64>);
 
 impl Labeled {
     fn holds(&self, node: NodeId) -> bool {
@@ -174,16 +178,135 @@ impl Labeled {
     }
 }
 
+/// A [`RelationshipScan`] with its tokens and label sets looked up, ready to fold any run of
+/// relationship chunks.
+pub(crate) struct Prepared {
+    folds: Vec<Fold>,
+    rel_type: Option<Token<RelationshipType>>,
+    source: Option<Labeled>,
+    target: Option<Labeled>,
+    same: bool,
+    tokens: Vec<Option<Token<PropertyKey>>>,
+}
+
+/// What [`Prepared::fold`] found in one run of chunks: the rows it kept, and for each fold its
+/// partial value and the sum of the magnitudes it added.
+pub(crate) struct Partial {
+    rows: usize,
+    folded: Vec<Folded>,
+    magnitudes: Vec<u128>,
+}
+
+impl Prepared {
+    /// Folds the chunks from `chunks.0` to `chunks.1`, or every chunk with the transaction's own
+    /// edits when `chunks` is `None`. [`Halt::Unordered`] means only the row path fixes the
+    /// result.
+    pub(crate) fn fold<T: ReadTransaction>(
+        &self,
+        tx: &GraphTx<T>,
+        chunks: Option<(Option<u64>, Option<u64>)>,
+    ) -> Result<Partial, Halt> {
+        let target = match self.same {
+            true => &self.source,
+            false => &self.target,
+        };
+        let ends = self.source.is_some() || target.is_some();
+        let mut partial = Partial {
+            rows: 0,
+            folded: vec![Folded::default(); self.folds.len()],
+            magnitudes: vec![0; self.folds.len()],
+        };
+        let visit = |batch: &RelationshipBatch| {
+            let present = batch.present;
+            let kept = match (&self.source, target) {
+                (Some(source), Some(target)) => fitting(present, |slot| {
+                    source.holds(NodeId(batch.sources[slot]))
+                        && target.holds(NodeId(batch.targets[slot]))
+                }),
+                (Some(source), None) => {
+                    fitting(present, |slot| source.holds(NodeId(batch.sources[slot])))
+                }
+                (None, Some(target)) => {
+                    fitting(present, |slot| target.holds(NodeId(batch.targets[slot])))
+                }
+                (None, None) => present,
+            };
+            partial.rows += kept.count_ones() as usize;
+            for ((fold, folded), magnitude) in self
+                .folds
+                .iter()
+                .zip(&mut partial.folded)
+                .zip(&mut partial.magnitudes)
+            {
+                add(*fold, batch, kept, folded, magnitude)?;
+            }
+            Ok::<(), Halt>(())
+        };
+        match chunks {
+            None => tx.scan_relationships(self.rel_type, ends, &self.tokens, visit)?,
+            Some(chunks) => {
+                tx.scan_stored_relationships(chunks, self.rel_type, ends, &self.tokens, visit)?;
+            }
+        }
+        Ok(partial)
+    }
+
+    /// [`Prepared::fold`] over every chunk, with `None` for a result only the row path fixes.
+    pub(crate) fn fold_all<T: ReadTransaction>(
+        &self,
+        tx: &GraphTx<T>,
+    ) -> Result<Option<Partial>, Error> {
+        match self.fold(tx, None) {
+            Ok(partial) => Ok(Some(partial)),
+            Err(Halt::Unordered) => Ok(None),
+            Err(Halt::Failed(error)) => Err(error),
+        }
+    }
+
+    /// The fold of consecutive runs of chunks from their partial folds in chunk order, or `None`
+    /// when the sum of some fold's magnitudes passes its bound, where only the order of the
+    /// rows would fix the result.
+    pub(crate) fn merge(&self, parts: Vec<Partial>) -> Option<Partial> {
+        let mut merged = Partial {
+            rows: 0,
+            folded: vec![Folded::default(); self.folds.len()],
+            magnitudes: vec![0; self.folds.len()],
+        };
+        for part in parts {
+            merged.rows += part.rows;
+            for (at, fold) in self.folds.iter().enumerate() {
+                let (folded, from) = (&mut merged.folded[at], &part.folded[at]);
+                merged.magnitudes[at] += part.magnitudes[at];
+                if let Fold::Sum(_, bound) = fold
+                    && merged.magnitudes[at] > *bound
+                {
+                    return None;
+                }
+                folded.counted += from.counted;
+                folded.total += from.total;
+                folded.best = match (fold, folded.best, from.best) {
+                    (Fold::Min(_), Some(held), Some(found)) => Some(held.min(found)),
+                    (Fold::Max(_), Some(held), Some(found)) => Some(held.max(found)),
+                    (_, held, found) => held.or(found),
+                };
+            }
+        }
+        Some(merged)
+    }
+}
+
 impl<T: ReadTransaction> Env<'_, T> {
     /// The groups of an aggregating projection over a [`RelationshipScan`] fed by one row, or
     /// `None` when the clause has another form or a value it meets could make the result depend
     /// on the order of the rows, which only the path that matches from each start node fixes.
+    /// `run` folds the chunks, as [`Prepared::fold_all`] does.
     pub(crate) fn relationship_groups<'p>(
         &self,
         found: &MatchClause,
         keys: &'p [(Expr, Slot)],
         aggregates: &'p [(Aggregate, Slot)],
         rows: &[Row],
+        run: impl FnOnce(&Prepared) -> Result<Option<Partial>, Error>,
     ) -> Result<Option<Groups<'p>>, Error> {
         let Some(scan) = RelationshipScan::of(found, keys, aggregates) else {
             return Ok(None);
@@ -191,75 +314,54 @@ impl<T: ReadTransaction> Env<'_, T> {
         if rows.len() != 1 || self.check.is_some() || self.morsel.is_some() {
             return Ok(None);
         }
-        let mut folded = vec![Folded::default(); scan.folds.len()];
         let mut groups = self.groups(keys, aggregates);
+        let empty = vec![Folded::default(); scan.folds.len()];
         let rel_type = match scan.rel_type {
             Some(name) => match self.rel_type_token(name)? {
                 Some(token) => Some(token),
                 None => {
-                    groups.fold(folded);
+                    groups.fold(empty);
                     return Ok(Some(groups));
                 }
             },
             None => None,
         };
         let Some(source) = self.labeled(scan.source)? else {
-            groups.fold(folded);
+            groups.fold(empty);
             return Ok(Some(groups));
         };
-        let other = match scan.target == scan.source {
+        let same = scan.target == scan.source;
+        let target = match same {
             true => None,
             false => match self.labeled(scan.target)? {
-                Some(target) => Some(target),
+                Some(target) => target,
                 None => {
-                    groups.fold(folded);
+                    groups.fold(empty);
                     return Ok(Some(groups));
                 }
             },
         };
-        let target = other.as_ref().unwrap_or(&source);
         let tokens = scan
             .keys
             .iter()
             .map(|key| self.property_key(key))
             .collect::<Result<Vec<_>, _>>()?;
-        let ends = source.is_some() || target.is_some();
-        let mut rows = 0usize;
-        let mut magnitudes = vec![0u128; scan.folds.len()];
-        let scanned = self
-            .tx
-            .scan_relationships(rel_type, ends, &tokens, |batch| {
-                let present = batch.present;
-                let kept = match (&source, target) {
-                    (Some(source), Some(target)) => fitting(present, |slot| {
-                        source.holds(NodeId(batch.sources[slot]))
-                            && target.holds(NodeId(batch.targets[slot]))
-                    }),
-                    (Some(source), None) => {
-                        fitting(present, |slot| source.holds(NodeId(batch.sources[slot])))
-                    }
-                    (None, Some(target)) => {
-                        fitting(present, |slot| target.holds(NodeId(batch.targets[slot])))
-                    }
-                    (None, None) => present,
-                };
-                rows += kept.count_ones() as usize;
-                for ((fold, folded), magnitude) in
-                    scan.folds.iter().zip(&mut folded).zip(&mut magnitudes)
-                {
-                    add(*fold, batch, kept, folded, magnitude)?;
-                }
-                Ok(())
-            });
-        match scanned {
-            Ok(()) => {}
-            Err(Halt::Unordered) => return Ok(None),
-            Err(Halt::Failed(error)) => return Err(error),
-        }
-        for (fold, folded) in scan.folds.iter().zip(&mut folded) {
-            folded.rows = rows;
+        let prepared = Prepared {
+            folds: scan.folds,
+            rel_type,
+            source,
+            target,
+            same,
+            tokens,
+        };
+        let Some(partial) = run(&prepared)? else {
+            return Ok(None);
+        };
+        let mut folded = partial.folded;
+        for (fold, folded) in prepared.folds.iter().zip(&mut folded) {
+            folded.rows = partial.rows;
             if let Fold::Rows = fold {
-                folded.counted = rows;
+                folded.counted = partial.rows;
             }
         }
         #[cfg(test)]

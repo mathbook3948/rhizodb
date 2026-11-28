@@ -40,6 +40,19 @@ thread_local! {
     static RAN: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
 }
 
+thread_local! {
+    static RELATIONSHIP_SPLITS: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Notes, for the calling thread, that it split a scan of relationship chunks.
+pub(crate) fn split_relationships() {
+    RELATIONSHIP_SPLITS.with(|splits| splits.set(splits.get() + 1));
+}
+
+fn relationship_splits() -> usize {
+    RELATIONSHIP_SPLITS.with(Cell::get)
+}
+
 /// Notes, for the calling thread, how many helpers the split it ran took and how many morsels
 /// with start nodes its workers read.
 pub(crate) fn ran<P>(helpers: usize, finished: &[(usize, Result<Option<P>, Error>)]) {
@@ -293,4 +306,63 @@ fn an_ordered_limit_over_many_morsels_keeps_the_rows_one_thread_keeps() {
         assert!(helpers > 0, "took no helper: {query}");
         assert!(read > 3, "read {read} morsels: {query}");
     }
+}
+
+#[test]
+fn a_scan_of_relationship_chunks_splits_and_folds_as_one_thread_does() {
+    let dbs = databases(
+        2,
+        &["UNWIND range(0, 1999) AS i \
+           CREATE (:A {i: i})-[:T {p: i - 1000, big: 36028797018963968, \
+             f: CASE WHEN i = 1500 THEN 0.5 ELSE i END, \
+             s: CASE WHEN i = 700 THEN 'x' ELSE i END}]->(:B {i: i})"
+            .to_owned()],
+    );
+    let before = relationship_splits();
+    for query in [
+        "MATCH ()-[r:T]->() RETURN count(*), count(r.p), sum(r.p), min(r.p), max(r.p), avg(r.p)",
+        "MATCH (:A)-[r:T]->(:B) RETURN count(*), sum(r.p)",
+        "MATCH (:B)-[r:T]->() RETURN count(*), sum(r.p)",
+        "MATCH ()-[r]->(:B) RETURN max(r.p), min(r.big)",
+        "MATCH ()-[r:T]->() RETURN sum(r.big)",
+        "MATCH ()-[r:T]->() RETURN sum(r.f), max(r.f)",
+        "MATCH ()-[r:T]->() RETURN max(r.s), count(r.s)",
+    ] {
+        let (serial, split) = &dbs;
+        assert_eq!(outcome(serial, query), outcome(split, query), "{query}");
+    }
+    assert!(
+        relationship_splits() > before,
+        "no scan of relationship chunks split"
+    );
+    assert!(outcome(&dbs.1, "MATCH ()-[r:T]->() RETURN sum(r.big)").starts_with("error"));
+}
+
+#[test]
+fn a_scan_of_fewer_relationships_than_four_times_the_threshold_stays_on_one_thread() {
+    let dbs = databases(
+        4,
+        &["UNWIND range(0, 14) AS i CREATE (:A)-[:T {p: i}]->(:B)".to_owned()],
+    );
+    let query = "MATCH ()-[r:T]->() RETURN count(*), sum(r.p)";
+    let before = relationship_splits();
+    assert_eq!(outcome(&dbs.0, query), outcome(&dbs.1, query));
+    assert_eq!(relationship_splits(), before, "15 relationships split");
+    dbs.1
+        .execute(
+            "MATCH (a:A) WITH a LIMIT 1 CREATE (a)-[:T {p: 15}]->(:B)",
+            &crate::Parameters::new(),
+        )
+        .unwrap();
+    dbs.0
+        .execute(
+            "MATCH (a:A) WITH a LIMIT 1 CREATE (a)-[:T {p: 15}]->(:B)",
+            &crate::Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(outcome(&dbs.0, query), outcome(&dbs.1, query));
+    assert!(
+        relationship_splits() > before,
+        "16 relationships did not split"
+    );
 }
