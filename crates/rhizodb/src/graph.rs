@@ -74,6 +74,7 @@ pub(crate) use records::NodeRecord;
 pub(crate) use records::Properties;
 pub(crate) use records::RelationshipRecord;
 pub(crate) use relationships::Batch as RelationshipBatch;
+pub(crate) use relationships::CHUNK_SLOTS as RELATIONSHIP_CHUNK_SLOTS;
 pub(crate) use relationships::SCANNED_KEYS as SCANNED_RELATIONSHIP_KEYS;
 pub(crate) use relationships::slots as relationship_slots;
 pub(crate) use value_key::Bound;

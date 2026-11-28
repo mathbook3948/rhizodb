@@ -340,3 +340,66 @@ fn a_write_transaction_folds_its_own_uncommitted_changes() {
         ]]
     );
 }
+
+#[test]
+fn full_chunks_of_every_value_mix_fold_as_the_row_path_does() {
+    let full = "i";
+    let nulls = "CASE WHEN i % 7 = 0 THEN null ELSE i END";
+    let float = "CASE WHEN i = 40 THEN 2.5 ELSE i END";
+    let string = "CASE WHEN i = 40 THEN 'a' ELSE i END";
+    let large = "9223372036854775807 - i";
+    let small = "-9223372036854775807 + i";
+    for (values, types) in [
+        (full, "'T'"),
+        (full, "CASE WHEN i < 96 THEN 'T' ELSE 'U' END"),
+        (full, "CASE WHEN i % 3 = 0 THEN 'U' ELSE 'T' END"),
+        (nulls, "'T'"),
+        (float, "'T'"),
+        (string, "'T'"),
+        (large, "'T'"),
+        (small, "'T'"),
+    ] {
+        for threads in [1, 4] {
+            let db = database(threads);
+            db.execute(
+                "UNWIND range(0, 95) AS i CREATE (:A {k: i})",
+                &Parameters::new(),
+            )
+            .unwrap();
+            db.execute(
+                "MATCH (n:A) WHERE n.k % 5 = 0 SET n:B REMOVE n:A",
+                &Parameters::new(),
+            )
+            .unwrap();
+            let mut tx = db.begin_write().unwrap();
+            for i in 0..192i64 {
+                let parameters = Parameters::from([("i", i)]);
+                let rel_type = tx
+                    .execute(&format!("RETURN {}", types.replace('i', "$i")), &parameters)
+                    .unwrap()
+                    .rows()[0][0]
+                    .clone();
+                let Value::String(rel_type) = rel_type else {
+                    panic!("{types} names no type");
+                };
+                run(
+                    &mut tx,
+                    &format!(
+                        "MATCH (a {{k: $i % 96}}), (b {{k: ($i * 7) % 96}}) \
+                         CREATE (a)-[:{rel_type} {{p: {}, q: $i}}]->(b)",
+                        values.replace('i', "$i")
+                    ),
+                    parameters,
+                );
+            }
+            tx.commit().unwrap();
+            let mut took = 0;
+            for query in QUERIES {
+                took += usize::from(agrees(query, |query| {
+                    outcome(db.execute(query, &Parameters::new()))
+                }));
+            }
+            assert!(took > 0, "nothing folded over {values} with {types}");
+        }
+    }
+}

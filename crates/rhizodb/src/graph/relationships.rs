@@ -271,6 +271,18 @@ fn put_packed(out: &mut Vec<u8>, base: u64, distances: impl Iterator<Item = u64>
     }
 }
 
+const PADDED_BITS: usize = CHUNK_SLOTS * 8 + 8;
+
+fn unpack_fixed<const WIDTH: usize>(bytes: &[u8; PADDED_BITS], out: &mut [u64; CHUNK_SLOTS]) {
+    let mask = u64::MAX >> (64 - WIDTH);
+    for (index, value) in out.iter_mut().enumerate() {
+        let start = index * WIDTH;
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&bytes[start / 8..start / 8 + 8]);
+        *value = (u64::from_le_bytes(word) >> (start % 8)) & mask;
+    }
+}
+
 fn packed_bytes(count: usize, width: u8) -> usize {
     (count * usize::from(width)).div_ceil(8)
 }
@@ -310,37 +322,37 @@ impl<'a> Packed<'a> {
         unzigzag(self.base).wrapping_add(self.distance(index) as i64)
     }
 
-    fn unpack(&self, count: usize) -> [u64; CHUNK_SLOTS] {
-        let mut out = [0; CHUNK_SLOTS];
-        let width = usize::from(self.width);
-        if width == 0 {
-            return out;
-        }
-        if width + 7 > 64 {
-            for (index, value) in out.iter_mut().take(count).enumerate() {
+    fn unpack_into(&self, count: usize, out: &mut [u64; CHUNK_SLOTS]) {
+        let count = count.min(CHUNK_SLOTS);
+        if self.width > 57 {
+            for (index, value) in out.iter_mut().enumerate().take(count) {
                 *value = self.distance(index);
             }
-            return out;
+            return;
         }
-        let mut padded = [0u8; CHUNK_SLOTS * 8 + 8];
-        let bits = &self.bits[..self.bits.len().min(CHUNK_SLOTS * 8)];
-        padded[..bits.len()].copy_from_slice(bits);
-        let mask = u64::MAX >> (64 - width);
-        for (index, value) in out.iter_mut().take(count).enumerate() {
-            let start = index * width;
-            let mut word = [0u8; 8];
-            word.copy_from_slice(&padded[start / 8..start / 8 + 8]);
-            *value = (u64::from_le_bytes(word) >> (start % 8)) & mask;
+        let mut bytes = [0u8; PADDED_BITS];
+        let held = self.bits.len().min(CHUNK_SLOTS * 8);
+        bytes[..held].copy_from_slice(&self.bits[..held]);
+        macro_rules! by_width {
+            ($($width:literal)*) => {
+                match self.width {
+                    $($width => unpack_fixed::<$width>(&bytes, out),)*
+                    _ => out.fill(0),
+                }
+            };
         }
-        out
+        by_width!(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57);
     }
 
-    fn unsigned_all(&self, count: usize) -> Result<[u64; CHUNK_SLOTS], GraphError> {
-        let mut out = self.unpack(count);
-        for value in out.iter_mut().take(count) {
-            *value = self.base.checked_add(*value).ok_or_else(bad_columns)?;
+    fn unsigned_into(&self, count: usize, out: &mut [u64; CHUNK_SLOTS]) -> Result<(), GraphError> {
+        self.unpack_into(count, out);
+        let values = &mut out[..count.min(CHUNK_SLOTS)];
+        let largest = values.iter().copied().max().unwrap_or(0);
+        self.base.checked_add(largest).ok_or_else(bad_columns)?;
+        for value in values {
+            *value += self.base;
         }
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -644,23 +656,39 @@ impl<'a> ChunkRef<'a> {
         batch: &mut Batch,
     ) -> Result<(), GraphError> {
         let count = self.present.count_ones() as usize;
-        let types = match rel_type {
-            Some(_) => self.rel_type.unsigned_all(count)?,
-            None => [0; CHUNK_SLOTS],
+        let wanted = match rel_type {
+            None => self.present,
+            Some(rel_type) if self.rel_type.width == 0 => {
+                if self.rel_type.base == u64::from(rel_type) {
+                    self.present
+                } else {
+                    0
+                }
+            }
+            Some(rel_type) => {
+                let mut types = [0; CHUNK_SLOTS];
+                self.rel_type.unsigned_into(count, &mut types)?;
+                let mut wanted = 0;
+                for (index, slot) in slots(self.present).enumerate() {
+                    if types[index] == u64::from(rel_type) {
+                        wanted |= 1 << slot;
+                    }
+                }
+                wanted
+            }
         };
-        let (sources, targets) = match ends {
-            true => (
-                self.source.unsigned_all(count)?,
-                self.target.unsigned_all(count)?,
-            ),
-            false => ([0; CHUNK_SLOTS], [0; CHUNK_SLOTS]),
-        };
-        let mut wanted = 0;
-        for (index, slot) in slots(self.present).enumerate() {
-            if rel_type.is_none_or(|rel_type| types[index] == u64::from(rel_type)) {
-                wanted |= 1 << slot;
-                batch.sources[slot] = sources[index];
-                batch.targets[slot] = targets[index];
+        if ends {
+            if self.present == u32::MAX {
+                self.source.unsigned_into(count, &mut batch.sources)?;
+                self.target.unsigned_into(count, &mut batch.targets)?;
+            } else {
+                let (mut sources, mut targets) = ([0; CHUNK_SLOTS], [0; CHUNK_SLOTS]);
+                self.source.unsigned_into(count, &mut sources)?;
+                self.target.unsigned_into(count, &mut targets)?;
+                for (index, slot) in slots(self.present).enumerate() {
+                    batch.sources[slot] = sources[index];
+                    batch.targets[slot] = targets[index];
+                }
             }
         }
         batch.present = wanted;
@@ -682,9 +710,16 @@ impl<'a> ChunkRef<'a> {
                     Values::Integers(packed) => {
                         held.integers = held.held;
                         let least = unzigzag(packed.base);
-                        let distances = packed.unpack(column.holders.count_ones() as usize);
-                        for (index, slot) in slots(column.holders).enumerate() {
-                            held.values[slot] = least.wrapping_add(distances[index] as i64);
+                        let mut distances = [0; CHUNK_SLOTS];
+                        packed.unpack_into(column.holders.count_ones() as usize, &mut distances);
+                        if column.holders == u32::MAX {
+                            for (value, distance) in held.values.iter_mut().zip(distances) {
+                                *value = least.wrapping_add(distance as i64);
+                            }
+                        } else {
+                            for (index, slot) in slots(column.holders).enumerate() {
+                                held.values[slot] = least.wrapping_add(distances[index] as i64);
+                            }
                         }
                     }
                     Values::Tagged { .. } => {

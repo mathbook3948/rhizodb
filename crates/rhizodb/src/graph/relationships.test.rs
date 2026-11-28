@@ -456,3 +456,33 @@ fn a_relationship_with_more_properties_than_one_count_byte_holds_reads_back() {
         assert_eq!(entries, model, "{count}");
     }
 }
+
+fn ends_past_the_largest_id(present: u32, distances: &[u8]) -> Vec<u8> {
+    let mut body = vec![0, 0];
+    body.extend_from_slice(&[
+        0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01, 1,
+    ]);
+    body.extend_from_slice(distances);
+    body.extend_from_slice(&[0, 0, 0]);
+    handmade(present, &body)
+}
+
+#[test]
+fn a_source_past_the_largest_id_fails_a_scan_of_the_chunk_as_corrupt() {
+    for (present, distances, last) in [(1, vec![0x01], 0), (u32::MAX, vec![0, 0, 0, 0x80], 31)] {
+        let stored = ends_past_the_largest_id(present, &distances);
+        let chunk = ChunkRef::parse(&KEY, &stored).unwrap();
+        let mut batch = Batch::default();
+        assert!(matches!(
+            chunk.fill(None, true, &[], &mut batch),
+            Err(GraphError::Corrupt(_))
+        ));
+        assert!(chunk.fill(None, false, &[], &mut batch).is_ok());
+        assert!(chunk.get(last).is_err());
+    }
+    let stored = ends_past_the_largest_id(u32::MAX, &[0, 0, 0, 0]);
+    let chunk = ChunkRef::parse(&KEY, &stored).unwrap();
+    let mut batch = Batch::default();
+    chunk.fill(None, true, &[], &mut batch).unwrap();
+    assert_eq!(batch.sources, [u64::MAX; CHUNK_SLOTS]);
+}
