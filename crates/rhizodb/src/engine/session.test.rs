@@ -2127,3 +2127,168 @@ fn a_session_open_beside_an_exclusive_open_fails_at_once() {
     );
     drop(exclusive);
 }
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, bound: u64) -> u64 {
+        self.next() % bound.max(1)
+    }
+}
+
+const SEQUENCE_KEY: &[u8] = &[0xFF];
+const DIFFERENTIAL_KEYS: u64 = 512;
+const DIFFERENTIAL_PROCESSES: usize = 3;
+
+// ast-grep-ignore
+// A cache of a few blocks, so a snapshot reads its tree from the file and finds a block a checkpoint of another process reused.
+fn uncached() -> EngineOptions {
+    EngineOptions {
+        cache_bytes: 2 * BLOCK,
+        ..churning()
+    }
+}
+
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+// ast-grep-ignore
+// One commit of the sequence: its puts and deletes, and the sequence key that names it, so a snapshot says which commit it reached.
+fn apply_commit(
+    write: &mut impl WriteTransaction,
+    number: u64,
+    changes: &[(u64, Option<Vec<u8>>)],
+) {
+    for (key, value) in changes {
+        match value {
+            Some(value) => write.put(Table::Nodes, &key.to_be_bytes(), value).unwrap(),
+            None => write.delete(Table::Nodes, &key.to_be_bytes()).unwrap(),
+        }
+    }
+    write
+        .put(Table::Nodes, SEQUENCE_KEY, &number.to_be_bytes())
+        .unwrap();
+}
+
+// ast-grep-ignore
+// A read as the graph begins one: it catches the process up first, so it reads every commit of the session made before it.
+fn read_as_the_graph_does(process: &Engine<SimFs>) -> <Engine<SimFs> as Storage>::Read<'_> {
+    if process.is_behind() {
+        process.catch_up().unwrap();
+    }
+    process.begin_read().unwrap()
+}
+
+fn rows_of(read: &impl ReadTransaction) -> Rows {
+    read.scan_prefix(Table::Nodes, &[]).unwrap()
+}
+
+fn commit_seen(read: &impl ReadTransaction) -> u64 {
+    read.get(Table::Nodes, SEQUENCE_KEY)
+        .unwrap()
+        .map_or(0, |bytes| u64::from_be_bytes(bytes.try_into().unwrap()))
+}
+
+fn random_changes(rng: &mut Rng) -> Vec<(u64, Option<Vec<u8>>)> {
+    (0..1 + rng.below(32))
+        .map(|_| {
+            let key = rng.below(DIFFERENTIAL_KEYS);
+            let value = (rng.below(4) != 0)
+                .then(|| vec![rng.below(256) as u8; 1 + rng.below(300) as usize]);
+            (key, value)
+        })
+        .collect()
+}
+
+// ast-grep-ignore
+// The same commit sequence in one process and across a session of several, with checkpoints, closes and reopens in the session, must give the same tables at every commit any snapshot reached.
+fn compare_one_process_with_a_session(seed: u64, rounds: u64) {
+    let mut rng = Rng(seed);
+    let alone = Engine::open(Arc::new(SimFs::new()), NAME, churning()).unwrap();
+    let mut states: Vec<Rows> = vec![Vec::new()];
+    let fs = SimFs::new();
+    let mut processes: Vec<Engine<SimFs>> = (0..DIFFERENTIAL_PROCESSES)
+        .map(|_| writer(&fs, uncached()).unwrap())
+        .collect();
+    let mut number = 0;
+    for round in 0..rounds {
+        {
+            let mut held = Vec::new();
+            for _ in 0..1 + rng.below(40) {
+                number += 1;
+                let changes = random_changes(&mut rng);
+                let mut write = alone.begin_write().unwrap();
+                apply_commit(&mut write, number, &changes);
+                write.commit().unwrap();
+                states.push(rows_of(&alone.begin_read().unwrap()));
+                let process = &processes[rng.below(DIFFERENTIAL_PROCESSES as u64) as usize];
+                let mut write = process.begin_write().unwrap();
+                apply_commit(&mut write, number, &changes);
+                write.commit().unwrap();
+                match rng.below(10) {
+                    0..=1 => processes[rng.below(DIFFERENTIAL_PROCESSES as u64) as usize]
+                        .checkpoint()
+                        .unwrap(),
+                    2 => processes[rng.below(DIFFERENTIAL_PROCESSES as u64) as usize]
+                        .compact()
+                        .unwrap(),
+                    3..=4 => {
+                        let reader = &processes[rng.below(DIFFERENTIAL_PROCESSES as u64) as usize];
+                        held.push(read_as_the_graph_does(reader));
+                    }
+                    _ => {}
+                }
+                for snapshot in &held {
+                    let seen = commit_seen(snapshot);
+                    assert_eq!(
+                        rows_of(snapshot),
+                        states[seen as usize],
+                        "seed {seed}, round {round}: a snapshot at commit {seen} differs from \
+                         the one process's tables there"
+                    );
+                }
+            }
+            for (index, process) in processes.iter().enumerate() {
+                let read = read_as_the_graph_does(process);
+                assert_eq!(
+                    commit_seen(&read),
+                    number,
+                    "seed {seed}, round {round}: process {index} began a read before the \
+                     newest commit"
+                );
+                assert_eq!(rows_of(&read), states[number as usize], "seed {seed}");
+            }
+        }
+        if rng.below(3) == 0 {
+            let index = rng.below(DIFFERENTIAL_PROCESSES as u64) as usize;
+            processes.remove(index).close().unwrap();
+            processes.push(writer(&fs, uncached()).unwrap());
+        }
+    }
+    for process in processes {
+        process.check().unwrap();
+        process.close().unwrap();
+    }
+    let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
+    assert_eq!(
+        rows_of(&reopened.begin_read().unwrap()),
+        states[number as usize],
+        "seed {seed}: the file reopened alone differs from the one process's tables"
+    );
+    reopened.check().unwrap();
+}
+
+#[test]
+fn a_commit_sequence_across_a_session_reads_as_it_does_in_one_process() {
+    let seed = crate::test_scale::seed();
+    for case in 0..u64::from(crate::test_scale::cases(4)) {
+        compare_one_process_with_a_session(seed.wrapping_add(case), 12);
+    }
+}
