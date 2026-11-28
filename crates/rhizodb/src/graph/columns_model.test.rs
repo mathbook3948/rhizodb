@@ -1190,4 +1190,14 @@ fn a_scan_of_part_of_a_group_reads_only_the_segments_and_deltas_of_its_slots() {
             assert!(in_part.is_none(), "node {id} lies outside the part");
         }
     }
+    let after = part
+        .cell(NodeId(last + 1), 0)
+        .unwrap()
+        .unwrap()
+        .to_value()
+        .unwrap();
+    assert!(
+        same_bits(&after, &model.nodes[&(last + 1)].1["a"]),
+        "the part reads the whole segment of its last node"
+    );
 }
