@@ -322,6 +322,18 @@ struct Shared<F: FileSystem> {
     keeping_retired: AtomicBool,
     #[cfg(test)]
     checkpoint_gate: Mutex<()>,
+    #[cfg(test)]
+    role_steps: Mutex<Option<RoleStep>>,
+}
+
+#[cfg(test)]
+struct RoleStep(Box<dyn FnMut(&str) + Send>);
+
+#[cfg(test)]
+impl std::fmt::Debug for RoleStep {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RoleStep")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1417,6 +1429,8 @@ impl<F: FileSystem + 'static> Engine<F> {
             keeping_retired: AtomicBool::new(false),
             #[cfg(test)]
             checkpoint_gate: Mutex::new(()),
+            #[cfg(test)]
+            role_steps: Mutex::new(None),
         });
         if recovered && !read_only {
             make_recovery_durable(&shared, &fs, name)?;
@@ -2032,6 +2046,25 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     #[cfg(test)]
+    /// Runs `step` at each named step of a promotion's change of the role word, so a test
+    /// puts another process's fence or term between them.
+    pub(crate) fn on_role_step(&self, step: impl FnMut(&str) + Send + 'static) {
+        *lock(&self.shared.role_steps) = Some(RoleStep(Box::new(step)));
+    }
+
+    #[cfg(test)]
+    /// Fences the role word as the first step of a demotion or a higher term does.
+    pub(crate) fn fence_role(&self) {
+        self.shared.fence();
+    }
+
+    #[cfg(test)]
+    /// Raises the observed term as the first step of `observe_term` does, and fences nothing.
+    pub(crate) fn raise_observed_term(&self, term: u64) {
+        self.shared.raise_observed_term(term);
+    }
+
+    #[cfg(test)]
     /// Waits for the checkpoint this process runs, if any.
     pub(crate) fn wait_for_checkpoints(&self) {
         self.shared.wait_for_checkpoint();
@@ -2065,6 +2098,19 @@ impl<F: FileSystem + 'static> Engine<F> {
 }
 
 impl<F: FileSystem + 'static> Shared<F> {
+    // ast-grep-ignore
+    // Takes the hook out while it runs, so a hook that reaches into this process again finds none.
+    fn role_step(&self, _step: &str) {
+        #[cfg(test)]
+        {
+            let taken = lock(&self.role_steps).take();
+            if let Some(mut step) = taken {
+                (step.0)(_step);
+                lock(&self.role_steps).get_or_insert(step);
+            }
+        }
+    }
+
     /// The replication role and the count of fences, which the session shares and a process
     /// alone keeps in its own memory.
     pub(crate) fn role_word(&self) -> RoleWord {

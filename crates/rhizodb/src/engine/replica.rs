@@ -362,7 +362,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Ok(());
         }
         let shared = &*self.shared;
-        if shared.raise_observed_term(term) < term {
+        if shared.raise_observed_term(term) < term && top(&self.epochs()).term < term {
             shared.fence();
         }
         if shared.writes_on_this_thread() {
@@ -769,6 +769,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     // A fence from demote or observe_term since `read` wins over this promote, and a higher term observed after the change fences it again, as the two sides of a Dekker pattern.
     fn take_writer_role(&self, read: RoleWord, term: u64) -> Result<(), EngineError> {
         let shared = &*self.shared;
+        shared.role_step("read");
         if let Err(found) = shared.change_role(read, read.with_role(Role::Writer)) {
             return Err(refuse(
                 if found.role() == Some(Role::Fenced) {
@@ -780,6 +781,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 None,
             ));
         }
+        shared.role_step("changed");
         let observed = shared.observed_term();
         if observed > term {
             shared.fence();
