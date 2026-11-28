@@ -18,6 +18,10 @@ targets = ["x86_64-unknown-linux-gnu"]
 [lints]
 workspace = true
 
+[features]
+# Hidden hooks that only the crate's own tests use. Not part of the stable API.
+test-hooks = []
+
 [dev-dependencies]
 proptest = "1.12.0"
 tempfile = "3.27.0"

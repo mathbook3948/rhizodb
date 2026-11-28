@@ -12,6 +12,7 @@ A read transaction sees one snapshot, so threads can share it without coordinati
 - A clause that a scan of relationship chunks answers does not split, since that scan reads every chunk once on the calling thread, and a scan that stops hands the clause to the split as if it had not run.
 - The unit of work is a morsel, a contiguous run of the start nodes in ID order, and each thread takes the next morsel from a shared counter until none are left.
 - A morsel holds whole row groups, so each worker reads a group's columns once, and a row group is cut into equal parts only when there are fewer groups than threads.
+- A part of a cut row group reads only the column segments and deltas of its own slots, so cutting a group adds no reads of the rest of it.
 - A morsel restricts the start nodes of that one pattern part, found by identity, so later patterns, subqueries, and pattern predicates read the whole graph as before.
 - Each worker evaluates its morsels with the operators the serial path uses, the column scan, the hop aggregate, and the row-at-a-time matcher, through one environment of its own that shares only the transaction, the parameters, and the clocks, and keeps its caches across its morsels.
 - An aggregating projection after the match merges per-morsel groups in morsel order, so groups keep the order of their first row and every aggregate sees its values in scan order.

@@ -99,18 +99,12 @@ fn state(
 /// it, in place.
 #[derive(Debug)]
 pub(crate) struct ScanGroup<'t> {
-    group: u64,
     edit: Option<&'t ColumnsEdit>,
     deltas: Deltas,
     columns: Vec<Option<(Token<PropertyKey>, IndexedColumn)>>,
 }
 
 impl ScanGroup<'_> {
-    /// Whether `node` lies in the row group.
-    pub(crate) fn holds(&self, node: NodeId) -> bool {
-        meta::locate(node).0 == self.group
-    }
-
     /// The value of column `column` of the live node `node` where it is absent or a stored
     /// integer, read without decoding.
     pub(crate) fn quick(&self, node: NodeId, column: usize) -> Quick {
@@ -145,10 +139,20 @@ impl ScanGroup<'_> {
 
 impl<T: ReadTransaction> GraphTx<T> {
     fn load_column(&self, (group, token): ColumnId) -> Result<Column, GraphError> {
+        self.load_segments((group, token), 0, columns::SEGMENTS)
+    }
+
+    fn load_segments(
+        &self,
+        (group, token): ColumnId,
+        from: usize,
+        to: usize,
+    ) -> Result<Column, GraphError> {
         let mut column = Column::new();
-        self.transaction.visit_prefix(
+        self.transaction.visit_range(
             Table::NodeColumns,
-            &columns::column_prefix(group, token),
+            &columns::segment_key(group, token, from, 0),
+            &columns::segment_key(group, token, to, 0),
             |key, value| {
                 match columns::parse_key(key)? {
                     ColumnKey::Segment { segment, .. } => {
@@ -167,10 +171,15 @@ impl<T: ReadTransaction> GraphTx<T> {
     }
 
     fn load_deltas(&self, group: u64) -> Result<Deltas, GraphError> {
+        self.load_slot_deltas(group, 0, meta::SLOTS)
+    }
+
+    fn load_slot_deltas(&self, group: u64, from: usize, to: usize) -> Result<Deltas, GraphError> {
         let mut deltas = Deltas::new();
-        self.transaction.visit_prefix(
+        self.transaction.visit_range(
             Table::NodeColumns,
-            &columns::deltas_prefix(group),
+            &columns::delta_key(group, from),
+            &columns::delta_key(group, to),
             |key, value| {
                 let ColumnKey::Delta { slot, .. } = columns::parse_key(key)? else {
                     return Err(GraphError::Corrupt(
@@ -331,18 +340,48 @@ impl<T: ReadTransaction> GraphTx<T> {
         tokens: &[Option<Token<PropertyKey>>],
     ) -> Result<ScanGroup<'_>, GraphError> {
         let (group, _) = meta::locate(node);
+        self.scan_slots(group, 0, meta::SLOTS, tokens)
+    }
+
+    /// Reads the columns `tokens` of the nodes from `first` to `last`, both in one row group,
+    /// for a scan of those nodes: only the segments and deltas of their slots, so a scan of part
+    /// of a group reads no more of it than that part.
+    pub(crate) fn scan_nodes(
+        &self,
+        first: NodeId,
+        last: NodeId,
+        tokens: &[Option<Token<PropertyKey>>],
+    ) -> Result<ScanGroup<'_>, GraphError> {
+        let (group, from) = meta::locate(first);
+        let (_, to) = meta::locate(last);
+        self.scan_slots(group, from, to + 1, tokens)
+    }
+
+    fn scan_slots(
+        &self,
+        group: u64,
+        from: usize,
+        to: usize,
+        tokens: &[Option<Token<PropertyKey>>],
+    ) -> Result<ScanGroup<'_>, GraphError> {
+        let segments = (
+            from / columns::SEGMENT_SLOTS,
+            to.div_ceil(columns::SEGMENT_SLOTS),
+        );
         let columns = tokens
             .iter()
             .map(|token| {
                 token
-                    .map(|token| Ok((token, IndexedColumn::new(self.load_column((group, token))?))))
+                    .map(|token| {
+                        let column = self.load_segments((group, token), segments.0, segments.1)?;
+                        Ok((token, IndexedColumn::new(column)))
+                    })
                     .transpose()
             })
             .collect::<Result<_, GraphError>>()?;
         Ok(ScanGroup {
-            group,
             edit: self.columns.get(&group),
-            deltas: self.load_deltas(group)?,
+            deltas: self.load_slot_deltas(group, from, to)?,
             columns,
         })
     }

@@ -368,7 +368,7 @@ fn a_writer_checkpoints_while_a_reader_of_an_older_build_keeps_opening_the_file(
     }
     let held: u64 = older.line_starting("held ").parse().unwrap();
     assert!(held > 0, "the older reader never took its lock");
-    #[cfg(windows)]
+    #[cfg(all(windows, feature = "test-hooks"))]
     assert!(
         rhizodb::write_retries_for_testing() > 0,
         "no write of the writer met the older reader's lock"

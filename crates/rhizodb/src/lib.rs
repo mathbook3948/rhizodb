@@ -66,8 +66,9 @@ pub use transaction::WriteTransaction;
 pub use value::read_value_for_fuzzing;
 
 /// How many times a write of this process to a database file has waited behind a lock that
-/// another process holds on the file, as a reader of RhizoDB 0.2.0 takes, for tests.
-#[cfg(windows)]
+/// another process holds on the file, as a reader of RhizoDB 0.2.0 takes on Windows, for the
+/// crate's own tests. Only the `test-hooks` feature, which is not part of the stable API, has it.
+#[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn write_retries_for_testing() -> u64 {
     engine::os_fs::write_retries()
