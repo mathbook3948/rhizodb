@@ -858,6 +858,7 @@ impl Session {
             "the log's tail is published only under the session's write lock"
         );
         TAIL.write(&*self.words, &tail.words());
+        super::crash_point::reached("tail-words-written");
         self.words
             .word(Field::LogEnd.index())
             .store(tail.next_lsn - 1, Ordering::Release);
@@ -1024,6 +1025,13 @@ impl Session {
         self.words
             .word(Field::LogEnd.index())
             .load(Ordering::Acquire)
+    }
+
+    /// The generation this process's slot holds, which every tree it reaches is of or after.
+    pub(crate) fn held_generation(&self) -> u64 {
+        self.words
+            .word(SLOT_BASE + self.slot * SLOT_WORDS)
+            .load(Ordering::SeqCst)
     }
 
     /// Records that every tree this process reaches is of `generation` or later, and orders
