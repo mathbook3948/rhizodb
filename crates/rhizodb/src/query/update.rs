@@ -182,7 +182,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
     }
 
     fn env(&self) -> Env<'_, W> {
-        Env::new(
+        Env::sharing(
             &*self.tx,
             self.slots,
             self.parameters,
@@ -190,9 +190,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
             &*self.graveyard,
             self.patterns,
             self.limits,
+            &self.caches,
         )
         .with_holds(self.holds)
-        .with_caches(&self.caches)
     }
 
     fn token<K: TokenKind>(&mut self, name: &str) -> Result<Token<K>, Error> {
