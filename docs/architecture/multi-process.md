@@ -212,6 +212,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The role word, the observed-term word, the record of the seen term, the replica mark, and the incarnation, and a table of the acknowledged peers with the LSN each acknowledged take words of their own in the side file, and the peer table holds as many peers as a header records.
 - The peer table is a record of its own that only a holder of the session's peers lock writes, so an `acknowledge` in any process waits for no write transaction.
 - No process waits for another lock while it holds the peers lock, so the peers lock adds no order to the others.
+- A graph in a session asks the role word whether it takes writes before each write transaction, so a promote or a demote in another process changes what this process's graph accepts.
+- A writer that joins lists every segment of its database before the first one the published header needs, whatever log it belongs to, so the checkpoints of a process that joined release the log a forgotten peer kept, and it never removes such a segment at the join.
 - `promote` and `declare_replica` take the write lock and decide from the record and from the higher of the seen term and the observed term, never from a copy in the process.
 - `promote` sets the writer role by a compare-and-swap from the role word it read, and fails with `Fenced` or `WriterBusy` instead of deciding again when the counter changed, so it never undoes a fence from `demote` or `observe_term`.
 - After that compare-and-swap, `promote` loads the observed term again with sequential consistency, fences again and fails with `Fenced` when it is above its own term, since that store and load pair with `observe_term`'s as a Dekker pattern.

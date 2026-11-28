@@ -721,6 +721,14 @@ impl<S: Storage> Graph<S> {
         tx.commit()
     }
 
+    // ast-grep-ignore
+    // In a session another process's promote or demote changes the role, which the storage reads from the side file.
+    fn refuses_writes(&self) -> bool {
+        self.storage
+            .shared_role_takes_writes()
+            .map_or_else(|| self.replica.load(Ordering::Acquire), |takes| !takes)
+    }
+
     /// Makes the graph a replica that refuses local writes, or a writer that takes them. A
     /// write transaction that began before stays open, so a caller that needs every write to
     /// have ended waits for the storage's writer after this.
@@ -806,7 +814,7 @@ impl<S: Storage> Graph<S> {
     /// thread's exclusive writes. Fails instead of waiting forever when the calling thread
     /// already holds it.
     pub(crate) fn write(&self) -> Result<GraphTx<S::Write<'_>>, GraphError> {
-        if self.replica.load(Ordering::Acquire) {
+        if self.refuses_writes() {
             return Err(GraphError::NotWriter("write to the graph"));
         }
         self.ready()?;
@@ -822,7 +830,7 @@ impl<S: Storage> Graph<S> {
                 }
             }
             let transaction = self.storage.begin_write()?;
-            if self.replica.load(Ordering::Acquire) {
+            if self.refuses_writes() {
                 transaction.rollback()?;
                 return Err(GraphError::NotWriter("write to the graph"));
             }

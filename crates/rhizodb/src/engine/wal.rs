@@ -471,8 +471,9 @@ impl<F: FileSystem> Wal<F> {
     /// Opens the log of a session's writer that joins after another writer appended to it, at
     /// the end `tail` names, and removes any segment past that end, which a writer that died
     /// started and never published. It lists the segments from the first one `header` needs,
-    /// since one before may belong to an older log that is still being removed, and skips any
-    /// that another process removes meanwhile.
+    /// checked as the log's own, and before them every segment of this database the log keeps
+    /// for peers and pins, which may belong to an older log, and skips any that another
+    /// process removes meanwhile.
     pub(crate) fn join(
         fs: Arc<F>,
         base: &str,
@@ -509,6 +510,19 @@ impl<F: FileSystem> Wal<F> {
             }
         }
         wal.segments_oldest_first.push(last);
+        let oldest = segment_files(&*wal.fs, base)?
+            .into_iter()
+            .filter(|sequence| *sequence < first)
+            .collect::<Vec<_>>();
+        let mut kept = Vec::new();
+        for sequence in oldest {
+            match kept_segment(&*wal.fs, base, identity, sequence) {
+                Some(found) => kept.push(found),
+                None => kept.clear(),
+            }
+        }
+        kept.append(&mut wal.segments_oldest_first);
+        wal.segments_oldest_first = kept;
         wal.settle(tail)?;
         Ok(wal)
     }
@@ -830,6 +844,34 @@ fn ignore_missing(outcome: io::Result<()>) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         outcome => outcome,
     }
+}
+
+// ast-grep-ignore
+// A segment before the first one the header needs, which the log keeps for peers and pins and may hold an older log's records; it is never removed here, since another process may serve it.
+fn kept_segment<F: FileSystem>(
+    fs: &F,
+    base: &str,
+    identity: LogIdentity,
+    sequence: u64,
+) -> Option<Segment> {
+    let file = fs
+        .open(&segment_name(base, sequence), wal_block().ok()?)
+        .ok()?;
+    let blocks = file.block_count().ok()?;
+    let mut first = vec![0; WAL_BLOCK];
+    if blocks == 0 || file.read(0, &mut first).is_err() {
+        return None;
+    }
+    let header = SegmentHeader::decode(&first).ok()?;
+    (header.database_id == identity.database_id
+        && header.shard_id == identity.shard_id
+        && header.sequence == sequence)
+        .then_some(Segment {
+            sequence,
+            first_lsn: header.first_lsn,
+            blocks,
+            allocated: blocks,
+        })
 }
 
 // ast-grep-ignore

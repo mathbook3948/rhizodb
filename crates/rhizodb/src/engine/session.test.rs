@@ -1845,3 +1845,104 @@ fn the_peers_lock_is_a_byte_of_its_own_and_guards_every_publish_of_the_peers() {
         "the replication record was published without the write lock"
     );
 }
+
+#[test]
+fn a_promote_or_a_demote_in_one_process_takes_or_refuses_writes_in_every_process() {
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    assert_eq!(second.role(), super::super::store::replica::Role::Writer);
+    tiny(&second, 1);
+    let mut open = second.begin_write().unwrap();
+    open.put(Table::Nodes, &[0], &[2]).unwrap();
+    within(
+        "a demote beside a write open in another process".to_owned(),
+        {
+            move || {
+                let refused = first.demote(Duration::from_millis(50));
+                assert_eq!(kind(refused.unwrap_err()), ErrorKind::WriterBusy);
+                first
+            }
+        },
+    );
+    assert_eq!(
+        open.commit().unwrap_err().kind(),
+        ErrorKind::NotWriter,
+        "a write open in another process committed after the demotion fenced the session"
+    );
+    assert_eq!(second.role(), super::super::store::replica::Role::Fenced);
+    second.promote(2, b"second").unwrap();
+    tiny(&second, 3);
+    assert_eq!(round_seen_one(&second), 3);
+}
+
+#[test]
+fn a_higher_term_one_process_hears_of_fences_every_process_and_becomes_durable() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    second.observe_term(5).unwrap();
+    assert_eq!(first.role(), Role::Fenced);
+    assert_eq!(first.seen_term(), 5);
+    let mut write = first.begin_write().unwrap();
+    write.put(Table::Nodes, &[0], &[1]).unwrap();
+    assert_eq!(write.commit().unwrap_err().kind(), ErrorKind::NotWriter);
+    assert_eq!(
+        kind(first.promote(4, b"first").unwrap_err()),
+        ErrorKind::Fenced
+    );
+    first.promote(6, b"first").unwrap();
+    tiny(&first, 2);
+    drop(second);
+    first.close().unwrap();
+    let alone = Engine::open(Arc::new(fs.clone()), NAME, roomy()).unwrap();
+    assert_eq!(alone.seen_term(), 6);
+}
+
+#[test]
+fn a_higher_term_heard_on_the_thread_that_holds_the_write_fences_and_fails_at_once() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    let write = first.begin_write().unwrap();
+    let refused = first.observe_term(3).unwrap_err();
+    assert_eq!(kind(refused), ErrorKind::WriteTransactionOnThisThread);
+    assert_eq!(second.role(), Role::Fenced);
+    drop(write);
+    first.observe_term(3).unwrap();
+    assert_eq!(second.seen_term(), 3);
+}
+
+#[test]
+fn a_peer_one_process_acknowledges_keeps_the_log_from_the_checkpoints_of_every_process() {
+    use crate::engine::wal::segment_files;
+    let fs = SimFs::new();
+    let first = writer(&fs, churning()).unwrap();
+    put_round(&first, 1, 4);
+    let second = writer(&fs, churning()).unwrap();
+    second.acknowledge(b"peer", 0).unwrap();
+    let oldest = segment_files(&fs, NAME).unwrap()[0];
+    for round in 2..30 {
+        put_round(&first, round, 64);
+    }
+    first.checkpoint().unwrap();
+    assert_eq!(
+        segment_files(&fs, NAME).unwrap()[0],
+        oldest,
+        "a checkpoint in another process released the log a peer needs"
+    );
+    let third = writer(&fs, churning()).unwrap();
+    assert!(first.forget(b"peer"));
+    put_round(&third, 30, 64);
+    third.checkpoint().unwrap();
+    assert!(
+        segment_files(&fs, NAME).unwrap()[0] > oldest,
+        "a writer that joined kept the log of a forgotten peer"
+    );
+    third.check().unwrap();
+}

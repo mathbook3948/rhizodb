@@ -16,8 +16,8 @@ use super::header::FORMAT_MINOR;
 use super::header::Header;
 use super::header::PEER_LIMIT;
 use super::layout::BLOCK;
+use super::store::replica::Role;
 use crate::error::ErrorKind;
-use crate::replication::Role;
 use crate::storage::StorageError;
 
 /// The words of a side file that every process of a session maps.
@@ -558,11 +558,17 @@ impl RoleWord {
     const REPLICA: u64 = 2;
     const FENCED: u64 = 3;
 
+    /// The word as it is stored.
+    pub(crate) fn bits(self) -> u64 {
+        self.0
+    }
+
+    /// The word stored as `bits`.
+    pub(crate) fn from_bits(bits: u64) -> Self {
+        Self(bits)
+    }
+
     /// The word for `role` with no fence yet.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn new(role: Role) -> Self {
         Self(match role {
             Role::Writer => Self::WRITER,
@@ -582,19 +588,12 @@ impl RoleWord {
     }
 
     /// How many fences the word saw.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
+    #[cfg(test)]
     pub(crate) fn fences(self) -> u64 {
         self.0 >> 2
     }
 
     /// The word with `role` and the same count of fences.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn with_role(self, role: Role) -> Self {
         Self((self.0 & !3) | Self::new(role).0)
     }
@@ -753,6 +752,15 @@ impl Session {
         Ok(())
     }
 
+    /// Takes the session's write lock without waiting, and returns whether it got it.
+    pub(crate) fn try_lock_write(&self) -> Result<bool, EngineError> {
+        if !self.side.try_lock(SideLock::Write, Lock::Exclusive)? {
+            return Ok(false);
+        }
+        self.writing.store(true, Ordering::SeqCst);
+        Ok(true)
+    }
+
     /// Gives up the session's write lock that [`Session::lock_write`] took.
     pub(crate) fn unlock_write(&self) -> Result<(), EngineError> {
         self.writing.store(false, Ordering::SeqCst);
@@ -839,20 +847,12 @@ impl Session {
     }
 
     /// The session's replication role and the count of fences since it began.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn role_word(&self) -> RoleWord {
         RoleWord(self.words.word(Field::Role.index()).load(Ordering::SeqCst))
     }
 
     /// Replaces the role word `current` with `new`, or returns the word another process left
     /// there since it was read.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn change_role(&self, current: RoleWord, new: RoleWord) -> Result<(), RoleWord> {
         self.words
             .word(Field::Role.index())
@@ -863,10 +863,7 @@ impl Session {
 
     /// Fences the session: raises its count of fences and turns a writer fenced, without a
     /// lock, since a fence only takes write rights away. Returns the word it left.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
+    #[cfg(test)]
     pub(crate) fn fence(&self) -> RoleWord {
         let mut current = self.role_word();
         loop {
@@ -880,10 +877,6 @@ impl Session {
 
     /// Raises the highest term any process of the session heard of to at least `term`, and
     /// returns the one before.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn observe_term(&self, term: u64) -> u64 {
         self.words
             .word(Field::ObservedTerm.index())
@@ -891,10 +884,6 @@ impl Session {
     }
 
     /// The highest term any process of the session heard of.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn observed_term(&self) -> u64 {
         self.words
             .word(Field::ObservedTerm.index())
@@ -903,10 +892,6 @@ impl Session {
 
     /// Publishes the replication state the newest durable header records. Only a holder of
     /// the write lock, or a first process that lets no other join yet, writes the record.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn publish_replication(&self, record: ReplicationRecord) {
         assert!(
             self.writing.load(Ordering::SeqCst) || self.is_getting_ready(),
@@ -916,10 +901,6 @@ impl Session {
     }
 
     /// The replication state the session last published, or `None` before any.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the role through the side file")
-    )]
     pub(crate) fn published_replication(&self) -> Option<ReplicationRecord> {
         let mut words = [0; REPLICATION_WORDS];
         REPLICATION
@@ -929,10 +910,6 @@ impl Session {
 
     /// Takes the session's peers lock, waiting while another process holds it. The caller
     /// holds no other lock of the session while it waits, and its process's peers mutex.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the acknowledged peers")
-    )]
     pub(crate) fn lock_peers(&self) -> Result<(), EngineError> {
         self.side.lock(SideLock::Peers, Lock::Exclusive)?;
         self.peering.store(true, Ordering::SeqCst);
@@ -940,10 +917,6 @@ impl Session {
     }
 
     /// Gives up the session's peers lock that [`Session::lock_peers`] took.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the acknowledged peers")
-    )]
     pub(crate) fn unlock_peers(&self) -> Result<(), EngineError> {
         self.peering.store(false, Ordering::SeqCst);
         Ok(self.side.unlock(SideLock::Peers)?)
@@ -952,10 +925,6 @@ impl Session {
     /// Publishes the session's acknowledged peers and the LSN each acknowledged, at most
     /// [`PEER_LIMIT`] of them, each id at most 64 bytes. Only a holder of the peers lock, or a
     /// first process that lets no other join yet, writes the record.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the acknowledged peers")
-    )]
     pub(crate) fn publish_peers(&self, peers: &[(Vec<u8>, u64)]) {
         assert!(
             self.peering.load(Ordering::SeqCst) || self.is_getting_ready(),
@@ -988,10 +957,6 @@ impl Session {
     }
 
     /// The acknowledged peers the session last published, or `None` before any.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "phase 4b shares the acknowledged peers")
-    )]
     pub(crate) fn published_peers(&self) -> Option<Vec<(Vec<u8>, u64)>> {
         let mut words = vec![0; PEERS.len];
         if !PEERS.read(&*self.words, &mut words) {

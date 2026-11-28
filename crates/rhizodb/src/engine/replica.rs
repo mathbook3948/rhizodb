@@ -2,13 +2,14 @@ use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::TryLockError;
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
 use super::EndCheckpointOnDrop;
 use super::Engine;
+use super::ReplicationRecord;
+use super::RoleWord;
 use super::Writer;
 use super::hybrid_clock_after;
 use super::lock;
@@ -261,12 +262,21 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     pub(crate) fn role(&self) -> Role {
-        *lock(&self.shared.role)
+        self.shared.role_word().role().unwrap_or(Role::Fenced)
     }
 
-    /// The highest term this database has seen, in its history or from a peer.
+    /// The highest term this database has seen, in its history or from a peer, as its session
+    /// published it.
     pub(crate) fn seen_term(&self) -> u64 {
-        let seen = lock(&self.shared.identity).replication.seen_term;
+        let mut seen = lock(&self.shared.identity).replication.seen_term;
+        if let Some(record) = self
+            .shared
+            .session
+            .as_ref()
+            .and_then(super::Session::published_replication)
+        {
+            seen = seen.max(record.seen_term);
+        }
         seen.max(top(&lock(&self.shared.epochs)).term)
     }
 
@@ -297,10 +307,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     fn set_role(&self, role: Role) {
-        *lock(&self.shared.role) = role;
-        self.shared
-            .accepting
-            .store(role == Role::Writer, Ordering::Release);
+        self.shared.set_role(role);
     }
 
     fn write_replication(&self, change: impl FnOnce(&mut Replication)) -> Result<(), EngineError> {
@@ -329,6 +336,13 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(error);
         }
         shared.publish_header(&header);
+        if let Some(session) = &shared.session {
+            session.publish_replication(ReplicationRecord {
+                seen_term: header.replication.seen_term,
+                replica: header.replication.replica,
+                incarnation: header.replication.incarnation,
+            });
+        }
         lock(&shared.identity).replication = header.replication;
         durable.header = header;
         Ok(())
@@ -338,18 +352,39 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// kept, and a writer that sees one stops taking writes until the host promotes it with a
     /// higher term still. A database opened read-only takes no writes either way, and keeps no
     /// term.
+    ///
+    /// In a session the term fences every process at once, and then becomes durable under the
+    /// write lock. On the thread that holds the write transaction it fences and then fails with
+    /// [`ErrorKind::WriteTransactionOnThisThread`], since the term cannot become durable before
+    /// that transaction ends.
     pub(crate) fn observe_term(&self, term: u64) -> Result<(), EngineError> {
         if term <= self.seen_term() || self.is_read_only() {
             return Ok(());
         }
-        self.write_replication(|replication| {
-            replication.seen_term = replication.seen_term.max(term);
-        })?;
-        let mut role = lock(&self.shared.role);
-        if *role == Role::Writer {
-            *role = Role::Fenced;
-            self.shared.accepting.store(false, Ordering::Release);
+        let shared = &*self.shared;
+        if shared.raise_observed_term(term) < term {
+            shared.fence();
         }
+        if shared.writes_on_this_thread() {
+            return Err(refuse(
+                ErrorKind::WriteTransactionOnThisThread,
+                format!(
+                    "term {term} fenced the writer, and becomes durable only once the write \
+                     transaction on this thread ends"
+                ),
+                None,
+            ));
+        }
+        let writer = self.lock_writer()?;
+        if term > self.seen_term() {
+            self.write_replication(|replication| {
+                replication.seen_term = replication.seen_term.max(term);
+            })?;
+            if top(&self.epochs()).term < term {
+                shared.fence();
+            }
+        }
+        drop(writer);
         Ok(())
     }
 
@@ -695,9 +730,10 @@ impl<F: FileSystem + 'static> Engine<F> {
         if shared.is_poisoned() {
             return Err(shared.refusal());
         }
+        let read = shared.role_word();
         let epochs = self.epochs();
         let replication = lock(&shared.identity).replication;
-        let seen = replication.seen_term.max(top(&epochs).term);
+        let seen = self.seen_term().max(shared.observed_term());
         let offered = EpochId {
             term,
             writer_id: writer_id.to_vec(),
@@ -712,8 +748,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 if replication.replica {
                     self.write_replication(|replication| replication.replica = false)?;
                 }
-                self.set_role(Role::Writer);
-                return Ok(());
+                return self.take_writer_role(read, term);
             }
             return Err(self.conflict(&epochs, &writer, 0, (offered, writer.last_lsn + 1, 0)));
         }
@@ -727,7 +762,29 @@ impl<F: FileSystem + 'static> Engine<F> {
         if replication.replica {
             self.write_replication(|replication| replication.replica = false)?;
         }
-        self.set_role(Role::Writer);
+        self.take_writer_role(read, term)
+    }
+
+    // ast-grep-ignore
+    // A fence from demote or observe_term since `read` wins over this promote, and a higher term observed after the change fences it again, as the two sides of a Dekker pattern.
+    fn take_writer_role(&self, read: RoleWord, term: u64) -> Result<(), EngineError> {
+        let shared = &*self.shared;
+        if let Err(found) = shared.change_role(read, read.with_role(Role::Writer)) {
+            return Err(refuse(
+                if found.role() == Some(Role::Fenced) {
+                    ErrorKind::Fenced
+                } else {
+                    ErrorKind::WriterBusy
+                },
+                format!("another call changed the role while term {term} was promoted"),
+                None,
+            ));
+        }
+        let observed = shared.observed_term();
+        if observed > term {
+            shared.fence();
+            return Err(fenced(term, observed));
+        }
         Ok(())
     }
 
@@ -738,24 +795,24 @@ impl<F: FileSystem + 'static> Engine<F> {
     pub(crate) fn demote(&self, wait: Duration) -> Result<(), EngineError> {
         self.writable("step down")?;
         let shared = &*self.shared;
-        shared.accepting.store(false, Ordering::Release);
-        {
-            let mut role = lock(&shared.role);
-            if *role == Role::Writer {
-                *role = Role::Fenced;
-            }
-        }
+        shared.fence();
         let deadline = Instant::now().checked_add(wait);
         let mut writer = loop {
-            match shared.writer.try_lock() {
-                Ok(writer) => break writer,
-                Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
-                Err(TryLockError::WouldBlock)
-                    if deadline.is_none_or(|deadline| Instant::now() < deadline) =>
-                {
+            let locked = match shared.writer.try_lock() {
+                Ok(writer) => Some(writer),
+                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            let taken = match locked {
+                Some(writer) => self.try_lock_session_writer(writer)?,
+                None => None,
+            };
+            match taken {
+                Some(writing) => break writing,
+                None if deadline.is_none_or(|deadline| Instant::now() < deadline) => {
                     thread::sleep(Duration::from_millis(1));
                 }
-                Err(TryLockError::WouldBlock) => {
+                None => {
                     return Err(refuse(
                         ErrorKind::WriterBusy,
                         "a write transaction stayed open past the demotion's wait".to_owned(),
@@ -770,7 +827,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         if shared.is_poisoned() {
             return Err(shared.refusal());
         }
-        let seen = lock(&shared.identity).replication.seen_term;
+        let seen = self.seen_term();
         match self.epochs().last() {
             Some(newest) if newest.ended_lsn == 0 && seen > newest.term => {
                 self.write_replication(|replication| replication.replica = true)?;

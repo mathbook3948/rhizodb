@@ -216,13 +216,6 @@ impl Peer {
         }
     }
 
-    #[cfg_attr(
-        not(crash_points),
-        expect(
-            dead_code,
-            reason = "only a crash-points build kills a writer at a named step"
-        )
-    )]
     /// Waits, within the bound, for a child that aborts itself, and returns every commit it
     /// reported, or panics naming `point` when it is still running.
     fn wait_for_abort(mut self, point: &str) -> Vec<i64> {
@@ -486,4 +479,38 @@ fn a_writer_joins_after_a_recovery_while_a_segment_of_the_older_log_is_held_open
     reported.insert(2, 1);
     drop(segments);
     holds_every_reported_commit(&path, &reported, "after a join beside an older log");
+}
+
+// ast-grep-ignore
+// The role lives in the side file, so a demote in one process stops a writer in another at its next commit, and a promote takes writes again from any process.
+#[test]
+fn a_demote_in_one_process_stops_the_writes_of_another_and_a_promote_takes_them_again() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    drop(writer_options().open(&path).unwrap());
+    let (mut child, _) = spawn_writer(&path, 0, &[]);
+    child.wait_for_commits(3);
+    let db = writer_options().open(&path).unwrap();
+    assert_eq!(db.role(), rhizodb::Role::Writer);
+    db.demote(Duration::from_secs(10)).unwrap();
+    assert_eq!(db.role(), rhizodb::Role::Replica);
+    let reported = child.wait_for_abort("a commit after another process's demotion");
+    db.promote(1, b"parent").unwrap();
+    run(&db, "INSERT (:Commit {w: 1, n: 0, pad: 'after'})");
+    assert_eq!(db.role(), rhizodb::Role::Writer);
+    let mut expected = BTreeMap::new();
+    expected.insert(0, reported.last().map_or(0, |last| last + 1));
+    expected.insert(1, 1);
+    let (reader, seen) = Peer::spawn(&path, "read", &[]);
+    let sum: i64 = expected.values().sum();
+    assert!(seen >= sum, "a reader read {seen} of {sum}");
+    drop(reader);
+    drop(db);
+    holds_every_reported_commit(
+        &path,
+        &expected,
+        "after a demote and a promote across processes",
+    );
+    let alone = Database::open(&path).unwrap();
+    assert_eq!(alone.role(), rhizodb::Role::Fenced);
 }
