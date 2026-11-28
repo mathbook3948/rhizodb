@@ -630,6 +630,7 @@ impl<S: Storage> Graph<S> {
     /// Checks every committed relationship chunk against its checksum, unless the graph holds an
     /// older format, whose chunks carry none until its writer upgrades it.
     pub(crate) fn check_relationship_chunks(&self) -> Result<(), GraphError> {
+        self.catch_up()?;
         let tx = GraphTx::bare(self.storage.begin_read()?);
         let format = tx
             .transaction
@@ -649,13 +650,19 @@ impl<S: Storage> Graph<S> {
     /// Copies the committed graph, as one read snapshot sees it, into a new database file at
     /// `path`, which opens as this graph.
     pub(crate) fn backup_to(&self, path: &std::path::Path) -> Result<(), GraphError> {
+        self.catch_up()?;
         Ok(crate::storage::backup::write(&self.storage, path)?)
     }
 
-    pub(crate) fn read(&self) -> Result<GraphTx<S::Read<'_>>, GraphError> {
+    fn catch_up(&self) -> Result<(), GraphError> {
         if self.storage.is_behind() {
             self.storage.catch_up()?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn read(&self) -> Result<GraphTx<S::Read<'_>>, GraphError> {
+        self.catch_up()?;
         let writing_here = lock(&self.writers.slot).writer == Some(thread::current().id());
         self.storage.with_follow_held(|| {
             let epoch = self.storage.follow_epoch();
