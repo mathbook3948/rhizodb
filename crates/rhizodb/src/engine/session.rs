@@ -63,6 +63,7 @@ const PEERS: Record = Record {
 };
 
 const _: () = assert!(PEERS.end() <= SLOT_BASE);
+const _: () = assert!((Field::PeersVersion as usize) < HEADER.base);
 
 // ast-grep-ignore
 // Far past any growth of the mapped words, since Windows refuses writes to bytes a lock covers.
@@ -593,7 +594,10 @@ impl RoleWord {
         self.0 >> 2
     }
 
-    /// The word with `role` and the same count of fences.
+    /// The word with `role` and the same count of fences. Only a fence invalidates a word read
+    /// before it: a role change keeps the count, so a promote and a demote that bring a word
+    /// back to the role it held compare equal to it, which is harmless since every role change
+    /// but a fence decides under the session's write lock, and a demote fences first.
     pub(crate) fn with_role(self, role: Role) -> Self {
         Self((self.0 & !3) | Self::new(role).0)
     }

@@ -1946,3 +1946,61 @@ fn a_peer_one_process_acknowledges_keeps_the_log_from_the_checkpoints_of_every_p
     );
     third.check().unwrap();
 }
+
+// ast-grep-ignore
+// Processes of one build share these words, so their bits are pinned beside the layout version.
+#[test]
+fn the_role_word_the_replication_record_and_the_peer_table_keep_their_encodings() {
+    use super::super::store::replica::Role;
+    assert_eq!(RoleWord::new(Role::Writer).bits(), 1);
+    assert_eq!(RoleWord::new(Role::Replica).bits(), 2);
+    assert_eq!(RoleWord::new(Role::Fenced).bits(), 3);
+    assert_eq!(RoleWord::new(Role::Writer).fenced().bits(), (1 << 2) | 3);
+    assert_eq!(RoleWord::from_bits((5 << 2) | 2).fences(), 5);
+    let record = ReplicationRecord {
+        seen_term: 7,
+        replica: true,
+        incarnation: (11u128 << 64) | 13,
+    };
+    assert_eq!(record.words(), [7, 1, 13, 11]);
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    session.lock_peers().unwrap();
+    let id: Vec<u8> = (1..=10).collect();
+    session.publish_peers(&[(id, 42)]);
+    let version = session
+        .words
+        .word(Field::PeersVersion.index())
+        .load(Ordering::SeqCst);
+    let at = PEERS.copy(version) + 1;
+    let words: Vec<u64> = (at..at + 1 + PEER_WORDS)
+        .map(|index| session.words.word(index).load(Ordering::SeqCst))
+        .collect();
+    assert_eq!(words[0], 1, "the count of peers");
+    assert_eq!(words[1], 10, "the length of the first id");
+    assert_eq!(words[2], u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 8]));
+    assert_eq!(words[3], u64::from_le_bytes([9, 10, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(&words[4..10], &[0; 6]);
+    assert_eq!(words[10], 42, "the LSN the peer acknowledged");
+}
+
+#[test]
+fn a_session_that_drops_gives_up_its_write_checkpoint_and_peers_locks() {
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    session.lock_write().unwrap();
+    assert!(session.lock_checkpoint(false).unwrap());
+    session.lock_peers().unwrap();
+    let theirs = fs.open_side(&side_name(NAME)).unwrap();
+    for lock in [SideLock::Write, SideLock::Checkpoint, SideLock::Peers] {
+        assert!(!theirs.try_lock(lock, Lock::Exclusive).unwrap(), "{lock:?}");
+    }
+    drop(session);
+    for lock in [SideLock::Write, SideLock::Checkpoint, SideLock::Peers] {
+        assert!(
+            theirs.try_lock(lock, Lock::Exclusive).unwrap(),
+            "a dropped session kept {lock:?}"
+        );
+        theirs.unlock(lock).unwrap();
+    }
+}

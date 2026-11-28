@@ -206,6 +206,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The role and a fence counter share one atomic word beside that record, which changes only by a compare-and-swap and never under the record's sequence number, so a fencer that dies leaves no sequence odd forever.
 - A fence is one compare-and-swap that raises the counter and turns the writer role into fenced, and it raises the counter of a role that is already fenced too, so any fence since a read shows.
 - A fence needs no lock, since it only takes write rights away.
+- Only a fence raises the fence counter, so a word read before a fence fails its compare-and-swap, while a role change under the write lock keeps the counter, since no other role change races it.
 - An open without a session keeps the same role word, observed-term word, and rules in its own memory, so single-process code takes the same path.
 - An observed-term word beside the role word holds the highest term any process has heard of in the session, and `observe_term` raises it by a sequentially consistent `fetch_max` before its fence.
 - The observed-term word may be lost when the session restarts, since the writer then opens fenced anyway.
