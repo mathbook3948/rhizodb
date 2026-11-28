@@ -142,6 +142,47 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
     }
 }
 
+/// Names looked up so far, each with its token. The first few are searched in order, since a
+/// query names few and hashing a short name costs more than comparing it.
+#[derive(Debug)]
+pub(crate) struct Names<T> {
+    few: Vec<(Box<str>, T)>,
+    many: HashMap<Box<str>, T>,
+}
+
+const FEW_NAMES: usize = 8;
+
+impl<T> Default for Names<T> {
+    fn default() -> Self {
+        Self {
+            few: Vec::new(),
+            many: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Copy> Names<T> {
+    /// The token of `name`, if it was looked up.
+    pub(crate) fn get(&self, name: &str) -> Option<T> {
+        if let Some((_, token)) = self.few.iter().find(|(held, _)| &**held == name) {
+            return Some(*token);
+        }
+        if self.many.is_empty() {
+            return None;
+        }
+        self.many.get(name).copied()
+    }
+
+    /// Keeps the token of `name`.
+    pub(crate) fn insert(&mut self, name: &str, token: T) {
+        if self.few.len() < FEW_NAMES {
+            self.few.push((name.into(), token));
+        } else {
+            self.many.insert(name.into(), token);
+        }
+    }
+}
+
 /// What evaluation read and looked up from a transaction, which a later evaluation over the
 /// same transaction can carry on with.
 #[derive(Default)]
@@ -149,17 +190,17 @@ pub(crate) struct Caches {
     /// The property columns read so far.
     pub(crate) columns: RefCell<ColumnReader>,
     /// The property keys looked up so far that have a token.
-    pub(crate) keys: RefCell<HashMap<String, Token<PropertyKey>>>,
+    pub(crate) keys: RefCell<Names<Token<PropertyKey>>>,
     /// The reader of node labels, opened on the first read.
     pub(crate) labels: RefCell<LabelReader>,
     /// The labels looked up so far that have a token.
-    pub(crate) label_tokens: RefCell<HashMap<String, Token<Label>>>,
+    pub(crate) label_tokens: RefCell<Names<Token<Label>>>,
     /// The property indexes looked up so far, each with its ID or none.
     pub(crate) property_indexes: RefCell<Vec<IndexLookup>>,
     /// The adjacency segments read last.
     pub(crate) adjacency: RefCell<AdjacencyReader>,
     /// The relationship types looked up so far that have a token.
-    pub(crate) rel_type_tokens: RefCell<HashMap<String, Token<RelationshipType>>>,
+    pub(crate) rel_type_tokens: RefCell<Names<Token<RelationshipType>>>,
 }
 
 /// The caches an [`Env`] reads through: its own, or those of the statement it serves.
@@ -243,14 +284,11 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     pub(crate) fn label_token(&self, name: &str) -> Result<Option<Token<Label>>, Error> {
         if let Some(token) = self.caches.label_tokens.borrow().get(name) {
-            return Ok(Some(*token));
+            return Ok(Some(token));
         }
         let token = self.tx.lookup_token::<Label>(name)?;
         if let Some(token) = token {
-            self.caches
-                .label_tokens
-                .borrow_mut()
-                .insert(name.to_owned(), token);
+            self.caches.label_tokens.borrow_mut().insert(name, token);
         }
         Ok(token)
     }
@@ -260,14 +298,11 @@ impl<T: ReadTransaction> Env<'_, T> {
         name: &str,
     ) -> Result<Option<Token<RelationshipType>>, Error> {
         if let Some(token) = self.caches.rel_type_tokens.borrow().get(name) {
-            return Ok(Some(*token));
+            return Ok(Some(token));
         }
         let token = self.tx.lookup_token::<RelationshipType>(name)?;
         if let Some(token) = token {
-            self.caches
-                .rel_type_tokens
-                .borrow_mut()
-                .insert(name.to_owned(), token);
+            self.caches.rel_type_tokens.borrow_mut().insert(name, token);
         }
         Ok(token)
     }
@@ -409,11 +444,11 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[inline]
     pub(crate) fn property_key(&self, key: &str) -> Result<Option<Token<PropertyKey>>, Error> {
         if let Some(token) = self.caches.keys.borrow().get(key) {
-            return Ok(Some(*token));
+            return Ok(Some(token));
         }
         let token = self.tx.lookup_token::<PropertyKey>(key)?;
         if let Some(token) = token {
-            self.caches.keys.borrow_mut().insert(key.to_owned(), token);
+            self.caches.keys.borrow_mut().insert(key, token);
         }
         Ok(token)
     }
