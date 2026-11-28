@@ -1221,6 +1221,55 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(())
     }
 
+    /// Whether this transaction holds relationship edits of its own, which
+    /// [`GraphTx::scan_stored_relationships`] does not see.
+    pub(crate) fn holds_relationship_edits(&self) -> bool {
+        !self.relationship_chunks.is_empty()
+    }
+
+    /// [`GraphTx::scan_relationships`] over the stored entries of the relationship chunk table
+    /// whose keys are at least the key of chunk `from` and below the key of chunk `to`, where
+    /// `None` leaves that side open, so splitting the chunks at a few boundaries visits each
+    /// entry exactly once. It ignores the transaction's own edits.
+    pub(crate) fn scan_stored_relationships<E: From<GraphError> + From<StorageError>>(
+        &self,
+        (from, to): (Option<u64>, Option<u64>),
+        rel_type: Option<Token<RelationshipType>>,
+        ends: bool,
+        keys: &[Option<Token<PropertyKey>>],
+        mut visit: impl FnMut(&RelationshipBatch) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut batch = RelationshipBatch::default();
+        let mut ids = [None; SCANNED_KEYS];
+        for (id, key) in ids.iter_mut().zip(keys) {
+            *id = key.map(Token::id);
+        }
+        let ids = &ids[..keys.len()];
+        let rel_type = rel_type.map(Token::id);
+        let mut each = |key: &[u8], value: &[u8]| -> Result<(), E> {
+            relationships::parse_key(key).map_err(GraphError::from)?;
+            ChunkRef::parse(key, value)?.fill(rel_type, ends, ids, &mut batch)?;
+            visit(&batch)
+        };
+        let start = from.map(relationships::chunk_key);
+        let start: &[u8] = start.as_ref().map_or(&[], |start| start.as_slice());
+        let last = relationships::chunk_key(u64::MAX);
+        match to {
+            Some(to) => self.transaction.visit_range(
+                Table::RelationshipChunks,
+                start,
+                &relationships::chunk_key(to),
+                &mut each,
+            ),
+            None => {
+                self.transaction
+                    .visit_range(Table::RelationshipChunks, start, &last, &mut each)?;
+                self.transaction
+                    .visit_prefix(Table::RelationshipChunks, &last, &mut each)
+            }
+        }
+    }
+
     /// The labels of the label set `set`.
     pub(crate) fn label_set(&self, set: LabelSetId) -> Result<Arc<[Token<Label>]>, GraphError> {
         if set == LabelSetId::EMPTY {

@@ -20,6 +20,7 @@ use crate::error::Error;
 use crate::graph::GraphTx;
 use crate::graph::Label;
 use crate::graph::NodeId;
+use crate::graph::RELATIONSHIP_CHUNK_SLOTS;
 use crate::graph::Token;
 use crate::graph::row_group;
 use crate::result::QueryResult;
@@ -41,6 +42,8 @@ use super::plan::Program;
 use super::plan::Projection;
 use super::plan::ReadClause;
 use super::regex::Patterns;
+use super::relationship_scan::Partial;
+use super::relationship_scan::Prepared;
 use super::scan::row_at_a_time;
 use super::update::Graveyard;
 
@@ -222,7 +225,10 @@ where
         limits,
         |env, clauses, rows| {
             env.read_run(clauses, rows, |clauses, streamed, rows| {
-                if let Some(done) = env.relationship_clauses(clauses, &rows)? {
+                let split_chunks = |prepared: &Prepared| {
+                    split_relationships(env.tx, prepared, parallelism, workers)
+                };
+                if let Some(done) = env.relationship_clauses(clauses, &rows, split_chunks)? {
                     return Ok(done);
                 }
                 match split(env, parallelism, workers, clauses, streamed, &rows) {
@@ -235,6 +241,84 @@ where
             })
         },
     )
+}
+
+fn split_relationships<T: ReadTransaction>(
+    tx: &GraphTx<T>,
+    prepared: &Prepared,
+    parallelism: Parallelism,
+    workers: &Workers,
+) -> Result<Option<Partial>, Error>
+where
+    GraphTx<T>: Sync,
+{
+    let (_, next) = tx.next_ids()?;
+    let threshold = u64::try_from(parallelism.threshold.max(2)).unwrap_or(u64::MAX);
+    if tx.holds_relationship_edits() || next < threshold {
+        return prepared.fold_all(tx);
+    }
+    let helpers = workers.reserve(parallelism.threads - 1, parallelism.threads);
+    let pool = match helpers.threads {
+        0 => None,
+        _ => workers.pool(parallelism.threads - 1),
+    };
+    let Some(pool) = pool else {
+        return prepared.fold_all(tx);
+    };
+    let chunks = u128::from(next.div_ceil(RELATIONSHIP_CHUNK_SLOTS as u64));
+    let pieces = parallelism
+        .threads
+        .min(cores())
+        .saturating_mul(MORSELS_PER_THREAD)
+        .max(2);
+    let boundary =
+        |at: usize| (at > 0 && at < pieces).then(|| (chunks * at as u128 / pieces as u128) as u64);
+    let ranges: Vec<(Option<u64>, Option<u64>)> = (0..pieces)
+        .map(|at| (boundary(at), boundary(at + 1)))
+        .collect();
+    let next_range = AtomicUsize::new(0);
+    let failed = AtomicBool::new(false);
+    let done = Mutex::new(Vec::with_capacity(pieces));
+    let work = || {
+        let mut folded = Vec::new();
+        while !failed.load(Ordering::Relaxed) {
+            let at = next_range.fetch_add(1, Ordering::Relaxed);
+            let Some(range) = ranges.get(at) else {
+                break;
+            };
+            let part = prepared.fold(tx, Some(*range));
+            if part.is_err() {
+                failed.store(true, Ordering::Relaxed);
+            }
+            folded.push((at, part));
+        }
+        done.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(folded);
+    };
+    pool.in_place_scope(|scope| {
+        let work = &work;
+        for _ in 0..helpers.threads.min(pieces - 1) {
+            scope.spawn(move |_| work());
+        }
+        work();
+    });
+    drop(helpers);
+    #[cfg(test)]
+    tests::split_relationships();
+    let mut parts = done.into_inner().unwrap_or_else(PoisonError::into_inner);
+    if failed.into_inner() || parts.len() != pieces {
+        return prepared.fold_all(tx);
+    }
+    parts.sort_by_key(|(at, _)| *at);
+    let mut partials = Vec::with_capacity(pieces);
+    for (_, part) in parts {
+        match part {
+            Ok(part) => partials.push(part),
+            Err(_) => return prepared.fold_all(tx),
+        }
+    }
+    Ok(prepared.merge(partials))
 }
 
 enum Job<'q> {

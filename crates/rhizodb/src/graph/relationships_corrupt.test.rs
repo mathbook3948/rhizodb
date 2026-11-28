@@ -129,3 +129,57 @@ fn a_relationship_chunk_without_its_checksum_fails_as_corrupt_data_in_the_curren
         Some(ErrorKind::CorruptData)
     );
 }
+
+#[test]
+fn a_damaged_chunk_or_a_stray_key_fails_a_split_scan_as_it_fails_one_thread() {
+    let open = |threads| {
+        let db = crate::OpenOptions::new()
+            .threads(threads)
+            .parallel_threshold(2)
+            .in_memory()
+            .unwrap();
+        db.execute(
+            "UNWIND range(0, 199) AS i CREATE (:Item {i: i})-[:R {k: i}]->(:Item {i: i + 200})",
+            &Parameters::new(),
+        )
+        .unwrap();
+        db
+    };
+    let (serial, split) = (open(1), open(4));
+    let outcome = |db: &Database, query: &str| match db.execute(query, &Parameters::new()) {
+        Ok(result) => format!("{:?}", result.rows()),
+        Err(error) => format!("error {:?}: {error}", error.kind()),
+    };
+    let queries = [
+        "MATCH ()-[r:R]->() RETURN count(*), sum(r.k)",
+        "MATCH (:Item)-[r:R]->(:Item) RETURN min(r.k), max(r.k)",
+    ];
+    for query in queries {
+        assert_eq!(outcome(&serial, query), outcome(&split, query));
+    }
+    let chunks = stored_chunks(&serial);
+    let (key, value) = &chunks[3];
+    let damaged = silent_damage(key, value);
+    for (stored, bytes) in [
+        (key.clone(), damaged),
+        (vec![0xff; 9], b"stray".to_vec()),
+        (vec![0, 0, 0], b"stray".to_vec()),
+    ] {
+        for db in [&serial, &split] {
+            store_chunk(db, &stored, &bytes);
+        }
+        for query in queries {
+            let alone = outcome(&serial, query);
+            assert!(alone.starts_with("error"), "{alone}");
+            assert_eq!(alone, outcome(&split, query), "{query} over {stored:?}");
+        }
+        for db in [&serial, &split] {
+            let mut write = db.graph.storage().begin_write().unwrap();
+            match &stored == key {
+                true => write.put(Table::RelationshipChunks, key, value).unwrap(),
+                false => write.delete(Table::RelationshipChunks, &stored).unwrap(),
+            }
+            write.commit().unwrap();
+        }
+    }
+}

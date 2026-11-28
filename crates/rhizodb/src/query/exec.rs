@@ -48,6 +48,8 @@ use super::plan::Projection;
 use super::plan::ReadClause;
 use super::plan::Slot;
 use super::regex::Patterns;
+use super::relationship_scan::Partial;
+use super::relationship_scan::Prepared;
 use super::seek;
 use super::shape::Shape;
 use super::shape::admits;
@@ -428,10 +430,12 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     /// What [`Env::read_clauses_at`] gives for a match and the aggregating projection after it
     /// when a scan of relationship chunks answers them, or `None` when it does not.
+    /// `run` folds the relationship chunks, as [`Prepared::fold_all`] does.
     pub(crate) fn relationship_clauses(
         &self,
         clauses: &[&ReadClause],
         rows: &[Row],
+        run: impl FnOnce(&Prepared) -> Result<Option<Partial>, Error>,
     ) -> Result<Option<(Vec<Row>, usize)>, Error> {
         let (Some(ReadClause::Match(found)), Some(ReadClause::Project(projection))) =
             (clauses.first(), clauses.get(1))
@@ -446,7 +450,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         else {
             return Ok(None);
         };
-        let Some(groups) = self.relationship_groups(found, keys, aggregates, rows)? else {
+        let Some(groups) = self.relationship_groups(found, keys, aggregates, rows, run)? else {
             return Ok(None);
         };
         let rows = groups.finish(self, finals)?;
@@ -475,7 +479,11 @@ impl<T: ReadTransaction> Env<'_, T> {
             groups.count_rows(count.saturating_mul(rows.len()));
             return Ok(groups);
         }
-        if let Some(groups) = self.relationship_groups(found, keys, aggregates, rows)? {
+        if let Some(groups) =
+            self.relationship_groups(found, keys, aggregates, rows, |prepared| {
+                prepared.fold_all(self.tx)
+            })?
+        {
             return Ok(groups);
         }
         if let Some(scan) = self.node_scan(found)?
