@@ -2798,6 +2798,26 @@ fn a_catch_up_whose_tail_moves_into_a_new_segment_between_its_bound_reads_comple
 }
 
 // ast-grep-ignore
+// A join reads the log's end before the published tail too, so a tail that moves into a new segment between the two reads still bounds the replay of a process that joins.
+#[test]
+fn a_join_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    assert!(
+        joined.is_ok() && reads.load(Ordering::SeqCst) <= 2,
+        "a join read the log's bounds {} times while the tail moved between its reads: {:?}",
+        reads.load(Ordering::SeqCst),
+        joined.err()
+    );
+}
+
+// ast-grep-ignore
 // A writer stores the tail's words before the log's end, so a process that reads between the two stores finds a tail at least as far as the end it reads.
 #[test]
 fn a_catch_up_between_the_two_stores_of_a_published_tail_completes() {
