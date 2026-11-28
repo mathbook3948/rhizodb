@@ -3,6 +3,7 @@ use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::graph::GraphError;
 use crate::graph::NodeId;
+use crate::graph::RELATIONSHIP_CHUNK_SLOTS as CHUNK_SLOTS;
 use crate::graph::RelationshipBatch;
 use crate::graph::SCANNED_RELATIONSHIP_KEYS;
 use crate::graph::relationship_slots as slots;
@@ -228,18 +229,20 @@ impl<T: ReadTransaction> Env<'_, T> {
         let scanned = self
             .tx
             .scan_relationships(rel_type, ends, &tokens, |batch| {
-                let mut kept = batch.present;
-                if ends {
-                    for slot in slots(kept) {
-                        let fits = |nodes: &Option<Labeled>, node| {
-                            nodes.as_ref().is_none_or(|nodes| nodes.holds(NodeId(node)))
-                        };
-                        if !fits(&source, batch.sources[slot]) || !fits(target, batch.targets[slot])
-                        {
-                            kept &= !(1 << slot);
-                        }
+                let present = batch.present;
+                let kept = match (&source, target) {
+                    (Some(source), Some(target)) => fitting(present, |slot| {
+                        source.holds(NodeId(batch.sources[slot]))
+                            && target.holds(NodeId(batch.targets[slot]))
+                    }),
+                    (Some(source), None) => {
+                        fitting(present, |slot| source.holds(NodeId(batch.sources[slot])))
                     }
-                }
+                    (None, Some(target)) => {
+                        fitting(present, |slot| target.holds(NodeId(batch.targets[slot])))
+                    }
+                    (None, None) => present,
+                };
                 rows += kept.count_ones() as usize;
                 for ((fold, folded), magnitude) in
                     scan.folds.iter().zip(&mut folded).zip(&mut magnitudes)
@@ -284,6 +287,29 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 }
 
+fn fitting(mask: u32, fits: impl Fn(usize) -> bool) -> u32 {
+    let mut kept = 0;
+    if mask == u32::MAX {
+        for slot in 0..CHUNK_SLOTS {
+            kept |= u32::from(fits(slot)) << slot;
+        }
+    } else {
+        for slot in slots(mask) {
+            kept |= u32::from(fits(slot)) << slot;
+        }
+    }
+    kept
+}
+
+fn sum_of(values: impl Iterator<Item = i64>) -> (i128, u128) {
+    values.fold((0i128, 0u128), |(total, size), value| {
+        (
+            total + i128::from(value),
+            size + u128::from(value.unsigned_abs()),
+        )
+    })
+}
+
 fn add(
     fold: Fold,
     batch: &RelationshipBatch,
@@ -308,12 +334,10 @@ fn add(
     let values = slots(held).map(|slot| column.values[slot]);
     match fold {
         Fold::Sum(_, bound) => {
-            let (total, size) = values.fold((0i128, 0u128), |(total, size), value| {
-                (
-                    total + i128::from(value),
-                    size + u128::from(value.unsigned_abs()),
-                )
-            });
+            let (total, size) = match held {
+                u32::MAX => sum_of(column.values.iter().copied()),
+                _ => sum_of(values),
+            };
             *magnitude += size;
             if *magnitude > bound {
                 return Err(Halt::Unordered);
