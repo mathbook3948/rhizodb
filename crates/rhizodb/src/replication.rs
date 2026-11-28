@@ -529,6 +529,7 @@ impl Database {
     /// sees. A host that must not lose a commit waits until a replica reports a position at or
     /// past the writer's position right after that commit.
     pub fn position(&self) -> Position {
+        let _ = self.graph.catch_up();
         let engine = self.graph.storage();
         let (epoch, lsn, chain) = engine.position();
         Position::of(epoch, lsn, chain).in_database(engine.lineage())
@@ -545,6 +546,7 @@ impl Database {
 
     /// Every term this database has followed or been the writer of, oldest first.
     pub fn history(&self) -> History {
+        let _ = self.graph.catch_up();
         History {
             entries: self
                 .graph
@@ -625,6 +627,7 @@ impl Database {
     /// A `position` of a term higher than any this database has seen makes a writer
     /// [fenced](Role::Fenced), so a host passes only positions of authenticated peers.
     pub fn changes_since(&self, position: &Position, max_bytes: usize) -> Result<Changes, Error> {
+        self.graph.catch_up()?;
         let engine = self.graph.storage();
         let local = self.position();
         if position.database_id != 0

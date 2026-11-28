@@ -194,24 +194,26 @@ impl OpenOptions {
         self
     }
 
-    /// Whether a database opened for writing lets processes that open the file
-    /// [read-only](OpenOptions::read_only) read it while this one writes, which it does not
-    /// unless this is set to `true`.
+    /// Whether a database opened for writing shares the file with other processes of this
+    /// machine, which it does not unless this is set to `true`: any number of them read it, and
+    /// any of them that opened it this way writes it.
     ///
     /// Such an open takes part in the file's multi-process session, as every read-only open
-    /// does, through the side file named after the database file with `-shm`. One process of
-    /// the session writes at a time: a second open for writing in the session fails with
-    /// [`ErrorKind::DatabaseAlreadyOpen`](crate::ErrorKind::DatabaseAlreadyOpen), as does an
-    /// open for writing without this setting while any process of the session has the file
-    /// open. A read-only process reads every commit this one made before each of its reads
-    /// begins, and this one's checkpoints never reuse space that a read-only process still reads.
+    /// does, through the side file named after the database file with `-shm`. Every process of
+    /// the session that opened the file for writing may write, one write transaction at a time
+    /// across the session: a write transaction waits while one in another process is open, until
+    /// it commits or rolls back. An open for writing without this setting fails with
+    /// [`ErrorKind::DatabaseAlreadyOpen`](crate::ErrorKind::DatabaseAlreadyOpen) while any process
+    /// of the session has the file open. Every process reads every commit made in the session
+    /// before each of its reads begins, and no checkpoint reuses space that another process
+    /// still reads.
     ///
     /// The file must lie on a local file system of this machine that takes byte-range locks
-    /// and shared mappings, and the directory must take the side file, or the open fails with
-    /// [`ErrorKind::Storage`](crate::ErrorKind::Storage). A writer that closes while read-only
-    /// processes still have the file open leaves its log for the next open that writes, which
-    /// replays it, and writes nothing else. It has no effect on a database in memory or one
-    /// opened read-only.
+    /// and shared mappings, and the directory must be able to hold its side file, or the open
+    /// fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage). A writer that closes while
+    /// read-only processes still have the file open leaves its log for the next open that
+    /// writes, which replays it, and writes nothing else. It has no effect on a database in
+    /// memory or one opened read-only.
     ///
     /// ```
     /// use rhizodb::Database;

@@ -524,3 +524,51 @@ fn a_demote_in_one_process_stops_the_writes_of_another_and_a_promote_takes_them_
     let alone = Database::open(&path).unwrap();
     assert_eq!(alone.role(), rhizodb::Role::Fenced);
 }
+
+#[test]
+fn a_backup_holds_every_commit_another_process_reported_before_it_began() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = writer_options().open(&path).unwrap();
+    assert!(commits(&db).is_empty());
+    let (mut child, _) = spawn_writer(&path, 0, &[]);
+    child.wait_for_commits(3);
+    let reported = child.committed.len() as i64;
+    let backup = directory.path().join("backup.rhizodb");
+    db.backup_to(&backup).unwrap();
+    db.check().unwrap();
+    drop(child.kill());
+    let copy = Database::open(&backup).unwrap();
+    let held = commits(&copy).get(&0).copied().unwrap_or(0);
+    assert!(
+        held >= reported,
+        "the backup holds {held} commits of another process, which reported {reported} before it began"
+    );
+    copy.check().unwrap();
+}
+
+#[test]
+fn the_position_and_the_changes_of_an_idle_process_hold_every_commit_another_process_reported() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = writer_options().open(&path).unwrap();
+    let before = db.position();
+    let (mut child, _) = spawn_writer(&path, 0, &[]);
+    child.wait_for_commits(3);
+    let reported = child.committed.len() as u64;
+    let after = db.position();
+    assert!(
+        after.lsn() >= before.lsn() + reported,
+        "the position moved from {} to {} while another process reported {reported} commits",
+        before.lsn(),
+        after.lsn()
+    );
+    let changes = db.changes_since(&before, usize::MAX).unwrap();
+    assert!(
+        changes.last().lsn() >= after.lsn(),
+        "the changes after {} stop before the position {}",
+        before.lsn(),
+        after.lsn()
+    );
+    drop(child.kill());
+}

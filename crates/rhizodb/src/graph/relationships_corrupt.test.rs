@@ -129,3 +129,93 @@ fn a_relationship_chunk_without_its_checksum_fails_as_corrupt_data_in_the_curren
         Some(ErrorKind::CorruptData)
     );
 }
+
+#[test]
+fn a_damaged_chunk_or_a_stray_key_fails_a_split_scan_as_it_fails_one_thread() {
+    let open = |threads| {
+        let db = crate::OpenOptions::new()
+            .threads(threads)
+            .parallel_threshold(2)
+            .in_memory()
+            .unwrap();
+        db.execute(
+            "UNWIND range(0, 199) AS i CREATE (:Item {i: i})-[:R {k: i}]->(:Item {i: i + 200})",
+            &Parameters::new(),
+        )
+        .unwrap();
+        db
+    };
+    let (serial, split) = (open(1), open(4));
+    let outcome = |db: &Database, query: &str| match db.execute(query, &Parameters::new()) {
+        Ok(result) => format!("{:?}", result.rows()),
+        Err(error) => format!("error {:?}: {error}", error.kind()),
+    };
+    let queries = [
+        "MATCH ()-[r:R]->() RETURN count(*), sum(r.k)",
+        "MATCH (:Item)-[r:R]->(:Item) RETURN min(r.k), max(r.k)",
+    ];
+    for query in queries {
+        assert_eq!(outcome(&serial, query), outcome(&split, query));
+    }
+    let chunks = stored_chunks(&serial);
+    let (key, value) = &chunks[3];
+    let damaged = silent_damage(key, value);
+    for (stored, bytes) in [
+        (key.clone(), damaged),
+        (vec![0xff; 9], b"stray".to_vec()),
+        (vec![0, 0, 0], b"stray".to_vec()),
+    ] {
+        for db in [&serial, &split] {
+            store_chunk(db, &stored, &bytes);
+        }
+        for query in queries {
+            let alone = outcome(&serial, query);
+            assert!(alone.starts_with("error"), "{alone}");
+            assert_eq!(alone, outcome(&split, query), "{query} over {stored:?}");
+        }
+        for db in [&serial, &split] {
+            let mut write = db.graph.storage().begin_write().unwrap();
+            match &stored == key {
+                true => write.put(Table::RelationshipChunks, key, value).unwrap(),
+                false => write.delete(Table::RelationshipChunks, &stored).unwrap(),
+            }
+            write.commit().unwrap();
+        }
+    }
+}
+
+#[test]
+fn deletes_that_empty_some_chunks_and_thin_others_leave_the_rest_and_pass_the_check() {
+    let db = database_with_relationships();
+    db.execute(
+        "MATCH (a:Item)-[r:R]->() WHERE a.i < 32 OR a.i % 3 = 0 DELETE r",
+        &Parameters::new(),
+    )
+    .unwrap();
+    db.execute(
+        "MATCH (a:Item {i: 40})-[r:R]->() SET r.k = -1",
+        &Parameters::new(),
+    )
+    .unwrap();
+    db.check().unwrap();
+    let left = db
+        .execute(
+            "MATCH (a:Item)-[r:R]->(b:Item) RETURN a.i, r.k, r.s, b.i ORDER BY a.i",
+            &Parameters::new(),
+        )
+        .unwrap();
+    let expected: Vec<i64> = (0..100).filter(|i| *i >= 32 && i % 3 != 0).collect();
+    assert_eq!(left.rows().len(), expected.len());
+    for (row, i) in left.rows().iter().zip(&expected) {
+        let k = if *i == 40 { -1 } else { i * 1000 };
+        assert_eq!(
+            row,
+            &vec![
+                crate::Value::Integer(*i),
+                crate::Value::Integer(k),
+                crate::Value::String(format!("text {i}")),
+                crate::Value::Integer(i + 100),
+            ]
+        );
+    }
+}

@@ -630,6 +630,7 @@ impl<S: Storage> Graph<S> {
     /// Checks every committed relationship chunk against its checksum, unless the graph holds an
     /// older format, whose chunks carry none until its writer upgrades it.
     pub(crate) fn check_relationship_chunks(&self) -> Result<(), GraphError> {
+        self.catch_up()?;
         let tx = GraphTx::bare(self.storage.begin_read()?);
         let format = tx
             .transaction
@@ -649,13 +650,19 @@ impl<S: Storage> Graph<S> {
     /// Copies the committed graph, as one read snapshot sees it, into a new database file at
     /// `path`, which opens as this graph.
     pub(crate) fn backup_to(&self, path: &std::path::Path) -> Result<(), GraphError> {
+        self.catch_up()?;
         Ok(crate::storage::backup::write(&self.storage, path)?)
     }
 
-    pub(crate) fn read(&self) -> Result<GraphTx<S::Read<'_>>, GraphError> {
+    pub(crate) fn catch_up(&self) -> Result<(), GraphError> {
         if self.storage.is_behind() {
             self.storage.catch_up()?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn read(&self) -> Result<GraphTx<S::Read<'_>>, GraphError> {
+        self.catch_up()?;
         let writing_here = lock(&self.writers.slot).writer == Some(thread::current().id());
         self.storage.with_follow_held(|| {
             let epoch = self.storage.follow_epoch();
@@ -1123,7 +1130,7 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Option<R>, GraphError> {
         let (chunk, slot) = relationships::locate(id);
         if let Some(edit) = self.relationship_chunks.get(&chunk) {
-            return edit.get(slot).map(held).transpose();
+            return edit.get(slot)?.map(|record| held(&record)).transpose();
         }
         let key = relationships::chunk_key(chunk);
         Ok(self
@@ -1142,7 +1149,7 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Option<R>, GraphError> {
         let (chunk, slot) = relationships::locate(id);
         if let Some(edit) = self.relationship_chunks.get(&chunk) {
-            return edit.get(slot).map(read).transpose();
+            return edit.get(slot)?.map(|record| read(&record)).transpose();
         }
         let key = relationships::chunk_key(chunk);
         Ok(self
@@ -1205,7 +1212,13 @@ impl<T: ReadTransaction> GraphTx<T> {
             .visit_prefix(Table::RelationshipChunks, &[], |key, value| {
                 let chunk = relationships::parse_key(key).map_err(GraphError::from)?;
                 while let Some((&at, edit)) = held.next_if(|(at, _)| **at <= chunk) {
-                    batch.fill_held(edit.entries(), rel_type, ids)?;
+                    batch.fill_held(
+                        edit.entries()?
+                            .iter()
+                            .map(|(slot, record)| (*slot, &**record)),
+                        rel_type,
+                        ids,
+                    )?;
                     visit(&batch)?;
                     if at == chunk {
                         return Ok(());
@@ -1215,10 +1228,65 @@ impl<T: ReadTransaction> GraphTx<T> {
                 visit(&batch)
             })?;
         for (_, edit) in held {
-            batch.fill_held(edit.entries(), rel_type, ids)?;
+            batch.fill_held(
+                edit.entries()?
+                    .iter()
+                    .map(|(slot, record)| (*slot, &**record)),
+                rel_type,
+                ids,
+            )?;
             visit(&batch)?;
         }
         Ok(())
+    }
+
+    /// Whether this transaction holds relationship edits of its own, which
+    /// [`GraphTx::scan_stored_relationships`] does not see.
+    pub(crate) fn holds_relationship_edits(&self) -> bool {
+        !self.relationship_chunks.is_empty()
+    }
+
+    /// [`GraphTx::scan_relationships`] over the stored entries of the relationship chunk table
+    /// whose keys are at least the key of chunk `from` and below the key of chunk `to`, where
+    /// `None` leaves that side open, so splitting the chunks at a few boundaries visits each
+    /// entry exactly once. It ignores the transaction's own edits.
+    pub(crate) fn scan_stored_relationships<E: From<GraphError> + From<StorageError>>(
+        &self,
+        (from, to): (Option<u64>, Option<u64>),
+        rel_type: Option<Token<RelationshipType>>,
+        ends: bool,
+        keys: &[Option<Token<PropertyKey>>],
+        mut visit: impl FnMut(&RelationshipBatch) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut batch = RelationshipBatch::default();
+        let mut ids = [None; SCANNED_KEYS];
+        for (id, key) in ids.iter_mut().zip(keys) {
+            *id = key.map(Token::id);
+        }
+        let ids = &ids[..keys.len()];
+        let rel_type = rel_type.map(Token::id);
+        let mut each = |key: &[u8], value: &[u8]| -> Result<(), E> {
+            relationships::parse_key(key).map_err(GraphError::from)?;
+            ChunkRef::parse(key, value)?.fill(rel_type, ends, ids, &mut batch)?;
+            visit(&batch)
+        };
+        let start = from.map(relationships::chunk_key);
+        let start: &[u8] = start.as_ref().map_or(&[], |start| start.as_slice());
+        let last = relationships::chunk_key(u64::MAX);
+        match to {
+            Some(to) => self.transaction.visit_range(
+                Table::RelationshipChunks,
+                start,
+                &relationships::chunk_key(to),
+                &mut each,
+            ),
+            None => {
+                self.transaction
+                    .visit_range(Table::RelationshipChunks, start, &last, &mut each)?;
+                self.transaction
+                    .visit_prefix(Table::RelationshipChunks, &last, &mut each)
+            }
+        }
     }
 
     /// The labels of the label set `set`.
@@ -2087,8 +2155,9 @@ impl<T: WriteTransaction> GraphTx<T> {
                 let key = relationships::chunk_key(chunk);
                 let edit = self
                     .transaction
-                    .get_with(Table::RelationshipChunks, &key, |bytes| {
-                        ChunkEdit::load(&key, bytes)
+                    .get_with(Table::RelationshipChunks, &key, |bytes| match record {
+                        Some(_) => ChunkEdit::load_records(&key, bytes),
+                        None => ChunkEdit::load(&key, bytes),
                     })?
                     .unwrap_or_default();
                 self.relationship_bytes += edit.bytes();
@@ -2101,7 +2170,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             record.encode_into(&mut self.record_buffer);
             self.record_buffer.as_slice()
         });
-        edit.set(slot, encoded);
+        edit.set(slot, encoded)?;
         self.relationship_bytes = self.relationship_bytes - before + edit.bytes();
         if self.relationship_bytes > HELD_RELATIONSHIP_BYTES {
             self.flush_relationships()?;
@@ -2145,7 +2214,7 @@ impl<T: WriteTransaction> GraphTx<T> {
                 chunks
                     .entry(chunk)
                     .or_default()
-                    .set(slot, Some(&record.encode()));
+                    .set(slot, Some(&record.encode()))?;
                 Ok(())
             },
         ))?;
@@ -2684,8 +2753,9 @@ fn visit_held(
     edit: &ChunkEdit,
     visit: &mut impl FnMut(RelationshipId, &[u8]) -> Result<(), GraphError>,
 ) -> Result<(), GraphError> {
-    edit.entries()
-        .try_for_each(|(slot, record)| visit(relationships::relationship_at(chunk, slot), record))
+    edit.entries()?
+        .iter()
+        .try_for_each(|(slot, record)| visit(relationships::relationship_at(chunk, *slot), record))
 }
 
 fn fetch_adjacency(

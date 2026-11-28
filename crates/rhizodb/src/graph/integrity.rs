@@ -641,10 +641,10 @@ impl<T: ReadTransaction> GraphTx<T> {
             }
         }
         for (&chunk, edit) in &self.relationship_chunks {
-            for (slot, record) in edit.entries() {
+            for (slot, record) in edit.entries()? {
                 relationships.insert(
                     relationships::relationship_at(chunk, slot),
-                    RelationshipRecord::decode(record)?,
+                    RelationshipRecord::decode(&record)?,
                 );
             }
         }

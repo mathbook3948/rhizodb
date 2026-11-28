@@ -9,7 +9,11 @@ A read transaction sees one snapshot, so threads can share it without coordinati
 ## Decisions
 
 - A clause splits only when it is a non-optional `MATCH` fed by exactly one row, whose first pattern starts from an unbound node that no property index or ID lookup can serve.
-- A clause that a scan of relationship chunks answers does not split, since that scan reads every chunk once on the calling thread, and a scan that stops hands the clause to the split as if it had not run.
+- A clause that a scan of relationship chunks answers splits the chunk keys into four ranges for each thread up to the available cores, once the next relationship ID reaches four times the threshold, since a chunk costs a scan less for each relationship than a start node costs a match, and a scan that stops hands the clause to the node split as if it had not run.
+- The first range starts below every key and the last one reaches past every key, so the ranges visit each entry of the chunk table exactly once, a key that is not a chunk's among them.
+- The ranges fold into partial counts, sums, minimums, and maximums that merge in chunk order, and a sum whose magnitudes add up past the bound of an exact fold leaves the clause to the row path as the serial scan does.
+- A range that fails or meets a value only the row path folds makes the whole scan run again on the calling thread, which returns the serial result or error exactly.
+- A transaction that holds relationship edits of its own scans its chunks on the calling thread.
 - The unit of work is a morsel, a contiguous run of the start nodes in ID order, and each thread takes the next morsel from a shared counter until none are left.
 - A morsel holds whole row groups, so each worker reads a group's columns once, unless there are fewer groups than the morsels the threads take, four for each thread up to the available cores and at least one for each thread.
 - A row group is then cut into equal parts, as many for each group as those morsels need, so a few uneven groups no longer leave one thread with the largest.

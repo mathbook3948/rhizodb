@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use crate::value::DecodeError;
 use crate::value::PropertyValue;
 use crate::value::Reader;
@@ -38,6 +40,28 @@ fn tagged_at<'a>(ends: Packed<'_>, values: &'a [u8], index: usize) -> Result<&'a
     usize::try_from(start)
         .ok()
         .zip(usize::try_from(ends.unsigned(index)?).ok())
+        .and_then(|(start, end)| values.get(start..end))
+        .ok_or_else(bad_columns)
+}
+
+fn unsigned_each(packed: Packed<'_>, count: usize) -> [Option<u64>; CHUNK_SLOTS] {
+    let mut distances = [0; CHUNK_SLOTS];
+    packed.unpack_into(count, &mut distances);
+    distances.map(|distance| packed.base.checked_add(distance))
+}
+
+fn tagged_in<'a>(
+    ends: &[Option<u64>; CHUNK_SLOTS],
+    values: &'a [u8],
+    index: usize,
+) -> Result<&'a [u8], GraphError> {
+    let start = match index {
+        0 => Some(0),
+        _ => ends[index - 1],
+    };
+    start
+        .zip(ends[index])
+        .and_then(|(start, end)| Some((usize::try_from(start).ok()?, usize::try_from(end).ok()?)))
         .and_then(|(start, end)| values.get(start..end))
         .ok_or_else(bad_columns)
 }
@@ -113,7 +137,7 @@ pub(crate) fn upgrade(key: &[u8], bytes: &[u8]) -> Result<Option<Vec<u8>>, Graph
     let (present, records) = present_and_rest(records)?;
     for entry in framed(present, records) {
         let (slot, record) = entry?;
-        edit.set(slot, Some(&RelationshipRecord::decode(record)?.encode()));
+        edit.set(slot, Some(&RelationshipRecord::decode(record)?.encode()))?;
     }
     edit.encode(key)
 }
@@ -544,7 +568,11 @@ impl<'a> ChunkRef<'a> {
             return Err(UNKNOWN_LAYOUT);
         }
         sealed(key, bytes)?;
-        let (present, rest) = present_and_rest(&bytes[PRESENT_AT..])?;
+        Self::unsealed(bytes)
+    }
+
+    fn unsealed(bytes: &'a [u8]) -> Result<Self, GraphError> {
+        let (present, rest) = present_and_rest(bytes.get(PRESENT_AT..).ok_or(UNKNOWN_LAYOUT)?)?;
         let count = present.count_ones() as usize;
         let mut reader = Reader::new(rest);
         let rel_type = Packed::read(&mut reader, count)?;
@@ -736,6 +764,138 @@ impl<'a> ChunkRef<'a> {
         Ok(())
     }
 
+    fn check(&self) -> Result<(), GraphError> {
+        let count = self.present.count_ones() as usize;
+        let mut columns = Vec::new();
+        let mut walk = self.walk();
+        while let Some(column) = walk.next()? {
+            let ends = match column.values {
+                Values::Tagged { ends, .. } => {
+                    Some(unsigned_each(ends, column.holders.count_ones() as usize))
+                }
+                Values::Integers(_) => None,
+            };
+            columns.push((column, ends, 0));
+        }
+        let ends =
+            [self.rel_type, self.source, self.target].map(|packed| unsigned_each(packed, count));
+        for (index, slot) in slots(self.present).enumerate() {
+            match ends[0][index] {
+                Some(rel_type) if u32::try_from(rel_type).is_ok() => {}
+                _ => return Err(BAD_COLUMNS),
+            }
+            if ends[1][index].is_none() || ends[2][index].is_none() {
+                return Err(BAD_COLUMNS);
+            }
+            for (column, ends, next) in &mut columns {
+                if column.holders & (1 << slot) == 0 {
+                    continue;
+                }
+                if let (Values::Tagged { values, .. }, Some(ends)) = (column.values, ends.as_ref())
+                {
+                    let mut reader = Reader::new(tagged_in(ends, values, *next)?);
+                    reader.skip_value()?;
+                    reader.finish()?;
+                }
+                *next += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn encode_kept(&self, key: &[u8], kept: u32) -> Result<Option<Vec<u8>>, GraphError> {
+        let kept = kept & self.present;
+        if kept == 0 {
+            return Ok(None);
+        }
+        let count = self.present.count_ones() as usize;
+        let mut out = Vec::with_capacity(PRESENT_AT + 4 + self.columns.len() + 3 * CHUNK_SLOTS);
+        out.push(LAYOUT_VERSION);
+        out.extend_from_slice(&[0; 8]);
+        for packed in [self.rel_type, self.source, self.target] {
+            let values = unsigned_each(packed, count);
+            let mut chosen = [0u64; CHUNK_SLOTS];
+            let mut held = 0;
+            for (index, slot) in slots(self.present).enumerate() {
+                if kept & (1 << slot) != 0 {
+                    chosen[held] = values[index].ok_or_else(bad_columns)?;
+                    held += 1;
+                }
+            }
+            put_unsigned(&mut out, chosen[..held].iter().copied());
+        }
+        let mut columns = Vec::new();
+        let mut walk = self.walk();
+        while let Some(column) = walk.next()? {
+            if column.holders & kept != 0 {
+                columns.push(column);
+            }
+        }
+        put_varint(&mut out, columns.len());
+        let mut values = Vec::new();
+        for column in columns {
+            let holders = column.holders & kept;
+            put_varint_u64(&mut out, column.key);
+            out.extend_from_slice(&holders.to_le_bytes());
+            let mut integers = [None; CHUNK_SLOTS];
+            let mut tagged: [&[u8]; CHUNK_SLOTS] = [&[]; CHUNK_SLOTS];
+            let mut held = 0;
+            match column.values {
+                Values::Integers(packed) => {
+                    let least = unzigzag(packed.base);
+                    let mut distances = [0; CHUNK_SLOTS];
+                    packed.unpack_into(column.holders.count_ones() as usize, &mut distances);
+                    for (index, slot) in slots(column.holders).enumerate() {
+                        if holders & (1 << slot) != 0 {
+                            integers[held] = Some(least.wrapping_add(distances[index] as i64));
+                            held += 1;
+                        }
+                    }
+                    out.push(INTEGERS);
+                    put_signed(&mut out, integers[..held].iter().flatten().copied());
+                    continue;
+                }
+                Values::Tagged { ends, values } => {
+                    let ends = unsigned_each(ends, column.holders.count_ones() as usize);
+                    for (index, slot) in slots(column.holders).enumerate() {
+                        if holders & (1 << slot) != 0 {
+                            let value = tagged_in(&ends, values, index)?;
+                            let mut reader = Reader::new(value);
+                            integers[held] = reader.integer_or_skip()?;
+                            reader.finish()?;
+                            tagged[held] = value;
+                            held += 1;
+                        }
+                    }
+                }
+            }
+            if integers[..held].iter().all(Option::is_some) {
+                out.push(INTEGERS);
+                put_signed(&mut out, integers[..held].iter().flatten().copied());
+                continue;
+            }
+            out.push(TAGGED);
+            values.clear();
+            let mut ends = [0u64; CHUNK_SLOTS];
+            for at in 0..held {
+                match integers[at] {
+                    Some(integer) => {
+                        PropertyValue::Integer(integer).encode_compact_into(&mut values);
+                    }
+                    None => values.extend_from_slice(tagged[at]),
+                }
+                ends[at] = values.len() as u64;
+            }
+            put_unsigned(&mut out, ends[..held].iter().copied());
+            put_varint(&mut out, values.len());
+            out.extend_from_slice(&values);
+        }
+        out[PRESENT_AT..PRESENT_AT + 4].copy_from_slice(&kept.to_le_bytes());
+        let sum = checksum(key, &out[PRESENT_AT..]);
+        out[CHECKSUM_AT..PRESENT_AT].copy_from_slice(&sum.to_le_bytes());
+        Ok(Some(out))
+    }
+
     fn index(&self, slot: usize) -> Option<usize> {
         let bit = 1u32 << slot;
         (self.present & bit != 0).then(|| (self.present & (bit - 1)).count_ones() as usize)
@@ -866,71 +1026,163 @@ struct Property<'a> {
     value: &'a [u8],
 }
 
-/// A chunk held decoded while a write transaction changes it, each record in the encoding of
-/// [`RelationshipRecord::encode`].
+/// A chunk a write transaction changes: as stored with the slots it still keeps while it only
+/// loses relationships, and decoded, each record in the encoding of
+/// [`RelationshipRecord::encode`], once one is put into it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ChunkEdit {
-    records: Vec<(u8, Box<[u8]>)>,
+    held: Held,
     bytes: usize,
 }
 
+/// The records a [`ChunkEdit`] holds, each with its slot, ascending.
+pub(crate) type HeldRecords<'a> = Vec<(usize, Cow<'a, [u8]>)>;
+
+#[derive(Clone, Debug)]
+enum Held {
+    Records(Vec<(u8, Box<[u8]>)>),
+    Stored { chunk: Box<[u8]>, kept: u32 },
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Held::Records(Vec::new())
+    }
+}
+
 impl ChunkEdit {
-    /// The chunk stored under `key`, checked against its checksum.
-    pub(crate) fn load(key: &[u8], bytes: &[u8]) -> Result<Self, GraphError> {
-        let mut edit = Self::default();
+    /// The chunk stored under `key`, checked against its checksum and read whole, with its
+    /// records decoded, for a transaction about to put a record into it.
+    pub(crate) fn load_records(key: &[u8], bytes: &[u8]) -> Result<Self, GraphError> {
+        let mut records = Vec::new();
+        let mut held = 0;
         for entry in ChunkRef::parse(key, bytes)?.entries() {
             let (slot, record) = entry?;
-            edit.bytes += record.len();
-            edit.records.push((slot as u8, record.into()));
+            held += record.len();
+            records.push((slot as u8, record.into_boxed_slice()));
         }
-        Ok(edit)
+        Ok(Self {
+            held: Held::Records(records),
+            bytes: held,
+        })
     }
 
-    /// The bytes of the records it holds.
+    /// The chunk stored under `key`, checked against its checksum and read whole, kept as
+    /// stored until a record is put into it.
+    pub(crate) fn load(key: &[u8], bytes: &[u8]) -> Result<Self, GraphError> {
+        let chunk = ChunkRef::parse(key, bytes)?;
+        chunk.check()?;
+        Ok(Self {
+            held: Held::Stored {
+                chunk: bytes.into(),
+                kept: chunk.present,
+            },
+            bytes: bytes.len(),
+        })
+    }
+
+    /// The bytes it holds, about.
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
 
-    pub(crate) fn get(&self, slot: usize) -> Option<&[u8]> {
-        self.position(slot)
-            .ok()
-            .map(|at| self.records[at].1.as_ref())
-    }
-
-    /// Puts `record` into `slot`, or empties the slot when it is `None`.
-    pub(crate) fn set(&mut self, slot: usize, record: Option<&[u8]>) {
-        match (self.position(slot), record) {
-            (Ok(at), Some(record)) => {
-                self.bytes = self.bytes - self.records[at].1.len() + record.len();
-                self.records[at].1 = Box::from(record);
-            }
-            (Ok(at), None) => {
-                self.bytes -= self.records.remove(at).1.len();
-            }
-            (Err(at), Some(record)) => {
-                self.bytes += record.len();
-                self.records.insert(at, (slot as u8, Box::from(record)));
-            }
-            (Err(_), None) => {}
+    /// The record in `slot`, if it holds one.
+    pub(crate) fn get(&self, slot: usize) -> Result<Option<Cow<'_, [u8]>>, GraphError> {
+        match &self.held {
+            Held::Records(records) => Ok(records
+                .binary_search_by_key(&slot, |(held, _)| usize::from(*held))
+                .ok()
+                .map(|at| Cow::Borrowed(records[at].1.as_ref()))),
+            Held::Stored { chunk, kept } => match kept & (1 << slot) {
+                0 => Ok(None),
+                _ => Ok(ChunkRef::unsealed(chunk)?.get(slot)?.map(Cow::Owned)),
+            },
         }
     }
 
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (usize, &[u8])> {
-        self.records
-            .iter()
-            .map(|(slot, record)| (usize::from(*slot), record.as_ref()))
+    /// Puts `record` into `slot`, or empties the slot when it is `None`.
+    pub(crate) fn set(&mut self, slot: usize, record: Option<&[u8]>) -> Result<(), GraphError> {
+        if let (Held::Stored { kept, .. }, None) = (&mut self.held, record) {
+            *kept &= !(1 << slot);
+            return Ok(());
+        }
+        self.decode()?;
+        let Held::Records(records) = &mut self.held else {
+            return Err(GraphError::Corrupt("a relationship chunk edit vanished"));
+        };
+        let bytes = &mut self.bytes;
+        match (
+            records.binary_search_by_key(&slot, |(held, _)| usize::from(*held)),
+            record,
+        ) {
+            (Ok(at), Some(record)) => {
+                *bytes = *bytes - records[at].1.len() + record.len();
+                records[at].1 = Box::from(record);
+            }
+            (Ok(at), None) => {
+                *bytes -= records.remove(at).1.len();
+            }
+            (Err(at), Some(record)) => {
+                *bytes += record.len();
+                records.insert(at, (slot as u8, Box::from(record)));
+            }
+            (Err(_), None) => {}
+        }
+        Ok(())
+    }
+
+    fn decode(&mut self) -> Result<(), GraphError> {
+        if let Held::Stored { chunk, kept } = &self.held {
+            let mut records = Vec::new();
+            let mut bytes = 0;
+            for entry in ChunkRef::unsealed(chunk)?.entries() {
+                let (slot, record) = entry?;
+                if kept & (1 << slot) != 0 {
+                    bytes += record.len();
+                    records.push((slot as u8, record.into_boxed_slice()));
+                }
+            }
+            self.held = Held::Records(records);
+            self.bytes = bytes;
+        }
+        Ok(())
+    }
+
+    /// Every slot that holds a relationship, ascending, with its record.
+    pub(crate) fn entries(&self) -> Result<HeldRecords<'_>, GraphError> {
+        match &self.held {
+            Held::Records(records) => Ok(records
+                .iter()
+                .map(|(slot, record)| (usize::from(*slot), Cow::Borrowed(record.as_ref())))
+                .collect()),
+            Held::Stored { chunk, kept } => ChunkRef::unsealed(chunk)?
+                .entries()
+                .filter(|entry| {
+                    entry
+                        .as_ref()
+                        .map_or(true, |(slot, _)| kept & (1 << slot) != 0)
+                })
+                .map(|entry| entry.map(|(slot, record)| (slot, Cow::Owned(record))))
+                .collect(),
+        }
     }
 
     /// The form of the chunk stored under `key`, or `None` when it holds no relationship. Fails
     /// when a record it holds does not frame.
     pub(crate) fn encode(&self, key: &[u8]) -> Result<Option<Vec<u8>>, GraphError> {
-        if self.records.is_empty() {
+        let records = match &self.held {
+            Held::Stored { chunk, kept } => {
+                return ChunkRef::unsealed(chunk)?.encode_kept(key, *kept);
+            }
+            Held::Records(records) => records,
+        };
+        if records.is_empty() {
             return Ok(None);
         }
         let mut present = 0u32;
-        let mut ends = Vec::with_capacity(self.records.len());
+        let mut ends = Vec::with_capacity(records.len());
         let mut properties: Vec<Property<'_>> = Vec::new();
-        for (slot, record) in &self.records {
+        for (slot, record) in records {
             present |= 1 << slot;
             let mut reader = Reader::new(record);
             ends.push([
@@ -995,11 +1247,6 @@ impl ChunkEdit {
         let sum = checksum(key, &out[PRESENT_AT..]);
         out[CHECKSUM_AT..PRESENT_AT].copy_from_slice(&sum.to_le_bytes());
         Ok(Some(out))
-    }
-
-    fn position(&self, slot: usize) -> Result<usize, usize> {
-        self.records
-            .binary_search_by_key(&slot, |(held, _)| usize::from(*held))
     }
 }
 
