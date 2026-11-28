@@ -922,8 +922,10 @@ impl Session {
             .then(|| ReplicationRecord::from_words(&words))
     }
 
-    /// Takes the session's peers lock, waiting while another process holds it. The caller
-    /// holds no other lock of the session while it waits, and its process's peers mutex.
+    /// Takes the session's peers lock, waiting while another process holds it. No holder of
+    /// the peers lock waits for another lock of the session, so a caller may already hold its
+    /// process's retention mutex and the session's write or checkpoint lock. A change of the
+    /// peer table takes it, and so does the open that first publishes its process's peers.
     pub(crate) fn lock_peers(&self) -> Result<(), EngineError> {
         self.side.lock(SideLock::Peers, Lock::Exclusive)?;
         self.peering.store(true, Ordering::SeqCst);
@@ -1110,6 +1112,8 @@ impl Session {
     }
 }
 
+// ast-grep-ignore
+// Closing the side file would release these locks too, but a lock that a forked child without exec still shares outlives that close on Linux, and Windows asks for explicit unlocks.
 impl Drop for Session {
     fn drop(&mut self) {
         if self.writing.swap(false, Ordering::SeqCst) {

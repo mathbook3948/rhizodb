@@ -214,6 +214,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The role word, the observed-term word, the record of the seen term, the replica mark, and the incarnation, and a table of the acknowledged peers with the LSN each acknowledged take words of their own in the side file, and the peer table holds as many peers as a header records.
 - The peer table is a record of its own that only a holder of the session's peers lock writes, so an `acknowledge` in any process waits for no write transaction.
 - No process waits for another lock while it holds the peers lock, so the peers lock adds no order to the others.
+- Two paths take the peers lock: a change of the peer table, under the process's retention mutex, and an open that publishes its process's peers once it joined.
+- A process that closes unlocks the write, checkpoint, and peers locks it holds before it closes the side file, since a forked child without exec can keep a lock that the close alone would leave held on Linux, and Windows asks for explicit unlocks.
 - A graph in a session asks the role word whether it takes writes before each write transaction, so a promote or a demote in another process changes what this process's graph accepts.
 - A writer that joins lists every segment of its database before the first one the published header needs, whatever log it belongs to, so the checkpoints of a process that joined release the log a forgotten peer kept, and it never removes such a segment at the join.
 - `promote` and `declare_replica` take the write lock and decide from the record and from the higher of the seen term and the observed term, never from a copy in the process.
@@ -223,6 +225,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A term above the seen term but not above the observed term skips the fence and takes the locks only to make the term durable.
 - Recording a term as the seen term under the locks also fences a writer of a lower term, so a fence that a dead or slow caller never made still lands before the term is durable.
 - Until a term is durable, every call of `observe_term` with it on the thread that holds the write transaction fences and fails.
+- `observe_term` fences at once only when its term is above the newest term of the history it holds, which narrows the window in which a stale term heard while a promotion to a higher one finishes fences that writer, and a writer fenced that way takes writes again when it is promoted with its own term again.
 - For a higher term, `observe_term` raises the observed term, fences, then takes the writer mutex and the write lock, checks the term again, and records the observed term as the seen term in a durable header under the same locks as `promote`.
 - On the thread that holds the write transaction, `observe_term` with a higher term raises the observed term, fences, and then fails instead of waiting for itself, as maintenance does, so the caller learns that the term is not yet durable.
 - In one process today `observe_term` and `demote` fence without the writer mutex, so `promote` can overwrite either fence with the writer role between its check and its change of the role, and phase 3 fixes both with the role word above.

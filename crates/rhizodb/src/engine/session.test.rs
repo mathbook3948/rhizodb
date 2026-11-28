@@ -1947,6 +1947,91 @@ fn a_peer_one_process_acknowledges_keeps_the_log_from_the_checkpoints_of_every_p
     third.check().unwrap();
 }
 
+#[test]
+fn a_peer_one_process_acknowledges_survives_a_change_another_process_makes_from_an_older_table() {
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    first.acknowledge(b"a", 0).unwrap();
+    second.acknowledge(b"b", 0).unwrap();
+    first.acknowledge(b"c", 0).unwrap();
+    let third = writer(&fs, roomy()).unwrap();
+    assert!(
+        third.forget(b"b"),
+        "a process changed the peers from its own older table and lost another's acknowledgement"
+    );
+    assert!(third.forget(b"a") && third.forget(b"c"));
+}
+
+#[test]
+fn a_checkpoint_records_the_peers_another_process_acknowledged_since_its_own_last_change() {
+    use crate::engine::sim_fs::Crash;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    first.acknowledge(b"a", 0).unwrap();
+    tiny(&first, 1);
+    second.acknowledge(b"b", 0).unwrap();
+    first.checkpoint().unwrap();
+    let after = fs.crash(Crash::DropUnsynced);
+    let alone = Engine::open(Arc::new(after), NAME, roomy()).unwrap();
+    assert!(
+        alone.forget(b"b"),
+        "the checkpoint header left out a peer that another process acknowledged"
+    );
+    assert!(alone.forget(b"a"));
+}
+
+#[test]
+fn a_fence_between_the_read_and_the_change_of_the_role_word_fails_the_promotion() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = Arc::new(writer(&fs, roomy()).unwrap());
+    second.observe_term(2).unwrap();
+    let fencer = Arc::clone(&second);
+    first.on_role_step(move |step| {
+        if step == "read" {
+            fencer.fence_role();
+        }
+    });
+    assert_eq!(
+        kind(first.promote(3, b"first").unwrap_err()),
+        ErrorKind::Fenced
+    );
+    assert_eq!(first.role(), Role::Fenced);
+    assert_eq!(second.role(), Role::Fenced);
+    first.on_role_step(|_| {});
+    first.promote(3, b"first").unwrap();
+    tiny(&second, 1);
+}
+
+#[test]
+fn a_higher_term_raised_right_after_the_role_word_changed_fences_the_promotion_again() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = Arc::new(writer(&fs, roomy()).unwrap());
+    second.observe_term(2).unwrap();
+    let raiser = Arc::clone(&second);
+    first.on_role_step(move |step| {
+        if step == "changed" {
+            raiser.raise_observed_term(4);
+        }
+    });
+    assert_eq!(
+        kind(first.promote(3, b"first").unwrap_err()),
+        ErrorKind::Fenced
+    );
+    assert_eq!(first.role(), Role::Fenced);
+    assert_eq!(second.role(), Role::Fenced);
+    let mut write = second.begin_write().unwrap();
+    write.put(Table::Nodes, &[0], &[1]).unwrap();
+    assert_eq!(write.commit().unwrap_err().kind(), ErrorKind::NotWriter);
+}
+
 // ast-grep-ignore
 // Processes of one build share these words, so their bits are pinned beside the layout version.
 #[test]
