@@ -59,6 +59,8 @@ use super::pages::Pages;
 use super::session;
 use super::session::Identity as SessionIdentity;
 use super::session::Joined;
+use super::session::ReplicationRecord;
+use super::session::RoleWord;
 use super::session::Session;
 use super::session::Tail;
 use super::session::side_name;
@@ -220,6 +222,7 @@ struct Writer<F: FileSystem> {
 struct Writing<'a, F: FileSystem> {
     writer: MutexGuard<'a, Writer<F>>,
     session: Option<&'a Session>,
+    thread: Option<&'a Mutex<Option<thread::ThreadId>>>,
 }
 
 impl<F: FileSystem> std::ops::Deref for Writing<'_, F> {
@@ -238,6 +241,9 @@ impl<F: FileSystem> std::ops::DerefMut for Writing<'_, F> {
 
 impl<F: FileSystem> Drop for Writing<'_, F> {
     fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            *lock(thread) = None;
+        }
         if let Some(session) = self.session.take() {
             let _ = session.unlock_write();
         }
@@ -280,8 +286,8 @@ struct Shared<F: FileSystem> {
     fs: Arc<F>,
     name: String,
     epochs: Mutex<Vec<Epoch>>,
-    accepting: AtomicBool,
-    role: Mutex<Role>,
+    local_role: AtomicU64,
+    local_observed: AtomicU64,
     pages: Arc<Pages<F::File>>,
     published: Mutex<Published>,
     writer: Mutex<Writer<F>>,
@@ -311,10 +317,23 @@ struct Shared<F: FileSystem> {
     #[cfg(test)]
     clock_ahead: Mutex<Duration>,
     took_checkpoint_lock: AtomicBool,
+    writing_thread: Mutex<Option<thread::ThreadId>>,
     #[cfg(test)]
     keeping_retired: AtomicBool,
     #[cfg(test)]
     checkpoint_gate: Mutex<()>,
+    #[cfg(test)]
+    role_steps: Mutex<Option<RoleStep>>,
+}
+
+#[cfg(test)]
+struct RoleStep(Box<dyn FnMut(&str) + Send>);
+
+#[cfg(test)]
+impl std::fmt::Debug for RoleStep {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RoleStep")
+    }
 }
 
 #[derive(Debug, Default)]
@@ -332,10 +351,6 @@ struct Pin {
 }
 
 impl Retention {
-    fn oldest_peer(&self) -> Option<u64> {
-        self.peers.values().min().copied()
-    }
-
     fn oldest_pin(&self) -> Option<u64> {
         self.pins.values().map(|pin| pin.lsn).min()
     }
@@ -1357,8 +1372,8 @@ impl<F: FileSystem + 'static> Engine<F> {
             fs: Arc::clone(&fs),
             name: name.to_owned(),
             epochs: Mutex::new(epochs),
-            accepting: AtomicBool::new(role == Role::Writer && !read_only),
-            role: Mutex::new(role),
+            local_role: AtomicU64::new(RoleWord::new(role).bits()),
+            local_observed: AtomicU64::new(0),
             pages,
             published: Mutex::new(Published {
                 view: View::new(last_lsn, layers),
@@ -1409,10 +1424,13 @@ impl<F: FileSystem + 'static> Engine<F> {
             #[cfg(test)]
             clock_ahead: Mutex::new(Duration::ZERO),
             took_checkpoint_lock: AtomicBool::new(false),
+            writing_thread: Mutex::new(None),
             #[cfg(test)]
             keeping_retired: AtomicBool::new(false),
             #[cfg(test)]
             checkpoint_gate: Mutex::new(()),
+            #[cfg(test)]
+            role_steps: Mutex::new(None),
         });
         if recovered && !read_only {
             make_recovery_durable(&shared, &fs, name)?;
@@ -1433,6 +1451,29 @@ impl<F: FileSystem + 'static> Engine<F> {
                         chain: writer.chain,
                         hlc: writer.last_hlc,
                     });
+                }
+            }
+            if session.role_word().role().is_none() {
+                let _ = session.change_role(RoleWord::from_bits(0), RoleWord::new(role));
+            }
+            if session.is_getting_ready() || (!read_only && !published) {
+                let replication = lock(&shared.durable).header.replication;
+                session.publish_replication(ReplicationRecord {
+                    seen_term: replication.seen_term,
+                    replica: replication.replica,
+                    incarnation: replication.incarnation,
+                });
+                let peers: Vec<(Vec<u8>, u64)> = lock(&shared.retention)
+                    .peers
+                    .iter()
+                    .map(|(peer, lsn)| (peer.clone(), *lsn))
+                    .collect();
+                let held = session.is_getting_ready() || session.lock_peers().is_ok();
+                if held {
+                    session.publish_peers(&peers);
+                    if !session.is_getting_ready() {
+                        session.unlock_peers()?;
+                    }
                 }
             }
             session.ready()?;
@@ -1484,13 +1525,38 @@ impl<F: FileSystem + 'static> Engine<F> {
         let mut writing = Writing {
             writer: lock(&shared.writer),
             session: None,
+            thread: Some(&shared.writing_thread),
         };
+        *lock(&shared.writing_thread) = Some(thread::current().id());
         if let Some(session) = shared.session.as_ref().filter(|_| !shared.read_only) {
             session.lock_write()?;
             writing.session = Some(session);
             shared.catch_up_writer(&mut writing.writer)?;
         }
         Ok(writing)
+    }
+
+    // ast-grep-ignore
+    // As lock_writer, but `None` while another process writes, for a demotion that polls until its deadline.
+    fn try_lock_session_writer<'a>(
+        &'a self,
+        writer: MutexGuard<'a, Writer<F>>,
+    ) -> Result<Option<Writing<'a, F>>, EngineError> {
+        let shared = &*self.shared;
+        let mut writing = Writing {
+            writer,
+            session: None,
+            thread: Some(&shared.writing_thread),
+        };
+        *lock(&shared.writing_thread) = Some(thread::current().id());
+        if let Some(session) = shared.session.as_ref().filter(|_| !shared.read_only) {
+            if !session.try_lock_write()? {
+                return Ok(None);
+            }
+            writing.session = Some(session);
+            shared.catch_up_writer(&mut writing.writer)?;
+        }
+        Ok(Some(writing))
     }
 
     /// Whether another process of the session committed after the newest commit this process
@@ -1574,7 +1640,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         if shared.is_poisoned() {
             return Err(shared.refusal());
         }
-        if !shared.accepting.load(Ordering::Acquire) {
+        if !shared.accepts_writes() {
             return Err(replica::not_writer());
         }
         if staged.ops.is_empty() {
@@ -1852,15 +1918,18 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.writable("keep the log for a peer")?;
         {
             let mut retention = lock(&self.shared.retention);
-            if !retention.peers.contains_key(peer) && retention.peers.len() >= PEER_LIMIT {
-                return Err(EngineError::Storage(StorageError::of_kind(
-                    ErrorKind::TooManyPeers,
-                    io::Error::other(format!(
-                        "the database keeps the log for at most {PEER_LIMIT} peers"
-                    )),
-                )));
-            }
-            retention.peers.insert(peer.to_vec(), lsn);
+            self.shared.change_peers(&mut retention, |peers| {
+                if !peers.contains_key(peer) && peers.len() >= PEER_LIMIT {
+                    return Err(EngineError::Storage(StorageError::of_kind(
+                        ErrorKind::TooManyPeers,
+                        io::Error::other(format!(
+                            "the database keeps the log for at most {PEER_LIMIT} peers"
+                        )),
+                    )));
+                }
+                peers.insert(peer.to_vec(), lsn);
+                Ok(())
+            })??;
         }
         self.shared.reconsider_retention();
         Ok(())
@@ -1868,7 +1937,12 @@ impl<F: FileSystem + 'static> Engine<F> {
 
     /// Stops keeping the log for `peer`, and returns whether it kept any.
     pub(crate) fn forget(&self, peer: &[u8]) -> bool {
-        let forgotten = lock(&self.shared.retention).peers.remove(peer).is_some();
+        let forgotten = {
+            let mut retention = lock(&self.shared.retention);
+            self.shared
+                .change_peers(&mut retention, |peers| peers.remove(peer).is_some())
+                .unwrap_or(false)
+        };
         self.shared.reconsider_retention();
         forgotten
     }
@@ -1972,6 +2046,25 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     #[cfg(test)]
+    /// Runs `step` at each named step of a promotion's change of the role word, so a test
+    /// puts another process's fence or term between them.
+    pub(crate) fn on_role_step(&self, step: impl FnMut(&str) + Send + 'static) {
+        *lock(&self.shared.role_steps) = Some(RoleStep(Box::new(step)));
+    }
+
+    #[cfg(test)]
+    /// Fences the role word as the first step of a demotion or a higher term does.
+    pub(crate) fn fence_role(&self) {
+        self.shared.fence();
+    }
+
+    #[cfg(test)]
+    /// Raises the observed term as the first step of `observe_term` does, and fences nothing.
+    pub(crate) fn raise_observed_term(&self, term: u64) {
+        self.shared.raise_observed_term(term);
+    }
+
+    #[cfg(test)]
     /// Waits for the checkpoint this process runs, if any.
     pub(crate) fn wait_for_checkpoints(&self) {
         self.shared.wait_for_checkpoint();
@@ -2005,6 +2098,94 @@ impl<F: FileSystem + 'static> Engine<F> {
 }
 
 impl<F: FileSystem + 'static> Shared<F> {
+    // ast-grep-ignore
+    // Takes the hook out while it runs, so a hook that reaches into this process again finds none.
+    fn role_step(&self, _step: &str) {
+        #[cfg(test)]
+        {
+            let taken = lock(&self.role_steps).take();
+            if let Some(mut step) = taken {
+                (step.0)(_step);
+                lock(&self.role_steps).get_or_insert(step);
+            }
+        }
+    }
+
+    /// The replication role and the count of fences, which the session shares and a process
+    /// alone keeps in its own memory.
+    pub(crate) fn role_word(&self) -> RoleWord {
+        match &self.session {
+            Some(session) => session.role_word(),
+            None => RoleWord::from_bits(self.local_role.load(Ordering::SeqCst)),
+        }
+    }
+
+    /// Replaces the role word `current` with `new`, or returns the word a fence or another
+    /// process left there since it was read.
+    pub(crate) fn change_role(&self, current: RoleWord, new: RoleWord) -> Result<(), RoleWord> {
+        match &self.session {
+            Some(session) => session.change_role(current, new),
+            None => self
+                .local_role
+                .compare_exchange(
+                    current.bits(),
+                    new.bits(),
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .map(drop)
+                .map_err(RoleWord::from_bits),
+        }
+    }
+
+    /// Sets the role to `role` whatever fences came before, which only a holder of the write
+    /// lock that decided from the newest state does.
+    pub(crate) fn set_role(&self, role: Role) {
+        let mut current = self.role_word();
+        while let Err(found) = self.change_role(current, current.with_role(role)) {
+            current = found;
+        }
+    }
+
+    /// Raises the count of fences and turns a writer fenced, without a lock.
+    pub(crate) fn fence(&self) -> RoleWord {
+        let mut current = self.role_word();
+        loop {
+            let fenced = current.fenced();
+            match self.change_role(current, fenced) {
+                Ok(()) => return fenced,
+                Err(found) => current = found,
+            }
+        }
+    }
+
+    /// Raises the highest term any process heard of to at least `term`, and returns the one
+    /// before.
+    pub(crate) fn raise_observed_term(&self, term: u64) -> u64 {
+        match &self.session {
+            Some(session) => session.observe_term(term),
+            None => self.local_observed.fetch_max(term, Ordering::SeqCst),
+        }
+    }
+
+    /// The highest term any process heard of.
+    pub(crate) fn observed_term(&self) -> u64 {
+        match &self.session {
+            Some(session) => session.observed_term(),
+            None => self.local_observed.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Whether the calling thread holds this process's write transaction or other write.
+    pub(crate) fn writes_on_this_thread(&self) -> bool {
+        *lock(&self.writing_thread) == Some(thread::current().id())
+    }
+
+    /// Whether a commit may append now: this process writes and the role is the writer.
+    pub(crate) fn accepts_writes(&self) -> bool {
+        !self.read_only && self.role_word().role() == Some(Role::Writer)
+    }
+
     /// Records in this process's slot the oldest LSN its pins need the log after, so every
     /// writer of the session keeps that log.
     pub(crate) fn publish_pins(&self) {
@@ -2341,7 +2522,6 @@ impl<F: FileSystem + 'static> Shared<F> {
         let mut retention = lock(&self.retention);
         retention.expire(self.now());
         let first = wal.first_lsn();
-        retention.peers.retain(|_, lsn| *lsn + 1 >= first);
         let others = self.session.as_ref().and_then(Session::oldest_other_pin);
         let pinned = retention
             .oldest_pin()
@@ -2349,17 +2529,58 @@ impl<F: FileSystem + 'static> Shared<F> {
             .chain(others)
             .min()
             .map_or(needed, |lsn| wal.first_needed(lsn).min(needed));
-        while let Some(oldest) = retention.oldest_peer() {
-            let from = wal.first_needed(oldest);
-            if from >= needed {
-                break;
+        let limit = self.options.max_retained_bytes;
+        let changed = self.change_peers(&mut retention, |peers| {
+            peers.retain(|_, lsn| *lsn + 1 >= first);
+            while let Some(oldest) = peers.values().min().copied() {
+                let from = wal.first_needed(oldest);
+                if from >= needed {
+                    break;
+                }
+                if wal.size_between(from, needed) <= limit {
+                    return from.min(pinned);
+                }
+                peers.retain(|_, lsn| *lsn != oldest);
             }
-            if wal.size_between(from, needed) <= self.options.max_retained_bytes {
-                return from.min(pinned);
-            }
-            retention.peers.retain(|_, lsn| *lsn != oldest);
+            pinned
+        });
+        changed.unwrap_or(pinned)
+    }
+
+    // ast-grep-ignore
+    // The process's retention mutex, then the session's peers lock, which no holder waits behind another lock with, so the table changes as one in every process.
+    fn change_peers<R>(
+        &self,
+        retention: &mut Retention,
+        change: impl FnOnce(&mut BTreeMap<Vec<u8>, u64>) -> R,
+    ) -> Result<R, EngineError> {
+        let Some(session) = self.session.as_ref().filter(|_| !self.read_only) else {
+            return Ok(change(&mut retention.peers));
+        };
+        session.lock_peers()?;
+        if let Some(published) = session.published_peers() {
+            retention.peers = published.into_iter().collect();
         }
-        pinned
+        let before = retention.peers.clone();
+        let result = change(&mut retention.peers);
+        if retention.peers != before {
+            let peers: Vec<(Vec<u8>, u64)> = retention
+                .peers
+                .iter()
+                .map(|(peer, lsn)| (peer.clone(), *lsn))
+                .collect();
+            session.publish_peers(&peers);
+        }
+        session.unlock_peers()?;
+        Ok(result)
+    }
+
+    // ast-grep-ignore
+    // The acknowledged peers of every process, as the session last published them.
+    fn refresh_peers(&self, retention: &mut Retention) {
+        if let Some(published) = self.session.as_ref().and_then(Session::published_peers) {
+            retention.peers = published.into_iter().collect();
+        }
     }
 
     fn held_blocks(&self) -> u64 {
@@ -2388,7 +2609,9 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     fn retained_area(&self, header: &Header) -> Retained {
-        let peers: Vec<(Vec<u8>, u64)> = lock(&self.retention)
+        let mut retention = lock(&self.retention);
+        self.refresh_peers(&mut retention);
+        let peers: Vec<(Vec<u8>, u64)> = retention
             .peers
             .iter()
             .map(|(peer, lsn)| (peer.clone(), *lsn))
@@ -2942,6 +3165,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         let mut writing = Writing {
             writer,
             session: None,
+            thread: None,
         };
         if let Some(session) = &self.session {
             let caught_up = session.lock_write().and_then(|()| {
@@ -3119,6 +3343,14 @@ impl<F: FileSystem + 'static> Storage for Engine<F> {
 
     fn is_behind(&self) -> bool {
         Engine::is_behind(self)
+    }
+
+    fn shared_role_takes_writes(&self) -> Option<bool> {
+        self.shared
+            .session
+            .as_ref()
+            .filter(|_| !self.shared.read_only)
+            .map(|_| self.shared.accepts_writes())
     }
 
     fn catch_up(&self) -> Result<(), StorageError> {

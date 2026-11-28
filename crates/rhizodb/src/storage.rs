@@ -200,6 +200,12 @@ pub(crate) trait Storage {
         false
     }
 
+    /// Whether the store takes local writes now, when processes it shares a role with may have
+    /// changed that role, or `None` when only this process changes it.
+    fn shared_role_takes_writes(&self) -> Option<bool> {
+        None
+    }
+
     /// Reads what other processes committed since this store last caught up.
     fn catch_up(&self) -> Result<(), StorageError> {
         Ok(())

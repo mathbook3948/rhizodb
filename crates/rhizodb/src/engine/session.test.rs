@@ -1845,3 +1845,247 @@ fn the_peers_lock_is_a_byte_of_its_own_and_guards_every_publish_of_the_peers() {
         "the replication record was published without the write lock"
     );
 }
+
+#[test]
+fn a_promote_or_a_demote_in_one_process_takes_or_refuses_writes_in_every_process() {
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    assert_eq!(second.role(), super::super::store::replica::Role::Writer);
+    tiny(&second, 1);
+    let mut open = second.begin_write().unwrap();
+    open.put(Table::Nodes, &[0], &[2]).unwrap();
+    within(
+        "a demote beside a write open in another process".to_owned(),
+        {
+            move || {
+                let refused = first.demote(Duration::from_millis(50));
+                assert_eq!(kind(refused.unwrap_err()), ErrorKind::WriterBusy);
+                first
+            }
+        },
+    );
+    assert_eq!(
+        open.commit().unwrap_err().kind(),
+        ErrorKind::NotWriter,
+        "a write open in another process committed after the demotion fenced the session"
+    );
+    assert_eq!(second.role(), super::super::store::replica::Role::Fenced);
+    second.promote(2, b"second").unwrap();
+    tiny(&second, 3);
+    assert_eq!(round_seen_one(&second), 3);
+}
+
+#[test]
+fn a_higher_term_one_process_hears_of_fences_every_process_and_becomes_durable() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    second.observe_term(5).unwrap();
+    assert_eq!(first.role(), Role::Fenced);
+    assert_eq!(first.seen_term(), 5);
+    let mut write = first.begin_write().unwrap();
+    write.put(Table::Nodes, &[0], &[1]).unwrap();
+    assert_eq!(write.commit().unwrap_err().kind(), ErrorKind::NotWriter);
+    assert_eq!(
+        kind(first.promote(4, b"first").unwrap_err()),
+        ErrorKind::Fenced
+    );
+    first.promote(6, b"first").unwrap();
+    tiny(&first, 2);
+    drop(second);
+    first.close().unwrap();
+    let alone = Engine::open(Arc::new(fs.clone()), NAME, roomy()).unwrap();
+    assert_eq!(alone.seen_term(), 6);
+}
+
+#[test]
+fn a_higher_term_heard_on_the_thread_that_holds_the_write_fences_and_fails_at_once() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    let write = first.begin_write().unwrap();
+    let refused = first.observe_term(3).unwrap_err();
+    assert_eq!(kind(refused), ErrorKind::WriteTransactionOnThisThread);
+    assert_eq!(second.role(), Role::Fenced);
+    drop(write);
+    first.observe_term(3).unwrap();
+    assert_eq!(second.seen_term(), 3);
+}
+
+#[test]
+fn a_peer_one_process_acknowledges_keeps_the_log_from_the_checkpoints_of_every_process() {
+    use crate::engine::wal::segment_files;
+    let fs = SimFs::new();
+    let first = writer(&fs, churning()).unwrap();
+    put_round(&first, 1, 4);
+    let second = writer(&fs, churning()).unwrap();
+    second.acknowledge(b"peer", 0).unwrap();
+    let oldest = segment_files(&fs, NAME).unwrap()[0];
+    for round in 2..30 {
+        put_round(&first, round, 64);
+    }
+    first.checkpoint().unwrap();
+    assert_eq!(
+        segment_files(&fs, NAME).unwrap()[0],
+        oldest,
+        "a checkpoint in another process released the log a peer needs"
+    );
+    let third = writer(&fs, churning()).unwrap();
+    assert!(first.forget(b"peer"));
+    put_round(&third, 30, 64);
+    third.checkpoint().unwrap();
+    assert!(
+        segment_files(&fs, NAME).unwrap()[0] > oldest,
+        "a writer that joined kept the log of a forgotten peer"
+    );
+    third.check().unwrap();
+}
+
+#[test]
+fn a_peer_one_process_acknowledges_survives_a_change_another_process_makes_from_an_older_table() {
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    first.acknowledge(b"a", 0).unwrap();
+    second.acknowledge(b"b", 0).unwrap();
+    first.acknowledge(b"c", 0).unwrap();
+    let third = writer(&fs, roomy()).unwrap();
+    assert!(
+        third.forget(b"b"),
+        "a process changed the peers from its own older table and lost another's acknowledgement"
+    );
+    assert!(third.forget(b"a") && third.forget(b"c"));
+}
+
+#[test]
+fn a_checkpoint_records_the_peers_another_process_acknowledged_since_its_own_last_change() {
+    use crate::engine::sim_fs::Crash;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    first.acknowledge(b"a", 0).unwrap();
+    tiny(&first, 1);
+    second.acknowledge(b"b", 0).unwrap();
+    first.checkpoint().unwrap();
+    let after = fs.crash(Crash::DropUnsynced);
+    let alone = Engine::open(Arc::new(after), NAME, roomy()).unwrap();
+    assert!(
+        alone.forget(b"b"),
+        "the checkpoint header left out a peer that another process acknowledged"
+    );
+    assert!(alone.forget(b"a"));
+}
+
+#[test]
+fn a_fence_between_the_read_and_the_change_of_the_role_word_fails_the_promotion() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = Arc::new(writer(&fs, roomy()).unwrap());
+    second.observe_term(2).unwrap();
+    let fencer = Arc::clone(&second);
+    first.on_role_step(move |step| {
+        if step == "read" {
+            fencer.fence_role();
+        }
+    });
+    assert_eq!(
+        kind(first.promote(3, b"first").unwrap_err()),
+        ErrorKind::Fenced
+    );
+    assert_eq!(first.role(), Role::Fenced);
+    assert_eq!(second.role(), Role::Fenced);
+    first.on_role_step(|_| {});
+    first.promote(3, b"first").unwrap();
+    tiny(&second, 1);
+}
+
+#[test]
+fn a_higher_term_raised_right_after_the_role_word_changed_fences_the_promotion_again() {
+    use super::super::store::replica::Role;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    first.promote(1, b"first").unwrap();
+    let second = Arc::new(writer(&fs, roomy()).unwrap());
+    second.observe_term(2).unwrap();
+    let raiser = Arc::clone(&second);
+    first.on_role_step(move |step| {
+        if step == "changed" {
+            raiser.raise_observed_term(4);
+        }
+    });
+    assert_eq!(
+        kind(first.promote(3, b"first").unwrap_err()),
+        ErrorKind::Fenced
+    );
+    assert_eq!(first.role(), Role::Fenced);
+    assert_eq!(second.role(), Role::Fenced);
+    let mut write = second.begin_write().unwrap();
+    write.put(Table::Nodes, &[0], &[1]).unwrap();
+    assert_eq!(write.commit().unwrap_err().kind(), ErrorKind::NotWriter);
+}
+
+// ast-grep-ignore
+// Processes of one build share these words, so their bits are pinned beside the layout version.
+#[test]
+fn the_role_word_the_replication_record_and_the_peer_table_keep_their_encodings() {
+    use super::super::store::replica::Role;
+    assert_eq!(RoleWord::new(Role::Writer).bits(), 1);
+    assert_eq!(RoleWord::new(Role::Replica).bits(), 2);
+    assert_eq!(RoleWord::new(Role::Fenced).bits(), 3);
+    assert_eq!(RoleWord::new(Role::Writer).fenced().bits(), (1 << 2) | 3);
+    assert_eq!(RoleWord::from_bits((5 << 2) | 2).fences(), 5);
+    let record = ReplicationRecord {
+        seen_term: 7,
+        replica: true,
+        incarnation: (11u128 << 64) | 13,
+    };
+    assert_eq!(record.words(), [7, 1, 13, 11]);
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    session.lock_peers().unwrap();
+    let id: Vec<u8> = (1..=10).collect();
+    session.publish_peers(&[(id, 42)]);
+    let version = session
+        .words
+        .word(Field::PeersVersion.index())
+        .load(Ordering::SeqCst);
+    let at = PEERS.copy(version) + 1;
+    let words: Vec<u64> = (at..at + 1 + PEER_WORDS)
+        .map(|index| session.words.word(index).load(Ordering::SeqCst))
+        .collect();
+    assert_eq!(words[0], 1, "the count of peers");
+    assert_eq!(words[1], 10, "the length of the first id");
+    assert_eq!(words[2], u64::from_le_bytes([1, 2, 3, 4, 5, 6, 7, 8]));
+    assert_eq!(words[3], u64::from_le_bytes([9, 10, 0, 0, 0, 0, 0, 0]));
+    assert_eq!(&words[4..10], &[0; 6]);
+    assert_eq!(words[10], 42, "the LSN the peer acknowledged");
+}
+
+#[test]
+fn a_session_that_drops_gives_up_its_write_checkpoint_and_peers_locks() {
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    session.lock_write().unwrap();
+    assert!(session.lock_checkpoint(false).unwrap());
+    session.lock_peers().unwrap();
+    let theirs = fs.open_side(&side_name(NAME)).unwrap();
+    for lock in [SideLock::Write, SideLock::Checkpoint, SideLock::Peers] {
+        assert!(!theirs.try_lock(lock, Lock::Exclusive).unwrap(), "{lock:?}");
+    }
+    drop(session);
+    for lock in [SideLock::Write, SideLock::Checkpoint, SideLock::Peers] {
+        assert!(
+            theirs.try_lock(lock, Lock::Exclusive).unwrap(),
+            "a dropped session kept {lock:?}"
+        );
+        theirs.unlock(lock).unwrap();
+    }
+}
