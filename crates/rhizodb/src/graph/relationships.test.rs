@@ -54,7 +54,7 @@ fn edited(edits: Vec<(usize, Option<Vec<u8>>)>) -> (ChunkEdit, BTreeMap<usize, V
             Some(record) => model.insert(slot, record.clone()),
             None => model.remove(&slot),
         };
-        edit.set(slot, record.as_deref());
+        edit.set(slot, record.as_deref()).unwrap();
     }
     (edit, model)
 }
@@ -217,7 +217,7 @@ fn a_chunk_packs_a_full_run_of_one_type_and_one_integer_property_in_a_few_bytes_
         let properties = Properties::from([(since, PropertyValue::Integer(1990 + slot as i64))]);
         let record = one_record(0, source, target, properties);
         records += record.len() + 1;
-        edit.set(slot, Some(&record));
+        edit.set(slot, Some(&record)).unwrap();
     }
     let stored = edit.encode(&KEY).unwrap().unwrap();
     assert!(
@@ -246,13 +246,14 @@ fn a_record_whose_values_differ_in_type_from_its_neighbours_reads_back_bit_for_b
             slot as u64,
             Properties::from([(key, value)]),
         );
-        edit.set(slot * 7, Some(&record));
+        edit.set(slot * 7, Some(&record)).unwrap();
         model.push((slot * 7, record));
     }
     edit.set(
         30,
         Some(&one_record(u32::MAX, 0, u64::MAX, Properties::new())),
-    );
+    )
+    .unwrap();
     model.push((30, one_record(u32::MAX, 0, u64::MAX, Properties::new())));
     let stored = edit.encode(&KEY).unwrap().unwrap();
     let read: Vec<(usize, Vec<u8>)> = ChunkRef::parse(&KEY, &stored)
@@ -288,7 +289,8 @@ fn an_empty_or_unknown_chunk_fails_to_parse() {
 #[test]
 fn every_flipped_bit_of_a_chunk_fails_its_checksum() {
     let mut edit = ChunkEdit::default();
-    edit.set(0, Some(&one_record(0, 1, 2, Properties::new())));
+    edit.set(0, Some(&one_record(0, 1, 2, Properties::new())))
+        .unwrap();
     edit.set(
         3,
         Some(&one_record(
@@ -297,7 +299,8 @@ fn every_flipped_bit_of_a_chunk_fails_its_checksum() {
             9,
             Properties::from([(Token::new(0), PropertyValue::Integer(4))]),
         )),
-    );
+    )
+    .unwrap();
     edit.set(
         31,
         Some(&one_record(
@@ -306,7 +309,8 @@ fn every_flipped_bit_of_a_chunk_fails_its_checksum() {
             0,
             Properties::from([(Token::new(0), PropertyValue::String("x".repeat(40)))]),
         )),
-    );
+    )
+    .unwrap();
     let stored = edit.encode(&KEY).unwrap().unwrap();
     for at in 0..stored.len() {
         for bit in 0..8 {
@@ -333,7 +337,8 @@ fn every_flipped_bit_of_a_chunk_fails_its_checksum() {
 #[test]
 fn a_chunk_under_another_chunks_key_fails_its_checksum() {
     let mut edit = ChunkEdit::default();
-    edit.set(5, Some(&one_record(4, 2, 0, Properties::new())));
+    edit.set(5, Some(&one_record(4, 2, 0, Properties::new())))
+        .unwrap();
     let stored = edit.encode(&KEY).unwrap().unwrap();
     assert!(ChunkRef::parse(&KEY, &stored).is_ok());
     assert!(ChunkRef::parse(&8u64.to_be_bytes(), &stored).is_err());
@@ -342,7 +347,7 @@ fn a_chunk_under_another_chunks_key_fails_its_checksum() {
 #[test]
 fn a_chunk_holding_a_record_that_does_not_decode_fails_to_encode() {
     let mut edit = ChunkEdit::default();
-    edit.set(0, Some(&[0xff; 3]));
+    edit.set(0, Some(&[0xff; 3])).unwrap();
     assert!(edit.encode(&KEY).is_err());
 }
 
@@ -444,7 +449,7 @@ fn a_relationship_with_more_properties_than_one_count_byte_holds_reads_back() {
                 })
                 .collect();
             let record = one_record(1, 2, 3, properties);
-            edit.set(slot, Some(&record));
+            edit.set(slot, Some(&record)).unwrap();
             model.push((slot, record));
         }
         let stored = edit.encode(&KEY).unwrap().unwrap();
@@ -485,4 +490,72 @@ fn a_source_past_the_largest_id_fails_a_scan_of_the_chunk_as_corrupt() {
     let mut batch = Batch::default();
     chunk.fill(None, true, &[], &mut batch).unwrap();
     assert_eq!(batch.sources, [u64::MAX; CHUNK_SLOTS]);
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::test_scale::cases(64)))]
+
+    #[test]
+    fn removing_slots_from_a_stored_chunk_encodes_as_removing_them_from_its_records(
+        edits in edits(),
+        removed in any::<u32>(),
+        then in prop::option::of((0..CHUNK_SLOTS, record())),
+    ) {
+        let (edit, _) = edited(edits);
+        let Some(stored) = edit.encode(&KEY).unwrap() else {
+            return Ok(());
+        };
+        let mut kept = ChunkEdit::load(&KEY, &stored).unwrap();
+        let mut decoded = ChunkEdit::default();
+        for (slot, record) in ChunkRef::parse(&KEY, &stored).unwrap().entries().map(Result::unwrap) {
+            decoded.set(slot, Some(&record)).unwrap();
+        }
+        for slot in slots(removed) {
+            kept.set(slot, None).unwrap();
+            decoded.set(slot, None).unwrap();
+        }
+        for slot in 0..CHUNK_SLOTS {
+            prop_assert_eq!(
+                kept.get(slot).unwrap().map(|record| record.to_vec()),
+                decoded.get(slot).unwrap().map(|record| record.to_vec())
+            );
+        }
+        let entries = |edit: &ChunkEdit| -> Vec<(usize, Vec<u8>)> {
+            edit.entries().unwrap().into_iter().map(|(slot, record)| (slot, record.to_vec())).collect()
+        };
+        prop_assert_eq!(entries(&kept), entries(&decoded));
+        prop_assert_eq!(kept.encode(&KEY).unwrap(), decoded.encode(&KEY).unwrap());
+        if let Some((slot, record)) = then {
+            kept.set(slot, Some(&record)).unwrap();
+            decoded.set(slot, Some(&record)).unwrap();
+            prop_assert_eq!(kept.encode(&KEY).unwrap(), decoded.encode(&KEY).unwrap());
+        }
+    }
+}
+
+#[test]
+fn removing_every_slot_of_a_stored_chunk_deletes_it() {
+    let (edit, model) = edited(vec![
+        (0, Some(one_record(1, 2, 3, Properties::new()))),
+        (5, Some(one_record(1, 4, 5, Properties::new()))),
+    ]);
+    let stored = edit.encode(&KEY).unwrap().unwrap();
+    let mut kept = ChunkEdit::load(&KEY, &stored).unwrap();
+    for slot in model.keys() {
+        kept.set(*slot, None).unwrap();
+    }
+    assert_eq!(kept.encode(&KEY).unwrap(), None);
+}
+
+#[test]
+fn a_stored_chunk_that_fails_to_read_fails_to_load_as_it_did_when_decoded_whole() {
+    let mut body = ONE_RELATIONSHIP_ENDS.to_vec();
+    body.extend_from_slice(&[1, 4, 1, 0, 0, 0, TAGGED, 0, 1, 1, 1, 0xff]);
+    let stored = handmade(1, &body);
+    let whole: Result<Vec<_>, _> = ChunkRef::parse(&KEY, &stored).unwrap().entries().collect();
+    let error = whole.unwrap_err();
+    assert_eq!(
+        format!("{:?}", ChunkEdit::load(&KEY, &stored).unwrap_err()),
+        format!("{error:?}")
+    );
 }
