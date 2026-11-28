@@ -30,6 +30,7 @@ const MODE_ENV: &str = "RHIZODB_MULTI_WRITER_MODE";
 const TAG_ENV: &str = "RHIZODB_MULTI_WRITER_TAG";
 const COMPACT_ENV: &str = "RHIZODB_MULTI_WRITER_COMPACT";
 const PAD_ENV: &str = "RHIZODB_MULTI_WRITER_PAD";
+const CHURN_ENV: &str = "RHIZODB_MULTI_WRITER_CHURN";
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -79,8 +80,12 @@ fn multi_writer_child() {
             let tag: i64 = std::env::var(TAG_ENV).unwrap().parse().unwrap();
             let compact: i64 = std::env::var(COMPACT_ENV).unwrap().parse().unwrap();
             let pad: usize = std::env::var(PAD_ENV).unwrap().parse().unwrap();
+            let churn: usize = std::env::var(CHURN_ENV).map_or(0, |churn| churn.parse().unwrap());
             let db = writer_options().open(&path).unwrap();
             let start = commits(&db).get(&tag).copied().unwrap_or(0);
+            if churn > 0 {
+                run(&db, &format!("MERGE (:Churn {{w: {tag}}})"));
+            }
             writeln!(stdout, "ready {start}").unwrap();
             stdout.flush().unwrap();
             for n in start..i64::MAX {
@@ -93,6 +98,16 @@ fn multi_writer_child() {
                 );
                 writeln!(stdout, "committed {n}").unwrap();
                 stdout.flush().unwrap();
+                if churn > 0 {
+                    let letter = char::from(b'a' + (n % 26) as u8);
+                    run(
+                        &db,
+                        &format!(
+                            "MATCH (c:Churn {{w: {tag}}}) SET c.pad = '{}'",
+                            letter.to_string().repeat(churn)
+                        ),
+                    );
+                }
                 if n % compact == compact - 1 {
                     db.compact().unwrap();
                 }
@@ -212,6 +227,9 @@ impl Peer {
     /// reported, or panics naming `point` when it is still running.
     fn wait_for_abort(mut self, point: &str) -> Vec<i64> {
         let deadline = Instant::now() + PATIENCE;
+        let committed_at_start = self.committed.len();
+        let mut last_count = committed_at_start;
+        let mut progress_at = Instant::now();
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(!status.success(), "the {} exited cleanly", self.what);
@@ -225,9 +243,32 @@ impl Peer {
             }
             assert!(
                 Instant::now() < deadline,
-                "the {} never reached crash point {point} within {PATIENCE:?}",
-                self.what
+                "the {} never reached crash point {point} within {PATIENCE:?}; it reported {} \
+                 commits, the last {:?}, so it {}",
+                self.what,
+                self.committed.len(),
+                self.committed.last(),
+                if self.committed.len() > committed_at_start {
+                    "kept committing past the point it waited for"
+                } else {
+                    "hung, committing nothing"
+                }
             );
+            if Instant::now() > progress_at + Duration::from_secs(10)
+                && self.committed.len() == last_count
+            {
+                panic!(
+                    "the {} committed nothing for 10 s while it ran toward crash point {point}, \
+                     after {} commits, the last {:?}",
+                    self.what,
+                    self.committed.len(),
+                    self.committed.last()
+                );
+            }
+            if self.committed.len() != last_count {
+                last_count = self.committed.len();
+                progress_at = Instant::now();
+            }
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -370,6 +411,7 @@ fn a_writer_killed_at_each_step_of_a_commit_a_tail_hand_over_or_a_checkpoint_los
             (TAG_ENV, "0".to_owned()),
             (COMPACT_ENV, "3".to_owned()),
             (PAD_ENV, "6000".to_owned()),
+            (CHURN_ENV, "60000".to_owned()),
             tuning.clone(),
             ("RHIZODB_CRASH_POINT", format!("{point}:{hit}")),
         ]
@@ -380,7 +422,8 @@ fn a_writer_killed_at_each_step_of_a_commit_a_tail_hand_over_or_a_checkpoint_los
             let directory = tempfile::tempdir().unwrap();
             let path = directory.path().join("graph.rhizodb");
             drop(writer_options().open(&path).unwrap());
-            let (mut steady, _) = spawn_writer(&path, 1, std::slice::from_ref(&tuning));
+            let quiet = [tuning.clone(), (COMPACT_ENV, i64::MAX.to_string())];
+            let (mut steady, _) = spawn_writer(&path, 1, &quiet);
             steady.wait_for_commits(3);
             let dying =
                 Peer::start(&path, "write", &dying_writer(point, *hit)).wait_for_abort(point);
