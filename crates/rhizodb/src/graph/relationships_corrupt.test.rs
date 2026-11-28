@@ -219,3 +219,42 @@ fn deletes_that_empty_some_chunks_and_thin_others_leave_the_rest_and_pass_the_ch
         );
     }
 }
+
+#[test]
+fn the_check_of_one_process_reads_a_chunk_another_process_damaged_after_it_last_read() {
+    use std::sync::Arc;
+
+    use crate::engine::any_fs::AnyFs;
+    use crate::engine::sim_fs::SimFs;
+    use crate::engine::store::CheckpointMode;
+    use crate::engine::store::Engine;
+    use crate::engine::store::EngineOptions;
+
+    let fs = SimFs::new();
+    let open = || {
+        let options = EngineOptions {
+            checkpoint: CheckpointMode::Inline,
+            ..EngineOptions::default()
+        };
+        let engine =
+            Engine::open_shared(Arc::new(AnyFs::Sim(fs.clone())), "graph.rhizodb", options)
+                .unwrap();
+        Database::from_parts(
+            crate::database::graph_on(engine, false).unwrap(),
+            crate::query::Statements::default(),
+        )
+    };
+    let first = open();
+    let second = open();
+    second
+        .execute(
+            "UNWIND range(0, 99) AS i CREATE (:Item {i: i})-[:R {k: i}]->(:Item {i: i + 100})",
+            &Parameters::new(),
+        )
+        .unwrap();
+    let (key, value) = stored_chunks(&second).remove(0);
+    store_chunk(&second, &key, &silent_damage(&key, &value));
+    assert!(first.graph.storage().is_behind());
+
+    assert_eq!(first.check().unwrap_err().kind(), ErrorKind::CorruptData);
+}
