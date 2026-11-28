@@ -2186,6 +2186,29 @@ fn read_as_the_graph_does(process: &Engine<SimFs>) -> <Engine<SimFs> as Storage>
     process.begin_read().unwrap()
 }
 
+// ast-grep-ignore
+// A commit of a writer whose file system fails from some operation on, as a process that dies at that step, then a checkpoint when `checkpoints`.
+fn try_commit(
+    process: &Engine<SimFs>,
+    number: u64,
+    changes: &[(u64, Option<Vec<u8>>)],
+    checkpoints: bool,
+) -> Result<(), StorageError> {
+    let mut write = process.begin_write()?;
+    for (key, value) in changes {
+        match value {
+            Some(value) => write.put(Table::Nodes, &key.to_be_bytes(), value)?,
+            None => write.delete(Table::Nodes, &key.to_be_bytes())?,
+        }
+    }
+    write.put(Table::Nodes, SEQUENCE_KEY, &number.to_be_bytes())?;
+    write.commit()?;
+    if checkpoints {
+        let _ = process.checkpoint();
+    }
+    Ok(())
+}
+
 fn rows_of(read: &impl ReadTransaction) -> Rows {
     read.scan_prefix(Table::Nodes, &[]).unwrap()
 }
@@ -2209,7 +2232,7 @@ fn random_changes(rng: &mut Rng) -> Vec<(u64, Option<Vec<u8>>)> {
 
 // ast-grep-ignore
 // The same commit sequence in one process and across a session of several, with checkpoints, closes and reopens in the session, must give the same tables at every commit any snapshot reached.
-fn compare_one_process_with_a_session(seed: u64, rounds: u64) {
+fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) {
     let mut rng = Rng(seed);
     let alone = Engine::open(Arc::new(SimFs::new()), NAME, churning()).unwrap();
     let mut states: Vec<Rows> = vec![Vec::new()];
@@ -2266,7 +2289,36 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64) {
                 assert_eq!(rows_of(&read), states[number as usize], "seed {seed}");
             }
         }
-        if rng.below(3) == 0 {
+        if kills && rng.below(3) == 0 {
+            let index = rng.below(DIFFERENTIAL_PROCESSES as u64) as usize;
+            let victim = processes.remove(index);
+            let changes = random_changes(&mut rng);
+            let checkpoints = rng.below(2) == 0;
+            fs.fail_after(rng.below(60), Failure::FromThenOn);
+            let reported = try_commit(&victim, number + 1, &changes, checkpoints).is_ok();
+            drop(victim);
+            fs.heal();
+            let seen = commit_seen(&read_as_the_graph_does(&processes[0]));
+            if reported {
+                assert_eq!(
+                    seen,
+                    number + 1,
+                    "seed {seed}, round {round}: a writer that died lost the commit it reported"
+                );
+            }
+            assert!(
+                seen == number || seen == number + 1,
+                "seed {seed}, round {round}: a writer that died left commit {seen} after {number}"
+            );
+            if seen == number + 1 {
+                number += 1;
+                let mut write = alone.begin_write().unwrap();
+                apply_commit(&mut write, number, &changes);
+                write.commit().unwrap();
+                states.push(rows_of(&alone.begin_read().unwrap()));
+            }
+            processes.push(writer(&fs, uncached()).unwrap());
+        } else if rng.below(3) == 0 {
             let index = rng.below(DIFFERENTIAL_PROCESSES as u64) as usize;
             processes.remove(index).close().unwrap();
             processes.push(writer(&fs, uncached()).unwrap());
@@ -2289,6 +2341,15 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64) {
 fn a_commit_sequence_across_a_session_reads_as_it_does_in_one_process() {
     let seed = crate::test_scale::seed();
     for case in 0..u64::from(crate::test_scale::cases(4)) {
-        compare_one_process_with_a_session(seed.wrapping_add(case), 12);
+        compare_one_process_with_a_session(seed.wrapping_add(case), 12, true);
+    }
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn long_seeded_runs_of_a_session_with_deaths_read_as_one_process_does() {
+    let seed = crate::test_scale::seed();
+    for case in 0..u64::from(crate::test_scale::cases(1)) {
+        compare_one_process_with_a_session(seed.wrapping_add(case), 200, true);
     }
 }

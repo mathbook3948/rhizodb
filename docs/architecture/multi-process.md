@@ -265,6 +265,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Kill tests spawn the test binary as child processes that write numbered commits and read snapshots, kill them at random points, and check that each snapshot every survivor read is a prefix of the reported commits, that the next writer goes on, that a dead process's slot is reclaimed, and that the file reopened alone passes `check` with every reported commit.
 - Phase 3's kill tests kill readers and the writer, and phase 4's add writers in several processes racing for the write lock, checked by the isolation history check across processes.
 - A differential test runs one commit sequence in one process and across several and requires the same final tables and, for every snapshot, the tables of the one-process run at that snapshot's LSN.
+- Its long simulated runs also kill a writer of the session at a random step of a commit or a checkpoint, and require the commit to survive when it was reported, and the session to go on from whichever commit survived.
 - Every wait in a test of real processes, on a child's output, a lock, or a thread, is bounded, so a hang fails the test instead of timing out the job.
 - The release publishes `rhizodb-shm` before `rhizodb`, at the same version.
 - A short run of the kill tests is part of `mise run check`, so every pull request runs real child processes with kills on all three CI platforms, and the long runs are ignored tests that the random and nightly workflows run.
