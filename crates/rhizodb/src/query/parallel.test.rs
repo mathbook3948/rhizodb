@@ -285,6 +285,8 @@ fn an_ordered_limit_over_many_morsels_keeps_the_rows_one_thread_keeps() {
         "MATCH (n:P) RETURN n.id ORDER BY n.k DESC, n.r ASC LIMIT 30",
         "MATCH (n:P) RETURN n.id ORDER BY n.id ASC SKIP 2 LIMIT 3",
         "MATCH (n:P) WHERE n.k IS NOT NULL RETURN n.id, n.k ORDER BY n.k DESC SKIP 3000 LIMIT 4",
+        "MATCH (n:P) RETURN n.id ORDER BY n.id ASC SKIP 8500 LIMIT 5",
+        "MATCH (n:P) RETURN n.id ORDER BY n.id ASC LIMIT 9000",
     ] {
         let (_, ran) = split_run(&dbs, query);
         let (helpers, read) = ran.expect("the match split");
