@@ -1092,6 +1092,9 @@ impl<F: FileSystem + 'static> Engine<F> {
         for _ in 0..JOIN_TRIES {
             let header = held_header(session)?;
             let until = session.log_end();
+            let last_segment = session
+                .published_tail()
+                .map_or(u64::MAX, |tail| tail.segment);
             pages.forget_cached();
             let loaded = load_pages(Arc::clone(pages), header, Retained::default())?;
             let layers = Arc::new(Layers {
@@ -1104,9 +1107,11 @@ impl<F: FileSystem + 'static> Engine<F> {
                 hlc: header.checkpoint_hlc,
                 chain: header.replication.checkpoint_chain,
             };
-            let complete = replica::replay_published(&**fs, name, &header, until, &mut |record| {
-                replay_into(&layers, &mut replayed, record)
-            })?;
+            let bounds = (until, last_segment);
+            let complete =
+                replica::replay_published(&**fs, name, &header, bounds, &mut |record| {
+                    replay_into(&layers, &mut replayed, record)
+                })?;
             if complete {
                 return Ok((loaded, layers, replayed));
             }
@@ -2102,6 +2107,9 @@ impl<F: FileSystem + 'static> Shared<F> {
         let mut applied = false;
         for _ in 0..JOIN_TRIES {
             let until = session.log_end();
+            let last_segment = session
+                .published_tail()
+                .map_or(u64::MAX, |tail| tail.segment);
             let next = lock(&shared.published).view.snapshot + 1;
             let header = lock(&shared.durable).header;
             let complete = replica::follow_published(
@@ -2110,7 +2118,7 @@ impl<F: FileSystem + 'static> Shared<F> {
                 &header,
                 &mut cursor,
                 next,
-                until,
+                (until, last_segment),
                 &mut |record| {
                     applied = true;
                     self.follow_record(record)

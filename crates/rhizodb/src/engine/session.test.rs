@@ -1593,3 +1593,116 @@ fn a_writer_removes_the_segment_a_dead_writer_started_past_the_tail_before_a_rec
     drop(read);
     alone.check().unwrap();
 }
+
+// ast-grep-ignore
+// Leaves the segment after the last one as a writer that took the tail over and died right after it started that segment leaves it: named for LSN `first_lsn`, holding no record.
+fn leave_a_started_segment(fs: &SimFs, first_lsn: u64) -> u64 {
+    use crate::engine::wal::segment_files;
+    use crate::engine::wal::segment_name;
+    use crate::engine::wal_format::SegmentHeader;
+    let last = *segment_files(fs, NAME).unwrap().last().unwrap();
+    let header = crate::engine::store::read_header(
+        &fs.open(NAME, crate::engine::store::block_size().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+    .0;
+    let started = fs
+        .create(
+            &segment_name(NAME, last + 1),
+            crate::engine::block_file::BlockSize::new(crate::engine::layout::WAL_BLOCK).unwrap(),
+        )
+        .unwrap();
+    let mut block = SegmentHeader {
+        minor: crate::engine::header::FORMAT_MINOR,
+        record_unit: crate::engine::wal_format::RECORD_UNIT as u32,
+        database_id: header.database_id,
+        shard_id: header.shard_id,
+        sequence: last + 1,
+        first_lsn,
+        salt: header.wal.salt,
+        ..SegmentHeader::default()
+    }
+    .encode();
+    block.resize(crate::engine::wal_format::RECORD_UNIT, 0);
+    started.write(0, &block).unwrap();
+    started.sync().unwrap();
+    drop(started);
+    fs.sync_names().unwrap();
+    last + 1
+}
+
+fn roomy() -> EngineOptions {
+    EngineOptions {
+        segment_target: 1 << 20,
+        wal_limit: 1 << 22,
+        memtable_limit: 1 << 22,
+        ..churning()
+    }
+}
+
+fn tiny(engine: &Engine<SimFs>, round: u8) {
+    let mut write = engine.begin_write().unwrap();
+    write.put(Table::Nodes, &[0], &[round]).unwrap();
+    write.commit().unwrap();
+}
+
+// ast-grep-ignore
+// The reader's half: the started segment is named after an LSN that the segment before it holds, and a reader that meets it before any writer removes it must read that LSN where the tail says it is.
+#[test]
+fn a_reader_never_follows_the_log_into_a_segment_a_dead_writer_started_past_the_tail() {
+    let fs = SimFs::new();
+    let writer = writer(&fs, roomy()).unwrap();
+    for round in 1..4 {
+        tiny(&writer, round);
+    }
+    writer.checkpoint().unwrap();
+    let follower = reader(&fs, 0).unwrap();
+    let first_lsn = writer.header().checkpoint_lsn + 1;
+    for round in 4..6 {
+        tiny(&writer, round);
+    }
+    leave_a_started_segment(&fs, first_lsn);
+    let caught = within(
+        "a reader following beside a dead writer's segment".to_owned(),
+        {
+            move || {
+                follower.catch_up().unwrap();
+                let read = follower.begin_read().unwrap();
+                read.get(Table::Nodes, &[0]).unwrap().unwrap()[0]
+            }
+        },
+    );
+    assert_eq!(caught, 5);
+}
+
+// ast-grep-ignore
+// The writer's half: a writer whose own tail is the published one still removes the segment after it, which another writer took the tail over to start and died.
+#[test]
+fn a_writer_whose_tail_another_writer_took_over_and_died_removes_the_segment_it_started() {
+    use crate::engine::wal::segment_files;
+    let fs = SimFs::new();
+    let writer = writer(&fs, roomy()).unwrap();
+    for round in 1..4 {
+        tiny(&writer, round);
+    }
+    let started = leave_a_started_segment(&fs, writer.header().checkpoint_lsn + 4);
+    tiny(&writer, 4);
+    assert!(
+        !segment_files(&fs, NAME).unwrap().contains(&started),
+        "the segment a dead writer started outlived the next commit"
+    );
+    let follower = reader(&fs, 0).unwrap();
+    tiny(&writer, 5);
+    follower.catch_up().unwrap();
+    assert_eq!(round_seen_one(&follower), 5);
+}
+
+fn round_seen_one(engine: &Engine<SimFs>) -> u8 {
+    engine
+        .begin_read()
+        .unwrap()
+        .get(Table::Nodes, &[0])
+        .unwrap()
+        .unwrap()[0]
+}

@@ -522,12 +522,19 @@ impl<F: FileSystem> Wal<F> {
 
     /// Moves this log to the end `tail` that another writer of the session published, opening
     /// the segments it started, and removes any segment past that end, which a writer that died
-    /// started and never published.
+    /// started and never published. It removes the segment after the tail even when this log
+    /// already ends there, since a writer that took the tail over may have died once it started
+    /// that segment and before it published a record.
     pub(crate) fn follow(&mut self, tail: (u64, u64, u64)) -> Result<(), EngineError> {
-        if self.tail()? == tail {
-            return Ok(());
-        }
         let (segment, _, _) = tail;
+        if self.tail()? == tail {
+            let after = segment_name(&self.base, segment + 1);
+            return match self.fs.remove(&after) {
+                Ok(()) => Ok(self.fs.sync_names()?),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error.into()),
+            };
+        }
         let last = self.last_sequence();
         if segment < last {
             return Err(EngineError::corrupt(format!(

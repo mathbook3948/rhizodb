@@ -125,6 +125,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Before a read or write transaction begins, a process compares the log end the side file publishes with the last LSN it holds, and begins at once when they match.
 - When records are new, the process reads them from the log segments up to the published end, checks each record's checksum and chain hash, and applies it to its memtable, as an open replays the log.
 - A process never reads a record past the published end, so it never sees a record that is still being appended or that a dead writer tore.
+- A process reads no segment past the one the published tail names, and a writer that takes the tail over, its own included, removes the segment after it, since a writer that died once it started that segment leaves it named for an LSN that the next writer appends to the segment before it.
 - `changes_since` in any process serves only the records that process has caught up with, since it reads no further than its own published view.
 - `position` catches up first, so it reports the end the side file publishes.
 - Catching up with a configuration record updates the process's term history and its writer's term, as `apply` does through `note_config`, so `changes_since`, `position`, and the next commit use the newest term of the session.
