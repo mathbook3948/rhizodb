@@ -104,18 +104,6 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         Self { holds, ..self }
     }
 
-    /// This environment, reading through `caches`, which an earlier environment over the same
-    /// transaction may have filled. The writes made in between leave `caches` valid: its
-    /// readers hold only stored state, which the transaction writes back at commit alone and
-    /// which every read checks the transaction's own writes before, and its token and index
-    /// caches hold only what no write takes away.
-    pub(crate) fn with_caches(self, caches: &'a Caches) -> Self {
-        Self {
-            caches: Held::Shared(caches),
-            ..self
-        }
-    }
-
     pub(crate) fn new(
         tx: &'a GraphTx<T>,
         slots: usize,
@@ -124,6 +112,63 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         graveyard: &'a Graveyard,
         patterns: &'a Patterns,
         limits: Limits,
+    ) -> Self {
+        Self::holding(
+            tx,
+            slots,
+            parameters,
+            now,
+            graveyard,
+            patterns,
+            limits,
+            Held::Own(Box::default()),
+        )
+    }
+
+    /// An environment reading through `caches`, which an earlier environment over the same
+    /// transaction may have filled. The writes made in between leave `caches` valid: its
+    /// readers hold only stored state, which the transaction writes back at commit alone and
+    /// which every read checks the transaction's own writes before, and its token and index
+    /// caches hold only what no write takes away.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the caches join the inputs of every environment"
+    )]
+    pub(crate) fn sharing(
+        tx: &'a GraphTx<T>,
+        slots: usize,
+        parameters: &'a [Datum],
+        now: &'a Clocks,
+        graveyard: &'a Graveyard,
+        patterns: &'a Patterns,
+        limits: Limits,
+        caches: &'a Caches,
+    ) -> Self {
+        Self::holding(
+            tx,
+            slots,
+            parameters,
+            now,
+            graveyard,
+            patterns,
+            limits,
+            Held::Shared(caches),
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the caches join the inputs of every environment"
+    )]
+    fn holding(
+        tx: &'a GraphTx<T>,
+        slots: usize,
+        parameters: &'a [Datum],
+        now: &'a Clocks,
+        graveyard: &'a Graveyard,
+        patterns: &'a Patterns,
+        limits: Limits,
+        caches: Held<'a>,
     ) -> Self {
         Self {
             tx,
@@ -134,7 +179,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             patterns,
             limits,
             check: None,
-            caches: Held::Own(Box::default()),
+            caches,
             node_counts: RefCell::default(),
             morsel: None,
             holds: &[],
