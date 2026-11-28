@@ -260,7 +260,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The simulation runs each process of a session as an engine in one test process, on the simulated file system and a simulated side file, and is deterministic for a seed.
 - A simulated kill drops a process's locks, memory, and slot owner, and keeps the files, the page cache, and the side file.
 - A simulated power loss also drops the side file and every write since the last sync.
-- Shuttle models in the `interleavings` crate explore the join, catch-up, slot, and reuse protocols across interleavings of processes.
+- Shuttle models in the `interleavings` crate explore the election and the removal of the side file, the join against a checkpoint's reuse, catch-up and adoption, and the reclaim of a slot across interleavings of processes, each beside an order that would break it, which the model shows failing.
 - Kill tests spawn the test binary as child processes that write numbered commits and read snapshots, kill them at random points, and check that each snapshot every survivor read is a prefix of the reported commits, that the next writer goes on, that a dead process's slot is reclaimed, and that the file reopened alone passes `check` with every reported commit.
 - Phase 3's kill tests kill readers and the writer, and phase 4's add writers in several processes racing for the write lock, checked by the isolation history check across processes.
 - A differential test runs one commit sequence in one process and across several and requires the same final tables and, for every snapshot, the tables of the one-process run at that snapshot's LSN.
