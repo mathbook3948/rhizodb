@@ -2148,8 +2148,9 @@ impl<T: WriteTransaction> GraphTx<T> {
                 let key = relationships::chunk_key(chunk);
                 let edit = self
                     .transaction
-                    .get_with(Table::RelationshipChunks, &key, |bytes| {
-                        ChunkEdit::load(&key, bytes)
+                    .get_with(Table::RelationshipChunks, &key, |bytes| match record {
+                        Some(_) => ChunkEdit::load_records(&key, bytes),
+                        None => ChunkEdit::load(&key, bytes),
                     })?
                     .unwrap_or_default();
                 self.relationship_bytes += edit.bytes();

@@ -506,10 +506,7 @@ proptest! {
             return Ok(());
         };
         let mut kept = ChunkEdit::load(&KEY, &stored).unwrap();
-        let mut decoded = ChunkEdit::default();
-        for (slot, record) in ChunkRef::parse(&KEY, &stored).unwrap().entries().map(Result::unwrap) {
-            decoded.set(slot, Some(&record)).unwrap();
-        }
+        let mut decoded = ChunkEdit::load_records(&KEY, &stored).unwrap();
         for slot in slots(removed) {
             kept.set(slot, None).unwrap();
             decoded.set(slot, None).unwrap();

@@ -1051,6 +1051,22 @@ impl Default for Held {
 }
 
 impl ChunkEdit {
+    /// The chunk stored under `key`, checked against its checksum and read whole, with its
+    /// records decoded, for a transaction about to put a record into it.
+    pub(crate) fn load_records(key: &[u8], bytes: &[u8]) -> Result<Self, GraphError> {
+        let mut records = Vec::new();
+        let mut held = 0;
+        for entry in ChunkRef::parse(key, bytes)?.entries() {
+            let (slot, record) = entry?;
+            held += record.len();
+            records.push((slot as u8, record.into_boxed_slice()));
+        }
+        Ok(Self {
+            held: Held::Records(records),
+            bytes: held,
+        })
+    }
+
     /// The chunk stored under `key`, checked against its checksum and read whole, kept as
     /// stored until a record is put into it.
     pub(crate) fn load(key: &[u8], bytes: &[u8]) -> Result<Self, GraphError> {
