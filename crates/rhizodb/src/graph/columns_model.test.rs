@@ -1148,9 +1148,10 @@ fn a_scan_of_part_of_a_group_reads_only_the_segments_and_deltas_of_its_slots() {
     let (_fs, graph, mut model) = graph_of(slots, |id| {
         Values::from([("a", PropertyValue::Integer(id as i64))])
     });
-    let (first, last) = (200, 400);
+    let segment = columns::SEGMENT_SLOTS as u64;
+    let (first, last) = (200, 7 * segment);
     let mut write = graph.write().unwrap();
-    for id in [10, 300] {
+    for id in [10, 4 * segment, 300, last] {
         set(
             &mut write,
             &mut model,
@@ -1161,15 +1162,14 @@ fn a_scan_of_part_of_a_group_reads_only_the_segments_and_deltas_of_its_slots() {
     }
     write.commit().unwrap();
     let read = graph.read().unwrap();
-    assert_eq!(stored(&read).deltas, BTreeMap::from([(0, 2)]));
+    assert_eq!(stored(&read).deltas, BTreeMap::from([(0, 4)]));
     let a = read.lookup_token::<PropertyKey>("a").unwrap().unwrap();
     let tokens = [Some(a)];
     let part = read
         .scan_nodes(NodeId(first), NodeId(last), &tokens)
         .unwrap();
     let whole = read.scan_group(NodeId(first), &tokens).unwrap();
-    let segment = columns::SEGMENT_SLOTS as u64;
-    let covered = first / segment * segment..last.div_ceil(segment) * segment;
+    let covered = first / segment * segment..(last / segment + 1) * segment;
     for id in 0..slots {
         let expected = &model.nodes[&id].1["a"];
         let in_whole = whole
