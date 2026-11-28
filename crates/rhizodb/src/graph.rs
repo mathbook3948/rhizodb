@@ -1119,7 +1119,15 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Option<RelationshipRecord>, GraphError> {
         #[cfg(test)]
         tests::note(tests::Read::RelationshipDecode);
-        self.with_relationship(id, |bytes| Ok(RelationshipRecord::decode(bytes)?))
+        let (chunk, slot) = relationships::locate(id);
+        if let Some(edit) = self.relationship_chunks.get(&chunk) {
+            return edit.record(slot);
+        }
+        self.read_relationship(
+            id,
+            |bytes| Ok(RelationshipRecord::decode(bytes)?),
+            |chunk, slot| chunk.record(slot),
+        )
     }
 
     fn read_relationship<R>(
