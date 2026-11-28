@@ -1166,7 +1166,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
                     "another open holds the database file outside this path's session, as an \
-                     open through another path or link does",
+                     exclusive open or an open through another path or link does",
                 )
                 .into());
             }

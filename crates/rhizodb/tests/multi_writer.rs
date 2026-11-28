@@ -330,6 +330,16 @@ fn holds_every_reported_commit(path: &Path, reported: &BTreeMap<i64, i64>, what:
 // The main evidence of phase 4: writers die at random points of commits, tail hand-overs, and checkpoints, and no reported commit is lost.
 #[test]
 fn writers_killed_at_random_points_lose_no_reported_commit_and_readers_read_whole_prefixes() {
+    kill_writers_at_random(12);
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn writers_killed_at_random_points_over_many_lives_lose_no_reported_commit() {
+    kill_writers_at_random(150);
+}
+
+fn kill_writers_at_random(lives: u64) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
     drop(writer_options().open(&path).unwrap());
@@ -339,7 +349,7 @@ fn writers_killed_at_random_points_lose_no_reported_commit_and_readers_read_whol
         .map(|tag| (tag, spawn_writer(&path, tag, &[]).0))
         .collect();
     let mut readers = Vec::new();
-    for life in 0..12 {
+    for life in 0..lives {
         for (_, writer) in &mut writers {
             writer.wait_for_commits(1 + (next(&mut seed) % 6) as usize);
         }

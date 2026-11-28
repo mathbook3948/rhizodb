@@ -362,15 +362,21 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Ok(());
         }
         let shared = &*self.shared;
-        if shared.raise_observed_term(term) < term && top(&self.epochs()).term < term {
+        let fences = shared.raise_observed_term(term) < term && top(&self.epochs()).term < term;
+        if fences {
             shared.fence();
         }
         if shared.writes_on_this_thread() {
             return Err(refuse(
                 ErrorKind::WriteTransactionOnThisThread,
                 format!(
-                    "term {term} fenced the writer, and becomes durable only once the write \
-                     transaction on this thread ends"
+                    "term {term} {}becomes durable only once the write transaction on this \
+                     thread ends",
+                    if fences {
+                        "fenced the writer, and "
+                    } else {
+                        ""
+                    }
                 ),
                 None,
             ));
