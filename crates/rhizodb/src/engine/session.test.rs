@@ -1115,7 +1115,7 @@ fn the_checkpoint_lock_is_a_byte_of_its_own_that_one_holder_at_a_time_takes() {
 // A build of another layout reads these words where this one wrote others, so any change here must bump LAYOUT too.
 #[test]
 fn the_side_file_layout_is_pinned_to_its_version() {
-    assert_eq!(LAYOUT, 3);
+    assert_eq!(LAYOUT, 4);
     let fields = [
         Field::Magic,
         Field::Layout,
@@ -1129,22 +1129,32 @@ fn the_side_file_layout_is_pinned_to_its_version() {
         Field::HeaderVersion,
         Field::LogEnd,
         Field::TailVersion,
+        Field::Role,
+        Field::ObservedTerm,
+        Field::ReplicationVersion,
+        Field::PeersVersion,
     ];
     let indexes: Vec<usize> = fields.iter().map(|field| field.index()).collect();
-    assert_eq!(indexes, (0..12).collect::<Vec<_>>());
+    assert_eq!(indexes, (0..16).collect::<Vec<_>>());
     assert_eq!((HEADER.base, HEADER.len, HEADER.end()), (16, 512, 1042));
     assert_eq!((TAIL.base, TAIL.len, TAIL.end()), (1042, 8, 1060));
+    assert_eq!(
+        (REPLICATION.base, REPLICATION.len, REPLICATION.end()),
+        (1060, 4, 1070)
+    );
+    assert_eq!((PEERS.base, PEERS.len, PEERS.end()), (1070, 321, 1714));
     assert_eq!((SLOT_BASE, SLOT_WORDS, WORDS), (3840, 2, 4096));
     let offsets = [
         SideLock::Gate,
         SideLock::Session,
         SideLock::Write,
         SideLock::Checkpoint,
+        SideLock::Peers,
         SideLock::Slot(0),
         SideLock::Slot(SLOTS - 1),
     ]
     .map(|lock| lock.offset() - LOCKS_FROM);
-    assert_eq!(offsets, [0, 1, 2, 3, 64, 191]);
+    assert_eq!(offsets, [0, 1, 2, 3, 4, 64, 191]);
     assert_eq!(LOCKS_FROM, 1 << 40);
 }
 
@@ -1733,4 +1743,105 @@ fn a_writer_taking_over_a_tail_another_writer_moved_removes_the_segment_a_dead_w
     let alone = Engine::open(Arc::new(crashed), NAME, roomy()).unwrap();
     assert_eq!(round_seen_one(&alone), 5);
     alone.check().unwrap();
+}
+
+#[test]
+fn a_fence_raises_the_count_turns_a_writer_fenced_and_keeps_any_other_role() {
+    let writer = RoleWord::new(Role::Writer);
+    assert_eq!((writer.role(), writer.fences()), (Some(Role::Writer), 0));
+    let fenced = writer.fenced();
+    assert_eq!((fenced.role(), fenced.fences()), (Some(Role::Fenced), 1));
+    let again = fenced.fenced();
+    assert_eq!((again.role(), again.fences()), (Some(Role::Fenced), 2));
+    let replica = RoleWord::new(Role::Replica).fenced();
+    assert_eq!((replica.role(), replica.fences()), (Some(Role::Replica), 1));
+    let promoted = again.with_role(Role::Writer);
+    assert_eq!(
+        (promoted.role(), promoted.fences()),
+        (Some(Role::Writer), 2)
+    );
+    assert_eq!(RoleWord(0).role(), None);
+}
+
+#[test]
+fn a_role_change_from_a_word_another_process_fenced_since_fails_with_that_word() {
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    let read = session.role_word();
+    let writer = read.with_role(Role::Writer);
+    session.change_role(read, writer).unwrap();
+    let seen = session.role_word();
+    let fenced = session.fence();
+    assert_eq!(fenced.role(), Some(Role::Fenced));
+    assert_eq!(
+        session.change_role(seen, seen.with_role(Role::Writer)),
+        Err(fenced),
+        "a promote that read the word before the fence undid it"
+    );
+    assert_eq!(session.role_word(), fenced);
+    assert_eq!(session.observe_term(7), 0);
+    assert_eq!(session.observe_term(5), 7);
+    assert_eq!(session.observed_term(), 7);
+}
+
+#[test]
+fn the_replication_record_and_a_full_table_of_peers_round_trip_through_the_side_file() {
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    assert_eq!(session.published_replication(), None);
+    assert_eq!(session.published_peers(), None);
+    session.lock_write().unwrap();
+    session.lock_peers().unwrap();
+    let record = ReplicationRecord {
+        seen_term: 9,
+        replica: true,
+        incarnation: (u128::from(u64::MAX) << 64) | 3,
+    };
+    session.publish_replication(record);
+    assert_eq!(session.published_replication(), Some(record));
+    let peers: Vec<(Vec<u8>, u64)> = (0..PEER_LIMIT)
+        .map(|peer| {
+            (
+                vec![peer as u8 + 1; 1 + peer * 63 / (PEER_LIMIT - 1)],
+                peer as u64 * 11,
+            )
+        })
+        .collect();
+    assert_eq!(peers.last().unwrap().0.len(), 64);
+    session.publish_peers(&peers);
+    assert_eq!(session.published_peers(), Some(peers));
+    session.publish_peers(&[]);
+    assert_eq!(session.published_peers(), Some(Vec::new()));
+}
+
+#[test]
+fn the_peers_lock_is_a_byte_of_its_own_and_guards_every_publish_of_the_peers() {
+    let fs = written(1);
+    let (session, _file) = first_session(&fs);
+    session.ready().unwrap();
+    let theirs = fs.open_side(&side_name(NAME)).unwrap();
+    session.lock_peers().unwrap();
+    assert!(!theirs.try_lock(SideLock::Peers, Lock::Exclusive).unwrap());
+    session.publish_peers(&[(b"peer".to_vec(), 4)]);
+    session.unlock_peers().unwrap();
+    assert!(theirs.try_lock(SideLock::Peers, Lock::Exclusive).unwrap());
+    theirs.unlock(SideLock::Peers).unwrap();
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.publish_peers(&[]);
+    }));
+    assert!(
+        refused.is_err(),
+        "the peers were published without the peers lock"
+    );
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        session.publish_replication(ReplicationRecord {
+            seen_term: 1,
+            replica: false,
+            incarnation: 1,
+        });
+    }));
+    assert!(
+        refused.is_err(),
+        "the replication record was published without the write lock"
+    );
 }
