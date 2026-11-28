@@ -654,7 +654,7 @@ impl<S: Storage> Graph<S> {
         Ok(crate::storage::backup::write(&self.storage, path)?)
     }
 
-    fn catch_up(&self) -> Result<(), GraphError> {
+    pub(crate) fn catch_up(&self) -> Result<(), GraphError> {
         if self.storage.is_behind() {
             self.storage.catch_up()?;
         }
