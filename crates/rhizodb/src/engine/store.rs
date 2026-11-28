@@ -1165,8 +1165,9 @@ impl<F: FileSystem + 'static> Engine<F> {
             Joined::Alone { recheck: true } => {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    "another open holds the database file outside this path's session, as an \
-                     open through another path or link does",
+                    "another open holds the database file outside this path's session: an \
+                     exclusive open, an open through another path or link, or a first open of \
+                     the session that took over half a second to create the side file",
                 )
                 .into());
             }

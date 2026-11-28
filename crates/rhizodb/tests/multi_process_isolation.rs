@@ -2,7 +2,8 @@
 //! multi-process session at once, each with threads of its own, and checks the whole history
 //! for isolation anomalies. Processes take the session's write lock in turn and read each
 //! other's commits, so the history must still be strictly serializable, with real-time order
-//! taken from the clock every process of the machine shares. Every wait on a child is bounded.
+//! taken from the clock every process of the machine shares, which the test checks never went
+//! back and kept pace with a monotonic clock while the children ran. Every wait on a child is bounded.
 
 mod support;
 
@@ -16,6 +17,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
+use std::time::Instant;
 
 use rhizodb::Database;
 use rhizodb::OpenOptions;
@@ -31,6 +33,7 @@ const PROCESSES: u64 = 3;
 const THREADS_PER_PROCESS: u64 = 2;
 const FAST_TRANSACTIONS_PER_THREAD: u64 = 80;
 const PATIENCE: Duration = Duration::from_secs(120);
+const CLOCK_DRIFT: Duration = Duration::from_millis(250);
 
 fn writer_options() -> OpenOptions {
     OpenOptions::new().multi_process(true)
@@ -252,6 +255,7 @@ fn check_across_processes(seed: u64, per_thread: u64) {
     for (process, child) in running.iter().enumerate() {
         child.ready(process as u64);
     }
+    let (began, began_wall) = (Instant::now(), wall());
     for child in &mut running {
         child.go();
     }
@@ -260,11 +264,26 @@ fn check_across_processes(seed: u64, per_thread: u64) {
         .enumerate()
         .flat_map(|(process, running)| running.history(process as u64))
         .collect();
+    let (elapsed, ended_wall) = (began.elapsed(), wall());
     let history: Vec<Txn> = lines
         .iter()
         .enumerate()
         .map(|(id, line)| decode(id, line))
         .collect();
+    let drift = (ended_wall - began_wall).abs_diff(elapsed.as_nanos());
+    assert!(
+        drift <= CLOCK_DRIFT.as_nanos(),
+        "the wall clock moved {drift} ns apart from this process's monotonic clock while the \
+         children ran, so real-time order across processes is unknown"
+    );
+    for txn in &history {
+        assert!(
+            began_wall <= txn.start && txn.start <= txn.end && txn.end <= ended_wall,
+            "transaction {} of thread {} ran outside the run by the wall clock",
+            txn.id,
+            txn.thread
+        );
+    }
     let finals = final_lists(&Database::open(&path).unwrap());
     let found = anomalies(&history, &finals);
     assert!(

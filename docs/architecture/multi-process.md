@@ -86,7 +86,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Every open, on every platform, takes the gate lock exclusively, then the session lock shared, and then tries to turn it into an exclusive one, and an open whose try succeeds is the first of a new session, since every process that held the session lock closed or died.
 - On Unix that try is one `fcntl` call, which the kernel makes atomically, and on Windows, which has no atomic upgrade, the open releases its shared lock and tries the exclusive one, which is safe since only a holder of the gate elects.
 - An open checks, after it takes the gate and before it takes the session lock or maps anything, that its handle is still the side file the path names, so it never elects itself on a side file that a last process unlinked.
-- An open that finds no side file and the database file locked exclusively waits a bounded time before it takes that lock for an exclusive open's, since another first opener holds it for the moment it creates the side file.
+- An open that finds no side file and the database file locked exclusively waits up to half a second before it takes that lock for an exclusive open's, since another first opener holds it for the moment it creates the side file.
 - On Windows an open that finds the path refusing access, as a side file being removed does, closes its handle and opens the path again, a bounded number of times, and then fails with `DatabaseAlreadyOpen`, since that refusal may also be a real access denial.
 - The first process holds the gate and its exclusive session lock until it is ready and has claimed its slot, so every other open waits for it at the gate.
 - A first process that dies before it is ready leaves both locks free, so the next open finds itself the first and resets the side file again.
@@ -278,7 +278,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Step 4 adds the differential test and the long simulated runs.
 - Step 5 takes the write lock for each write transaction, catches up before each one, lets any process checkpoint under the checkpoint lock, and moves the replication role, the record behind it, and the acknowledged peers into the side file, with kill tests of writers in several child processes, which completes phase 4.
 - Step 6 adds the isolation history check across processes and the long runs of the kill tests.
-- The isolation history check across processes runs its writers in several child processes started at once, takes real-time order from the wall clock every process of the machine shares, and checks the whole history with the checker of the one-process history.
+- The isolation history check across processes runs its writers in several child processes started at once, takes real-time order from the wall clock every process of the machine shares, fails when a child's reading of that clock goes back or the clock drifts more than 250 milliseconds from the parent's monotonic clock over the run, and checks the whole history with the checker of the one-process history.
 - A build with `--cfg crash_points` aborts its process at named steps of a commit, a hand-over of the tail, and a checkpoint, and the check runs the kill tests of writers at every such step on each CI platform.
 
 ## Open

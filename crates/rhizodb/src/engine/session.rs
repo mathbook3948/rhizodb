@@ -237,7 +237,7 @@ const OPEN_TRIES: usize = 200;
 
 // ast-grep-ignore
 // The first opener of a session holds the database file exclusively only while it creates the side file, so a lock refused for this long is an exclusive open's.
-const CREATING_TRIES: usize = 40;
+const CREATING_TRIES: usize = 100;
 
 // ast-grep-ignore
 // A read-only mount or a file system without sessions may still show a file a writer elsewhere changes.

@@ -9,7 +9,9 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::Barrier;
+use std::sync::Mutex;
 use std::sync::OnceLock;
+use std::sync::PoisonError;
 use std::thread;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -34,10 +36,21 @@ pub fn monotonic() -> Moment {
 }
 
 /// Nanoseconds since the Unix epoch, from the clock every process of one machine shares.
+/// That clock can be set back, which would make real-time order wrong, so a reading below an
+/// earlier one of this process panics instead of entering a history.
 pub fn wall() -> Moment {
-    SystemTime::now()
+    static LAST: Mutex<Moment> = Mutex::new(0);
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    let now = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |since| since.as_nanos())
+        .map_or(0, |since| since.as_nanos());
+    assert!(
+        now >= *last,
+        "the wall clock went back by {} ns, so real-time order across processes is unknown",
+        *last - now
+    );
+    *last = now;
+    now
 }
 
 #[derive(Clone, Debug)]
