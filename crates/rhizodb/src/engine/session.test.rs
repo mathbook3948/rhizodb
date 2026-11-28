@@ -2178,6 +2178,8 @@ fn long_segments() -> EngineOptions {
 
 type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
+type Changes = Vec<(u64, Option<Vec<u8>>)>;
+
 // ast-grep-ignore
 // One commit of the sequence: its puts and deletes, and the sequence key that names it, so a snapshot says which commit it reached.
 fn apply_commit(
@@ -2239,18 +2241,16 @@ const DEATH_POINTS: [&str; 10] = [
 ];
 
 // ast-grep-ignore
-// A death at these steps unwinds out of the commit, since the steps after them touch no file, so only a panic stops the process before it publishes what it wrote. At the other steps the process dies as every later operation of its files fails, so its own error paths end the checkpoint it runs.
-// ast-grep-ignore
-// The named steps of a checkpoint, a compaction, and the removal of the log it released.
-const CHECKPOINT_POINTS: [&str; 6] = [
+// The steps that every checkpoint or compaction reaches, so a death armed at one of them always comes.
+const CHECKPOINT_POINTS: [&str; 4] = [
     "checkpoint-lock-taken",
-    "stage-written",
     "header-written",
     "header-published",
-    "segments-removed",
     "compacted",
 ];
 
+// ast-grep-ignore
+// A death at these steps unwinds out of the commit, since the steps after them touch no file, so only a panic stops the process before it publishes what it wrote. At the other steps the process dies as every later operation of its files fails, so its own error paths end the checkpoint it runs.
 const PANICKING_POINTS: [&str; 4] = [
     "commit-durable",
     "tail-published",
@@ -2268,7 +2268,49 @@ struct Deaths {
     of_every_process: u64,
     past_the_tail: u64,
     behind_past_the_tail: u64,
+    pending_back: u64,
     dealt: u64,
+}
+
+// ast-grep-ignore
+// Every process of the session dies at once, and as many open again, the first of them recovering the log.
+fn every_process_dies(fs: &SimFs, processes: &mut Vec<Engine<SimFs>>, rng: &mut Rng) {
+    fs.fail_after(0, Failure::FromThenOn);
+    for process in processes.drain(..) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(process)));
+    }
+    fs.heal();
+    while processes.len() < DIFFERENTIAL_PROCESSES {
+        processes.push(session_process(fs, rng));
+    }
+}
+
+// ast-grep-ignore
+// A commit a dead writer made durable and never reported, which its survivors read as absent, may come back once every process died, as a crash of one process leaves it, unless a survivor committed since; it returns how many came back.
+fn settle_pending(
+    alone: &Engine<SimFs>,
+    states: &mut Vec<Rows>,
+    number: &mut u64,
+    pending: &mut Option<Changes>,
+    seen: u64,
+) -> u64 {
+    match pending.take() {
+        Some(changes) if seen == *number + 1 => {
+            *number += 1;
+            let mut write = alone.begin_write().unwrap();
+            apply_commit(&mut write, *number, &changes);
+            write.commit().unwrap();
+            states.push(rows_of(&alone.begin_read().unwrap()));
+            1
+        }
+        _ => {
+            assert_eq!(
+                seen, *number,
+                "a recovery found another commit than the last"
+            );
+            0
+        }
+    }
 }
 
 // ast-grep-ignore
@@ -2322,6 +2364,7 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
         .map(|_| session_process(&fs, &mut rng))
         .collect();
     let mut number = 0;
+    let mut pending: Option<Changes> = None;
     for round in 0..rounds {
         {
             let mut held = Vec::new();
@@ -2336,6 +2379,7 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                 let mut write = process.begin_write().unwrap();
                 apply_commit(&mut write, number, &changes);
                 write.commit().unwrap();
+                pending = None;
                 match rng.below(10) {
                     0..=1 => processes[rng.below(DIFFERENTIAL_PROCESSES as u64) as usize]
                         .checkpoint()
@@ -2363,6 +2407,7 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                                     })
                                     .collect();
                                 commit_in_both(&alone, &mut states, &mut number, other, &changes);
+                                pending = None;
                                 other.checkpoint().unwrap();
                                 other.compact().unwrap();
                             }
@@ -2391,9 +2436,24 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                 assert_eq!(rows_of(&read), states[number as usize], "seed {seed}");
             }
         }
-        let kind = deaths.dealt % 5;
-        let dies = kills && rng.below(3) == 0;
-        if (dies && kind == 4) || (kills && round == rounds / 2 && deaths.past_the_tail == 0) {
+        let forced_checkpoint = kills && round == rounds / 3 && deaths.in_checkpoint == 0;
+        let forced_past_the_tail = kills && round == rounds / 2 && deaths.past_the_tail == 0;
+        let dies = (kills && rng.below(3) == 0) || forced_checkpoint || forced_past_the_tail;
+        if dies && pending.is_some() {
+            every_process_dies(&fs, &mut processes, &mut rng);
+            deaths.of_every_process += 1;
+            let seen = commit_seen(&read_as_the_graph_does(&processes[0]));
+            deaths.pending_back +=
+                settle_pending(&alone, &mut states, &mut number, &mut pending, seen);
+        }
+        let kind = if forced_checkpoint {
+            2
+        } else if forced_past_the_tail {
+            4
+        } else {
+            deaths.dealt % 5
+        };
+        if dies && kind == 4 {
             deaths.dealt += 1;
             for behind_first in [true, false] {
                 for process in processes.iter_mut().take(2) {
@@ -2423,6 +2483,13 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                 fs.fail_after(0, Failure::FromThenOn);
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(victim)));
                 fs.heal();
+                let tail = processes[0].log_segment();
+                let segments = crate::engine::wal::segment_files(&fs, NAME).unwrap();
+                assert!(
+                    segments.iter().any(|segment| *segment > tail),
+                    "seed {seed}, round {round}: the dead writer left no segment past the tail \
+                     {tail}: {segments:?}"
+                );
                 deaths.past_the_tail += 1;
                 if behind_first {
                     deaths.behind_past_the_tail += 1;
@@ -2444,16 +2511,8 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                          segment past its tail {tail} that a dead writer started: {segments:?}"
                     );
                 }
-                fs.fail_after(0, Failure::FromThenOn);
-                for process in processes.drain(..) {
-                    let _ =
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(process)));
-                }
-                fs.heal();
+                every_process_dies(&fs, &mut processes, &mut rng);
                 deaths.of_every_process += 1;
-                while processes.len() < DIFFERENTIAL_PROCESSES {
-                    processes.push(session_process(&fs, &mut rng));
-                }
                 assert_eq!(
                     commit_seen(&read_as_the_graph_does(&processes[0])),
                     number,
@@ -2480,50 +2539,68 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                     1 + rng.below(3),
                 ),
             };
-            let maintains = kind == 2 || rng.below(2) == 0;
-            if kind == 3 && rng.below(3) == 0 {
+            let fired = Arc::new(AtomicBool::new(false));
+            let by_sync = kind == 3 && rng.below(3) == 0;
+            if by_sync {
                 fs.fail_sync_after(rng.below(16), Failure::FromThenOn);
             } else {
                 let failing = fs.clone();
+                let firing = Arc::clone(&fired);
                 let death: crate::engine::crash_point::Death = if PANICKING_POINTS.contains(&point)
                 {
-                    Box::new(move || panic!("a simulated process died at {point}"))
+                    Box::new(move || {
+                        firing.store(true, Ordering::SeqCst);
+                        panic!("a simulated process died at {point}")
+                    })
                 } else {
-                    Box::new(move || failing.fail_after(0, Failure::FromThenOn))
+                    Box::new(move || {
+                        firing.store(true, Ordering::SeqCst);
+                        failing.fail_after(0, Failure::FromThenOn);
+                    })
                 };
                 crate::engine::crash_point::die_at(Some((point, hit, death)));
             }
+            let maintains = kind == 2 || rng.below(2) == 0;
+            let steps = if kind == 3 { 1 + rng.below(8) } else { 8 };
             let mut attempted = Vec::new();
             let mut reported = 0;
-            'burst: for victim in &victims {
-                for _ in 0..if kind == 3 { 1 + rng.below(8) } else { 8 } {
-                    let changes = random_changes(&mut rng);
-                    let attempt = number + attempted.len() as u64 + 1;
-                    attempted.push(changes);
-                    let committed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        try_commit(victim, attempt, attempted.last().unwrap())
-                    }));
-                    if !matches!(committed, Ok(Ok(()))) {
-                        deaths.in_commit += 1;
-                        break 'burst;
+            let victim = &victims[0];
+            for step in 0..steps + 16 {
+                if step >= steps && (by_sync || kind == 3 || fired.load(Ordering::SeqCst)) {
+                    break;
+                }
+                let changes = random_changes(&mut rng);
+                let attempt = number + attempted.len() as u64 + 1;
+                attempted.push(changes);
+                let committed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    try_commit(victim, attempt, attempted.last().unwrap())
+                }));
+                if fired.load(Ordering::SeqCst) || !matches!(committed, Ok(Ok(()))) {
+                    deaths.in_commit += 1;
+                    break;
+                }
+                reported += 1;
+                let maintained = match if maintains { step % 2 } else { 2 } {
+                    0 => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        victim.checkpoint()
+                    })),
+                    1 => {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| victim.compact()))
                     }
-                    reported += 1;
-                    let maintained = match if maintains { rng.below(2) } else { 2 } {
-                        0 => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            victim.checkpoint()
-                        })),
-                        1 => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            victim.compact()
-                        })),
-                        _ => Ok(Ok(())),
-                    };
-                    if !matches!(maintained, Ok(Ok(()))) {
-                        deaths.in_checkpoint += 1;
-                        break 'burst;
-                    }
+                    _ => Ok(Ok(())),
+                };
+                if fired.load(Ordering::SeqCst) || !matches!(maintained, Ok(Ok(()))) {
+                    deaths.in_checkpoint += 1;
+                    break;
                 }
             }
             crate::engine::crash_point::die_at(None);
+            if kind < 3 {
+                assert!(
+                    fired.load(Ordering::SeqCst),
+                    "seed {seed}, round {round}: the death armed at {point}:{hit} never came"
+                );
+            }
             fs.fail_after(0, Failure::FromThenOn);
             for victim in victims {
                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(victim)));
@@ -2550,18 +2627,19 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
             if seen > number + reported {
                 deaths.durable_unreported += 1;
             }
-            let dead_record_may_remain_past_the_tail = (seen - number) < attempted.len() as u64;
-            for changes in &attempted[..(seen - number) as usize] {
+            let unseen = attempted.split_off((seen - number) as usize);
+            for changes in &attempted {
                 number += 1;
                 let mut write = alone.begin_write().unwrap();
                 apply_commit(&mut write, number, changes);
                 write.commit().unwrap();
                 states.push(rows_of(&alone.begin_read().unwrap()));
             }
-            if dead_record_may_remain_past_the_tail {
-                let changes = random_changes(&mut rng);
-                commit_in_both(&alone, &mut states, &mut number, &processes[0], &changes);
-            }
+            pending = if every {
+                None
+            } else {
+                unseen.into_iter().next()
+            };
         } else if rng.below(3) == 0 {
             let index = rng.below(DIFFERENTIAL_PROCESSES as u64) as usize;
             processes.remove(index).close().unwrap();
@@ -2584,6 +2662,8 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
         }
     }
     let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
+    let seen = commit_seen(&reopened.begin_read().unwrap());
+    deaths.pending_back += settle_pending(&alone, &mut states, &mut number, &mut pending, seen);
     assert_eq!(
         rows_of(&reopened.begin_read().unwrap()),
         states[number as usize],
@@ -2631,6 +2711,8 @@ fn a_commit_sequence_across_a_session_reads_as_it_does_in_one_process() {
         deaths.of_every_process += more.of_every_process;
         deaths.past_the_tail += more.past_the_tail;
         deaths.behind_past_the_tail += more.behind_past_the_tail;
+        deaths.pending_back += more.pending_back;
+        deaths.dealt += more.dealt;
     }
     assert_deaths_landed(&deaths);
 }
