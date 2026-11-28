@@ -1455,7 +1455,7 @@ impl<T: ReadTransaction> GraphTx<T> {
     }
 
     pub(crate) fn node_ids(&self) -> Result<Vec<NodeId>, GraphError> {
-        self.collect_node_ids(None)
+        self.node_ids_reserving(None, 0)
     }
 
     /// The nodes that carry `label`, in ascending ID order.
@@ -1463,11 +1463,18 @@ impl<T: ReadTransaction> GraphTx<T> {
         &self,
         label: Token<Label>,
     ) -> Result<Vec<NodeId>, GraphError> {
-        self.collect_node_ids(Some(label))
+        self.node_ids_reserving(Some(label), 0)
     }
 
-    fn collect_node_ids(&self, label: Option<Token<Label>>) -> Result<Vec<NodeId>, GraphError> {
+    /// The nodes that carry `label`, or every node when it is none, in ascending ID order, in a
+    /// list made for `expected` nodes up front when that much memory is at hand.
+    pub(crate) fn node_ids_reserving(
+        &self,
+        label: Option<Token<Label>>,
+        expected: usize,
+    ) -> Result<Vec<NodeId>, GraphError> {
         let mut ids = Vec::new();
+        let _ = ids.try_reserve_exact(expected);
         self.visit_node_groups(0, label, |_, group| {
             ids.extend_from_slice(group);
             Ok::<_, GraphError>(true)
