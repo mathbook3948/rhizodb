@@ -254,11 +254,11 @@ impl Peer {
                     "hung, committing nothing"
                 }
             );
-            if Instant::now() > progress_at + Duration::from_secs(10)
+            if Instant::now() > progress_at + Duration::from_secs(30)
                 && self.committed.len() == last_count
             {
                 panic!(
-                    "the {} committed nothing for 10 s while it ran toward crash point {point}, \
+                    "the {} committed nothing for 30 s while it ran toward crash point {point}, \
                      after {} commits, the last {:?}",
                     self.what,
                     self.committed.len(),

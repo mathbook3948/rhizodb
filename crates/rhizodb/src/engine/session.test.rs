@@ -1706,3 +1706,31 @@ fn round_seen_one(engine: &Engine<SimFs>) -> u8 {
         .unwrap()
         .unwrap()[0]
 }
+
+// ast-grep-ignore
+// Another writer published a tail past this writer's, so only the hand-over to that tail removes the segment a dead writer started after it, before a recovery meets it.
+#[test]
+fn a_writer_taking_over_a_tail_another_writer_moved_removes_the_segment_a_dead_writer_started_after_it()
+ {
+    use crate::engine::wal::segment_files;
+    let fs = SimFs::new();
+    let first = writer(&fs, roomy()).unwrap();
+    let second = writer(&fs, roomy()).unwrap();
+    for round in 1..4 {
+        tiny(&first, round);
+    }
+    tiny(&second, 4);
+    let next = 5;
+    let started = leave_a_started_segment(&fs, next);
+    tiny(&first, 5);
+    assert!(
+        !segment_files(&fs, NAME).unwrap().contains(&started),
+        "the segment a dead writer started outlived a hand-over of a moved tail"
+    );
+    let crashed = fs.crash(crate::engine::sim_fs::Crash::DropUnsynced);
+    drop(second);
+    drop(first);
+    let alone = Engine::open(Arc::new(crashed), NAME, roomy()).unwrap();
+    assert_eq!(round_seen_one(&alone), 5);
+    alone.check().unwrap();
+}
