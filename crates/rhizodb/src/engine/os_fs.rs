@@ -547,9 +547,16 @@ static WRITE_RETRIES: AtomicU64 = AtomicU64::new(0);
 
 /// How many times a write of this process to a database file has waited behind another process's
 /// lock on the file.
-#[cfg(windows)]
+#[cfg(all(windows, feature = "test-hooks"))]
 pub(crate) fn write_retries() -> u64 {
     WRITE_RETRIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// How many times a write of this process to a database file has waited behind another process's
+/// lock on the file, which only Windows makes a write do.
+#[cfg(all(not(windows), feature = "test-hooks"))]
+pub(crate) fn write_retries() -> u64 {
+    0
 }
 
 #[cfg(windows)]
