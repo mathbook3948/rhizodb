@@ -924,9 +924,11 @@ pub(crate) struct Cursor {
 /// Hands each record of the log that `header` starts, from LSN `next` up to `until`, to
 /// `apply`, reading on from `cursor` when it points at `next`, and returns whether it reached
 /// `until`. It reads no segment past `last_segment`, which the session's published tail names,
-/// since a segment past it is one a writer that died started and never wrote. Every writer
-/// removes such a segment before it appends, so the bound only defends against one that
-/// outlives that removal. It returns
+/// since a segment past it is one a writer that died started and never wrote. The bound on the
+/// scan for a first segment is load-bearing: a reader that meets such a segment before the next
+/// writer removes it would take it for the segment of the next LSN. The bound on moving to the
+/// next segment, and the one [`replay_published`] keeps, only defend against a segment that
+/// outlives the writers' removal. It returns
 /// `false` when a segment it needs is gone or belongs to a newer log, since a checkpoint
 /// another process wrote since released it.
 pub(crate) fn follow_published<F: FileSystem>(

@@ -209,6 +209,9 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - An open without a session keeps the same role word, observed-term word, and rules in its own memory, so single-process code takes the same path.
 - An observed-term word beside the role word holds the highest term any process has heard of in the session, and `observe_term` raises it by a sequentially consistent `fetch_max` before its fence.
 - The observed-term word may be lost when the session restarts, since the writer then opens fenced anyway.
+- The role word, the observed-term word, the record of the seen term, the replica mark, and the incarnation, and a table of the acknowledged peers with the LSN each acknowledged take words of their own in the side file, and the peer table holds as many peers as a header records.
+- The peer table is a record of its own that only a holder of the session's peers lock writes, so an `acknowledge` in any process waits for no write transaction.
+- No process waits for another lock while it holds the peers lock, so the peers lock adds no order to the others.
 - `promote` and `declare_replica` take the write lock and decide from the record and from the higher of the seen term and the observed term, never from a copy in the process.
 - `promote` sets the writer role by a compare-and-swap from the role word it read, and fails with `Fenced` or `WriterBusy` instead of deciding again when the counter changed, so it never undoes a fence from `demote` or `observe_term`.
 - After that compare-and-swap, `promote` loads the observed term again with sequential consistency, fences again and fails with `Fenced` when it is above its own term, since that store and load pair with `observe_term`'s as a Dekker pattern.
