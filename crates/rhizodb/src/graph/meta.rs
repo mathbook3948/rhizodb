@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::hash::Hasher;
@@ -159,8 +160,26 @@ pub(crate) fn parse_label_set(bytes: &[u8]) -> Result<Arc<[Token<Label>]>, Graph
     Ok(labels)
 }
 
-/// Label sets by ID and by key. A label set never changes once interned, so the committed ones
-/// can be shared by every transaction.
+/// The value of a label set's entry by its labels: the set's ID and how many live nodes have it.
+pub(crate) fn encode_set_uses(set: LabelSetId, uses: u64) -> [u8; 12] {
+    let mut bytes = [0u8; 12];
+    bytes[..4].copy_from_slice(&set.0.to_be_bytes());
+    bytes[4..].copy_from_slice(&uses.to_be_bytes());
+    bytes
+}
+
+/// The ID and the live node count that a label set's entry by its labels holds.
+pub(crate) fn parse_set_uses(bytes: &[u8]) -> Result<(LabelSetId, u64), GraphError> {
+    let bytes: &[u8; 12] = bytes.try_into().map_err(|_| DecodeError::UnexpectedEnd)?;
+    let (set, uses) = bytes.split_at(4);
+    let set = u32::from_be_bytes(set.try_into().map_err(|_| DecodeError::UnexpectedEnd)?);
+    let uses = u64::from_be_bytes(uses.try_into().map_err(|_| DecodeError::UnexpectedEnd)?);
+    Ok((LabelSetId(set), uses))
+}
+
+/// Label sets by ID and by key. A label set ID never names other labels once interned, so the
+/// committed ones can be shared by every transaction, though a writer checks by key that a set
+/// is still stored, since a set no node has is deleted.
 #[derive(Debug, Default)]
 pub(crate) struct LabelSetCache {
     by_id: RwLock<SetsById>,
@@ -197,20 +216,6 @@ impl LabelSetCache {
     pub(crate) fn id(&self, key: &[u8]) -> Option<LabelSetId> {
         let by_key = self.by_key.read().unwrap_or_else(PoisonError::into_inner);
         by_key.get(key).copied().map(LabelSetId)
-    }
-
-    pub(crate) fn remove(&self, set: LabelSetId) {
-        let removed = self
-            .by_id
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&set.0);
-        if let Some(labels) = removed {
-            self.by_key
-                .write()
-                .unwrap_or_else(PoisonError::into_inner)
-                .remove(&label_set_key(&labels));
-        }
     }
 
     pub(crate) fn insert(&self, set: LabelSetId, labels: Arc<[Token<Label>]>) {
@@ -657,12 +662,21 @@ pub(crate) struct GroupEdit {
     chunk: Option<Box<[u8]>>,
     live: u64,
     stored_deltas: BTreeMap<usize, Slot>,
+    stored_after: BTreeMap<usize, Slot>,
     current: BTreeMap<usize, Slot>,
     touched: BTreeMap<usize, Slot>,
     fresh: usize,
     rewrite: bool,
     full: Option<MetaEdit>,
     view: OnceLock<MetaEdit>,
+}
+
+/// The label sets one edited group names in its chunk's dictionary or its deltas, as stored and
+/// as its commit leaves it, so commit counts the groups that name each label set.
+#[derive(Debug)]
+pub(crate) struct References {
+    pub(crate) before: BTreeSet<LabelSetId>,
+    pub(crate) after: BTreeSet<LabelSetId>,
 }
 
 /// What commit writes for one edited group.
@@ -707,6 +721,7 @@ impl GroupEdit {
             rewrite: chunk.is_none(),
             chunk,
             stored_deltas: BTreeMap::new(),
+            stored_after: BTreeMap::new(),
             current: BTreeMap::new(),
             touched: BTreeMap::new(),
             fresh: 0,
@@ -722,6 +737,7 @@ impl GroupEdit {
             }
             edit.live = counted(edit.live, delta.before, delta.after)?;
             edit.stored_deltas.insert(delta.slot, delta.before);
+            edit.stored_after.insert(delta.slot, delta.after);
             edit.current.insert(delta.slot, delta.after);
         }
         Ok(edit)
@@ -796,17 +812,34 @@ impl GroupEdit {
         Ok(())
     }
 
-    pub(crate) fn flush(self) -> Result<Flush, GraphError> {
+    fn stored_references(&self) -> Result<BTreeSet<LabelSetId>, GraphError> {
+        let mut sets: BTreeSet<LabelSetId> = match &self.chunk {
+            Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
+            None => BTreeSet::new(),
+        };
+        sets.extend(self.stored_after.values().flatten());
+        sets.remove(&LabelSetId::EMPTY);
+        Ok(sets)
+    }
+
+    /// What commit writes for the group, with the label sets the group names before and after.
+    pub(crate) fn flush(self) -> Result<(Flush, References), GraphError> {
+        let before = self.stored_references()?;
         if self.rewrite || self.chunk.is_none() || self.live == 0 {
             let view = match (self.full, self.view.into_inner()) {
                 (Some(full), _) => full,
                 (None, Some(view)) => view,
                 (None, None) => decode(self.chunk.as_deref(), &self.current)?,
             };
-            return Ok(Flush::Rewrite {
-                view: Box::new(view),
-                stale: self.stored_deltas.into_keys().collect(),
-            });
+            let mut after: BTreeSet<LabelSetId> = view.uses().map(|(set, _)| set).collect();
+            after.remove(&LabelSetId::EMPTY);
+            return Ok((
+                Flush::Rewrite {
+                    view: Box::new(view),
+                    stale: self.stored_deltas.into_keys().collect(),
+                },
+                References { before, after },
+            ));
         }
         let mut put = Vec::new();
         let mut delete = Vec::new();
@@ -822,7 +855,18 @@ impl GroupEdit {
                 delete.push(*slot);
             }
         }
-        Ok(Flush::Deltas { put, delete })
+        let mut after: BTreeSet<LabelSetId> = match &self.chunk {
+            Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
+            None => BTreeSet::new(),
+        };
+        for (slot, state) in &self.stored_after {
+            if !self.touched.contains_key(slot) {
+                after.extend(*state);
+            }
+        }
+        after.extend(put.iter().filter_map(|delta| delta.after));
+        after.remove(&LabelSetId::EMPTY);
+        Ok((Flush::Deltas { put, delete }, References { before, after }))
     }
 }
 

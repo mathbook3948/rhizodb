@@ -102,6 +102,11 @@ pub(crate) enum IntegrityViolation {
     },
     NonCanonicalAdjacency(SegmentId),
     LabelSetTablesDisagree(u32),
+    LabelSetUses {
+        set: u32,
+        stored: u64,
+        actual: u64,
+    },
     UnknownLabelSet {
         node: NodeId,
         set: u32,
@@ -145,7 +150,9 @@ impl<T: ReadTransaction> GraphTx<T> {
         self.check_format_version(&mut violations)?;
         let named = self.check_tokens(&mut violations)?;
         let label_sets = self.load_label_sets(&mut violations)?;
-        let nodes = self.load_nodes(&label_sets, &mut violations)?;
+        let mut groups_naming = BTreeMap::new();
+        let nodes = self.load_nodes(&label_sets, &mut groups_naming, &mut violations)?;
+        self.check_label_set_uses(&groups_naming, &mut violations)?;
         let relationships = self.load_relationships(&mut violations)?;
         let adjacency = self.load_adjacency(&mut violations)?;
         let indexes = self.load_indexes(&mut violations)?;
@@ -342,9 +349,9 @@ impl<T: ReadTransaction> GraphTx<T> {
         }
         let mut by_key = BTreeMap::new();
         for (key, value) in self.transaction.scan_prefix(Table::LabelSetByTokens, &[])? {
-            match (meta::parse_label_set(&key), decode_u32(&value)) {
-                (Ok(_), Ok(id)) => {
-                    by_key.insert(key, id);
+            match (meta::parse_label_set(&key), meta::parse_set_uses(&value)) {
+                (Ok(_), Ok((set, _))) => {
+                    by_key.insert(key, set.0);
                 }
                 _ => violations.push(IntegrityViolation::Undecodable {
                     table: Table::LabelSetByTokens,
@@ -366,15 +373,55 @@ impl<T: ReadTransaction> GraphTx<T> {
             }
         }
         by_id.insert(LabelSetId::EMPTY, Arc::from([]));
-        for (set, (key, _)) in &self.new_label_sets {
+        for (set, key) in &self.new_label_sets {
             by_id.insert(*set, meta::parse_label_set(key)?);
         }
         Ok(by_id)
     }
 
+    fn check_label_set_uses(
+        &self,
+        named: &BTreeMap<LabelSetId, u64>,
+        violations: &mut Vec<IntegrityViolation>,
+    ) -> Result<(), GraphError> {
+        let mut pending: BTreeMap<LabelSetId, i64> = BTreeMap::new();
+        for edit in self.meta.values() {
+            let (_, references) = edit.clone().flush()?;
+            for set in references.after.difference(&references.before) {
+                *pending.entry(*set).or_default() += 1;
+            }
+            for set in references.before.difference(&references.after) {
+                *pending.entry(*set).or_default() -= 1;
+            }
+        }
+        let mut stored: BTreeMap<LabelSetId, i64> = BTreeMap::new();
+        for (_, value) in self.transaction.scan_prefix(Table::LabelSetByTokens, &[])? {
+            if let Ok((set, groups)) = meta::parse_set_uses(&value) {
+                stored.insert(set, i64::try_from(groups).unwrap_or(i64::MAX));
+            }
+        }
+        for (set, change) in pending {
+            *stored.entry(set).or_default() += change;
+        }
+        let sets: BTreeSet<LabelSetId> = stored.keys().chain(named.keys()).copied().collect();
+        for set in sets {
+            let stored = stored.get(&set).copied().unwrap_or_default();
+            let actual = named.get(&set).copied().unwrap_or_default();
+            if stored != i64::try_from(actual).unwrap_or(i64::MAX) {
+                violations.push(IntegrityViolation::LabelSetUses {
+                    set: set.0,
+                    stored: u64::try_from(stored).unwrap_or_default(),
+                    actual,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn load_nodes(
         &self,
         label_sets: &LabelSets,
+        named: &mut BTreeMap<LabelSetId, u64>,
         violations: &mut Vec<IntegrityViolation>,
     ) -> Result<BTreeMap<NodeId, NodeRecord>, GraphError> {
         let mut entries: BTreeMap<Vec<u8>, Vec<u8>> = self
@@ -383,7 +430,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             .into_iter()
             .collect();
         for (group, edit) in &self.meta {
-            match edit.clone().flush()? {
+            match edit.clone().flush()?.0 {
                 Flush::Rewrite { view, stale } => {
                     let key = meta::meta_key(*group).to_vec();
                     match view.encode(*group, |set| self.label_set(set))? {
@@ -420,6 +467,25 @@ impl<T: ReadTransaction> GraphTx<T> {
                     table: Table::NodeChunks,
                     key,
                 }),
+            }
+        }
+        for (group, stored) in &groups {
+            let mut sets: BTreeSet<LabelSetId> = stored
+                .chunk
+                .as_deref()
+                .and_then(|chunk| MetaBytes::parse(*group, chunk).ok())
+                .map(|chunk| chunk.head().dictionary().collect())
+                .unwrap_or_default();
+            sets.extend(
+                stored
+                    .deltas
+                    .iter()
+                    .filter_map(|(key, value)| Delta::parse(key, value).ok())
+                    .filter_map(|delta| delta.after),
+            );
+            sets.remove(&LabelSetId::EMPTY);
+            for set in sets {
+                *named.entry(set).or_default() += 1;
             }
         }
         let mut live = BTreeMap::new();

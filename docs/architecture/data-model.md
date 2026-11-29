@@ -65,7 +65,13 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A node's labels live only in node meta, and its properties live only in property columns.
 - Each distinct set of labels is interned once to a `u32` label set ID in two tables, one by ID and one by labels.
 - Label set ID 0 is the empty set and has no stored entry.
-- Label sets are never deleted.
+- A label set's entry by its labels also counts the row groups whose node meta chunk or deltas name the set, and a commit that leaves no group naming a set deletes both its entries, so a graph whose labels change keeps only the sets it names.
+- A group counts for a set while its chunk or a delta names the set, not only while a live node has it, since a read resolves every set a chunk names, and a chunk keeps naming a set its deltas moved every node off until a rewrite.
+- A commit writes a set's count only when a group starts or stops naming the set, so a commit that changes nodes of groups that already name their sets writes no count.
+- A label set ID is never reused, so an ID in a cache or an older snapshot keeps naming the same labels, and a write transaction looks a set up by its labels in its own reads rather than in the shared cache, since another process, or the writer a replica followed, may have deleted it.
+- The integrity check compares each label set's count with the groups that name it, so a set no group names is a violation.
+- The upgrade to graph format 16 counts the groups that name each label set and deletes the sets no group names, so a file earlier releases wrote passes that check.
+- Tokens are never deleted, since index definitions, keyword postings, column, adjacency, and property index keys, and relationship chunks store token IDs, and counting their uses would cost every commit that writes them.
 - A write transaction stores only the label sets its live nodes have at commit, so a set a node passes through between clauses or statements never reaches the file.
 - A node meta chunk lists the label sets its group uses and stores each slot's position in that list, with no positions when the group uses one label set.
 - A node meta chunk keeps the live count of its group and of each label in its group.

@@ -38,6 +38,7 @@ pub(crate) enum UpgradeStep {
     RelationshipChecksums,
     RelationshipColumns,
     OrphanColumns,
+    LabelSetUses,
 }
 
 impl UpgradeStep {
@@ -49,6 +50,7 @@ impl UpgradeStep {
             Self::RelationshipChecksums => 4,
             Self::RelationshipColumns => 5,
             Self::OrphanColumns => 6,
+            Self::LabelSetUses => 7,
         }
     }
 
@@ -60,6 +62,7 @@ impl UpgradeStep {
             4 => Some(Self::RelationshipChecksums),
             5 => Some(Self::RelationshipColumns),
             6 => Some(Self::OrphanColumns),
+            7 => Some(Self::LabelSetUses),
             _ => None,
         }
     }
