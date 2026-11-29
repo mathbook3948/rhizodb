@@ -1904,7 +1904,7 @@ fn opening_a_database_of_another_tokenizer_as_its_writer_checkpoints_the_rebuilt
         .transaction
         .get(Table::Metadata, keys::TOKENIZER_KEY)
         .unwrap();
-    assert_eq!(stored, Some(tokenize::fingerprint()));
+    assert_eq!(stored, Some(tokenize::fingerprint().to_vec()));
 }
 
 #[test]

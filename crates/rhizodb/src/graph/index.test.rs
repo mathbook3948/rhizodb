@@ -672,7 +672,7 @@ fn opening_a_database_recorded_under_older_unicode_tables_records_the_current_to
         read.transaction
             .get(Table::Metadata, keys::TOKENIZER_KEY)
             .unwrap(),
-        Some(tokenize::fingerprint())
+        Some(tokenize::fingerprint().to_vec())
     );
     assert_eq!(
         read.keyword_search("words", ElementKind::Node, "current", 10)
@@ -691,7 +691,7 @@ fn opening_records_the_current_tokenizer() {
         .transaction
         .get(Table::Metadata, keys::TOKENIZER_KEY)
         .unwrap();
-    assert_eq!(stored, Some(tokenize::fingerprint()));
+    assert_eq!(stored, Some(tokenize::fingerprint().to_vec()));
 }
 
 #[test]

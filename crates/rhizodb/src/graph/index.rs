@@ -775,7 +775,7 @@ impl<T: ReadTransaction> GraphTx<T> {
     /// fingerprint records.
     pub(crate) fn tokenizer_is_current(&self) -> Result<bool, GraphError> {
         let stored = self.transaction.get(Table::Metadata, keys::TOKENIZER_KEY)?;
-        Ok(stored.as_deref() == Some(tokenize::fingerprint().as_slice()))
+        Ok(stored.as_deref() == Some(tokenize::fingerprint()))
     }
 
     /// Every index, by name.
@@ -1377,7 +1377,7 @@ impl<T: WriteTransaction> GraphTx<T> {
         Ok(self.transaction.put(
             Table::Metadata,
             keys::TOKENIZER_KEY,
-            &tokenize::fingerprint(),
+            tokenize::fingerprint(),
         )?)
     }
 

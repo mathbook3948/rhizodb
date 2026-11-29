@@ -1,3 +1,4 @@
+use std::sync::OnceLock;
 use unicode_normalization::IsNormalized;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::is_nfkc_quick;
@@ -37,9 +38,11 @@ pub(crate) fn unicode_versions() -> [(u64, u64, u64); 3] {
     ]
 }
 
-/// The tokenizer's fingerprint under the tables of this build, as [`fingerprint_of`] gives it.
-pub(crate) fn fingerprint() -> Vec<u8> {
-    fingerprint_of(&unicode_versions())
+/// The tokenizer's fingerprint under the tables of this build, as [`fingerprint_of`] gives it,
+/// computed once per process since it depends on the build alone.
+pub(crate) fn fingerprint() -> &'static [u8] {
+    static FINGERPRINT: OnceLock<Vec<u8>> = OnceLock::new();
+    FINGERPRINT.get_or_init(|| fingerprint_of(&unicode_versions()))
 }
 
 /// The tokenizer's version, the Unicode version of each table in `unicode`, and its terms and
