@@ -3,6 +3,7 @@ use std::sync::LazyLock;
 use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::graph::ElementKind;
+use crate::graph::GraphError;
 use crate::graph::GraphTx;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
@@ -136,15 +137,27 @@ impl Builtin {
             }
             _ => return Ok(Vec::new()),
         };
-        Ok(found
+        found
             .into_iter()
             .map(|(id, score)| {
-                let found = match element {
-                    ElementKind::Node => Datum::Node(NodeId(id)),
-                    ElementKind::Relationship => Datum::Relationship(RelationshipId(id)),
+                let (found, exists) = match element {
+                    ElementKind::Node => (
+                        Datum::Node(NodeId(id)),
+                        tx.node_label_set(NodeId(id))?.is_some(),
+                    ),
+                    ElementKind::Relationship => (
+                        Datum::Relationship(RelationshipId(id)),
+                        tx.relationship(RelationshipId(id))?.is_some(),
+                    ),
                 };
-                vec![found, Datum::Float(score)]
+                if !exists {
+                    return Err(GraphError::Corrupt(
+                        "an index entry names an element that does not exist",
+                    )
+                    .into());
+                }
+                Ok(vec![found, Datum::Float(score)])
             })
-            .collect())
+            .collect()
     }
 }
