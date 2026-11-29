@@ -286,3 +286,78 @@ fn a_log_an_older_release_named_in_another_letter_case_replays_on_any_open_that_
         assert_eq!(count(&db), 150);
     }
 }
+
+// ast-grep-ignore
+// A stale log of another database left beside a cleanly closed file under another letter case of its name holds numbers the file's own new log takes, which a volume that ignores letter case would refuse to create, so the open that writes removes it first and starts its log.
+#[test]
+fn a_stale_log_under_another_letter_case_beside_a_clean_file_is_removed_before_the_log_starts() {
+    let directory = tempfile::tempdir().unwrap();
+    let other = directory.path().join("other.rhizodb");
+    crash_through(&other, &other);
+    let quiet = directory.path().join("graph.rhizodb");
+    let db = Database::open(&quiet).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    drop(db);
+    let mut moved = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("other.rhizodb-wal-") {
+            for number in 1..=4_u64 {
+                std::fs::copy(
+                    directory.path().join(&name),
+                    directory
+                        .path()
+                        .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+                )
+                .unwrap();
+            }
+            let _ = sequence;
+            moved += 1;
+        }
+    }
+    assert!(moved > 0);
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 100);
+    run(&db, "INSERT (:Item {i: 101})");
+    drop(db);
+    let names: Vec<String> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+        "{names:?}"
+    );
+    assert_eq!(count(&Database::open(&quiet).unwrap()), 101);
+}
+
+// ast-grep-ignore
+// Letter case beyond ASCII and, on macOS, another Unicode normalization of the name reach the same file, so a log a crash left under either spelling replays through the stored one.
+#[test]
+fn a_log_under_a_non_ascii_case_or_normalization_variant_replays_through_the_stored_name() {
+    let mut variants = vec![("gr\u{e4}ph.rhizodb", "GR\u{c4}PH.RHIZODB")];
+    if cfg!(target_os = "macos") {
+        variants.push(("gr\u{e4}ph.rhizodb", "gra\u{308}ph.rhizodb"));
+    }
+    for (stored, variant) in variants {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(stored);
+        crash_through(&path, &path);
+        let prefix = format!("{stored}-wal-");
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if let Some(sequence) = name.strip_prefix(&prefix) {
+                std::fs::rename(
+                    directory.path().join(&name),
+                    directory.path().join(format!("{variant}-wal-{sequence}")),
+                )
+                .unwrap();
+            }
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(count(&db), 150, "{variant}");
+        drop(db);
+        let db = Database::open(directory.path().join(variant)).unwrap();
+        assert_eq!(count(&db), 150, "{variant}");
+    }
+}

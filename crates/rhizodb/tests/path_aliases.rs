@@ -517,3 +517,33 @@ fn a_log_under_another_name_of_the_file_is_refused_read_only_and_moved_by_a_mult
     assert!(segments(&sibling).is_empty());
     assert_every_path_sees_every_commit(&[&a.real, &sibling]);
 }
+
+// ast-grep-ignore
+// A stale log beside a symlink to the file, left by a database the file has since been replaced with another, is not the file's log, so it neither blocks an open nor gets moved, and the file's own log after a later crash still replays.
+#[test]
+fn a_stale_log_beside_a_symlink_never_blocks_the_file_it_was_replaced_by() {
+    let a = aliases();
+    let backup = a.real.with_file_name("backup.rhizodb");
+    let db = Database::open(&a.real).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    db.backup_to(&backup).unwrap();
+    drop(db);
+    std::fs::remove_file(&a.real).unwrap();
+    crash_through(&a.real, &a.real);
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&segments(&a.real), &sibling);
+    std::fs::rename(&backup, &a.real).unwrap();
+    let stale = segments(&sibling);
+    assert!(!stale.is_empty());
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 100);
+    drop(db);
+    assert_eq!(segments(&sibling), stale);
+    crash_through(&a.real, &a.real);
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 250);
+    db.check().unwrap();
+    drop(db);
+    assert_eq!(segments(&sibling), stale);
+}

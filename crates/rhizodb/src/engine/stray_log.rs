@@ -8,13 +8,16 @@ use super::block_file::BlockSize;
 use super::block_file::FileSystem;
 use super::block_file::SECTOR_SIZE;
 use super::error::EngineError;
+use super::layout::WAL_BLOCK;
 use super::os_fs::OsFile;
 use super::os_fs::OsFs;
 use super::store::Engine;
 use super::store::EngineOptions;
+use super::store::read_header;
 use super::wal::segment_files;
 use super::wal::segment_name;
 use super::wal::segment_sequence;
+use super::wal_format::SegmentHeader;
 
 /// Where a database file, or a symlink to it, lies: a directory and a file name in it.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +76,61 @@ impl Place {
     fn segment(&self, sequence: u64) -> PathBuf {
         self.directory.join(segment_name(&self.name, sequence))
     }
+}
+
+// ast-grep-ignore
+// Whether the segments named after `stray` hold the log of the file at `real`: true when the first of them names this database and the log its header names, false when it names another database or log, and None when it cannot be read, which only a replay can settle.
+pub(crate) fn holds_the_log(real: &Place, stray: &Place) -> Result<Option<bool>, EngineError> {
+    let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
+    let database = OsFs::new(&real.directory).open(&real.name, sector)?;
+    let (header, _) = read_header(&database)?;
+    let Some(&first) = stray.segments()?.first() else {
+        return Ok(Some(false));
+    };
+    let unit = BlockSize::new(WAL_BLOCK).ok_or(EngineError::TooLarge)?;
+    let Ok(file) = OsFs::new(&stray.directory).open(&segment_name(&stray.name, first), unit) else {
+        return Ok(None);
+    };
+    let mut block = vec![0; WAL_BLOCK];
+    if file.block_count()? == 0 || file.read(0, &mut block).is_err() {
+        return Ok(None);
+    }
+    let Ok(segment) = SegmentHeader::decode(&block) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        segment.database_id == header.database_id && segment.salt == header.wal.salt,
+    ))
+}
+
+/// Removes the segments named after `stray`, another name of the file at `real`, while it holds
+/// the file's lock and they name another database or log than the file's header, so the file's
+/// own new log never meets a segment of the same number on a volume that ignores letter case.
+pub(crate) fn remove_stale(real: &Place, stray: &Place) -> Result<(), EngineError> {
+    let directory = OsFs::new(&real.directory);
+    let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
+    let database = directory.open(&real.name, sector)?;
+    database
+        .lock_or_refuse_where_unsupported()
+        .map_err(|error| match error.kind() {
+            io::ErrorKind::Unsupported => refusal(
+                real,
+                stray,
+                "the file system has no file locks, so another process could be using the log",
+            ),
+            _ => error.into(),
+        })?;
+    if holds_the_log(real, stray)? != Some(false) {
+        return Ok(());
+    }
+    for sequence in stray.segments()? {
+        match std::fs::remove_file(stray.segment(sequence)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+    }
+    directory.sync_names()?;
+    Ok(())
 }
 
 /// Moves the log segments beside `stray`, under its name, to `real`, the database file `stray`
