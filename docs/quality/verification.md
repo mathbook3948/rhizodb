@@ -66,6 +66,8 @@ A database that returns wrong results or loses data after a crash is worse than 
 - Durability through the public API is tested by killing a writing child process and checking that the reopened file holds every reported commit whole, nothing uncommitted, and indexes that agree with the data.
 - Backups are tested by killing a child process that writes and backs up in turn, and every backup file it left must open and hold one commit whole.
 - Dumps are checked by exporting random graphs with every value type, importing them, and requiring the same elements, IDs, next IDs, and dump bytes, and an index integrity check that passes.
+- Random graphs under every index kind are also exported through GQL into a new file, which must answer every query and every index-served query as the source did, after a reopen and a compaction too.
+- A power loss or a failed write at sampled points of an import must leave a new file that takes the import again, a file every open refuses as an unfinished import, or the whole dump once the import returned.
 - A checked-in dump of each format version must import with known values and export again to its own bytes, and every cut of it must fail to import.
 - Random write transactions through GQL are compared after each transaction with a model of the graph, together with read queries the model answers on its own.
 - Random well-typed queries over a random graph are compared with a reference evaluator of the model, and with rewrites of the same query that must give the same answer.

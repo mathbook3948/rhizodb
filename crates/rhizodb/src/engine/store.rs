@@ -4220,7 +4220,7 @@ pub(crate) struct Importing<'e> {
 impl Drop for Importing<'_> {
     fn drop(&mut self) {
         if let Some(session) = self.session {
-            let _ = session.release_import();
+            let _ = session.end_import();
         }
     }
 }

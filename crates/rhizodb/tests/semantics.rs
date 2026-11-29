@@ -1760,3 +1760,36 @@ fn sum_and_avg_add_their_numbers_in_order_and_overflow_only_on_integers() {
         [vec![int(0), Value::Null]]
     );
 }
+
+#[test]
+fn a_projection_or_let_of_many_names_binds_in_time_that_grows_with_its_names() {
+    let columns: Vec<String> = (0..200_000).map(|at| format!("{at} AS c{at}")).collect();
+    let wide = format!("RETURN {}", columns.join(", "));
+    let repeated = format!("{wide}, 0 AS c7");
+    let bindings: Vec<String> = (0..200_000).map(|at| format!("x{at} = {at}")).collect();
+    let bound = format!("LET {} RETURN x199999", bindings.join(", "));
+    let rebound = format!("LET {}, x7 = 0 RETURN 1", bindings.join(", "));
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let db = db();
+        let rows = db
+            .execute(&wide, &Parameters::new())
+            .map(|result| result.rows().to_vec());
+        let conflict = db.execute(&repeated, &Parameters::new()).map(|_| ());
+        let last = db
+            .execute(&bound, &Parameters::new())
+            .map(|result| result.rows().to_vec());
+        let again = db.execute(&rebound, &Parameters::new()).map(|_| ());
+        sent.send((rows, conflict, last, again)).unwrap();
+    });
+    let (rows, conflict, last, again) = received
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("binding 200000 columns or variables took over a minute");
+    let rows = rows.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].len(), 200_000);
+    assert_eq!(rows[0][199_999], Value::Integer(199_999));
+    assert_eq!(conflict.unwrap_err().kind(), ErrorKind::ColumnNameConflict);
+    assert_eq!(last.unwrap(), vec![vec![Value::Integer(199_999)]]);
+    assert_eq!(again.unwrap_err().kind(), ErrorKind::VariableAlreadyBound);
+}
