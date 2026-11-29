@@ -142,3 +142,132 @@ fn first_opens_through_two_names_of_one_file_never_both_start_a_session() {
     }
     assert!(once > 0, "no round opened the file at all");
 }
+
+const SLOW_CREATOR_PATH: &str = "RHIZODB_SLOW_CREATOR_PATH";
+
+#[test]
+#[ignore = "child process of the slow creation test, selected by RHIZODB_SLOW_CREATOR_PATH"]
+fn slow_creator_child() {
+    let Ok(path) = std::env::var(SLOW_CREATOR_PATH) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let held = path.with_extension("held");
+    crate::engine::crash_point::die_at(Some((
+        "new-database-named",
+        1,
+        Box::new(move || {
+            std::fs::write(&held, b"").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        }),
+    )));
+    let engine = open_path_shared(&path, EngineOptions::default()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(engine);
+}
+
+// ast-grep-ignore
+// One open finds no file, then another process creates it and holds it past the old one-second bound, as a loaded machine or a slow disk stretches a creation; the first must wait for it and join rather than refuse.
+#[test]
+fn an_open_that_found_no_file_waits_for_a_slow_creator_and_joins() {
+    use crate::engine::crash_point;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    let held = path.with_extension("held");
+    let creator = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let spawned = std::sync::Arc::clone(&creator);
+    let child_path = path.clone();
+    crash_point::die_at(Some((
+        "shared-open-resolved",
+        1,
+        Box::new(move || {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "engine::any_fs::tests::slow_creator_child",
+                    "--exact",
+                    "--ignored",
+                    "--quiet",
+                ])
+                .env(SLOW_CREATOR_PATH, &child_path)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            *spawned.lock().unwrap() = Some(child);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !held.exists() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the creator never held the file"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }),
+    )));
+    let joined = open_path_shared(&path, EngineOptions::default());
+    crash_point::die_at(None);
+    joined.map(drop).map_err(|error| error.to_string()).unwrap();
+    let child = creator.lock().unwrap().take().unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+}
+
+// ast-grep-ignore
+// An open that finds the file already named but still held by the process that creates it, before any log lies beside it, must wait for that creator and join as well, since it never computed that it was creating.
+#[test]
+fn an_open_that_finds_a_new_file_its_creator_still_holds_waits_and_joins() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    let held = path.with_extension("held");
+    let creator = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "engine::any_fs::tests::slow_creator_child",
+            "--exact",
+            "--ignored",
+            "--quiet",
+        ])
+        .env(SLOW_CREATOR_PATH, &path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !held.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the creator never held the file"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(path.exists(), "the creator held the file before naming it");
+    let joined = open_path_shared(&path, EngineOptions::default());
+    joined.map(drop).map_err(|error| error.to_string()).unwrap();
+    assert!(creator.wait_with_output().unwrap().status.success());
+}
+
+// ast-grep-ignore
+// An exclusive read-only holder of a file without a log, such as an older build's reader of a file closed cleanly, looks like a creator to an open that finds it held, so the open waits out the creation bound and then refuses, rather than waiting longer or failing at once.
+#[test]
+fn an_open_kept_out_by_a_holder_of_a_file_without_a_log_refuses_once_the_bound_passes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    let real = Resolved::of(&path).unwrap().real;
+    assert!(
+        real.segments().unwrap().is_empty(),
+        "a clean close left a log"
+    );
+    let holder = std::fs::File::open(&path).unwrap();
+    holder.lock_shared().unwrap();
+    let started = std::time::Instant::now();
+    let error = open_path_shared(&path, EngineOptions::default())
+        .map(drop)
+        .unwrap_err();
+    let waited = started.elapsed();
+    drop(holder);
+    assert!(is_held(&error), "{error}");
+    assert!(
+        waited >= CREATION_RACE && waited < CREATION_RACE + std::time::Duration::from_secs(10),
+        "the refused open waited {waited:?}"
+    );
+}

@@ -421,6 +421,32 @@ pub(crate) fn join<F: FileSystem>(
     ))
 }
 
+/// Removes the side file of the database file `name` that a crashed session left, for an open
+/// that holds `name` exclusively and so takes part in no session.
+///
+/// It removes the side file only while it holds the side file's gate and session lock
+/// exclusively, as the last process of a session does, since every process of a session holds
+/// the session lock from its join to its close and a first process holds the gate until it is
+/// ready, so a side file whose locks another process holds stays. It leaves the side file on a
+/// file system that refuses sessions, where a session of another machine may hold it, and on any
+/// failure, since an open that holds the file alone needs no side file.
+pub(crate) fn remove_left_side<F: FileSystem>(fs: &F, name: &str) {
+    let Ok(side) = fs.open_side(&side_name(name)) else {
+        return;
+    };
+    super::crash_point::reached("left-side-opened");
+    if !matches!(side.try_lock(SideLock::Gate, Lock::Exclusive), Ok(true)) {
+        return;
+    }
+    if matches!(side.try_lock(SideLock::Session, Lock::Exclusive), Ok(true)) {
+        if matches!(side.is_named(), Ok(true)) {
+            let _ = side.unlink();
+        }
+        let _ = side.unlock(SideLock::Session);
+    }
+    let _ = side.unlock(SideLock::Gate);
+}
+
 impl Elected {
     /// Takes the session's write lock, waiting while another process writes, so the open reads
     /// the log's tail that no other process moves until it gives the lock up.

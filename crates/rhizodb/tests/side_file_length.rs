@@ -1,7 +1,8 @@
 //! Opens a database with `OpenOptions::multi_process` beside a `-shm` side file that is shorter
 //! or longer than this build maps, left between sessions or truncated under a live session by
-//! another program, with real files and real child processes. Windows refuses to change the
-//! length of a file another process maps, so the cases under a live session run on Unix alone.
+//! another program, with real files and real child processes, and with an exclusive open beside
+//! the side file of a killed or a live session. Windows refuses to change the length of a file
+//! another process maps, so the cases that cut a live session's side file run on Unix alone.
 
 mod support;
 
@@ -194,6 +195,53 @@ fn a_side_file_left_by_a_first_process_killed_before_it_reset_it_is_reset_by_the
         assert!(holder.close().success());
         assert!(!side(&path).exists());
     }
+}
+
+#[test]
+fn an_exclusive_open_removes_the_side_file_a_killed_session_left_and_keeps_a_live_ones() {
+    let (_directory, path) = database();
+    let mut holder = Holder::spawn(&path);
+    assert_eq!(holder.ask("write"), "count 4");
+    let refused = Database::open(&path).map(drop).unwrap_err();
+    assert_eq!(refused.kind(), rhizodb::ErrorKind::DatabaseAlreadyOpen);
+    assert!(
+        side(&path).exists(),
+        "a refused exclusive open keeps a live side file"
+    );
+    drop(holder);
+    assert!(
+        side(&path).exists(),
+        "a killed session leaves its side file"
+    );
+    let alone = Database::open(&path).unwrap();
+    assert!(
+        !side(&path).exists(),
+        "the exclusive open removed the side file"
+    );
+    assert_eq!(count(&alone), 4);
+    drop(alone);
+    let mut holder = Holder::spawn(&path);
+    assert_eq!(holder.ask("write"), "count 5");
+    assert!(holder.close().success());
+    assert!(!side(&path).exists());
+}
+
+// ast-grep-ignore
+// Windows may refuse to rename a file that another process holds open, so the case runs on Unix.
+#[cfg(unix)]
+#[test]
+fn an_exclusive_open_of_a_file_put_in_a_live_sessions_place_keeps_that_sessions_side_file() {
+    let (directory, path) = database();
+    let mut holder = Holder::spawn(&path);
+    std::fs::rename(&path, directory.path().join("moved.rhizodb")).unwrap();
+    let replacing = Database::open(&path).unwrap();
+    assert_eq!(count(&replacing), 0);
+    assert!(side(&path).exists(), "the live session's side file stayed");
+    assert_eq!(holder.ask("write"), "count 4");
+    drop(replacing);
+    assert!(side(&path).exists(), "the live session's side file stayed");
+    assert!(holder.close().success());
+    assert!(!side(&path).exists());
 }
 
 /// A live session's side file cut to `len`: the open that joins next must refuse cleanly, and

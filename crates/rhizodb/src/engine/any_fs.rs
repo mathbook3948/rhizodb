@@ -360,12 +360,15 @@ pub(crate) fn open_path_shared(
     let resolved = Resolved::of(path)?;
     let real = &resolved.real;
     let creating = !real.directory.join(&real.name).exists();
-    if creating || !resolved.stray_segments()?.is_empty() {
+    super::crash_point::reached("shared-open-resolved");
+    if !resolved.stray_segments()?.is_empty() {
         match open_path(path, options) {
             Ok(engine) => engine.close()?,
             Err(error) if creating && is_held(&error) => {}
             Err(error) => return Err(error),
         }
+    } else if creating {
+        super::store::create_database_if_missing(&OsFs::new(&real.directory), &real.name)?;
     }
     let started = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(1);
@@ -386,7 +389,11 @@ pub(crate) fn open_path_shared(
         };
         let fs = OsFs::shared(&created.directory, &created.name)?;
         match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &created.name, options) {
-            Err(error) if racing && is_held(&error) => {
+            Err(error)
+                if is_held(&error)
+                    && started.elapsed() < CREATION_RACE
+                    && (creating || created.segments()?.is_empty()) =>
+            {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(std::time::Duration::from_millis(50));
             }
@@ -396,8 +403,8 @@ pub(crate) fn open_path_shared(
 }
 
 // ast-grep-ignore
-// How long an open that found no file waits for another process that creates the file at once, which holds it exclusively only while it writes the new database, so the two join one session instead of one refusing.
-const CREATION_RACE: std::time::Duration = std::time::Duration::from_secs(1);
+// How long an open waits for another process that creates the file at once, which holds it exclusively only while it writes the new database, before any log lies beside it, so the two join one session instead of one refusing; an open that found no file waits so, and so does one that finds the file held and still without a log, since every open that holds a database exclusively starts its log. A loaded machine or a slow disk stretches that creation, so the bound is generous, and an open that a real exclusive holder keeps out still fails once it passes.
+const CREATION_RACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn is_held(error: &EngineError) -> bool {
     matches!(error, EngineError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)
