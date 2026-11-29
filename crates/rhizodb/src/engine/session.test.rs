@@ -2243,6 +2243,17 @@ const DEATH_POINTS: [&str; 10] = [
 ];
 
 // ast-grep-ignore
+// The steps of a checkpoint or a compaction, so a death at one of them counts as a death in checkpoint work, even in the checkpoint a commit runs inline.
+const CHECKPOINT_WORK: [&str; 6] = [
+    "checkpoint-lock-taken",
+    "stage-written",
+    "header-written",
+    "header-published",
+    "segments-removed",
+    "compacted",
+];
+
+// ast-grep-ignore
 // The steps that every checkpoint or compaction reaches, so a death armed at one of them always comes.
 const CHECKPOINT_POINTS: [&str; 4] = [
     "checkpoint-lock-taken",
@@ -2578,7 +2589,11 @@ fn compare_one_process_with_a_session(seed: u64, rounds: u64, kills: bool) -> De
                     try_commit(victim, attempt, attempted.last().unwrap())
                 }));
                 if fired.load(Ordering::SeqCst) || !matches!(committed, Ok(Ok(()))) {
-                    deaths.in_commit += 1;
+                    if fired.load(Ordering::SeqCst) && CHECKPOINT_WORK.contains(&point) {
+                        deaths.in_checkpoint += 1;
+                    } else {
+                        deaths.in_commit += 1;
+                    }
                     break;
                 }
                 reported += 1;
