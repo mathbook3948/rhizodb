@@ -146,6 +146,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
         graveyard: &mut graveyard,
         limits,
         tokens: Default::default(),
+        recent: Default::default(),
         holds: &program.holds,
         caches: Caches::default(),
     };
