@@ -346,8 +346,8 @@ fn an_exclusive_open_that_resolved_before_another_spelling_created_the_file_name
 }
 
 // ast-grep-ignore
-// An exclusive open that resolved the path before another name of the file came to exist names its log after the file as it is stored, whoever created the file. A symlink stands in on Linux for another letter case on a volume that ignores case.
-#[cfg(unix)]
+// An exclusive open that resolved the path before another name of the file came to exist names its log after the file as it is stored, whoever created the file. A symlink stands in for another letter case where the volume keeps letter case apart, so it does not run on macOS, whose volume would take the symlink's name for the file's own.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn an_exclusive_open_that_resolved_before_another_name_of_the_file_existed_names_its_log_as_stored()
 {
@@ -385,4 +385,120 @@ fn an_exclusive_open_that_resolved_before_another_name_of_the_file_existed_names
             .any(|name| name.starts_with("Graph.rhizodb-wal-")),
         "{names:?}"
     );
+}
+
+// ast-grep-ignore
+// A log whose oldest segments are kept for a peer from an older log, under that log's salt, is still the file's log once it lies under another name of the file, so it is neither called stale nor removed.
+#[test]
+fn a_log_that_keeps_an_older_logs_segments_for_a_peer_is_the_files_log_under_another_name() {
+    use crate::storage::Storage as _;
+    use crate::storage::Table;
+    use crate::storage::WriteTransaction as _;
+    let options = EngineOptions {
+        segment_target: 8192,
+        ..EngineOptions::default()
+    };
+    let commit = |engine: &Engine<AnyFs>, number: u64| {
+        let mut write = engine.begin_write().unwrap();
+        write
+            .put(Table::Metadata, &number.to_be_bytes(), &[1; 900])
+            .unwrap();
+        write.commit().unwrap();
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let path = directory.join("graph.rhizodb");
+    let engine = open_path(&path, options).unwrap();
+    for number in 1..=20 {
+        commit(&engine, number);
+    }
+    engine.acknowledge(b"peer", 2).unwrap();
+    engine.close().unwrap();
+    let engine = open_path(&path, options).unwrap();
+    for number in 21..=40 {
+        commit(&engine, number);
+    }
+    let image = tempfile::tempdir().unwrap();
+    let image = std::fs::canonicalize(image.path()).unwrap();
+    for entry in std::fs::read_dir(&directory).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        let name = name.replace("graph.rhizodb-wal-", "other.rhizodb-wal-");
+        std::fs::copy(entry.path(), image.join(name)).unwrap();
+    }
+    drop(engine);
+    let real = Place {
+        directory: image.clone(),
+        name: "graph.rhizodb".into(),
+    };
+    let stray = Place {
+        directory: image,
+        name: "other.rhizodb".into(),
+    };
+    let segments = stray.segments().unwrap();
+    assert!(segments.len() > 1, "{segments:?}");
+    assert_ne!(
+        stray_log::holds_the_log(&real, &stray).unwrap(),
+        Some(false)
+    );
+    stray_log::remove_stale(&real, &stray).unwrap();
+    assert_eq!(stray.segments().unwrap(), segments);
+}
+
+// ast-grep-ignore
+// An open of a session or a read-only open holds the file with classic fcntl locks off Linux, which a process loses when it closes any descriptor of the file, so while this process holds the file the checks of a stray log refuse rather than open and close one; a classic whole-file lock on the holder's descriptor stands in for those locks.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let path = directory.join("graph.rhizodb");
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    std::fs::write(
+        directory.join("other.rhizodb-wal-0000000000000001"),
+        [0; 4096],
+    )
+    .unwrap();
+    let held = OsFs::read_only(&directory, "graph.rhizodb").unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let locked =
+        || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+    assert!(
+        locked(),
+        "the classic lock is visible from another description"
+    );
+    let real = Place {
+        directory: directory.clone(),
+        name: "graph.rhizodb".into(),
+    };
+    let stray = Place {
+        directory,
+        name: "other.rhizodb".into(),
+    };
+    let refused = |error: EngineError| matches!(&error, EngineError::Io(io) if io.kind() == io::ErrorKind::WouldBlock);
+    assert!(refused(
+        stray_log::holds_the_log(&real, &stray).unwrap_err()
+    ));
+    assert!(locked(), "holds_the_log closed a descriptor of the file");
+    assert!(refused(stray_log::remove_stale(&real, &stray).unwrap_err()));
+    assert!(locked(), "remove_stale closed a descriptor of the file");
+    assert!(refused(
+        stray_log::adopt(&real, &stray, EngineOptions::default()).unwrap_err()
+    ));
+    assert!(locked(), "adopt closed a descriptor of the file");
+    assert_eq!(stray.segments().unwrap(), vec![1]);
+    drop(held);
 }

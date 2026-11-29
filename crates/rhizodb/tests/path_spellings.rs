@@ -432,3 +432,138 @@ fn a_log_under_a_non_ascii_case_or_normalization_variant_replays_through_the_sto
         assert_eq!(count(&db), 150, "{variant}");
     }
 }
+
+// ast-grep-ignore
+// A log whose oldest segment a peer holds back carries an older log's salt in that segment, and its later segments are the file's live log; left under another letter case by a crash, it is moved and replayed whole, never removed as stale.
+#[test]
+fn a_log_kept_for_a_peer_under_another_letter_case_is_recovered_whole() {
+    let directory = tempfile::tempdir().unwrap();
+    let quiet = directory.path().join("graph.rhizodb");
+    let db = Database::open(&quiet).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    let early = db.position();
+    run(
+        &db,
+        "UNWIND range(1, 2000) AS i INSERT (:Item {i: i, payload: '0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'})",
+    );
+    db.acknowledge(b"peer", &early).unwrap();
+    drop(db);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["path_spelling_child", "--exact", "--ignored", "--nocapture"])
+        .env(DATABASE_ENV, &quiet)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut renamed = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("graph.rhizodb-wal-") {
+            std::fs::rename(
+                directory.path().join(&name),
+                directory
+                    .path()
+                    .join(format!("GRAPH.RHIZODB-wal-{sequence}")),
+            )
+            .unwrap();
+            renamed += 1;
+        }
+    }
+    assert!(renamed >= 2, "{renamed}");
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 2150);
+    db.check().unwrap();
+}
+
+// ast-grep-ignore
+// An empty segment a crash left under another letter case of the file's name holds nothing, yet its number is one the file's own new log can take, so the open that writes removes it rather than refuse the file.
+#[test]
+fn an_empty_log_under_another_letter_case_is_removed_and_blocks_no_open() {
+    for length in [0_u64, 1 << 20] {
+        let directory = tempfile::tempdir().unwrap();
+        let quiet = directory.path().join("graph.rhizodb");
+        let db = Database::open(&quiet).unwrap();
+        run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+        drop(db);
+        for number in 1..=3_u64 {
+            std::fs::File::create(
+                directory
+                    .path()
+                    .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+            )
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        }
+        let db = Database::open(&quiet).unwrap();
+        assert_eq!(count(&db), 100, "{length} bytes");
+        run(&db, "INSERT (:Item {i: 101})");
+        drop(db);
+        let names: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+            "{names:?}"
+        );
+        assert_eq!(count(&Database::open(&quiet).unwrap()), 101);
+    }
+}
+
+// ast-grep-ignore
+// A stale log of another database under another letter case of the file's name is removed only by an open that holds the file alone, so a process that joins a live session past one joins it as on a volume without one, and the next open that holds the file alone removes the set.
+#[test]
+fn a_stale_log_under_another_letter_case_never_stops_a_process_joining_a_live_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let other = directory.path().join("other.rhizodb");
+    crash_through(&other, &other);
+    let quiet = directory.path().join("graph.rhizodb");
+    let live = OpenOptions::new().multi_process(true).open(&quiet).unwrap();
+    run(&live, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    let mut copied = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.starts_with("other.rhizodb-wal-") {
+            for number in 0x100..=0x103_u64 {
+                std::fs::copy(
+                    directory.path().join(&name),
+                    directory
+                        .path()
+                        .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+                )
+                .unwrap();
+            }
+            copied += 1;
+        }
+    }
+    assert!(copied > 0);
+    let start = directory.path().join("start");
+    std::fs::write(&start, b"").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "path_spelling_shared_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(SHARED_ENV, &quiet)
+        .env(START_ENV, &start)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(result_of(&mut child), "result ok");
+    assert_eq!(count(&live), 101);
+    drop(live);
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 101);
+    drop(db);
+    let names: Vec<String> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+        "{names:?}"
+    );
+}

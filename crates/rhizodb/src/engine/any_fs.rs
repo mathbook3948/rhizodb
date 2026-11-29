@@ -483,7 +483,8 @@ pub(crate) fn open_path_shared(
     if resolved.needs_reconciling()? {
         match open_path(path, options) {
             Ok(engine) => engine.close()?,
-            Err(error) if creating && is_held(&error) => {}
+            Err(error)
+                if is_held(&error) && (creating || resolved.logs_elsewhere()?.is_empty()) => {}
             Err(error) => return Err(error),
         }
     } else if creating {
