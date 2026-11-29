@@ -314,8 +314,11 @@ impl<F: FileSystem> Wal<F> {
         let mut segments = Vec::new();
         let mut active = None;
         let count = sequences.len();
-        for (index, sequence) in sequences.into_iter().enumerate() {
+        for (index, sequence) in sequences.iter().copied().enumerate() {
             let last = index + 1 == count;
+            let bound = sequences
+                .get(index + 1)
+                .and_then(|next| next_first_lsn(&*fs, base, *next));
             let name = segment_name(base, sequence);
             let file = fs.open(&name, wal_block()?)?;
             let blocks = file.block_count()?;
@@ -380,6 +383,9 @@ impl<F: FileSystem> Wal<F> {
             let mut lsn = segment_header.first_lsn;
             let mut at = unit;
             loop {
+                if bound.is_some_and(|bound| lsn >= bound) {
+                    break;
+                }
                 let rest = bytes.get(at..).unwrap_or_default();
                 match decode_record(seed, rest) {
                     Ok((record, length)) if record.lsn == lsn => {
@@ -814,6 +820,19 @@ impl<F: FileSystem> Wal<F> {
             .last()
             .map_or(0, |segment| segment.sequence)
     }
+}
+
+// ast-grep-ignore
+// The first LSN of segment `sequence` when its header reads whole, so a recovery reads no record of the segment before it at or past that LSN, which only a writer of a session that died after it made the record durable and before it published it leaves behind.
+fn next_first_lsn<F: FileSystem>(fs: &F, base: &str, sequence: u64) -> Option<u64> {
+    let file = fs
+        .open(&segment_name(base, sequence), wal_block().ok()?)
+        .ok()?;
+    let mut first = vec![0; WAL_BLOCK];
+    file.read(0, &mut first).ok()?;
+    SegmentHeader::decode(&first)
+        .ok()
+        .map(|header| header.first_lsn)
 }
 
 fn sealed_record_after(

@@ -417,7 +417,8 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// The records after `after` that readers see, from the log segments still on disk, sealed
     /// for a batch of changes. They stop at the first record past `max_bytes`, but hold at least
     /// one record when there is any. Fails as diverged when the first record does not follow
-    /// the chain hash `after_chain`.
+    /// the chain hash `after_chain`. It reads no record of a segment at or past the first LSN of
+    /// the segment after it, as [`follow_published`] does.
     pub(crate) fn read_changes(
         &self,
         after: u64,
@@ -453,6 +454,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         };
         let mut records = Vec::new();
         let mut bytes = 0;
+        let mut full = false;
         let mut segment = Some(segment);
         for index in first..sequences.len() {
             let (file, header) = match segment.take() {
@@ -467,7 +469,11 @@ impl<F: FileSystem + 'static> Engine<F> {
                     Err(error) => return Err(error),
                 },
             };
-            let done = read_segment(&file, &header, after, upto, &mut |record, prev| {
+            let bound = sequences
+                .get(index + 1)
+                .and_then(|next| open_segment(fs, &shared.name, *next, database_id).ok())
+                .map_or(upto, |(_, next)| upto.min(next.first_lsn.saturating_sub(1)));
+            let done = read_segment(&file, &header, after, bound, &mut |record, prev| {
                 if records.is_empty() && prev.is_some_and(|prev| prev != after_chain) {
                     let epochs = lock(&shared.epochs);
                     let held = epoch_at(&epochs, after);
@@ -479,13 +485,15 @@ impl<F: FileSystem + 'static> Engine<F> {
                     ));
                 }
                 if !records.is_empty() && bytes + record.len() > max_bytes {
+                    full = true;
                     return Ok(true);
                 }
                 bytes += record.len();
                 records.push(reseal(record)?);
-                Ok(bytes >= max_bytes)
+                full = bytes >= max_bytes;
+                Ok(full)
             })?;
-            if done {
+            if full || (done && bound >= upto) {
                 break;
             }
         }
