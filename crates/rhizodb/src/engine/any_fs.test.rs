@@ -505,49 +505,58 @@ fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
 }
 
 // ast-grep-ignore
-// An open that holds the file alone, of a file a read-only open of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process.
+// An open that holds the file alone, of a file a read-only open or a session of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_exclusive_open_refused_by_an_open_of_this_process_keeps_its_classic_locks() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("graph.rhizodb");
-    open_path(&path, EngineOptions::default())
-        .unwrap()
-        .close()
-        .unwrap();
-    let held = open_path_read_only(&path, EngineOptions::default()).unwrap();
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
-    let other = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    let locked =
-        || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
-    assert!(
-        locked(),
-        "the classic lock is visible from another description"
-    );
-    for (what, refused) in [
-        (
-            "an exclusive open",
-            open_path(&path, EngineOptions::default()).err(),
-        ),
-        (
-            "an install",
-            install_path(&path, io::empty(), EngineOptions::default(), true).err(),
-        ),
-    ] {
-        let refused = refused.unwrap_or_else(|| panic!("{what} opened a held file"));
-        assert!(is_held(&refused), "{what}: {refused}");
-        assert!(locked(), "{what} closed a descriptor of the file");
+    for holder in ["a read-only open", "a session"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.rhizodb");
+        open_path(&path, EngineOptions::default())
+            .unwrap()
+            .close()
+            .unwrap();
+        let held = if holder == "a session" {
+            open_path_shared(&path, EngineOptions::default()).unwrap()
+        } else {
+            open_path_read_only(&path, EngineOptions::default()).unwrap()
+        };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+        let other = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let locked =
+            || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+        assert!(
+            locked(),
+            "the classic lock is visible from another description"
+        );
+        for (what, refused) in [
+            (
+                "an exclusive open",
+                open_path(&path, EngineOptions::default()).err(),
+            ),
+            (
+                "an install",
+                install_path(&path, io::empty(), EngineOptions::default(), true).err(),
+            ),
+        ] {
+            let refused = refused.unwrap_or_else(|| panic!("{what} opened a file {holder} holds"));
+            assert!(is_held(&refused), "{what} beside {holder}: {refused}");
+            assert!(
+                locked(),
+                "{what} beside {holder} closed a descriptor of the file"
+            );
+        }
+        drop(held);
     }
-    drop(held);
 }
 
 const HOLDER_PATH: &str = "RHIZODB_HOLDER_PATH";
@@ -607,4 +616,42 @@ fn an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_ot
         "the refused open closed a descriptor of the file"
     );
     drop(session);
+}
+
+// ast-grep-ignore
+// Once the creation step names the new file, its staging descriptor is a descriptor of the database, whose close would drop the classic fcntl locks of any open of the file in this process off Linux, so until it has closed it, both right after the name and right after the close, every other open of the file in this process is refused.
+#[test]
+fn a_new_database_admits_no_other_open_of_this_process_until_its_creator_closed_it() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    for point in ["new-database-named", "new-database-closed"] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.rhizodb");
+        let claimed: Rc<RefCell<Option<io::Result<()>>>> = Rc::new(RefCell::new(None));
+        let attempt = Rc::clone(&claimed);
+        let target = path.clone();
+        crate::engine::crash_point::die_at(Some((
+            point,
+            1,
+            Box::new(move || {
+                *attempt.borrow_mut() = Some(crate::engine::os_fs::Claim::take(target).map(drop));
+            }),
+        )));
+        crate::engine::store::create_database_if_missing(
+            &OsFs::new(directory.path()),
+            "graph.rhizodb",
+        )
+        .unwrap();
+        crate::engine::crash_point::die_at(None);
+        let claimed = claimed
+            .borrow_mut()
+            .take()
+            .unwrap_or_else(|| panic!("the creation never reached {point}"));
+        assert_eq!(
+            claimed.map_err(|error| error.kind()).unwrap_err(),
+            io::ErrorKind::WouldBlock,
+            "{point}"
+        );
+        drop(crate::engine::os_fs::Claim::take(path).unwrap());
+    }
 }

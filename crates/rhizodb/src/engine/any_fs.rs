@@ -64,6 +64,24 @@ impl FileSystem for AnyFs {
         }
     }
 
+    fn holds_bytes(&self, name: &str) -> io::Result<bool> {
+        match self {
+            AnyFs::Os(fs) => fs.holds_bytes(name),
+            AnyFs::Memory(fs) => fs.holds_bytes(name),
+            #[cfg(test)]
+            AnyFs::Sim(fs) => fs.holds_bytes(name),
+        }
+    }
+
+    fn hold_alone(&self, name: &str) -> io::Result<Box<dyn Send>> {
+        match self {
+            AnyFs::Os(fs) => fs.hold_alone(name),
+            AnyFs::Memory(fs) => fs.hold_alone(name),
+            #[cfg(test)]
+            AnyFs::Sim(fs) => fs.hold_alone(name),
+        }
+    }
+
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         match self {
             AnyFs::Os(fs) => fs.rename(from, to),

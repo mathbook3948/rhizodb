@@ -322,6 +322,14 @@ impl SideFile for OsSide {
 impl FileSystem for OsFs {
     type File = OsFile;
 
+    fn holds_bytes(&self, name: &str) -> io::Result<bool> {
+        Ok(fs::metadata(self.directory.join(name))?.len() > 0)
+    }
+
+    fn hold_alone(&self, name: &str) -> io::Result<Box<dyn Send>> {
+        Ok(Box::new(Claim::take(self.directory.join(name))?))
+    }
+
     fn open_side(&self, name: &str) -> io::Result<Box<dyn SideFile>> {
         let path = self.directory.join(name);
         let file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
