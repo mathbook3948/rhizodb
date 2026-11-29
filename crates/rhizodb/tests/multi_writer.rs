@@ -31,6 +31,7 @@ const TAG_ENV: &str = "RHIZODB_MULTI_WRITER_TAG";
 const COMPACT_ENV: &str = "RHIZODB_MULTI_WRITER_COMPACT";
 const PAD_ENV: &str = "RHIZODB_MULTI_WRITER_PAD";
 const CHURN_ENV: &str = "RHIZODB_MULTI_WRITER_CHURN";
+const STATEMENT_ENV: &str = "RHIZODB_MULTI_WRITER_STATEMENT";
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -114,9 +115,14 @@ fn multi_writer_child() {
             }
         }
         Ok("set") => {
-            let k: i64 = std::env::var(TAG_ENV).unwrap().parse().unwrap();
             let db = writer_options().open(&path).unwrap();
-            run(&db, &format!("MATCH (n:N {{i: {k}}}) SET n.x = {k}"));
+            let statement = std::env::var(STATEMENT_ENV).unwrap_or_else(|_| {
+                let k: i64 = std::env::var(TAG_ENV).unwrap().parse().unwrap();
+                format!("MATCH (n:N {{i: {k}}}) SET n.x = {k}")
+            });
+            run(&db, &statement);
+            writeln!(stdout, "ready 0").unwrap();
+            stdout.flush().unwrap();
         }
         _ => {
             let db = reader_options().open(&path).unwrap();
@@ -502,6 +508,55 @@ fn a_writer_killed_at_each_step_of_a_commit_a_tail_hand_over_or_a_checkpoint_los
 }
 
 // ast-grep-ignore
+// A writer dies after a stage of its checkpoint wrote a header that no other process adopts, and a writer that joins later dies as its first checkpoint begins, beside a reader that keeps the session alive throughout.
+#[cfg(crash_points)]
+#[test]
+fn a_checkpoint_after_a_writer_died_between_its_stages_keeps_the_file_opening_alone() {
+    let tuning = ("RHIZODB_CRASH_TUNING", "1".to_owned());
+    for hit in [1, 2, 3] {
+        let what = format!("a checkpoint after a death at stage-written hit {hit}");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.rhizodb");
+        drop(writer_options().open(&path).unwrap());
+        let (reader, _) = Peer::spawn(&path, "read", &[]);
+        let dying = Peer::start(
+            &path,
+            "write",
+            &[
+                (TAG_ENV, "0".to_owned()),
+                (COMPACT_ENV, "3".to_owned()),
+                (PAD_ENV, "6000".to_owned()),
+                (CHURN_ENV, "60000".to_owned()),
+                tuning.clone(),
+                ("RHIZODB_CRASH_POINT", format!("stage-written:{hit}")),
+            ],
+        )
+        .wait_for_abort("stage-written");
+        let mut reported = BTreeMap::new();
+        if let Some(last) = dying.last() {
+            reported.insert(0, last + 1);
+        }
+        let joined = Peer::start(
+            &path,
+            "write",
+            &[
+                (TAG_ENV, "1".to_owned()),
+                (COMPACT_ENV, "3".to_owned()),
+                (PAD_ENV, "6000".to_owned()),
+                tuning.clone(),
+                ("RHIZODB_CRASH_POINT", "checkpoint-trimmed:1".to_owned()),
+            ],
+        )
+        .wait_for_abort("checkpoint-trimmed");
+        if let Some(last) = joined.last() {
+            reported.insert(1, last + 1);
+        }
+        reader.close_reader();
+        holds_every_reported_commit(&path, &reported, &what);
+    }
+}
+
+// ast-grep-ignore
 // On Windows a removed segment keeps its name while any process holds it open, so a writer that joins after a recovery still finds a segment of the log before it.
 #[test]
 fn a_writer_joins_after_a_recovery_while_a_segment_of_the_older_log_is_held_open() {
@@ -641,5 +696,57 @@ fn a_delta_another_process_added_survives_this_process_write() {
             .map(|k| vec![int(k), int(k), int(k + 10)])
             .collect::<Vec<_>>()
     );
+}
+
+/// The value of `p` on the node with ID `id`, read by ID, which reads the node's property
+/// columns and the deltas beside them.
+fn value_of(db: &Database, id: i64) -> Value {
+    let rows = run(db, &format!("MATCH (n) WHERE id(n) = {id} RETURN n.p"));
+    rows[0][0].clone()
+}
+
+#[test]
+fn a_change_another_process_commits_to_a_group_this_one_counted_is_read_after_catching_up() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = writer_options().open(&path).unwrap();
+    run(&db, "UNWIND range(0, 299) AS i CREATE (:N {p: i})");
+    for id in [0, 7, 150, 299] {
+        value_of(&db, id);
+    }
+    let before = db.begin_read().unwrap();
+    let (child, _) = Peer::spawn(
+        &path,
+        "set",
+        &[(
+            STATEMENT_ENV,
+            "MATCH (n) WHERE id(n) = 7 SET n.p = -7".to_owned(),
+        )],
+    );
+    drop(child);
+    assert_eq!(value_of(&db, 7), Value::Integer(-7));
+    assert_eq!(value_of(&db, 8), Value::Integer(8));
+    let old = before
+        .execute(
+            "MATCH (n) WHERE id(n) = 7 RETURN n.p",
+            &rhizodb::Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(old.rows(), [vec![Value::Integer(7)]]);
+    drop(before);
+    for id in [0, 7, 150, 299] {
+        value_of(&db, id);
+    }
+    let (child, _) = Peer::spawn(
+        &path,
+        "set",
+        &[(
+            STATEMENT_ENV,
+            "MATCH (n) WHERE id(n) = 150 SET n.p = -150".to_owned(),
+        )],
+    );
+    drop(child);
+    assert_eq!(value_of(&db, 150), Value::Integer(-150));
+    assert_eq!(value_of(&db, 7), Value::Integer(-7));
     db.check().unwrap();
 }

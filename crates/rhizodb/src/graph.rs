@@ -311,7 +311,107 @@ pub(crate) struct Graph<S> {
     followed: AtomicU64,
 }
 
-type ColumnDeltas = Mutex<BTreeMap<u64, usize>>;
+pub(crate) type ColumnDeltas = Mutex<DeltaCounts>;
+
+/// How many property column deltas each row group stores as of the newest state this process
+/// committed or caught up with, as far as it knows. Every commit of this process that changed a
+/// group's deltas since `floor` is recorded at its position in the log, so a reader whose snapshot
+/// is at or past both the floor and a group's last change reads the count recorded for it.
+/// Catching up with another process, or anything else that changes the file outside, starts over
+/// from the position the store reads then.
+#[derive(Debug, Default)]
+pub(crate) struct DeltaCounts {
+    floor: Option<u64>,
+    groups: BTreeMap<u64, Counted>,
+    outside: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Counted {
+    changed: Option<u64>,
+    deltas: Option<usize>,
+}
+
+impl DeltaCounts {
+    pub(crate) fn starting_at(floor: Option<u64>) -> Self {
+        Self {
+            floor,
+            groups: BTreeMap::new(),
+            outside: 0,
+        }
+    }
+
+    /// Forgets every count and records changes from `floor` on, or records nothing for a
+    /// reader to trust when it is `None` or while work outside graph transactions runs.
+    pub(crate) fn reset(&mut self, floor: Option<u64>) {
+        self.floor = floor.filter(|_| self.outside == 0);
+        self.groups.clear();
+    }
+
+    /// Forgets every count and leaves none for a reader to trust until each work outside graph
+    /// transactions begun so far has ended.
+    pub(crate) fn begin_outside(&mut self) {
+        self.outside += 1;
+        self.reset(None);
+    }
+
+    /// Ends one work outside graph transactions, and records changes from `floor` on once none
+    /// is left running.
+    pub(crate) fn end_outside(&mut self, floor: Option<u64>) {
+        self.outside = self.outside.saturating_sub(1);
+        self.reset(floor);
+    }
+
+    /// The deltas of `group` as the newest state holds them, for the writer, which reads it.
+    pub(crate) fn newest(&self, group: u64) -> Option<usize> {
+        self.groups.get(&group).and_then(|counted| counted.deltas)
+    }
+
+    /// Records the deltas each group holds after a commit at position `at`, or, when the commit
+    /// has no position, forgets what a reader could trust.
+    pub(crate) fn committed(&mut self, at: Option<u64>, counts: BTreeMap<u64, usize>) {
+        if at.is_none() {
+            self.floor = None;
+        }
+        for (group, deltas) in counts {
+            self.groups.insert(
+                group,
+                Counted {
+                    changed: at,
+                    deltas: Some(deltas),
+                },
+            );
+        }
+    }
+
+    /// The deltas of `group` in the snapshot at position `at`, when nothing this process does not
+    /// know of changed them between the floor and `at`.
+    pub(crate) fn at(&self, group: u64, at: u64) -> Option<usize> {
+        if self.floor.is_none_or(|floor| floor > at) {
+            return None;
+        }
+        let counted = self.groups.get(&group)?;
+        match counted.changed {
+            Some(changed) if changed <= at => counted.deltas,
+            _ => None,
+        }
+    }
+
+    /// Keeps `deltas` as the count of `group`, read in the snapshot at position `at`, when that
+    /// snapshot holds the group's newest deltas.
+    pub(crate) fn learn(&mut self, group: u64, at: u64, deltas: usize) {
+        let Some(floor) = self.floor.filter(|floor| *floor <= at) else {
+            return;
+        };
+        let counted = self.groups.entry(group).or_insert(Counted {
+            changed: Some(floor),
+            deltas: None,
+        });
+        if counted.changed.is_some_and(|changed| changed <= at) {
+            counted.deltas = Some(deltas);
+        }
+    }
+}
 
 /// The tokens of every name space by name and by ID, as committed. A committed token never
 /// changes, and no element of a snapshot taken before a token was committed refers to it.
@@ -364,6 +464,16 @@ impl<S: Storage> Drop for FinishOnUnwind<'_, S> {
     }
 }
 
+struct EndOutside<'a, S: Storage>(&'a Graph<S>);
+
+impl<S: Storage> Drop for EndOutside<'_, S> {
+    fn drop(&mut self) {
+        let mut counts = lock(&self.0.committed_column_deltas);
+        let floor = self.0.storage.position();
+        counts.end_outside(floor);
+    }
+}
+
 impl<S: Storage> Graph<S> {
     /// Records the format version on first open, upgrades a database written in an older
     /// version to the current one, and rejects a database written in a newer version or one
@@ -406,6 +516,7 @@ impl<S: Storage> Graph<S> {
             Some(_) => Arc::from(Vec::new()),
             None => GraphTx::bare(storage.begin_read()?).index_definitions()?,
         };
+        let storage_position = storage.position();
         Ok(Self {
             storage,
             writers: Arc::default(),
@@ -421,7 +532,9 @@ impl<S: Storage> Graph<S> {
             }),
             committed_tokens: Arc::default(),
             committed_label_sets: Arc::default(),
-            committed_column_deltas: Arc::default(),
+            committed_column_deltas: Arc::new(Mutex::new(DeltaCounts::starting_at(
+                storage_position,
+            ))),
             followed: AtomicU64::new(0),
         })
     }
@@ -628,13 +741,22 @@ impl<S: Storage> Graph<S> {
         committed.changes.fetch_add(1, Ordering::SeqCst);
         drop(publishing);
         reloaded?;
-        lock(&self.committed_column_deltas).clear();
+        self.start_column_deltas_over();
         self.pending.store(0, Ordering::Release);
         Ok(())
     }
 
     pub(crate) fn storage(&self) -> &S {
         &self.storage
+    }
+
+    /// Forgets every column delta count, recording changes from the position the store reads
+    /// now. It reads the position while it holds the counts, since a writer publishes its commit
+    /// while it holds them, so no commit falls between the two unrecorded.
+    pub(crate) fn start_column_deltas_over(&self) {
+        let mut counts = lock(&self.committed_column_deltas);
+        let floor = self.storage.position();
+        counts.reset(floor);
     }
 
     /// Checks every committed relationship chunk against its checksum, unless the graph holds an
@@ -709,6 +831,7 @@ impl<S: Storage> Graph<S> {
                 index_definitions,
                 tokens: Arc::clone(&self.committed_tokens),
                 label_sets: Arc::clone(&self.committed_label_sets),
+                column_deltas: Some(Arc::clone(&self.committed_column_deltas)),
                 ..Shared::default()
             },
         );
@@ -752,7 +875,7 @@ impl<S: Storage> Graph<S> {
     /// have ended waits for the storage's writer after this.
     pub(crate) fn set_replica(&self, replica: bool) {
         if !replica {
-            lock(&self.committed_column_deltas).clear();
+            self.start_column_deltas_over();
         }
         self.replica.store(replica, Ordering::Release);
     }
@@ -762,7 +885,10 @@ impl<S: Storage> Graph<S> {
     /// meanwhile read the definitions from their own snapshot, so none sees data and
     /// definitions of different commits. When `waits` says the work may make the graph wait for
     /// an upgrade, or the graph already waits, the wait ends after the work once the file holds
-    /// this build's format, even when the work panics.
+    /// this build's format, even when the work panics. No reader trusts a column delta count
+    /// while `work` runs, since it publishes changes the counts do not record, and the counts
+    /// start over from the position the store reads once it and every such work beside it has
+    /// returned or unwound.
     pub(crate) fn apply_outside<R>(
         &self,
         indexes: bool,
@@ -772,7 +898,19 @@ impl<S: Storage> Graph<S> {
         if lock(&self.writers.slot).writer == Some(thread::current().id()) {
             return Err(GraphError::WriterOnThisThread);
         }
-        lock(&self.committed_column_deltas).clear();
+        lock(&self.committed_column_deltas).begin_outside();
+        let outside = EndOutside(self);
+        let applied = self.apply_untracked(indexes, waits, work);
+        drop(outside);
+        applied
+    }
+
+    fn apply_untracked<R>(
+        &self,
+        indexes: bool,
+        waits: bool,
+        work: impl FnOnce(&S) -> R,
+    ) -> Result<R, GraphError> {
         if waits || self.upgrade_pending() {
             let unwinding = FinishOnUnwind(self);
             let result = work(&self.storage);
@@ -868,7 +1006,7 @@ impl<S: Storage> Graph<S> {
         let committed = &self.committed_index_definitions;
         let followed = self.storage.follow_epoch() == self.followed.load(Ordering::SeqCst);
         if !followed {
-            lock(&self.committed_column_deltas).clear();
+            self.start_column_deltas_over();
         }
         let index_definitions =
             if followed && committed.changes.load(Ordering::SeqCst).is_multiple_of(2) {
@@ -2058,14 +2196,14 @@ impl<T: WriteTransaction> GraphTx<T> {
             publishing
         });
         let mut counts = self.column_deltas.as_ref().map(|shared| lock(shared));
-        let committed = self.transaction.commit();
+        let committed = self.transaction.commit_at();
         if let Some(counts) = &mut counts {
-            if committed.is_ok() {
-                counts.extend(std::mem::take(&mut self.own_column_deltas));
-            } else {
-                counts.clear();
+            match &committed {
+                Ok(at) => counts.committed(*at, std::mem::take(&mut self.own_column_deltas)),
+                Err(_) => counts.reset(None),
             }
         }
+        let committed = committed.map(|_| ());
         if let Some((shared, definitions)) = definitions {
             if committed.is_ok() {
                 *lock(&shared.definitions) = definitions;
@@ -2570,10 +2708,20 @@ impl<T: WriteTransaction> GraphTx<T> {
     }
 
     fn require_node(&mut self, id: NodeId) -> Result<(), GraphError> {
-        let mut reader = std::mem::take(&mut self.labels);
-        let found = self.with_labels(&mut reader, id, |_| ());
-        self.labels = reader;
-        found?.ok_or(GraphError::NodeNotFound(id))
+        let (group, _) = meta::locate(id);
+        let found = if self.meta.contains_key(&group) {
+            self.node_label_set(id)?.is_some()
+        } else {
+            let mut reader = std::mem::take(&mut self.labels);
+            let found = self.with_labels(&mut reader, id, |_| ());
+            self.labels = reader;
+            found?.is_some()
+        };
+        if found {
+            Ok(())
+        } else {
+            Err(GraphError::NodeNotFound(id))
+        }
     }
 
     fn partial_record(
@@ -2746,6 +2894,10 @@ mod node_meta_corrupt_tests;
 #[cfg(test)]
 #[path = "graph/columns_model.test.rs"]
 mod columns_model_tests;
+
+#[cfg(test)]
+#[path = "graph/delta_counts.test.rs"]
+mod delta_counts_tests;
 
 #[cfg(test)]
 #[path = "graph/columns_crash.test.rs"]

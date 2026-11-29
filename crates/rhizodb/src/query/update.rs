@@ -60,6 +60,8 @@ pub(crate) struct Graveyard {
     pub(crate) relationships: BTreeMap<RelationshipId, RelationshipRecord>,
 }
 
+const RECENT_TOKENS: usize = 8;
+
 /// Applies updating clauses to the rows of one query.
 pub(crate) struct Writer<'a, W> {
     pub(crate) tx: &'a mut GraphTx<W>,
@@ -69,8 +71,11 @@ pub(crate) struct Writer<'a, W> {
     pub(crate) patterns: &'a Patterns,
     pub(crate) graveyard: &'a mut Graveyard,
     pub(crate) limits: Limits,
-    /// Per token kind tag, the tokens written so far by name.
+    /// Per token kind tag, the tokens written so far by name, past the first few `recent` holds.
     pub(crate) tokens: [HashMap<String, u32>; 3],
+    /// Per token kind tag, the first few tokens written, which are compared by name before
+    /// `tokens` is hashed, since a statement writes few names over many rows.
+    pub(crate) recent: [Vec<(String, u32)>; 3],
     /// Per slot, what every value it holds is known to be.
     pub(crate) holds: &'a [Holds],
     /// What the query's evaluations read and looked up so far.
@@ -197,12 +202,19 @@ impl<W: WriteTransaction> Writer<'_, W> {
     }
 
     fn token<K: TokenKind>(&mut self, name: &str) -> Result<Token<K>, Error> {
-        let tokens = &mut self.tokens[usize::from(K::TAG)];
-        if let Some(id) = tokens.get(name) {
+        let kind = usize::from(K::TAG);
+        if let Some((_, id)) = self.recent[kind].iter().find(|(held, _)| held == name) {
+            return Ok(Token::new(*id));
+        }
+        if let Some(id) = self.tokens[kind].get(name) {
             return Ok(Token::new(*id));
         }
         let token = self.tx.intern_token::<K>(name)?;
-        tokens.insert(name.to_owned(), token.id());
+        if self.recent[kind].len() < RECENT_TOKENS {
+            self.recent[kind].push((name.to_owned(), token.id()));
+        } else {
+            self.tokens[kind].insert(name.to_owned(), token.id());
+        }
         Ok(token)
     }
 
