@@ -538,16 +538,18 @@ impl<F: FileSystem> Wal<F> {
     /// the segments it started, and removes any segment past that end, which a writer that died
     /// started and never published. It removes the segment after the tail even when this log
     /// already ends there, since a writer that took the tail over may have died once it started
-    /// that segment and before it published a record.
+    /// that segment and before it published a record. Either way it clears a record a writer
+    /// that died left past the end, as [`Wal::clear_past_end`] says.
     pub(crate) fn follow(&mut self, tail: (u64, u64, u64)) -> Result<(), EngineError> {
         let (segment, _, _) = tail;
         if self.tail()? == tail {
             let after = segment_name(&self.base, segment + 1);
-            return match self.fs.remove(&after) {
-                Ok(()) => Ok(self.fs.sync_names()?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error.into()),
-            };
+            match self.fs.remove(&after) {
+                Ok(()) => self.fs.sync_names()?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            return self.clear_past_end();
         }
         let last = self.last_sequence();
         if segment < last {
@@ -571,7 +573,26 @@ impl<F: FileSystem> Wal<F> {
             self.active_header = header;
             self.segments_oldest_first.push(found);
         }
-        self.settle(tail)
+        self.settle(tail)?;
+        self.clear_past_end()
+    }
+
+    // ast-grep-ignore
+    // Zeroes and syncs the block after the end of the active segment when a writer that died left a record there, made durable and never published, so no reader of that segment and no later recovery reads it, even when this writer's next record goes to a new segment and never writes over it.
+    fn clear_past_end(&self) -> Result<(), EngineError> {
+        let end = self.active_segment()?.blocks;
+        if end >= self.active.block_count()? {
+            return Ok(());
+        }
+        let mut block = vec![0; WAL_BLOCK];
+        self.active.read(end, &mut block)?;
+        if block.iter().all(|byte| *byte == 0) {
+            return Ok(());
+        }
+        block.fill(0);
+        self.active.write(end, &block)?;
+        self.active.sync()?;
+        Ok(())
     }
 
     fn settle(

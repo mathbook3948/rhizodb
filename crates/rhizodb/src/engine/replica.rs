@@ -986,6 +986,26 @@ pub(crate) struct Cursor {
     at: Option<(u64, u64, u64, u64)>,
 }
 
+// ast-grep-ignore
+// The last LSN a published segment `sequence` may hold: one before the first LSN of the segment after it, when that one is published, so a record that a writer that died left past the end of `sequence` and that no writer since wrote over is never read in place of the record the next segment holds at its LSN. A next segment that does not open, as an empty one a crash left, bounds nothing, and the read that reaches it reports why.
+fn next_segment_start<F: FileSystem>(
+    fs: &F,
+    name: &str,
+    header: &Header,
+    sequence: u64,
+    last_segment: u64,
+) -> u64 {
+    if sequence >= last_segment {
+        return u64::MAX;
+    }
+    match open_segment(fs, name, sequence + 1, header.database_id) {
+        Ok((_, following)) if following.salt == header.wal.salt => {
+            following.first_lsn.saturating_sub(1)
+        }
+        _ => u64::MAX,
+    }
+}
+
 /// Hands each record of the log that `header` starts, from LSN `next` up to `until`, to
 /// `apply`, reading on from `cursor` when it points at `next`, and returns whether it reached
 /// `until`. It reads no segment past `last_segment`, which the session's published tail names,
@@ -1055,8 +1075,9 @@ pub(crate) fn follow_published<F: FileSystem>(
             return Ok(false);
         }
         let seed = segment.record_seed();
+        let upto = until.min(next_segment_start(fs, name, header, sequence, last_segment));
         let (_, end) =
-            read_segment_from(&file, &segment, start, next - 1, until, &mut |bytes, _| {
+            read_segment_from(&file, &segment, start, next - 1, upto, &mut |bytes, _| {
                 let (record, _) = decode_record(seed, &bytes).map_err(|refused| match refused {
                     NotRecord::Refused(error) => error,
                     NotRecord::End | NotRecord::Invalid(_) => {
@@ -1116,7 +1137,8 @@ pub(crate) fn replay_published<F: FileSystem>(
             return Ok(false);
         }
         let seed = segment.record_seed();
-        read_segment(&file, &segment, next - 1, until, &mut |bytes, _| {
+        let upto = until.min(next_segment_start(fs, name, header, sequence, last_segment));
+        read_segment(&file, &segment, next - 1, upto, &mut |bytes, _| {
             let (record, _) = decode_record(seed, &bytes).map_err(|refused| match refused {
                 NotRecord::Refused(error) => error,
                 NotRecord::End | NotRecord::Invalid(_) => {
