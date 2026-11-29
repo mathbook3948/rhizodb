@@ -13,7 +13,7 @@ The graph layer needs ordered key-value tables that survive a crash. A storage t
 - A scan of the storage trait can leave each value the store keeps apart from its key unread and give its length instead, for a read that needs few of a range's large values.
 - Values are stored as bytes in a format RhizoDB defines, and the format carries a version.
 - Each format version can hold everything the older versions hold.
-- Opening a path with no file, or an empty one, writes the new database under a staging name in the same directory, syncs it, and links it into place, so a power loss during creation leaves either no database or a whole empty one.
+- Opening a path with no file, or an empty one, writes the new database under a staging name in the same directory, syncs it, and moves it into place, so a power loss during creation leaves either no database or a whole empty one.
 - The staging file's own lock decides which of several concurrent opens creates the database, and the others wait for it instead of replacing it.
 - Opening an existing file that the engine cannot read never rewrites it, since it may be a damaged database.
 - Opening a database written in an older format version as its writer upgrades it before anything else reads it, in a sequence of steps that each run in commits of bounded size, so a file of any size upgrades within bounded memory and log records.
@@ -41,7 +41,7 @@ The graph layer needs ordered key-value tables that survive a crash. A storage t
 - A backup never replaces an existing file or directory, and fails as a storage error instead.
 - A backup on a platform or file system without such a rename is hard-linked into place and its staging name removed, and fails as a storage error where there are no hard links either.
 - A failed backup removes its staging file, and a crashed one leaves it behind for the host to delete.
-- The own engine closes its copy before linking it, which checkpoints the whole log into the file, and fails the backup when a log segment is left.
+- The own engine closes its copy before moving it into place, which checkpoints the whole log into the file, and fails the backup when a log segment is left.
 - When the own engine fails its copy, it removes the copy's log segments too, since they belong to a staging file that no later open finds.
 
 ## Open
