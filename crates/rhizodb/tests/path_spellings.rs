@@ -610,6 +610,8 @@ fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
     let source = directory.path().join("source.rhizodb");
     let db = Database::open(&source).unwrap();
     run(&db, "UNWIND range(1, 10) AS i INSERT (:Item {i: i})");
+    drop(db);
+    let db = Database::open(&source).unwrap();
     let snapshot = db.snapshot().unwrap();
     let mut stream = vec![0; usize::try_from(snapshot.len()).unwrap()];
     let mut offset = 0;
