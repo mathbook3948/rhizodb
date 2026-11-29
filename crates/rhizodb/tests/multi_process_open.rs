@@ -117,9 +117,20 @@ fn multi_process_upgrade_child() {
 }
 
 // ast-grep-ignore
-// Whether a first process has reset the side file at `side`, which it does only while it holds the session's gate: a side file that merely exists may still be one whose creator has not taken the gate, and a reader that took it first would be the session's first process instead.
-fn first_process_holds(side: &Path) -> bool {
-    std::fs::read(side).is_ok_and(|bytes| bytes.get(..8).is_some_and(|magic| magic != [0; 8]))
+// Whether a first process has reset the side file at `side`, which it does only while it holds the session's gate: a side file that merely exists may still be one whose creator has not taken the gate, and a reader that took it first would be the session's first process instead. It reads through one handle that `held` keeps open, since closing any descriptor of the side file drops the classic fcntl locks that a writer of this process holds on it off Linux.
+fn first_process_holds(side: &Path, held: &mut Option<std::fs::File>) -> bool {
+    use std::io::Read as _;
+    use std::io::Seek as _;
+    if held.is_none() {
+        *held = std::fs::File::open(side).ok();
+    }
+    let Some(file) = held.as_mut() else {
+        return false;
+    };
+    let mut magic = [0; 8];
+    file.seek(std::io::SeekFrom::Start(0)).is_ok()
+        && file.read_exact(&mut magic).is_ok()
+        && magic != [0; 8]
 }
 
 // ast-grep-ignore
@@ -159,7 +170,8 @@ fn a_read_only_open_during_the_first_writers_upgrade_at_open_waits_and_opens() {
             std::thread::spawn(move || OpenOptions::new().multi_process(true).open(&path))
         };
         let until = Instant::now() + Duration::from_secs(20);
-        while !first_process_holds(&side) && !writer.is_finished() {
+        let mut held = None;
+        while !first_process_holds(&side, &mut held) && !writer.is_finished() {
             assert!(
                 Instant::now() < until,
                 "the writer never became the first process of its session"
@@ -172,6 +184,7 @@ fn a_read_only_open_during_the_first_writers_upgrade_at_open_waits_and_opens() {
             .map(|mut child| result_of(&mut child))
             .collect();
         drop(writer.join().unwrap().unwrap());
+        drop(held);
         for line in results {
             if line != "result ok" {
                 failures.push(format!("round {round}: {line}"));
