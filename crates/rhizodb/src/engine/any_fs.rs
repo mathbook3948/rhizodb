@@ -360,6 +360,7 @@ pub(crate) fn open_path_shared(
     let resolved = Resolved::of(path)?;
     let real = &resolved.real;
     let creating = !real.directory.join(&real.name).exists();
+    super::crash_point::reached("shared-open-resolved");
     if creating || !resolved.stray_segments()?.is_empty() {
         match open_path(path, options) {
             Ok(engine) => engine.close()?,
@@ -396,8 +397,8 @@ pub(crate) fn open_path_shared(
 }
 
 // ast-grep-ignore
-// How long an open that found no file waits for another process that creates the file at once, which holds it exclusively only while it writes the new database, so the two join one session instead of one refusing.
-const CREATION_RACE: std::time::Duration = std::time::Duration::from_secs(1);
+// How long an open that found no file waits for another process that creates the file at once, which holds it exclusively only while it writes the new database and opens and closes it once, so the two join one session instead of one refusing. A loaded machine or a slow disk stretches that creation, so the bound is generous, and an open that a real exclusive holder keeps out still fails once it passes.
+const CREATION_RACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn is_held(error: &EngineError) -> bool {
     matches!(error, EngineError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)

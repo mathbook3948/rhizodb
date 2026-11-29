@@ -142,3 +142,70 @@ fn first_opens_through_two_names_of_one_file_never_both_start_a_session() {
     }
     assert!(once > 0, "no round opened the file at all");
 }
+
+const SLOW_CREATOR_PATH: &str = "RHIZODB_SLOW_CREATOR_PATH";
+
+#[test]
+#[ignore = "child process of the slow creation test, selected by RHIZODB_SLOW_CREATOR_PATH"]
+fn slow_creator_child() {
+    let Ok(path) = std::env::var(SLOW_CREATOR_PATH) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let held = path.with_extension("held");
+    crate::engine::crash_point::die_at(Some((
+        "new-database-named",
+        1,
+        Box::new(move || {
+            std::fs::write(&held, b"").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2500));
+        }),
+    )));
+    let engine = open_path_shared(&path, EngineOptions::default()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    drop(engine);
+}
+
+// ast-grep-ignore
+// One open finds no file, then another process creates it and holds it past the old one-second bound, as a loaded machine or a slow disk stretches a creation; the first must wait for it and join rather than refuse.
+#[test]
+fn an_open_that_found_no_file_waits_for_a_slow_creator_and_joins() {
+    use crate::engine::crash_point;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    let held = path.with_extension("held");
+    let creator = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let spawned = std::sync::Arc::clone(&creator);
+    let child_path = path.clone();
+    crash_point::die_at(Some((
+        "shared-open-resolved",
+        1,
+        Box::new(move || {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "engine::any_fs::tests::slow_creator_child",
+                    "--exact",
+                    "--ignored",
+                    "--quiet",
+                ])
+                .env(SLOW_CREATOR_PATH, &child_path)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            *spawned.lock().unwrap() = Some(child);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !held.exists() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the creator never held the file"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }),
+    )));
+    let joined = open_path_shared(&path, EngineOptions::default());
+    crash_point::die_at(None);
+    joined.map(drop).map_err(|error| error.to_string()).unwrap();
+    let child = creator.lock().unwrap().take().unwrap();
+    assert!(child.wait_with_output().unwrap().status.success());
+}

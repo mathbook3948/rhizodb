@@ -522,6 +522,7 @@ fn try_open_or_create<F: FileSystem>(
             }
             write_new_database(&file)?;
             fs.rename(staging, name)?;
+            crash_point::reached("new-database-named");
             fs.sync_names()?;
             Ok(Some(file))
         }
