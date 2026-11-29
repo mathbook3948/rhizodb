@@ -2555,17 +2555,45 @@ impl<F: FileSystem + 'static> Shared<F> {
     // Never past the log that a peer kept now needs from the position the newest durable header records for it, since recovery keeps each peer at that position and forgets one whose log is gone; the next header records the newer position and lets the log go.
     fn releasable_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
         let keep = self.retained_from(wal, needed);
-        let Ok((_, recorded)) = read_header(self.pages.file()) else {
+        let Some(recorded) = self.durable_recorded_peers() else {
             return 0;
         };
         let first = wal.first_lsn();
         let retention = lock(&self.retention);
         recorded
-            .peers
             .iter()
             .filter(|(peer, lsn)| *lsn + 1 >= first && retention.peers.contains_key(peer))
             .map(|(_, lsn)| wal.first_needed(*lsn))
             .fold(keep, u64::min)
+    }
+
+    // ast-grep-ignore
+    // The peers that the newest header slot known to be durable records: no newer than this process's own last header, which a write returns only once synced, or the newest the session published, which is published only after its sync, since a slot written past both may not survive a crash. None when the slots cannot be read.
+    fn durable_recorded_peers(&self) -> Option<Vec<(Vec<u8>, u64)>> {
+        let own = lock(&self.durable).header.generation;
+        let published = self
+            .session
+            .as_ref()
+            .and_then(|session| session.published_header().ok().flatten())
+            .map_or(0, |header| header.generation);
+        let known = own.max(published);
+        let mut newest: Option<(u64, Retained)> = None;
+        for slot in 0..2 {
+            let mut block = vec![0; BLOCK];
+            self.pages.file().read(slot, &mut block).ok()?;
+            let Ok(header) = header::decode_slot(&block, slot) else {
+                continue;
+            };
+            if header.generation > known
+                || newest
+                    .as_ref()
+                    .is_some_and(|(generation, _)| *generation >= header.generation)
+            {
+                continue;
+            }
+            newest = Some((header.generation, header::decode_retained(&block).ok()?));
+        }
+        newest.map(|(_, retained)| retained.peers)
     }
 
     fn retained_from(&self, wal: &Wal<F>, needed: u64) -> u64 {

@@ -1714,3 +1714,69 @@ fn a_read_only_open_shows_no_commit_that_a_power_loss_after_it_would_lose() {
         "the read-only open replayed the unsynced commit"
     );
 }
+
+// ast-grep-ignore
+// A checkpoint in the background writes its header and syncs it a moment later; a release in that moment must hold the log for the peers of the header before it, which is all a crash then keeps.
+#[test]
+fn a_release_between_a_header_write_and_its_sync_keeps_the_log_the_synced_header_needs() {
+    let options = EngineOptions {
+        segment_target: 8192,
+        memtable_limit: u64::MAX,
+        wal_limit: u64::MAX,
+        reclaim_slack: u64::MAX,
+        checkpoint: CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let commit = |engine: &Engine<SimFs>, number: u64| {
+        let mut write = engine.begin_write().unwrap();
+        write
+            .put(
+                Table::Metadata,
+                &(number % 50).to_be_bytes(),
+                &[number as u8; 900],
+            )
+            .unwrap();
+        write.commit().unwrap();
+    };
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, options).unwrap();
+    for number in 1..=20 {
+        commit(&engine, number);
+    }
+    engine.acknowledge(b"peer", 20).unwrap();
+    engine.checkpoint().unwrap();
+    for number in 21..=40 {
+        commit(&engine, number);
+    }
+    engine.checkpoint().unwrap();
+    engine.acknowledge(b"peer", 40).unwrap();
+    let synced = lock(&engine.shared.durable).header;
+    let unsynced = Header {
+        generation: synced.generation + 1,
+        ..synced
+    };
+    let retained = Retained {
+        from: engine.shared.log_first.load(Ordering::Relaxed),
+        peers: vec![(b"peer".to_vec(), 40)],
+    };
+    engine
+        .shared
+        .pages
+        .file()
+        .write(unsynced.slot(), &unsynced.encode_with(&retained))
+        .unwrap();
+    commit(&engine, 41);
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(engine);
+    let engine = Engine::open(Arc::new(crashed), NAME, options).unwrap();
+    for number in 42..=60 {
+        commit(&engine, number);
+    }
+    engine.checkpoint().unwrap();
+    commit(&engine, 61);
+    let start = engine.log_start();
+    assert!(
+        start <= 21,
+        "a release trusted a header that was never synced, and the log now starts at {start}"
+    );
+}
