@@ -2077,10 +2077,13 @@ mod shared {
                     }
                 })
             };
+            let paused = std::rc::Rc::new(std::cell::Cell::new(false));
+            let pausing = std::rc::Rc::clone(&paused);
             crash_point::die_at(Some((
                 "bound-read",
                 pause,
                 Box::new(move || {
+                    pausing.set(true);
                     go.send(()).unwrap();
                     if let Ok(position) = saw.recv_timeout(Duration::from_millis(200)) {
                         assert!(
@@ -2094,6 +2097,7 @@ mod shared {
             )));
             idle.graph.storage().catch_up_held(held).unwrap();
             crash_point::die_at(None);
+            assert!(paused.get(), "the catch-up never reached pause {pause}");
             reader.join().unwrap();
             assert_eq!(idle.position(), primary.position());
         }
