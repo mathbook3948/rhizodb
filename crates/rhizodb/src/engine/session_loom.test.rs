@@ -1,7 +1,8 @@
 //! Loom models of the session protocols whose correctness rests on the memory model: the
 //! stores and fences in `claim_slot`, `Session::hold_generation`, `Session::publish_header`,
 //! and `Session::oldest_other_generation`, run as they are over side-file words that loom
-//! models. Run with `mise run loom`.
+//! models. Loom checks sequentially consistent accesses only as acquire-release, so a fence a
+//! model needs guards against that weaker order. Run with `mise run loom`.
 
 use std::io;
 use std::sync::atomic::AtomicBool;
@@ -98,23 +99,40 @@ fn join_beside_a_checkpoint() {
     let writer = process(&words, 0, true);
     writer.publish_header(&header(1));
     let joiner = process(&words, 1, false);
-    let joined = thread::spawn(move || {
+    let joined = spawn(move || {
         let claimed = claim_slot(&NoLocks { free: Some(1) }, &*joiner.words, 1).unwrap();
         assert_eq!(claimed, 1);
+        assert_eq!(
+            joiner.held_generation(),
+            1,
+            "a joiner's claimed slot must hold the generation of the header it saw"
+        );
         let held = crate::engine::store::held_header(&joiner)
             .unwrap()
             .generation;
         (held, joiner)
     });
-    writer.publish_header(&header(2));
-    let oldest = writer.oldest_other_generation();
+    let checkpointed = spawn(move || {
+        writer.publish_header(&header(2));
+        (writer.oldest_other_generation(), writer)
+    });
     let (held, joiner) = joined.join().unwrap();
+    let (oldest, writer) = checkpointed.join().unwrap();
     assert!(
         held != 1 || oldest <= 1,
         "a joiner holds the tree of generation 1 while a checkpoint takes {oldest} as the \
          oldest tree, so it may reuse that tree's blocks"
     );
-    drop(joiner);
+    drop((joiner, writer));
+}
+
+// ast-grep-ignore
+// A model thread with the stack an unoptimized build needs, since loom gives its threads less.
+fn spawn<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> thread::JoinHandle<T> {
+    thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(body)
+        .unwrap()
 }
 
 // ast-grep-ignore

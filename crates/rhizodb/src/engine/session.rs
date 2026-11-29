@@ -171,17 +171,17 @@ pub(crate) trait SideFile: Send + Sync + fmt::Debug {
     fn unlink(&self) -> io::Result<()>;
 }
 
-/// The mapped words of a side file.
 /// A word of the side file, which a build made with `--cfg loom` models with loom's atomics
-/// so its models explore the orders the memory model lets the session's stores and fences take.
+/// so its models explore the orders the session's stores and fences may take.
 #[cfg(not(loom))]
 pub(crate) type Word = AtomicU64;
 
 /// A word of the side file, which a build made with `--cfg loom` models with loom's atomics
-/// so its models explore the orders the memory model lets the session's stores and fences take.
+/// so its models explore the orders the session's stores and fences may take.
 #[cfg(loom)]
 pub(crate) type Word = loom::sync::atomic::AtomicU64;
 
+/// The mapped words of a side file.
 pub(crate) trait SideWords: Send + Sync + fmt::Debug {
     /// The word at `index`, below [`WORDS`].
     fn word(&self, index: usize) -> &Word;
