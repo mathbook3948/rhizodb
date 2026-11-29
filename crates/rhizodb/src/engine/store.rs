@@ -1356,6 +1356,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             hlc: last_hlc,
             chain,
         } = replayed;
+        pages.note_synced(header.generation);
         let needed = header.wal.first_segment;
         let log_first = wal.as_ref().map_or(needed, Wal::first_sequence);
         let wal_bytes = wal.as_ref().map_or(0, Wal::size);
@@ -2445,6 +2446,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         shared
             .needed
             .store(header.wal.first_segment, Ordering::Relaxed);
+        shared.pages.note_synced(header.generation);
         *lock(&shared.durable) = Durable {
             header,
             extents: loaded.extents,
@@ -2568,9 +2570,9 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // The peers that the newest header slot known to be durable records: no newer than this process's own last header, which a write returns only once synced, or the newest the session published, which is published only after its sync, since a slot written past both may not survive a crash. None when the slots cannot be read.
+    // The peers that the newest header slot known to be durable records: no newer than the newest header this process synced or loaded, or the newest the session published, which is published only after its sync, since a slot written past both may not survive a crash. It takes no lock a checkpoint holds, so a commit that releases the log never waits on one. None when the slots cannot be read.
     fn durable_recorded_peers(&self) -> Option<Vec<(Vec<u8>, u64)>> {
-        let own = lock(&self.durable).header.generation;
+        let own = self.pages.synced_generation();
         let published = self
             .session
             .as_ref()

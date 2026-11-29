@@ -1780,3 +1780,54 @@ fn a_release_between_a_header_write_and_its_sync_keeps_the_log_the_synced_header
         "a release trusted a header that was never synced, and the log now starts at {start}"
     );
 }
+
+// ast-grep-ignore
+// A checkpoint holds the durable state through its page writes and its header's sync, so a commit that releases the log after an acknowledgement must read the synced generation without waiting for it.
+#[test]
+fn a_commit_that_releases_the_log_does_not_wait_for_a_running_checkpoint() {
+    let options = EngineOptions {
+        segment_target: 8192,
+        memtable_limit: u64::MAX,
+        wal_limit: u64::MAX,
+        reclaim_slack: u64::MAX,
+        checkpoint: CheckpointMode::Background,
+        ..EngineOptions::default()
+    };
+    let commit = |engine: &Engine<SimFs>, number: u64| {
+        let mut write = engine.begin_write().unwrap();
+        write
+            .put(
+                Table::Metadata,
+                &(number % 50).to_be_bytes(),
+                &[number as u8; 900],
+            )
+            .unwrap();
+        write.commit().unwrap();
+    };
+    let engine = Arc::new(Engine::open(Arc::new(SimFs::new()), NAME, options).unwrap());
+    for number in 1..=20 {
+        commit(&engine, number);
+    }
+    engine.acknowledge(b"peer", 10).unwrap();
+    engine.checkpoint().unwrap();
+    for number in 21..=40 {
+        commit(&engine, number);
+    }
+    engine.acknowledge(b"peer", 30).unwrap();
+    let held = lock(&engine.shared.durable);
+    let (done, finished) = std::sync::mpsc::channel();
+    let committer = {
+        let engine = Arc::clone(&engine);
+        std::thread::spawn(move || {
+            commit(&engine, 41);
+            let _ = done.send(());
+        })
+    };
+    let waited = finished.recv_timeout(std::time::Duration::from_secs(5));
+    drop(held);
+    committer.join().unwrap();
+    assert!(
+        waited.is_ok(),
+        "a commit that released the log waited for the checkpoint's durable state"
+    );
+}
