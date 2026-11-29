@@ -3252,3 +3252,33 @@ fn a_read_only_open_during_the_last_writers_closing_checkpoint_never_hangs_both(
         "the read-only open never finished: {opened:?}"
     );
 }
+
+// ast-grep-ignore
+// A writer that dies between publishing the tail and its last LSN leaves the session's last commit one record behind the tail, which every later writer must repair under the write lock rather than refuse as corrupt.
+#[test]
+fn a_writer_that_dies_between_the_tail_and_the_log_end_leaves_a_session_the_next_writer_goes_on_with()
+ {
+    let fs = SimFs::new();
+    let roomy = EngineOptions {
+        memtable_limit: 64 << 20,
+        wal_limit: 64 << 20,
+        ..churning()
+    };
+    let dying = writer(&fs, roomy).unwrap();
+    put_round(&dying, 1, 4);
+    let keeper = reader(&fs, 0).unwrap();
+    put_round(&dying, 2, 4);
+    let words = fs.open_side(&side_name(NAME)).unwrap().map(false).unwrap();
+    let end = words.word(Field::LogEnd.index()).load(Ordering::SeqCst);
+    words
+        .word(Field::LogEnd.index())
+        .store(end - 1, Ordering::SeqCst);
+    drop(dying);
+    let survivor = writer(&fs, roomy).unwrap();
+    assert_eq!(round_in(&read_as_the_graph_does(&survivor), 4), 2);
+    put_round(&survivor, 3, 4);
+    let other = writer(&fs, roomy).unwrap();
+    put_round(&other, 4, 4);
+    assert_eq!(round_in(&read_as_the_graph_does(&survivor), 4), 4);
+    assert_eq!(round_in(&read_as_the_graph_does(&keeper), 4), 4);
+}

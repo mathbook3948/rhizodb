@@ -39,6 +39,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Only a crash of the last process of a session leaves a side file behind, and the next open of any process removes it or resets it, so no person needs to remove it.
 - The first process of every session, not only the one that creates the side file, takes the database file's exclusive whole-file lock before it resets the side file, so two side files of one database file, reached through a hard link or another path, never hold two sessions at once.
 - An open that locks the file exclusively fails while a session is open, and a session's open fails while an exclusive open holds the file.
+- An open with multi-process access that finds no database file creates it under an exclusive lock, and when another process creates it at the same moment, it tries the session again for a bounded time instead of failing, so processes that create one new file at once join one session.
 - A database in memory cannot take part in a session.
 - A process opens a file at most once, through a process-wide registry of open files keyed by device and inode, as SQLite's `unixInodeInfo` is, so a second open in the same process fails even through a hard link or another path, since a byte-range lock never conflicts with another lock of its own process.
 - On Windows the registry is keyed by the volume serial number and the 128-bit file id of `FILE_ID_INFO`, since the 64-bit file index is not unique on ReFS.
@@ -122,6 +123,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A writer that finds a log segment after the one the side file names removes it, as recovery removes an unfinished rollover.
 - A writer that joins a session whose log another writer appended to loads the published header, replays the published log, and opens the log at the published tail, and only a writer that finds no published tail recovers the log.
 - A writer publishes the tail after each record it appends under the lock its catch-up takes, and takes the published tail over before its next append, opening any segment another writer started.
+- The tail is published before the log's last commit, so a writer that dies between the two leaves the last commit behind the tail, and the next holder of the write lock raises it to the tail's before it catches up, since the tail names only durable records.
 - A writer that starts a new segment first removes any file of that name, since only a writer that died before it published a record there could have left one.
 - Every process of a session, a writer included, catches up from a thread of its own while idle, and records its oldest tree and its oldest pin in its slot, since a checkpoint in any other process reads both.
 - A writer that adopts a header records the space it freed as a checkpoint of its own does, so space that a tree of the generation before still reaches stays held.

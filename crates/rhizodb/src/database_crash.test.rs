@@ -145,6 +145,7 @@ fn open(fs: &SimFs, cache_bytes: usize) -> Result<Database, Error> {
         max_retained_bytes: EngineOptions::default().max_retained_bytes,
         pin_limit: EngineOptions::default().pin_limit,
         build: 0,
+        admit_after_open: false,
     };
     let engine = Engine::open(
         Arc::new(AnyFs::Sim(fs.clone())),
