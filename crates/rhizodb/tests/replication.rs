@@ -693,3 +693,45 @@ fn a_replica_that_heard_of_a_term_applies_the_first_change_of_that_term() {
     replica.acknowledge(b"b", &next.position()).unwrap();
     assert_eq!(sync(&next, &replica), next.position());
 }
+
+#[test]
+fn a_delta_another_writer_added_survives_a_write_after_handover() {
+    let p = Parameters::new();
+    let a = Database::in_memory().unwrap();
+    a.promote(1, b"a").unwrap();
+    a.execute("UNWIND range(0, 199) AS i INSERT (:N {i: i})", &p)
+        .unwrap();
+    a.execute("MATCH (n:N) SET n.a = 1", &p).unwrap();
+    let b = in_memory_replica();
+    sync(&a, &b);
+    a.demote(WAIT).unwrap();
+    sync(&a, &b);
+    b.promote(2, b"b").unwrap();
+    for k in 0..5 {
+        b.execute(&format!("MATCH (n:N {{i: {k}}}) SET n.x = {k}"), &p)
+            .unwrap();
+    }
+    b.demote(WAIT).unwrap();
+    sync(&b, &a);
+    a.promote(3, b"a").unwrap();
+    for k in 0..5 {
+        a.execute(&format!("MATCH (n:N {{i: {k}}}) SET n.y = {}", k + 10), &p)
+            .unwrap();
+    }
+    let rows = a
+        .execute(
+            "MATCH (n:N) WHERE n.i < 5 RETURN n.i, n.x, n.y ORDER BY n.i",
+            &p,
+        )
+        .unwrap()
+        .rows()
+        .to_vec();
+    let int = rhizodb::Value::Integer;
+    assert_eq!(
+        rows,
+        (0..5)
+            .map(|k| vec![int(k), int(k), int(k + 10)])
+            .collect::<Vec<_>>()
+    );
+    a.check().unwrap();
+}

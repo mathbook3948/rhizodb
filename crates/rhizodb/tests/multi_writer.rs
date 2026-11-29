@@ -113,6 +113,11 @@ fn multi_writer_child() {
                 }
             }
         }
+        Ok("set") => {
+            let k: i64 = std::env::var(TAG_ENV).unwrap().parse().unwrap();
+            let db = writer_options().open(&path).unwrap();
+            run(&db, &format!("MATCH (n:N {{i: {k}}}) SET n.x = {k}"));
+        }
         _ => {
             let db = reader_options().open(&path).unwrap();
             let seen: i64 = commits(&db).values().sum();
@@ -607,4 +612,34 @@ fn the_position_and_the_changes_of_an_idle_process_hold_every_commit_another_pro
         after.lsn()
     );
     drop(child.kill());
+}
+
+#[test]
+fn a_delta_another_process_added_survives_this_process_write() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = writer_options().open(&path).unwrap();
+    run(&db, "UNWIND range(0, 199) AS i INSERT (:N {i: i})");
+    run(&db, "MATCH (n:N) SET n.a = 1");
+    for k in 0..5i64 {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["multi_writer_child", "--exact", "--ignored", "--nocapture"])
+            .env(DATABASE_ENV, &path)
+            .env(MODE_ENV, "set")
+            .env(TAG_ENV, k.to_string())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        run(&db, &format!("MATCH (n:N {{i: {k}}}) SET n.y = {}", k + 10));
+    }
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:N) WHERE n.i < 5 RETURN n.i, n.x, n.y ORDER BY n.i"
+        ),
+        (0..5)
+            .map(|k| vec![int(k), int(k), int(k + 10)])
+            .collect::<Vec<_>>()
+    );
+    db.check().unwrap();
 }
