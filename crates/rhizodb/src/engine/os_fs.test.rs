@@ -3,7 +3,6 @@ use crate::engine::session::SideFile;
 
 // ast-grep-ignore
 // Off Linux and Android the side file's byte-range locks are classic fcntl locks, which a process loses when it closes any descriptor of the file, so is_named must never open and close one while the process holds its locks. A classic whole-file lock on the side file's own descriptor stands in for those locks here, and it must survive is_named.
-#[cfg(target_os = "linux")]
 #[test]
 fn checking_the_side_files_name_keeps_the_processs_classic_locks_on_it() {
     let directory = tempfile::tempdir().unwrap();
@@ -44,7 +43,6 @@ fn checking_the_side_files_name_keeps_the_processs_classic_locks_on_it() {
 
 // ast-grep-ignore
 // The process-wide registry reads a database file's identity before an open takes any lock, and a refused second open of the same file in the process must not drop the first open's classic fcntl locks on it either, so a classic whole-file lock on the first open's descriptor stands in for them.
-#[cfg(target_os = "linux")]
 #[test]
 fn claiming_a_file_keeps_the_processs_classic_locks_on_it_even_when_the_claim_is_refused() {
     let directory = tempfile::tempdir().unwrap();
