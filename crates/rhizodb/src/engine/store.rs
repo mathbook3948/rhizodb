@@ -626,11 +626,11 @@ pub(crate) fn held_header(session: &Session) -> Result<Header, EngineError> {
             .published_header()?
             .ok_or_else(|| EngineError::corrupt("a multi-process session published no header"))?;
         crash_point::reached("header-loaded");
-        let claimed = session.held_generation();
         debug_assert!(
-            claimed != 0 && claimed <= header.generation,
-            "a joiner's slot holds generation {claimed} as it loads header {}, so a checkpoint \
-             may reuse that header's blocks before the joiner holds it",
+            (1..=header.generation).contains(&session.held_generation()),
+            "a joiner's slot holds generation {} as it loads header {}, so a checkpoint may \
+             reuse that header's blocks before the joiner holds it",
+            session.held_generation(),
             header.generation
         );
         session.hold_generation(header.generation);
