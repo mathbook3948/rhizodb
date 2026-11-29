@@ -85,13 +85,33 @@ fn a_resolved_file_that_is_gone_keeps_its_name() {
 }
 
 // ast-grep-ignore
-// On macOS the volume ignores letter case, so the real inode of the spelling the directory does not list is read, as an open in the race reads it.
+// A realpath that keeps the letter case it was given, as macOS can while other processes change the directory, still yields the name the directory lists, through the path of_file takes. The given spelling reads the stored file's inode, as a volume that ignores letter case reads it, so this runs on any Unix volume.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_path_resolves_in_another_letter_case_takes_the_name_its_directory_lists() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let stored = directory.join("Graph.rhizodb");
+    std::fs::write(&stored, b"").unwrap();
+    let given = directory.join("graph.rhizodb");
+    let place =
+        Place::of_file_resolved_by(&given, |path| Ok(path.to_path_buf()), |_| inode_of(&stored))
+            .unwrap();
+    assert_eq!(place.name, "Graph.rhizodb");
+    assert_eq!(place.directory, directory);
+}
+
+// ast-grep-ignore
+// On macOS the volume ignores letter case, so of_file resolves a path in another letter case to the name the directory stores.
 #[cfg(target_os = "macos")]
 #[test]
-fn a_resolved_name_in_another_letter_case_takes_the_name_its_directory_lists() {
+fn a_path_in_another_letter_case_resolves_to_the_name_its_directory_lists() {
     let directory = tempfile::tempdir().unwrap();
     let directory = std::fs::canonicalize(directory.path()).unwrap();
     std::fs::write(directory.join("Graph.rhizodb"), b"").unwrap();
     let place = Place::of_resolved(&directory.join("graph.rhizodb"), inode_of).unwrap();
     assert_eq!(place.name, "Graph.rhizodb");
+    let place = Place::of_file(&directory.join("graph.rhizodb")).unwrap();
+    assert_eq!(place.name, "Graph.rhizodb");
+    assert_eq!(place.directory, directory);
 }

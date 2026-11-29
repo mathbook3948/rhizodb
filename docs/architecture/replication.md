@@ -36,7 +36,7 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - A writer opens fenced after every restart, of its whole session under multi-process access, and takes writes again only once the host promotes it with its own newest term and writer id.
 - Under multi-process access a process that joins a running session takes the session's role, the writer lock is the session's write lock, and the replication fields come from the side file, as `multi-process.md` decides.
 - A replica opened on a missing or empty file writes nothing and stays a replica, so it holds no change until it applies its writer's first one.
-- `OpenOptions::replica` makes a file that holds no change a replica and refuses a file that holds a writer's changes with `NotReplica`.
+- `OpenOptions::replica` makes a file that holds no change a replica and refuses a file that holds a writer's changes with `NotReplica`, before the open writes to that file.
 - Every local write of a database that is not the writer fails with `NotWriter`, checked again inside the commit under the writer lock.
 - A file of an older graph format or tokenizer that opens as anything but its writer opens with its upgrade pending, since the upgrade is a write only the writer makes.
 - A file with its upgrade pending refuses graph reads with `FormatUpgradePending`, naming the stored format and this build's, so a host routes reads elsewhere, and writes with `NotWriter` as any file that is not the writer does, and it still applies, serves, and relays changes, reports its position and history, takes and installs snapshots, backs up, and runs the engine's check.

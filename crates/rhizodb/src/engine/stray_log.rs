@@ -53,8 +53,18 @@ impl Place {
     /// that does not exist yet keeps the name `path` gives, as the operating system normalizes
     /// it, which is the name its creation stores.
     pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
-        match std::fs::canonicalize(path) {
-            Ok(canonical) => Self::of_resolved(&canonical, inode_of),
+        Self::of_file_resolved_by(path, |path| std::fs::canonicalize(path), inode_of)
+    }
+
+    // ast-grep-ignore
+    // The place of_file returns, with `resolve` standing for realpath and `inode` for reading a path's inode number.
+    fn of_file_resolved_by(
+        path: &Path,
+        resolve: impl Fn(&Path) -> io::Result<PathBuf>,
+        inode: impl Fn(&Path) -> io::Result<Option<u64>>,
+    ) -> io::Result<Self> {
+        match resolve(path) {
+            Ok(canonical) => Self::of_resolved(&canonical, inode),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::of(&std::path::absolute(path)?)
             }

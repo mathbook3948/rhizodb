@@ -39,7 +39,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - Opening an empty file with no log segments creates a new database in its place.
 - The write-ahead log is a separate log made of segment files next to the database file.
 - An open resolves the database path once, following every symlink and `..`, and finds the segments, the staging file, and the `-shm` file beside the file it reaches, under the name its directory stores for that file, so every path to one file finds the same log, whatever letter case, short name, or trailing dots the path spells the name with.
-- The name an open finds those files under is the one the directory lists for the file, not the one a resolved path gives, since realpath on macOS can keep the letter case it was given while the log is found by listing.
+- The name an open finds those files under is the one the directory lists for the file, not the one a resolved path gives, since realpath on macOS can keep the letter case or Unicode form it was given while the log is found by listing.
 - An open of a database file that does not exist yet names it, and its log, as the path does once the operating system normalizes it, which is the name the file is created under.
 - An open through a symlink whose target does not exist creates the database file at the target and keeps the symlink.
 - An open refuses a database file with more than one hard link, on Windows as on Unix, since each name would find its own log.
@@ -115,7 +115,12 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - On Windows, a staging file that another open is removing refuses access until it is gone, so an open that meets a refusal of access at any step of creating the database waits and tries again as it does for a locked staging file.
 - Opening a cleanly closed database starts a log with a new salt, which a header without the clean flag records before any commit, and removes leftover segments once that header is durable.
 - Opening a database after an unclean shutdown writes every replayed commit into the file under a clean header and then starts a new log as for a cleanly closed database, so no commit rests on log records or a header that only the page cache held, and a power loss before that header is durable leaves the old log as it was.
-- That checkpoint places nothing in free blocks or free slots and cuts nothing off the file, since the header the open read may be one only the page cache held, and the older header in the other slot may still reach those blocks.
+- That checkpoint places nothing in free blocks or free slots and cuts off only blocks it appended itself, since the header the open read may be one only the page cache held, and the older header in the other slot may still reach those blocks.
+- An exclusive open of an existing file writes nothing until it has read the header, the catalog, and the log, replayed the log into memory, and let the graph above read its format and its tokenizer, and, for a graph of the current format and tokenizer, its index definitions, so a file the open cannot read is refused as it was found.
+- An exclusive open asked for a replica decides whether the file holds a writer's changes from that replay, and refuses it with `NotReplica` before it writes anything.
+- When the checkpoint that makes the replayed commits durable fails before it writes a header, the open cuts the file back to the blocks it had, since no header reaches the blocks the checkpoint appended, and it cuts nothing when the file's newest header is no longer the one it found, as after a header write whose sync failed.
+- The open cuts the torn tail of the log only once that checkpoint has written its header, so a failed checkpoint leaves the log as the shutdown left it.
+- The first process of a multi-process session defers the writes of its open as an exclusive open does, holding the write and checkpoint locks and the gate until it made them, and publishes the header, the log's tail, the replication record, and the peers to the side file only after them, so no process joins before the file and the side file agree.
 - The open compacts the file only once the new log's header is durable, since a compaction that cannot reuse free space only grows the file.
 - A database in memory keeps its log on the in-memory file system too.
 - A read reaches its snapshot's layers newest first: the memtable commits go to, the memtable a checkpoint is writing out, and the tree of the last checkpoint.
