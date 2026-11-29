@@ -1611,6 +1611,23 @@ impl<F: FileSystem + 'static> Engine<F> {
         view
     }
 
+    /// Keeps every catch-up of this process waiting, its idle follower's included, until the
+    /// guard is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold_catch_up(&self) -> MutexGuard<'_, replica::Cursor> {
+        lock(&self.shared.follow)
+    }
+
+    /// Catches up on the calling thread with the cursor that [`Engine::hold_catch_up`] held, so
+    /// no other thread of this process, its idle follower included, catches up first.
+    #[cfg(test)]
+    pub(crate) fn catch_up_held(
+        &self,
+        cursor: MutexGuard<'_, replica::Cursor>,
+    ) -> Result<(), EngineError> {
+        self.shared.catch_up_holding(cursor, false)
+    }
+
     /// The slot of the multi-process session this engine holds, if it takes part in one.
     #[cfg(test)]
     pub(crate) fn session_slot(&self) -> Option<usize> {
@@ -2343,6 +2360,7 @@ impl<F: FileSystem + 'static> Shared<F> {
             )?;
             let adopted = self.adopt(session, !complete, checkpointing)?;
             *changed |= adopted;
+            applied |= adopted;
             if complete {
                 if applied {
                     *lock(&shared.epochs) =
