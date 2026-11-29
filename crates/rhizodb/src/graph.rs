@@ -142,6 +142,16 @@ pub(crate) fn older_format_put(key: &[u8], value: &[u8]) -> Option<u32> {
         .then_some(FORMAT_VERSION)
 }
 
+enum Upgrade {
+    Current,
+    Unrecorded,
+    Steps {
+        from: u32,
+        plan: Vec<UpgradeStep>,
+        at: (usize, Option<Vec<u8>>),
+    },
+}
+
 const UPGRADING: u32 = 1 << 31;
 const OLDEST_FORMAT_VERSION: u32 = 11;
 const RELATIONSHIP_CHUNKS_FORMAT_VERSION: u32 = 12;
@@ -569,74 +579,38 @@ impl<S: Storage> Graph<S> {
     }
 
     fn upgrade(storage: &S) -> Result<(), GraphError> {
-        let (from, plan, mut at) = {
-            let tx = GraphTx::bare(storage.begin_read()?);
-            let Some((from, upgrading)) = Self::stored_format(&tx)? else {
-                drop(tx);
-                let mut tx = GraphTx::bare(storage.begin_write()?);
-                tx.transaction.put(
-                    Table::Metadata,
-                    keys::FORMAT_VERSION_KEY,
-                    &FORMAT_VERSION.to_be_bytes(),
-                )?;
-                tx.record_current_tokenizer()?;
-                return tx.commit();
-            };
-            let tokenizer = !tx.tokenizer_is_current()?;
-            if !upgrading && from == FORMAT_VERSION && !tokenizer {
-                return Ok(());
-            }
-            let plan: Vec<UpgradeStep> = UPGRADE_STEPS
-                .iter()
-                .filter(|(below, _)| from < *below)
-                .map(|(_, step)| *step)
-                .chain(tokenizer.then_some(UpgradeStep::Tokenizer))
-                .collect();
-            let at = match tx
-                .transaction
-                .get(Table::Metadata, keys::UPGRADE_PROGRESS_KEY)?
-            {
-                Some(progress) if upgrading => {
-                    let (target, rest) = progress
-                        .split_first_chunk::<4>()
-                        .ok_or(GraphError::Corrupt("an upgrade's progress names no target"))?;
-                    let target = u32::from_be_bytes(*target);
-                    if target > FORMAT_VERSION {
-                        return Err(GraphError::UnsupportedFormatVersion(target));
-                    }
-                    let (code, cursor) = rest
-                        .split_first()
-                        .ok_or(GraphError::Corrupt("an upgrade's progress names no step"))?;
-                    let index = UpgradeStep::of_code(*code)
-                        .and_then(|step| plan.iter().position(|planned| *planned == step))
-                        .ok_or(GraphError::Corrupt(
-                            "an upgrade's progress names no planned step",
-                        ))?;
-                    let unknown_to_target = plan.iter().position(|planned| {
-                        UPGRADE_STEPS
-                            .iter()
-                            .any(|(below, step)| step == planned && *below > target)
-                    });
-                    match unknown_to_target {
-                        Some(first) if first < index => (first, None),
-                        _ => (index, (!cursor.is_empty()).then(|| cursor[1..].to_vec())),
-                    }
-                }
-                _ => (0, None),
-            };
-            (from, plan, at)
-        };
+        if let Upgrade::Current = Self::upgrade_from(&GraphTx::bare(storage.begin_read()?))? {
+            return Ok(());
+        }
+        let mut upgraded = false;
         loop {
             let mut tx = GraphTx::bare(storage.begin_write()?);
+            let (from, plan, at) = match Self::upgrade_from(&tx)? {
+                Upgrade::Current => {
+                    tx.rollback()?;
+                    break;
+                }
+                Upgrade::Unrecorded => {
+                    tx.transaction.put(
+                        Table::Metadata,
+                        keys::FORMAT_VERSION_KEY,
+                        &FORMAT_VERSION.to_be_bytes(),
+                    )?;
+                    tx.record_current_tokenizer()?;
+                    return tx.commit();
+                }
+                Upgrade::Steps { from, plan, at } => (from, plan, at),
+            };
             let mut budget = UpgradeBudget::new(UPGRADE_BATCH_BYTES);
             let next = match plan.get(at.0) {
                 Some(step) => tx.run_upgrade_step(*step, at.1.as_deref(), &mut budget)?,
                 None => None,
             };
-            at = match next {
+            let at = match next {
                 Some(cursor) => (at.0, Some(cursor)),
                 None => (at.0 + 1, None),
             };
+            upgraded = true;
             match plan.get(at.0) {
                 Some(step) => {
                     let mut progress = FORMAT_VERSION.to_be_bytes().to_vec();
@@ -668,8 +642,59 @@ impl<S: Storage> Graph<S> {
                 }
             }
         }
-        storage.checkpoint()?;
+        if upgraded {
+            storage.checkpoint()?;
+        }
         Ok(())
+    }
+
+    fn upgrade_from(tx: &GraphTx<impl ReadTransaction>) -> Result<Upgrade, GraphError> {
+        let Some((from, upgrading)) = Self::stored_format(tx)? else {
+            return Ok(Upgrade::Unrecorded);
+        };
+        let tokenizer = !tx.tokenizer_is_current()?;
+        if !upgrading && from == FORMAT_VERSION && !tokenizer {
+            return Ok(Upgrade::Current);
+        }
+        let plan: Vec<UpgradeStep> = UPGRADE_STEPS
+            .iter()
+            .filter(|(below, _)| from < *below)
+            .map(|(_, step)| *step)
+            .chain(tokenizer.then_some(UpgradeStep::Tokenizer))
+            .collect();
+        let at = match tx
+            .transaction
+            .get(Table::Metadata, keys::UPGRADE_PROGRESS_KEY)?
+        {
+            Some(progress) if upgrading => {
+                let (target, rest) = progress
+                    .split_first_chunk::<4>()
+                    .ok_or(GraphError::Corrupt("an upgrade's progress names no target"))?;
+                let target = u32::from_be_bytes(*target);
+                if target > FORMAT_VERSION {
+                    return Err(GraphError::UnsupportedFormatVersion(target));
+                }
+                let (code, cursor) = rest
+                    .split_first()
+                    .ok_or(GraphError::Corrupt("an upgrade's progress names no step"))?;
+                let index = UpgradeStep::of_code(*code)
+                    .and_then(|step| plan.iter().position(|planned| *planned == step))
+                    .ok_or(GraphError::Corrupt(
+                        "an upgrade's progress names no planned step",
+                    ))?;
+                let unknown_to_target = plan.iter().position(|planned| {
+                    UPGRADE_STEPS
+                        .iter()
+                        .any(|(below, step)| step == planned && *below > target)
+                });
+                match unknown_to_target {
+                    Some(first) if first < index => (first, None),
+                    _ => (index, (!cursor.is_empty()).then(|| cursor[1..].to_vec())),
+                }
+            }
+            _ => (0, None),
+        };
+        Ok(Upgrade::Steps { from, plan, at })
     }
 
     fn ready(&self) -> Result<(), GraphError> {
