@@ -727,6 +727,51 @@ fn a_peer_and_the_log_kept_for_it_survive_a_clean_restart_and_a_crash() {
 }
 
 #[test]
+fn a_crash_after_a_peer_moved_past_the_last_checkpoint_keeps_its_log() {
+    let fs = SimFs::new();
+    let engine = open(&fs, SOURCE, by_hand()).unwrap();
+    for number in 1..=20 {
+        small_commit(&engine, number);
+    }
+    engine.acknowledge(b"peer", 20).unwrap();
+    engine.checkpoint().unwrap();
+    for number in 21..=40 {
+        small_commit(&engine, number);
+    }
+    engine.checkpoint().unwrap();
+    engine.acknowledge(b"peer", 40).unwrap();
+    for number in 41..=45 {
+        small_commit(&engine, number);
+    }
+    assert!(engine.log_start() <= 41);
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(engine);
+    let engine = open(&crashed, SOURCE, by_hand()).unwrap();
+    for number in 46..=65 {
+        small_commit(&engine, number);
+    }
+    engine.checkpoint().unwrap();
+    small_commit(&engine, 66);
+    let start = engine.log_start();
+    assert!(
+        start <= 41,
+        "a crash forgot a peer the log was kept for, whose log now starts at {start}"
+    );
+    engine.acknowledge(b"peer", 66).unwrap();
+    small_commit(&engine, 67);
+    assert!(
+        engine.log_start() <= 41,
+        "the log was released past the position the durable header records"
+    );
+    engine.checkpoint().unwrap();
+    small_commit(&engine, 68);
+    assert!(
+        engine.log_start() > 41,
+        "a header that records the newer position did not release the log"
+    );
+}
+
+#[test]
 fn damage_in_the_log_kept_only_for_peers_shortens_it_and_opens() {
     let fs = SimFs::new();
     let engine = open(&fs, SOURCE, retaining(u64::MAX)).unwrap();

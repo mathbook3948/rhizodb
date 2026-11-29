@@ -7,6 +7,8 @@ valid:
   - "#[cfg_attr(test, doc = \"A contract.\")]\npub(crate) fn f() {}"
   - "#[cfg_attr(test, derive(Debug))]\nstruct S;"
   - "#[cfg_attr(docsrs, doc(cfg(feature = \"x\")))]\nfn f() {}"
+  - "#[cfg_attr(feature = \"a, doc = b\", derive(Debug))]\nstruct S;"
+  - "#[cfg_attr(feature = \"doc = b\", derive(Debug))]\nstruct S;"
 invalid:
   - "#[doc = \"Explains internals.\"]\nfn f() {}"
   - "#[cfg_attr(test, doc = \"Explains internals.\")]\nfn f() {}"

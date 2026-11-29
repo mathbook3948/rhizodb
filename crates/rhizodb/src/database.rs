@@ -800,7 +800,9 @@ impl Database {
     /// Peers are named by 1 to 64 bytes the host chooses. The database file records each
     /// peer's position with every checkpoint and when it closes, so the peers and the log kept
     /// for them survive a restart. After a crash the file keeps each peer at the position the
-    /// last checkpoint recorded, and a peer first acknowledged after it is forgotten.
+    /// last checkpoint recorded, and a peer first acknowledged after it is forgotten. The log
+    /// after a recorded position is kept until a later checkpoint records a newer one, so a crash
+    /// never leaves a peer recorded at a position whose changes are gone.
     ///
     /// The kept log is bounded by [`OpenOptions::max_retained_bytes`], past which the peers
     /// furthest behind are released and need a new snapshot. Call
