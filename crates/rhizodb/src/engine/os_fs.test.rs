@@ -41,3 +41,39 @@ fn checking_the_side_files_name_keeps_the_processs_classic_locks_on_it() {
          process on it"
     );
 }
+
+// ast-grep-ignore
+// The process-wide registry reads a database file's identity before an open takes any lock, and a refused second open of the same file in the process must not drop the first open's classic fcntl locks on it either, so a classic whole-file lock on the first open's descriptor stands in for them.
+#[cfg(target_os = "linux")]
+#[test]
+fn claiming_a_file_keeps_the_processs_classic_locks_on_it_even_when_the_claim_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    file.set_len(4096).unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    let other = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let held = || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+    assert!(
+        held(),
+        "the classic lock is visible from another description"
+    );
+    let claim = Claim::take(path.clone()).unwrap();
+    assert!(held(), "a claim closed a descriptor of the file it claimed");
+    let refused = Claim::take(path.clone()).unwrap_err();
+    assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+    assert!(
+        held(),
+        "a refused claim closed a descriptor of the file it claimed"
+    );
+    drop(claim);
+}

@@ -141,6 +141,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process adopts only whole checkpoints' headers, which are the only ones the session publishes, so it never loads a stage's tree.
 - A log segment that is gone when a process opens it was released by a checkpoint, so the process adopts the newest header and goes on from its LSN.
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
+- A writer treats that refusal the same way, so on Windows a segment whose permissions deny this process reads as gone to followers and writers alike, rather than failing the open or the catch-up.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
 - A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
 - Catching up with any record another process wrote drops the graph's cached counts of column deltas.
