@@ -40,13 +40,15 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - The write-ahead log is a separate log made of segment files next to the database file.
 - An open resolves the database path once, following every symlink and `..`, and finds the segments, the staging file, and the `-shm` file beside the file it reaches, under the name its directory stores for that file, so every path to one file finds the same log, whatever letter case, short name, or trailing dots the path spells the name with.
 - An open with `multi_process` resolves the file's name again once the file exists, since one that resolved the path before another process created the file keeps the spelling the path gives, and on a volume that ignores letter case that spelling names no log the session wrote.
+- An exclusive open that finds no file creates it first, without locking a file another process created meanwhile, and then resolves its name again, so its log carries the name the file is stored under.
 - An open of a database file that does not exist yet names it, and its log, as the path does once the operating system normalizes it, which is the name the file is created under.
 - An open through a symlink whose target does not exist creates the database file at the target and keeps the symlink.
 - An open refuses a database file with more than one hard link, on Windows as on Unix, since each name would find its own log.
 - An open that is not read-only moves segments that a release before the fix named after the symlink it was given, beside that symlink, to the file, when the log beside the file is missing or exactly continues the moved segments.
 - The move holds the file's lock, is refused where the file system has no locks, and first replays the moved segments with the file's own log as a read-only open, moving nothing and naming the segment files when that fails.
 - The move renames the newest segment first and syncs both directories after each, so a crash mid-move leaves the file without the start of its log, which an open through any other path refuses, and the next open through the symlink finishes.
-- Only the path the crashed process was given finds such segments, not the real path or another link in a chain of symlinks.
+- Only the path the crashed process was given finds such segments, not the real path or another link in a chain of symlinks, unless the segments lie beside the file under a name that reaches the file itself.
+- An open that is not read-only treats segments beside the file under another name that reaches the file, as another letter case of its name does on a volume that ignores letter case, as such segments too, and moves them under the file's name whatever path the open was given, since a crash can leave a log that no spelling of the path names.
 - An open refuses, and changes no file, when the segments beside the file do not exactly continue the ones beside the symlink, and a read-only open refuses wherever the move is due.
 - On Windows resolving a path needs `GetFinalPathNameByHandle`, so a volume without it cannot hold a database, and paths in messages may take the `\\?\` form.
 - A WAL record is a logical key-value operation, the put of a value under a key of a table or the delete of a key.

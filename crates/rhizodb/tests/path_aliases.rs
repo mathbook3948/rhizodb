@@ -456,3 +456,22 @@ fn an_open_through_a_dangling_symlink_creates_its_target_and_keeps_the_link() {
     );
     assert_eq!(count(&Database::open(&target).unwrap()), 1);
 }
+
+// ast-grep-ignore
+// A log beside the file under another name that reaches the very file, as a symlink beside it does and as another letter case of the name does on a volume that ignores case, is the file's log even when the open names the file itself, so the open moves it under the file's name and replays it rather than refuse the file as a crash that lost its log.
+#[test]
+fn a_log_beside_the_file_under_another_name_of_the_file_replays_through_the_file_itself() {
+    let a = aliases();
+    crash_through(&a.real, &a.real);
+    let own = segments(&a.real);
+    assert!(!own.is_empty());
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&own, &sibling);
+    assert!(segments(&a.real).is_empty());
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    assert!(segments(&sibling).is_empty());
+    assert_every_path_sees_every_commit(&[&a.real, &sibling]);
+}

@@ -306,3 +306,41 @@ fn an_open_that_resolved_before_another_spelling_created_the_file_names_its_file
         "{names:?}"
     );
 }
+
+// ast-grep-ignore
+// An exclusive open that resolved the path before another process created the file under another letter case names its log after the file as it is stored, so a crash leaves a log that every spelling finds.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn an_exclusive_open_that_resolved_before_another_spelling_created_the_file_names_its_log_as_stored()
+ {
+    use crate::engine::crash_point;
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let creator = directory.clone();
+    crash_point::die_at(Some((
+        "exclusive-open-named",
+        1,
+        Box::new(move || {
+            crate::engine::store::create_database_if_missing(&OsFs::new(&creator), "Graph.rhizodb")
+                .unwrap();
+        }),
+    )));
+    let opened = open_path(&directory.join("graph.rhizodb"), EngineOptions::default());
+    crash_point::die_at(None);
+    let engine = opened.unwrap();
+    let names: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    drop(engine);
+    assert!(
+        names.iter().all(|name| name.starts_with("Graph.rhizodb")),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with("Graph.rhizodb-wal-")),
+        "{names:?}"
+    );
+}

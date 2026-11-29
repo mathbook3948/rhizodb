@@ -292,10 +292,43 @@ impl Resolved {
     }
 
     fn stray_segments(&self) -> io::Result<Vec<u64>> {
-        if self.given == self.real {
-            return Ok(Vec::new());
+        match self.stray()? {
+            Some(stray) => stray.segments(),
+            None => Ok(Vec::new()),
         }
-        self.given.segments()
+    }
+
+    // ast-grep-ignore
+    // The place whose name a log beside the file carries other than the file's stored name: the symlink the path gave, or another letter case of the file's name, as an open that resolved the path before another spelling created the file named its log on a volume that ignores letter case. Another spelling counts only where it reaches this very file, so a case-sensitive volume's other file of that spelling never does.
+    fn stray(&self) -> io::Result<Option<Place>> {
+        if self.given != self.real && !self.given.segments()?.is_empty() {
+            return Ok(Some(self.given.clone()));
+        }
+        let Ok(file) = std::fs::canonicalize(self.real.path()) else {
+            return Ok(None);
+        };
+        let mut bases: Vec<String> = Vec::new();
+        for entry in std::fs::read_dir(&self.real.directory)? {
+            let Ok(name) = entry?.file_name().into_string() else {
+                continue;
+            };
+            let Some((base, _)) = name.rsplit_once("-wal-") else {
+                continue;
+            };
+            if base == self.real.name
+                || bases.iter().any(|known| known == base)
+                || super::wal::segment_sequence(base, &name).is_none()
+            {
+                continue;
+            }
+            if std::fs::canonicalize(self.real.directory.join(base)).ok() == Some(file.clone()) {
+                bases.push(base.to_owned());
+            }
+        }
+        Ok(bases.into_iter().next().map(|name| Place {
+            directory: self.real.directory.clone(),
+            name,
+        }))
     }
 }
 
@@ -344,18 +377,26 @@ pub(crate) fn open_path_deferred(
     path: &Path,
     options: EngineOptions,
 ) -> Result<Engine<AnyFs>, EngineError> {
-    let resolved = Resolved::of(path)?;
+    let mut resolved = Resolved::of(path)?;
+    super::crash_point::reached("exclusive-open-named");
+    let Some(stray) = resolved.stray()? else {
+        if !resolved.real.path().exists() {
+            super::store::create_database_if_missing(
+                &OsFs::new(&resolved.real.directory),
+                &resolved.real.name,
+            )?;
+            resolved.real = Place::of_file(&resolved.real.path())?;
+        }
+        return Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
+    };
     let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
-    if resolved.stray_segments()?.is_empty() {
-        return open();
-    }
     if !resolved.real.segments()?.is_empty() {
-        adopt(&resolved.real, &resolved.given, options)?;
+        adopt(&resolved.real, &stray, options)?;
         return open();
     }
     match open() {
         Err(EngineError::WalMissing) => {
-            adopt(&resolved.real, &resolved.given, options)?;
+            adopt(&resolved.real, &stray, options)?;
             open()
         }
         opened => opened,

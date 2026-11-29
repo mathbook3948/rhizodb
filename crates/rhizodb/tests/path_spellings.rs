@@ -203,3 +203,36 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
         db.check().unwrap();
     }
 }
+
+// ast-grep-ignore
+// A crash can leave the log under another letter case than the file's stored name, as an exclusive open that resolved the path while another spelling created the file named it; every spelling then reaches the stored name, so the open moves that log under it and replays it rather than refuse the file as one whose log is gone.
+#[test]
+fn a_log_left_under_another_letter_case_by_a_crash_replays_through_the_stored_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let quiet = directory.path().join("graph.rhizodb");
+    let stored = directory.path().join("Graph.rhizodb");
+    crash_through(&quiet, &quiet);
+    std::fs::rename(&quiet, &stored).unwrap();
+    let names = || -> Vec<String> {
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    assert!(
+        names()
+            .iter()
+            .any(|name| name.starts_with("graph.rhizodb-wal-")),
+        "{:?}",
+        names()
+    );
+    let db = Database::open(&stored).unwrap();
+    assert_eq!(count(&db), 150);
+    db.check().unwrap();
+    drop(db);
+    assert!(
+        names().iter().all(|name| name.starts_with("Graph.rhizodb")),
+        "{:?}",
+        names()
+    );
+}
