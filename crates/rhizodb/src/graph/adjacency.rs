@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
@@ -784,6 +783,20 @@ impl Change {
     }
 }
 
+enum Laid<'a> {
+    Stored(&'a [u8]),
+    Encoded(std::ops::Range<usize>),
+}
+
+impl Laid<'_> {
+    fn is_empty(&self) -> bool {
+        match self {
+            Laid::Stored(bytes) => bytes.is_empty(),
+            Laid::Encoded(range) => range.is_empty(),
+        }
+    }
+}
+
 /// Streams the stored relationships of one slot, dropping the ones `change` removes and adding
 /// the ones it adds, ascending by ID. Each relationship `change` removes must be stored, and
 /// none it adds may be.
@@ -941,7 +954,7 @@ pub(crate) struct Flush {
     pub(crate) delete: Vec<Vec<u8>>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 struct Layout {
     parts: Vec<Stored>,
     retained: BTreeSet<usize>,
@@ -1216,6 +1229,54 @@ impl SegmentEdit {
             .collect()
     }
 
+    #[cfg(test)]
+    fn laid_out_slot_by_slot(
+        &self,
+        id: &SegmentId,
+        kept: &BTreeSet<usize>,
+        fetch: Fetch<'_>,
+    ) -> Result<Layout, GraphError> {
+        let mut positions: Vec<usize> = self.changes.keys().copied().collect();
+        positions.extend(self.held()?);
+        positions.sort_unstable();
+        positions.dedup();
+        let mut retained = BTreeSet::new();
+        let mut slots: Vec<(usize, std::borrow::Cow<'_, [u8]>)> = Vec::new();
+        for position in positions {
+            let change = self.changes.get(&position);
+            if self.is_apart(position)
+                && (kept.contains(&position) || change.is_none_or(Change::is_empty))
+            {
+                retained.insert(position);
+                continue;
+            }
+            let bytes = match (change, self.part_of(position)) {
+                (None, Some((key, Lazy::Bytes(bytes)))) => {
+                    std::borrow::Cow::Borrowed(PartRef::trusted(key, bytes)?.encoded(position))
+                }
+                _ => {
+                    let mut edges = Vec::new();
+                    self.visit(position, &mut |edge| edges.push(edge), fetch)?;
+                    let mut bytes = Vec::with_capacity(edges_len(&edges));
+                    put_edges(&mut bytes, &edges);
+                    std::borrow::Cow::Owned(bytes)
+                }
+            };
+            if !bytes.is_empty() {
+                slots.push((position, bytes));
+            }
+        }
+        let borrowed: Vec<(usize, &[u8])> = slots
+            .iter()
+            .map(|(position, bytes)| (*position, bytes.as_ref()))
+            .collect();
+        let span = (!retained.is_empty()).then_some(1);
+        Ok(Layout {
+            parts: lay_out(id, &borrowed, span),
+            retained,
+        })
+    }
+
     fn lay_out_again(
         &self,
         id: &SegmentId,
@@ -1227,7 +1288,8 @@ impl SegmentEdit {
         positions.sort_unstable();
         positions.dedup();
         let mut retained = BTreeSet::new();
-        let mut slots: Vec<(usize, Cow<'_, [u8]>)> = Vec::with_capacity(positions.len());
+        let mut encoded = Vec::new();
+        let mut slots: Vec<(usize, Laid<'_>)> = Vec::with_capacity(positions.len());
         for position in positions {
             let change = self.changes.get(&position);
             if self.is_apart(position)
@@ -1236,25 +1298,37 @@ impl SegmentEdit {
                 retained.insert(position);
                 continue;
             }
-            let bytes = match (change, self.part_of(position)) {
+            let laid = match (change, self.part_of(position)) {
                 (None, Some((key, Lazy::Bytes(bytes)))) => {
-                    Cow::Borrowed(PartRef::trusted(key, bytes)?.encoded(position))
+                    Laid::Stored(PartRef::trusted(key, bytes)?.encoded(position))
                 }
                 _ => {
-                    let mut edges = Vec::new();
-                    self.visit(position, &mut |edge| edges.push(edge), fetch)?;
-                    let mut bytes = Vec::with_capacity(edges_len(&edges));
-                    put_edges(&mut bytes, &edges);
-                    Cow::Owned(bytes)
+                    let start = encoded.len();
+                    let mut ascending = Ascending::default();
+                    self.visit(
+                        position,
+                        &mut |edge| {
+                            ascending.put(&mut encoded, edge.relationship);
+                            put_varint(&mut encoded, edge.other.0);
+                        },
+                        fetch,
+                    )?;
+                    Laid::Encoded(start..encoded.len())
                 }
             };
-            if !bytes.is_empty() {
-                slots.push((position, bytes));
+            if !laid.is_empty() {
+                slots.push((position, laid));
             }
         }
         let borrowed: Vec<(usize, &[u8])> = slots
             .iter()
-            .map(|(position, bytes)| (*position, bytes.as_ref()))
+            .map(|(position, laid)| {
+                let bytes = match laid {
+                    Laid::Stored(bytes) => bytes,
+                    Laid::Encoded(range) => &encoded[range.clone()],
+                };
+                (*position, bytes)
+            })
             .collect();
         let span = (!retained.is_empty()).then_some(1);
         Ok(Layout {
