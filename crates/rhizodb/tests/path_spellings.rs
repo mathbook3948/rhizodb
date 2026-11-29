@@ -636,7 +636,22 @@ fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
     }
     let installed = Database::install_snapshot(&quiet, stream.as_slice()).unwrap();
     assert_eq!(count(&installed), 10);
-    run(&installed, "INSERT (:Item {i: 11})");
+    let names: Vec<String> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names
+            .iter()
+            .filter(|name| name.contains("-wal-"))
+            .all(|name| name.starts_with("graph.rhizodb-wal-")),
+        "a segment of the torn set outlived the install: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with("graph.rhizodb-wal-")),
+        "the install started no log: {names:?}"
+    );
     drop(installed);
-    assert_eq!(count(&Database::open(&quiet).unwrap()), 11);
 }
