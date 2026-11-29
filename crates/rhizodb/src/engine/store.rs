@@ -1362,6 +1362,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             hlc: last_hlc,
             chain,
         } = replayed;
+        pages.note_synced(header.generation);
         let needed = header.wal.first_segment;
         let log_first = wal.as_ref().map_or(needed, Wal::first_sequence);
         let wal_bytes = wal.as_ref().map_or(0, Wal::size);
@@ -1774,7 +1775,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         let Some(wal) = writer.wal.as_mut() else {
             return;
         };
-        let detached = wal.detach_before(self.shared.retained_from(wal, sequence));
+        let detached = wal.detach_before(self.shared.releasable_from(wal, sequence));
         self.shared.wal_bytes.store(wal.size(), Ordering::Relaxed);
         self.shared
             .log_first
@@ -2459,6 +2460,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         shared
             .needed
             .store(header.wal.first_segment, Ordering::Relaxed);
+        shared.pages.note_synced(header.generation);
         *lock(&shared.durable) = Durable {
             header,
             extents: loaded.extents,
@@ -2558,11 +2560,56 @@ impl<F: FileSystem + 'static> Shared<F> {
             return;
         };
         if let Some(wal) = writer.wal.as_mut() {
-            wal.drop_before(self.retained_from(wal, sequence));
+            wal.drop_before(self.releasable_from(wal, sequence));
             self.wal_bytes.store(wal.size(), Ordering::Relaxed);
             self.log_first
                 .store(wal.first_sequence(), Ordering::Relaxed);
         }
+    }
+
+    // ast-grep-ignore
+    // Never past the log that a peer kept now needs from the position the newest durable header records for it, since recovery keeps each peer at that position and forgets one whose log is gone; the next header records the newer position and lets the log go.
+    fn releasable_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
+        let keep = self.retained_from(wal, needed);
+        let Some(recorded) = self.durable_recorded_peers() else {
+            return 0;
+        };
+        let first = wal.first_lsn();
+        let retention = lock(&self.retention);
+        recorded
+            .iter()
+            .filter(|(peer, lsn)| *lsn + 1 >= first && retention.peers.contains_key(peer))
+            .map(|(_, lsn)| wal.first_needed(*lsn))
+            .fold(keep, u64::min)
+    }
+
+    // ast-grep-ignore
+    // The peers that the newest header slot known to be durable records: no newer than the newest header this process synced or loaded, or the newest the session published, which is published only after its sync, since a slot written past both may not survive a crash. It takes no lock a checkpoint holds, so a commit that releases the log never waits on one. None when the slots cannot be read.
+    fn durable_recorded_peers(&self) -> Option<Vec<(Vec<u8>, u64)>> {
+        let own = self.pages.synced_generation();
+        let published = self
+            .session
+            .as_ref()
+            .and_then(|session| session.published_header().ok().flatten())
+            .map_or(0, |header| header.generation);
+        let known = own.max(published);
+        let mut newest: Option<(u64, Retained)> = None;
+        for slot in 0..2 {
+            let mut block = vec![0; BLOCK];
+            self.pages.file().read(slot, &mut block).ok()?;
+            let Ok(header) = header::decode_slot(&block, slot) else {
+                continue;
+            };
+            if header.generation > known
+                || newest
+                    .as_ref()
+                    .is_some_and(|(generation, _)| *generation >= header.generation)
+            {
+                continue;
+            }
+            newest = Some((header.generation, header::decode_retained(&block).ok()?));
+        }
+        newest.map(|(_, retained)| retained.peers)
     }
 
     fn retained_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
