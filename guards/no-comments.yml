@@ -82,3 +82,31 @@ rule:
   kind: comment
   not:
     regex: ^# ast-grep-ignore
+---
+id: doc-attributes-on-public-api-only
+language: rust
+severity: error
+message: Doc attributes state the contract of an item that has a visibility modifier, such as `pub` or `pub(crate)`, and nothing else.
+files:
+  - crates/*/src/**/*.rs
+rule:
+  kind: attribute_item
+  regex: (?s)^#\[\s*(doc\s*=|cfg_attr\s*\(.*[(,]\s*doc\s*=)
+  not:
+    any:
+      - precedes:
+          stopBy:
+            not:
+              any:
+                - kind: line_comment
+                - kind: block_comment
+                - kind: attribute_item
+          has:
+            kind: visibility_modifier
+      - inside:
+          kind: enum_variant_list
+          stopBy: end
+      - inside:
+          kind: declaration_list
+          inside:
+            kind: trait_item
