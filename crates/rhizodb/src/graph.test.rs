@@ -1573,6 +1573,74 @@ fn a_resumed_upgrade_of_an_older_build_keeps_the_steps_that_build_had_not_finish
     assert_upgraded_whole(&path, "an older build's posting blocks step");
 }
 
+// ast-grep-ignore
+// A storage whose first write transaction begins only after another upgrade of the same file ran to its end, as a second process's would after the first one read its plan.
+#[derive(Debug)]
+struct OvertakenUpgrade {
+    inner: TestStorage,
+    overtaken: std::sync::atomic::AtomicBool,
+}
+
+impl Storage for OvertakenUpgrade {
+    type Read<'a> = <TestStorage as Storage>::Read<'a>;
+    type Write<'a> = <TestStorage as Storage>::Write<'a>;
+
+    fn begin_read(&self) -> Result<Self::Read<'_>, StorageError> {
+        self.inner.begin_read()
+    }
+
+    fn begin_write(&self) -> Result<Self::Write<'_>, StorageError> {
+        if !self
+            .overtaken
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            Graph::upgrade(&self.inner).unwrap();
+        }
+        self.inner.begin_write()
+    }
+
+    fn write_copy(snapshot: &Self::Read<'_>, path: &std::path::Path) -> Result<(), StorageError> {
+        TestStorage::write_copy(snapshot, path)
+    }
+}
+
+#[test]
+fn an_upgrade_that_another_upgrade_overtook_runs_none_of_its_steps_again() {
+    for (from, resumed) in [
+        (11, false),
+        (13, false),
+        (13, true),
+        (14, false),
+        (15, false),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("overtaken.db");
+        keyword_database(&path, false);
+        {
+            let storage = test_engine::open(&path);
+            let mut write = storage.begin_write().unwrap();
+            match from {
+                11 => store_as_format_eleven(&mut write),
+                13 => store_as_format_thirteen(&mut write),
+                14 => store_as_format_fourteen(&mut write),
+                _ => store_as_format_fifteen(&mut write),
+            }
+            if resumed {
+                mark_upgrading(&mut write, from, UpgradeStep::PostingBlocks, &[]);
+            }
+            write.commit().unwrap();
+        }
+        let storage = OvertakenUpgrade {
+            inner: test_engine::open(&path),
+            overtaken: std::sync::atomic::AtomicBool::new(false),
+        };
+        Graph::upgrade(&storage)
+            .unwrap_or_else(|error| panic!("from {from}, resumed {resumed}: {error}"));
+        drop(storage);
+        assert_upgraded_whole(&path, &format!("from {from}, resumed {resumed}"));
+    }
+}
+
 #[test]
 fn an_upgrade_a_newer_build_began_is_refused_as_a_newer_format() {
     let storage = test_engine::in_memory();
