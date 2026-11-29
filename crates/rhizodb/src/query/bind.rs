@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::error::Error;
@@ -596,10 +597,11 @@ impl Binder<'_> {
     ) -> Result<Clause, Error> {
         let mut bound = Vec::new();
         let mut names: Vec<(&str, Slot, Kind)> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         for (variable, value) in bindings {
             let expr = self.expr(value, scope, &mut Mode::Plain)?;
             let name = variable.0.as_str();
-            if scope.get(name).is_some() || names.iter().any(|(held, ..)| *held == name) {
+            if scope.get(name).is_some() || !seen.insert(name) {
                 return Err(error(
                     ErrorKind::VariableAlreadyBound,
                     format!("variable `{name}` is already bound"),
@@ -1476,9 +1478,10 @@ impl Binder<'_> {
             items.push((item.expr.clone(), self.column_name(item)));
         }
         let mut columns: Vec<String> = Vec::new();
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
         let mut repeated = None;
         for (_, name) in &items {
-            if columns.contains(name) {
+            if !seen.insert(name.as_str()) {
                 repeated.get_or_insert_with(|| name.clone());
             }
             columns.push(name.clone());
