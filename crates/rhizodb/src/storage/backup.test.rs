@@ -194,11 +194,27 @@ fn a_backup_whose_staging_name_stays_succeeds_and_its_open_names_that_staging_na
     fs::remove_file(&staging).unwrap();
     let linked = directory.path().join("linked by hand.rhizodb");
     fs::hard_link(&target, &linked).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, directory.path().join("a symlink.rhizodb")).unwrap();
     let chain = refusal();
+    assert!(
+        !chain.contains("a symlink.rhizodb"),
+        "a symlink is no second link: {chain}"
+    );
     assert!(
         chain.contains("remove its other name linked by hand.rhizodb beside it"),
         "{chain}"
     );
+    let also = directory.path().join("also linked.rhizodb");
+    fs::hard_link(&target, &also).unwrap();
+    let chain = refusal();
+    assert!(
+        chain.contains(
+            "remove its other names also linked.rhizodb, linked by hand.rhizodb beside it"
+        ),
+        "{chain}"
+    );
+    fs::remove_file(&also).unwrap();
     fs::remove_file(&linked).unwrap();
     let reopened = crate::Database::open(&target).unwrap();
     assert_eq!(

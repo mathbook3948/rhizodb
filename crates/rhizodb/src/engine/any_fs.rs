@@ -306,8 +306,9 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
         let hint = if others.is_empty() {
             String::new()
         } else {
+            let noun = if others.len() == 1 { "name" } else { "names" };
             format!(
-                ", or remove its other name {} beside it, as a backup that could not remove its \
+                ", or remove its other {noun} {} beside it, as a backup that could not remove its \
                  staging name leaves",
                 others.join(", ")
             )
@@ -325,9 +326,15 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
 }
 
 // ast-grep-ignore
-// The other names of the file at `real` in its own directory, found by the file's identity rather than by a name pattern, so a staging name of a live backup, a leftover copy, or a name in another letter case never passes for the second link.
+// The other names of the file at `real` in its own directory, found by the file's identity rather than by a name pattern, so a staging name of a live backup, a leftover copy, or a name in another letter case never passes for the second link. The file's own entry is skipped by the name the directory stores, which the canonical path spells, since the typed name can differ from it as a short name, another Unicode normalization or another letter case.
 fn other_names(real: &Path) -> Vec<String> {
-    let (Some(directory), Some(own)) = (real.parent(), real.file_name()) else {
+    let Some(directory) = real.parent() else {
+        return Vec::new();
+    };
+    let Ok(canonical) = std::fs::canonicalize(real) else {
+        return Vec::new();
+    };
+    let Some(own) = canonical.file_name() else {
         return Vec::new();
     };
     let directory = if directory.as_os_str().is_empty() {
@@ -343,7 +350,7 @@ fn other_names(real: &Path) -> Vec<String> {
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .filter(|entry| !same_name(&entry.file_name(), own))
+        .filter(|entry| entry.file_name() != own)
         .filter(|entry| {
             entry
                 .metadata()
@@ -354,16 +361,6 @@ fn other_names(real: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-#[cfg(any(windows, target_vendor = "apple"))]
-fn same_name(entry: &std::ffi::OsStr, own: &std::ffi::OsStr) -> bool {
-    entry.to_string_lossy().to_lowercase() == own.to_string_lossy().to_lowercase()
-}
-
-#[cfg(not(any(windows, target_vendor = "apple")))]
-fn same_name(entry: &std::ffi::OsStr, own: &std::ffi::OsStr) -> bool {
-    entry == own
 }
 
 // ast-grep-ignore
