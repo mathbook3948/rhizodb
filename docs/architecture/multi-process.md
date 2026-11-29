@@ -116,6 +116,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Linux every lock of a session is an open-file-description lock, so closing another descriptor of the file drops none of them.
 - macOS uses classic `fcntl` locks, since its public API offers no open-file-description locks.
 - Where only classic `fcntl` locks exist, as on macOS, a process opens the side file once and never closes a descriptor of it while it is open, since closing any descriptor of a file drops every `fcntl` lock the process holds on it.
+- An open that holds the database file alone, as an exclusive open or an install does, claims the file in its process before it opens it, so one that another open of the process refuses never opens or closes a descriptor of the file.
 - The engine opens the side file only through its one handle, and its docs name opening or closing the side file anywhere else in the process as a hazard that drops the session's locks there, as SQLite's docs do for its files.
 - A blocking classic `fcntl` wait that fails with `EDEADLK` is taken again, since the kernel detects deadlocks per process across all of its files and so reports false ones between threads of one process or between databases it has open.
 - That retry covers the write lock, the checkpoint lock, and an open's wait for the session lock, which waits while it holds no other lock on that side file, and it sleeps between tries with a growing backoff instead of spinning.

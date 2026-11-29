@@ -503,3 +503,108 @@ fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
     assert_eq!(stray.segments().unwrap(), vec![1]);
     drop(held);
 }
+
+// ast-grep-ignore
+// An open that holds the file alone, of a file a read-only open of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_exclusive_open_refused_by_an_open_of_this_process_keeps_its_classic_locks() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    let held = open_path_read_only(&path, EngineOptions::default()).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let locked =
+        || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+    assert!(
+        locked(),
+        "the classic lock is visible from another description"
+    );
+    for (what, refused) in [
+        (
+            "an exclusive open",
+            open_path(&path, EngineOptions::default()).err(),
+        ),
+        (
+            "an install",
+            install_path(&path, io::empty(), EngineOptions::default(), true).err(),
+        ),
+    ] {
+        let refused = refused.unwrap_or_else(|| panic!("{what} opened a held file"));
+        assert!(is_held(&refused), "{what}: {refused}");
+        assert!(locked(), "{what} closed a descriptor of the file");
+    }
+    drop(held);
+}
+
+const HOLDER_PATH: &str = "RHIZODB_HOLDER_PATH";
+
+#[test]
+#[ignore = "child process of the held-locks test, selected by RHIZODB_HOLDER_PATH"]
+fn held_locks_child() {
+    let Ok(path) = std::env::var(HOLDER_PATH) else {
+        return;
+    };
+    let path = Path::new(&path);
+    let fs = OsFs::new(path.parent().unwrap());
+    let file = fs
+        .open(
+            path.file_name().unwrap().to_str().unwrap(),
+            BlockSize::new(4096).unwrap(),
+        )
+        .unwrap();
+    println!("held {}", file.held_elsewhere().unwrap());
+}
+
+// ast-grep-ignore
+// Whether another process sees this process's session holding the file, as the child prints it.
+#[cfg(target_os = "macos")]
+fn seen_held_by_another_process(path: &Path) -> bool {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "engine::any_fs::tests::held_locks_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(HOLDER_PATH, path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    match text.lines().find_map(|line| line.strip_prefix("held ")) {
+        Some("true") => true,
+        Some("false") => false,
+        _ => panic!("the child printed no answer: {text}"),
+    }
+}
+
+// ast-grep-ignore
+// On macOS a session holds the file with classic fcntl range locks, which this process loses when it closes any descriptor of the file, so an open that holds the file alone and that this session refuses must leave those locks for another process to see.
+#[cfg(target_os = "macos")]
+#[test]
+fn an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_other_processes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let session = open_path_shared(&path, EngineOptions::default()).unwrap();
+    assert!(seen_held_by_another_process(&path));
+    let refused = open_path(&path, EngineOptions::default()).err().unwrap();
+    assert!(is_held(&refused), "{refused}");
+    assert!(
+        seen_held_by_another_process(&path),
+        "the refused open closed a descriptor of the file"
+    );
+    drop(session);
+}

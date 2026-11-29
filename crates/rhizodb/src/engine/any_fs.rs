@@ -293,6 +293,15 @@ impl Resolved {
     }
 
     // ast-grep-ignore
+    // The files of the file's directory for an open that holds the file alone, claimed in the process first, since closing any descriptor of the file drops every classic `fcntl` lock that a session or read-only open of it in this process holds.
+    fn exclusive_fs(&self) -> io::Result<Arc<AnyFs>> {
+        Ok(Arc::new(AnyFs::Os(OsFs::exclusive(
+            &self.real.directory,
+            &self.real.name,
+        )?)))
+    }
+
+    // ast-grep-ignore
     // Every place whose name a log beside the file carries other than the file's stored name: the symlink the path gave, and every other name beside the file or that symlink that reaches the very file, as another letter case or short name does on a volume that ignores letter case. Another spelling reaches only the file it names, so a case-sensitive volume's other file of that spelling never counts.
     fn strays(&self) -> io::Result<Vec<Place>> {
         let mut strays = Vec::new();
@@ -489,7 +498,7 @@ pub(crate) fn open_path_deferred(
         resolved.real = Place::of_file(&resolved.real.path())?;
     }
     reconcile(&resolved, options)?;
-    let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
+    let open = || Engine::open_deferred(resolved.exclusive_fs()?, &resolved.real.name, options);
     match open() {
         Err(EngineError::WalMissing) => {
             for stray in resolved.strays()? {
@@ -591,7 +600,13 @@ pub(crate) fn install_path(
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
     reconcile(&resolved, options)?;
-    install(resolved.fs(), &resolved.real.name, input, options, force)
+    install(
+        resolved.exclusive_fs()?,
+        &resolved.real.name,
+        input,
+        options,
+        force,
+    )
 }
 
 /// A database of the engine that lives in memory and is gone when dropped.
