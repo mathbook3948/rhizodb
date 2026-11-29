@@ -20,6 +20,7 @@ use super::snapshot::install;
 use super::store::Engine;
 use super::store::EngineOptions;
 use super::store::staging_name;
+use super::stray_log;
 use super::stray_log::Place;
 use super::stray_log::adopt;
 use super::wal::segment_files;
@@ -291,12 +292,112 @@ impl Resolved {
         Arc::new(AnyFs::Os(OsFs::new(&self.real.directory)))
     }
 
-    fn stray_segments(&self) -> io::Result<Vec<u64>> {
-        if self.given == self.real {
-            return Ok(Vec::new());
+    // ast-grep-ignore
+    // Every place whose name a log beside the file carries other than the file's stored name: the symlink the path gave, and every other name beside the file or that symlink that reaches the very file, as another letter case or short name does on a volume that ignores letter case. Another spelling reaches only the file it names, so a case-sensitive volume's other file of that spelling never counts.
+    fn strays(&self) -> io::Result<Vec<Place>> {
+        let mut strays = Vec::new();
+        if self.given != self.real && !self.given.segments()?.is_empty() {
+            strays.push(self.given.clone());
         }
-        self.given.segments()
+        let Ok(file) = std::fs::canonicalize(self.real.path()) else {
+            return Ok(strays);
+        };
+        let mut directories = vec![&self.real.directory];
+        if self.given.directory != self.real.directory {
+            directories.push(&self.given.directory);
+        }
+        for directory in directories {
+            let own = (directory == &self.real.directory).then_some(self.real.name.as_str());
+            for name in other_names_with_a_log(directory, own, &file)? {
+                let place = Place {
+                    directory: directory.clone(),
+                    name,
+                };
+                if !strays.contains(&place) {
+                    strays.push(place);
+                }
+            }
+        }
+        Ok(strays)
     }
+
+    // ast-grep-ignore
+    // The strays whose segments may hold the file's log, which every open that writes moves under the file's name and a read-only open refuses for; a set that names another database or log is stale.
+    fn logs_elsewhere(&self) -> Result<Vec<Place>, EngineError> {
+        let mut logs = Vec::new();
+        for stray in self.strays()? {
+            if stray_log::holds_the_log(&self.real, &stray)? != Some(false) {
+                logs.push(stray);
+            }
+        }
+        Ok(logs)
+    }
+
+    // ast-grep-ignore
+    // Whether a stray set lies beside the file under another name of the file itself rather than of a symlink, the one kind whose numbers the file's own new log can take on a volume that ignores letter case.
+    fn is_another_name_of_the_file(&self, stray: &Place) -> bool {
+        stray.directory == self.real.directory
+            && !std::fs::symlink_metadata(stray.path()).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    // ast-grep-ignore
+    // Whether an open that writes has strays to move or remove before it opens the file.
+    fn needs_reconciling(&self) -> Result<bool, EngineError> {
+        for stray in self.strays()? {
+            if stray_log::holds_the_log(&self.real, &stray)? != Some(false)
+                || self.is_another_name_of_the_file(&stray)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+// ast-grep-ignore
+// Moves every stray set that may hold the file's log under the file's name, as `adopt` checks and does, and removes a stale set that lies under another name of the file itself, whose numbers the file's own new log could otherwise take; a stale set beside a symlink stays, as it never collides.
+fn reconcile(resolved: &Resolved, options: EngineOptions) -> Result<(), EngineError> {
+    for stray in resolved.strays()? {
+        match stray_log::holds_the_log(&resolved.real, &stray)? {
+            Some(false) if resolved.is_another_name_of_the_file(&stray) => {
+                stray_log::remove_stale(&resolved.real, &stray)?;
+            }
+            Some(false) => {}
+            _ => adopt(&resolved.real, &stray, options)?,
+        }
+    }
+    Ok(())
+}
+
+// ast-grep-ignore
+// Every name in `directory` other than `own` that reaches `file`, a canonical path, and has log segments named after it.
+fn other_names_with_a_log(
+    directory: &Path,
+    own: Option<&str>,
+    file: &Path,
+) -> io::Result<Vec<String>> {
+    let mut checked: Vec<String> = Vec::new();
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let Some((base, _)) = name.rsplit_once("-wal-") else {
+            continue;
+        };
+        if Some(base) == own
+            || checked.iter().any(|known| known == base)
+            || super::wal::segment_sequence(base, &name).is_none()
+        {
+            continue;
+        }
+        checked.push(base.to_owned());
+        if std::fs::canonicalize(directory.join(base)).ok().as_deref() == Some(file) {
+            found.push(base.to_owned());
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 fn refuse_hard_links(real: &Path) -> io::Result<()> {
@@ -408,18 +509,24 @@ pub(crate) fn open_path_deferred(
     path: &Path,
     options: EngineOptions,
 ) -> Result<Engine<AnyFs>, EngineError> {
-    let resolved = Resolved::of(path)?;
+    let mut resolved = Resolved::of(path)?;
+    super::crash_point::reached("exclusive-open-named");
+    if resolved.strays()?.is_empty() {
+        if !resolved.real.path().exists() {
+            super::store::create_database_if_missing(
+                &OsFs::new(&resolved.real.directory),
+                &resolved.real.name,
+            )?;
+        }
+        resolved.real = Place::of_file(&resolved.real.path())?;
+    }
+    reconcile(&resolved, options)?;
     let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
-    if resolved.stray_segments()?.is_empty() {
-        return open();
-    }
-    if !resolved.real.segments()?.is_empty() {
-        adopt(&resolved.real, &resolved.given, options)?;
-        return open();
-    }
     match open() {
         Err(EngineError::WalMissing) => {
-            adopt(&resolved.real, &resolved.given, options)?;
+            for stray in resolved.strays()? {
+                adopt(&resolved.real, &stray, options)?;
+            }
             open()
         }
         opened => opened,
@@ -437,10 +544,11 @@ pub(crate) fn open_path_shared(
     let real = &resolved.real;
     let creating = !real.directory.join(&real.name).exists();
     super::crash_point::reached("shared-open-resolved");
-    if !resolved.stray_segments()?.is_empty() {
+    if resolved.needs_reconciling()? {
         match open_path(path, options) {
             Ok(engine) => engine.close()?,
-            Err(error) if creating && is_held(&error) => {}
+            Err(error)
+                if is_held(&error) && (creating || resolved.logs_elsewhere()?.is_empty()) => {}
             Err(error) => return Err(error),
         }
     } else if creating {
@@ -490,10 +598,11 @@ pub(crate) fn open_path_read_only(
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
     const STRAY: EngineError = EngineError::ReadOnly(
-        "move the log that an older release left beside a symlink to the file, under the \
-         symlink's name, to the file, which one open that writes does",
+        "move the log that an older release or a crash left under another name of the file, \
+         beside it or beside the symlink the path gave, under the file's name, which one open \
+         that writes does",
     );
-    let stray = !resolved.stray_segments()?.is_empty();
+    let stray = !resolved.logs_elsewhere()?.is_empty();
     if stray && !resolved.real.segments()?.is_empty() {
         return Err(STRAY);
     }
@@ -513,6 +622,7 @@ pub(crate) fn install_path(
     force: bool,
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
+    reconcile(&resolved, options)?;
     install(resolved.fs(), &resolved.real.name, input, options, force)
 }
 

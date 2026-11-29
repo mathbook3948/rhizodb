@@ -478,6 +478,14 @@ pub(crate) fn graph_on(backend: Backend, replica: bool) -> Result<Graph<Backend>
             .map_err(StorageError::from)?;
     }
     Graph::check_readable(&backend)?;
+    if !replica
+        && backend.role() != Role::Replica
+        && !backend
+            .import_running_elsewhere()
+            .map_err(StorageError::from)?
+    {
+        Graph::refuse_incomplete_import(&backend)?;
+    }
     backend.finish_open().map_err(StorageError::from)?;
     if replica {
         backend.declare_replica().map_err(StorageError::from)?;
@@ -868,7 +876,10 @@ impl Database {
     ///
     /// Fails with [`ErrorKind::Io`](crate::ErrorKind::Io) when writing to `out` fails, and `out`
     /// may then hold part of a dump, which [`Database::import`] refuses because its end line is
-    /// missing.
+    /// missing. Fails with [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete)
+    /// on a database that holds an unfinished import, a replica that has not applied its
+    /// writer's last batch of it included, so a partial import never becomes a dump that passes
+    /// for whole.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -890,7 +901,9 @@ impl Database {
     /// # Ok::<(), rhizodb::Error>(())
     /// ```
     pub fn export(&self, out: impl std::io::Write) -> Result<(), Error> {
-        crate::dump::export(&self.graph.read()?, out)
+        let tx = self.graph.read()?;
+        tx.refuse_incomplete_import()?;
+        crate::dump::export(&tx, out)
     }
 
     /// Reads a dump that [`Database::export`] wrote into this database, which must be new: it
@@ -908,8 +921,23 @@ impl Database {
     /// batches before the failure committed. Import into a new file and delete it when the
     /// import fails, rather than into a database other code uses.
     ///
+    /// The first batch marks the file as holding an unfinished import, and the last batch clears
+    /// the mark. So a file whose import failed, or whose process died during the import, fails
+    /// every later open and every later import with
+    /// [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete), and is never taken
+    /// for a whole database: [`Database::export`] and [`Database::promote`] refuse it too. A
+    /// replica opens such a file all the same, since the mark is its writer's and clears when
+    /// the replica applies the import's last batch, and so does a process that joins a
+    /// multi-process session while another of its processes is still importing. Once that
+    /// process dies, later opens refuse the file.
+    ///
+    /// A `Database` whose import failed stays open and serves the batches it committed, so drop
+    /// it and delete the file rather than read from it.
+    ///
     /// Fails with [`ErrorKind::DatabaseNotEmpty`](crate::ErrorKind::DatabaseNotEmpty) when the
-    /// database is not new, with [`ErrorKind::InvalidDump`](crate::ErrorKind::InvalidDump) for a
+    /// database is not new, with
+    /// [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete) when an earlier import
+    /// into it did not finish, with [`ErrorKind::InvalidDump`](crate::ErrorKind::InvalidDump) for a
     /// malformed or truncated dump, with
     /// [`ErrorKind::UnsupportedDumpVersion`](crate::ErrorKind::UnsupportedDumpVersion) for one
     /// written in a newer format version, with [`ErrorKind::Io`](crate::ErrorKind::Io) when
@@ -940,6 +968,11 @@ impl Database {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn import(&self, input: impl std::io::BufRead) -> Result<(), Error> {
+        let _importing = self
+            .graph
+            .storage()
+            .importing()
+            .map_err(StorageError::from)?;
         crate::dump::import(&self.graph, input, self.max_dump_line)
     }
 

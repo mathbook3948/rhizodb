@@ -125,6 +125,9 @@ pub(crate) enum SideLock {
     /// Held exclusively by a process while it writes the acknowledged peers, and never while it
     /// waits for another lock.
     Peers,
+    /// Held exclusively by a process while it imports a dump, so an open that finds an unfinished
+    /// import's mark tells a live import from one whose process died.
+    Import,
     /// Held exclusively by a process while its slot is in use.
     Slot(usize),
 }
@@ -139,6 +142,7 @@ impl SideLock {
                 SideLock::Write => 2,
                 SideLock::Checkpoint => 3,
                 SideLock::Peers => 4,
+                SideLock::Import => 5,
                 SideLock::Slot(slot) => 64 + slot as u64,
             }
     }
@@ -907,6 +911,25 @@ impl Session {
     /// The newest durable header that the session published, or `None` before any.
     pub(crate) fn published_header(&self) -> Result<Option<Header>, EngineError> {
         published_header(&*self.words)
+    }
+
+    /// Holds [`SideLock::Import`] while this process imports, waiting for another process's
+    /// import to end.
+    pub(crate) fn hold_import(&self) -> Result<(), EngineError> {
+        Ok(self.side.lock(SideLock::Import, Lock::Exclusive)?)
+    }
+
+    pub(crate) fn release_import(&self) -> Result<(), EngineError> {
+        Ok(self.side.unlock(SideLock::Import)?)
+    }
+
+    /// Whether another live process of the session is importing a dump.
+    pub(crate) fn import_running(&self) -> Result<bool, EngineError> {
+        if self.side.try_lock(SideLock::Import, Lock::Shared)? {
+            self.side.unlock(SideLock::Import)?;
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     /// Whether this process got the session ready and has not let others join yet.

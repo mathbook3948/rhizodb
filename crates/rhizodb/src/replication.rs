@@ -16,6 +16,7 @@ use crate::engine::wal_format::Body;
 use crate::engine::wal_format::Op;
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::graph::Graph;
 use crate::graph::GraphError;
 use crate::graph::newer_format_put;
 use crate::graph::older_format_put;
@@ -743,7 +744,10 @@ impl Database {
     /// which fail with [`ErrorKind::Diverged`], or with `Fenced` once the database has seen a
     /// newer term. A lower term fails with `Fenced`, and the newest
     /// term under another writer id fails with `Diverged`. A replica that never applied a
-    /// change also records the graph's format, as opening a new database as a writer does.
+    /// change also records the graph's format, as opening a new database as a writer does. A
+    /// database that holds an import its writer never finished, or one whose import is still
+    /// running, fails with [`ErrorKind::ImportIncomplete`], so it never becomes the writer of a
+    /// partial graph.
     pub fn promote(&self, term: u64, writer_id: &[u8]) -> Result<Position, Error> {
         check_epoch(term, writer_id)?;
         if term == 0 {
@@ -753,6 +757,7 @@ impl Database {
             ));
         }
         let _roles = self.roles();
+        Graph::refuse_incomplete_import(self.graph.storage())?;
         self.graph
             .maintain(|engine| engine.promote(term, writer_id))?
             .map_err(engine_error)?;

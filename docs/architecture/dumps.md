@@ -40,8 +40,14 @@ A backup file only opens in a build that reads its storage format, and a host th
 - No line cap is set by default, so every export imports.
 - Write transactions on other threads wait until an import ends, so no other write lands between its batches.
 - A failed import leaves its committed batches behind, so a host imports into a new file and deletes it on failure.
+- The first batch of an import writes a mark into the file's metadata and the last batch clears it, so a file whose import failed or whose process died fails every open and every later import with `ImportIncomplete` instead of passing for a whole database.
+- The mark is a metadata key within the current file format, so it needs no format version.
+- A replica opens a file with the mark, since the mark is its writer's replicated state and clears when the replica applies the import's last batch, so a replica restarted during an import still catches up.
+- A process holds the side file's import lock while it imports, so an open that joins a multi-process session ignores the mark while the importing process lives and refuses it once that process died.
+- Any open that is not a replica's refuses the mark, a fenced writer's included, since a writer that began a newer term reopens fenced.
+- An export and a promotion refuse a database with the mark, on a replica too, so a partial import neither becomes a dump that passes for whole nor a writer.
 - Export reads one snapshot and takes no write lock.
-- A malformed or cut dump fails as an invalid dump, a newer version as an unsupported dump version, a used database as not empty, and a failing reader or writer as an I/O error.
+- A malformed or cut dump fails as an invalid dump, a newer version as an unsupported dump version, a used database as not empty, a database with an unfinished import as an incomplete import, and a failing reader or writer as an I/O error.
 - The version is a positive integer that counts up from one whenever the format changes.
 - A build reads every dump version up to its own and refuses a newer one.
 - A new version only adds, such as a value tag or a line type, so every older dump keeps its meaning.

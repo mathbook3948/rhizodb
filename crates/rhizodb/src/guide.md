@@ -263,7 +263,9 @@ sign. Every other value is an object with one tagged field.
 An import needs a database that holds no index and has never held a node or relationship, and
 fails with [`ErrorKind::DatabaseNotEmpty`] otherwise. It commits a batch of lines at a time, so
 its memory stays bounded, and a failed import leaves the batches before the failure behind.
-Import into a new file and delete it when the import fails.
+Import into a new file and delete it when the import fails. A file whose import never finished,
+because it failed or because its process died, fails every later open and import with
+[`ErrorKind::ImportIncomplete`], so a host that restarts finds out and imports again.
 
 The version counts up when the format changes. A build reads every version up to its own,
 refuses a newer one with [`ErrorKind::UnsupportedDumpVersion`], and writes only its own. A new
