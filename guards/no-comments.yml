@@ -90,7 +90,8 @@ message: Doc attributes state the contract of an item that has a visibility modi
 files:
   - crates/*/src/**/*.rs
 rule:
-  pattern: "#[doc = $VALUE]"
+  kind: attribute_item
+  regex: (?s)^#\[\s*(doc\s*=|cfg_attr\s*\(.*[(,]\s*doc\s*=)
   not:
     any:
       - precedes:
