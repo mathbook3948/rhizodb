@@ -96,6 +96,9 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     pub(crate) morsel: Option<&'a Morsel<'a>>,
     /// Per slot, what every value it holds is known to be.
     pub(crate) holds: &'a [Holds],
+    /// How many stages the streamed runs this environment is inside hold, each of which keeps
+    /// frames on the stack while a row passes through it.
+    pub(crate) streaming: Cell<usize>,
 }
 
 impl<'a, T: ReadTransaction> Env<'a, T> {
@@ -183,6 +186,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             node_counts: RefCell::default(),
             morsel: None,
             holds: &[],
+            streaming: Cell::new(0),
         }
     }
 }

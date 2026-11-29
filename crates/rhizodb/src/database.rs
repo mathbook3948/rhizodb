@@ -426,6 +426,7 @@ impl OpenOptions {
         }
         let engine = crate::engine::crash_point::tuned(EngineOptions {
             build: crate::graph::build_identity(),
+            admit_after_open: self.read_only || self.multi_process,
             ..self.engine
         });
         let backend = if self.read_only {
@@ -480,7 +481,9 @@ pub(crate) fn graph_on(backend: Backend, replica: bool) -> Result<Graph<Backend>
     } else {
         Access::Writer
     };
-    Ok(Graph::open_as(backend, access)?)
+    let graph = Graph::open_as(backend, access)?;
+    graph.storage().admit_others().map_err(StorageError::from)?;
+    Ok(graph)
 }
 
 fn holds_bytes(path: &Path) -> Result<bool, Error> {
