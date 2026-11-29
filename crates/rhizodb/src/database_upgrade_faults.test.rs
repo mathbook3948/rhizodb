@@ -13,6 +13,7 @@ use crate::test_scale;
 
 const NAME: &str = "graph.rhizodb";
 const SECTOR: usize = 512;
+const OPEN_BUDGET: u64 = 10_000;
 
 type Opener = fn(&SimFs) -> Result<Database, Error>;
 
@@ -104,6 +105,22 @@ fn open_first_of_a_session(fs: &SimFs) -> Result<Database, Error> {
     database(Engine::open_shared(fs_of(fs), NAME, options), false)
 }
 
+// ast-grep-ignore
+// An upgrading open of `fs` that must end within `OPEN_BUDGET` disk operations, many times what any fixture's whole upgrade takes, so an upgrade that never ends fails by name: past the budget every operation fails, which ends the open.
+fn open_within_budget(fs: &SimFs) -> Result<Database, String> {
+    let start = fs.operations();
+    fs.fail_after(OPEN_BUDGET, Failure::FromThenOn);
+    let opened = open(fs);
+    let used = fs.operations() - start;
+    fs.stop_failing();
+    if used >= OPEN_BUDGET {
+        return Err(format!(
+            "the open did not finish within {OPEN_BUDGET} disk operations, so its upgrade never ends"
+        ));
+    }
+    opened.map_err(|error| error.to_string())
+}
+
 fn answered(db: &Database, expected: &[(String, String)]) -> Result<(), String> {
     for (query, answer) in expected {
         let rows = db
@@ -180,7 +197,16 @@ fn upgrades_through_every_fault(files: &[(&str, &str)], answers_file: &str) {
         ("writer", open as Opener),
         ("first of a session", open_first_of_a_session),
     ] {
-        let outcome = opener(&base.fork()).map_err(|error| error.to_string());
+        let fs = base.fork();
+        let start = fs.operations();
+        fs.fail_after(OPEN_BUDGET, Failure::FromThenOn);
+        let outcome = opener(&fs).map_err(|error| error.to_string());
+        if fs.operations() - start >= OPEN_BUDGET {
+            panic!(
+                "{answers_file}: an upgrade as the {mode} did not finish within {OPEN_BUDGET} disk operations"
+            );
+        }
+        fs.stop_failing();
         if let Err(finding) = outcome.and_then(|db| answered(&db, &expected)) {
             findings.push(format!("an upgrade as the {mode}: {finding}"));
         }
@@ -188,7 +214,7 @@ fn upgrades_through_every_fault(files: &[(&str, &str)], answers_file: &str) {
     let operations = {
         let fs = base.fork();
         let start = fs.operations();
-        drop(open(&fs).unwrap());
+        drop(open_within_budget(&fs).unwrap_or_else(|finding| panic!("{answers_file}: {finding}")));
         fs.operations() - start
     };
     for failure in [Failure::Once, Failure::FromThenOn] {
@@ -225,7 +251,7 @@ fn upgrades_through_every_fault(files: &[(&str, &str)], answers_file: &str) {
                 if let Err(finding) = read_only_leaves(&after.fork()) {
                     findings.push(format!("{what}: {finding}"));
                 }
-                let reopened = open(&after).map_err(|error| error.to_string());
+                let reopened = open_within_budget(&after);
                 if let Err(finding) = reopened.and_then(|db| answered(&db, &expected)) {
                     findings.push(format!("{what}: the next writer: {finding}"));
                 }
