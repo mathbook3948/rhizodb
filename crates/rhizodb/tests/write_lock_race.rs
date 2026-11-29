@@ -1,9 +1,9 @@
 //! Measures how long writers in several processes of one multi-process session wait for the
 //! session's write lock when they all race for it at once, since neither `fcntl` nor `LockFileEx`
 //! promises to serve waiters in order. Each child begins write transactions back to back and
-//! reports how long each begin waited. The parent prints the longest waits, seen with
-//! `--nocapture`, and fails only when a writer starves past a bound, on every CI platform. Every
-//! wait on a child is bounded.
+//! reports how long each begin waited as it goes. The parent prints the waits, seen with
+//! `--nocapture` and added to the job summary on GitHub Actions, and fails only when a writer
+//! starves past a bound, on every CI platform. Every wait on a child is bounded.
 
 use std::io::BufRead;
 use std::io::BufReader;
@@ -37,7 +37,7 @@ fn write_lock_race_child() {
     println!("ready");
     let mut go = String::new();
     std::io::stdin().read_line(&mut go).unwrap();
-    let mut out = String::new();
+    let mut out = std::io::stdout().lock();
     for index in 0..commits {
         let started = Instant::now();
         let mut write = db.begin_write().unwrap();
@@ -47,10 +47,10 @@ fn write_lock_race_child() {
             .execute("INSERT (:Tick {i: $i})", &parameters)
             .unwrap();
         write.commit().unwrap();
-        out.push_str(&format!("wait {}\n", waited.as_micros()));
+        writeln!(out, "wait {}", waited.as_micros()).unwrap();
+        out.flush().unwrap();
     }
-    out.push_str("done\n");
-    print!("{out}");
+    writeln!(out, "done").unwrap();
 }
 
 struct Racer {
@@ -113,8 +113,8 @@ impl Racer {
                     }
                 }
                 Err(error) => panic!(
-                    "process {process} finished no commits within {PATIENCE:?}, as a writer \
-                     starved of the lock would: {error}"
+                    "process {process} reported no commit for {PATIENCE:?}, as a writer starved \
+                     of the lock would: {error}"
                 ),
             }
         }
@@ -159,13 +159,23 @@ fn writers_in_several_processes_racing_for_the_write_lock_report_their_longest_w
     let elapsed = started.elapsed();
     let mut all: Vec<Duration> = per_process.iter().flatten().copied().collect();
     all.sort();
-    eprintln!(
-        "{PROCESSES} processes x {COMMITS} write transactions in {elapsed:?}: wait p50 {:?}, \
-         p99 {:?}, longest {:?}",
+    let summary = format!(
+        "{PROCESSES} processes x {COMMITS} write transactions on {} in {elapsed:?}: wait p50 \
+         {:?}, p99 {:?}, longest {:?}",
+        std::env::consts::OS,
         percentile(&all, 0.5),
         percentile(&all, 0.99),
         all.last().copied().unwrap_or_default()
     );
+    eprintln!("{summary}");
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .unwrap();
+        writeln!(file, "- write lock race: {summary}").unwrap();
+    }
     for (process, waits) in per_process.iter().enumerate() {
         let longest = waits.iter().max().copied().unwrap_or_default();
         let total: Duration = waits.iter().sum();

@@ -16,7 +16,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Phase 4 moves the replication role and the acknowledged peers into the side file.
 - Any number of processes on one machine read a database file at once, and one write transaction at a time, in any of them, writes it.
 - A read-write open takes part in multi-process access only when its `OpenOptions` ask for it.
-- The setting is `OpenOptions::multi_process`, and it stays off by default, since a commit in a process of a session costs measurably more than in a process alone, which `bench --multi-process` measures on one loaded file.
+- The setting is `OpenOptions::multi_process`, and it stays off by default.
 - An open that does not ask keeps the exclusive lock, creates no side file, and runs none of the code below but the role rules it keeps in its own memory.
 - The processes that have a file open with multi-process access form a session, which begins with the first of them and ends when the last one closes.
 - From phase 3 on, every read-only open joins a session, so a read-write process that joins later finds it.
@@ -95,7 +95,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The first process keeps the gate and its exclusive session lock until it is ready, which includes a recovery or a format upgrade it runs at open, however many commits that upgrade takes.
 - The write lock is held exclusively from the start of a write transaction to its commit or rollback.
 - A write that finds the write lock held waits, as a write waits for another in one process today.
-- Writers waiting on the write lock are served in whatever order `fcntl` or `LockFileEx` grants it, with no queue of the session's own, since writers racing for it in several processes on each CI platform all get it soon.
+- Writers waiting on the write lock are served in whatever order `fcntl` or `LockFileEx` grants it, with no queue of the session's own.
 - A test on each CI platform races writers in several processes for the write lock and fails when one of them waits past a bound, so a platform that starves a waiter shows up there.
 - The checkpoint lock is held exclusively by a process while it writes a checkpoint, a compaction, or any other header.
 - A process holds the checkpoint lock only while it also holds its in-process checkpoint mutex, since a byte-range lock does not keep out another thread of its own process.
