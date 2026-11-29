@@ -1796,6 +1796,17 @@ impl<F: FileSystem + 'static> Engine<F> {
         lock(&self.shared.follow)
     }
 
+    /// Holds the follow gate as a catch-up does while it changes what a new reader reads, until
+    /// the guard is dropped, without the cursor, so a read that needs no catch-up waits on the gate
+    /// alone.
+    #[cfg(test)]
+    pub(crate) fn hold_follow_gate(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.shared
+            .follow_gate
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Catches up on the calling thread with the cursor that [`Engine::hold_catch_up`] held, so
     /// no other thread of this process, its idle follower included, catches up first.
     #[cfg(test)]

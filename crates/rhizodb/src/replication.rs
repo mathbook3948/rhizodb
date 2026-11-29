@@ -654,6 +654,7 @@ impl Database {
             )));
         }
         engine.observe_term(position.term).map_err(engine_error)?;
+        crate::engine::crash_point::reached("changes-since-term-observed");
         let (local, epochs) =
             engine.with_follow_held(|| (self.position_followed(), engine.epochs()));
         let asked = position.epoch();

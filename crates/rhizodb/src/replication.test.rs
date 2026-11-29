@@ -1917,6 +1917,7 @@ mod shared {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
+    use std::time::Instant;
 
     use crate::database::Database;
     use crate::engine::any_fs::AnyFs;
@@ -2176,5 +2177,95 @@ mod shared {
                 }
             }
         }
+    }
+
+    // ast-grep-ignore
+    // Holds the follow gate as a catch-up does while `changes_since` runs on another thread, which first runs `arm` there and tells `reached` once it is where the gate is to be taken; returns whether the call finished before the gate was released, when it was released, and what the call returned.
+    fn changes_since_beside_the_held_gate(
+        arm: impl FnOnce(mpsc::Sender<()>, mpsc::Receiver<()>) + Send + 'static,
+    ) -> (
+        bool,
+        Instant,
+        Result<Position, crate::error::Error>,
+        Position,
+    ) {
+        let db = Arc::new(open_rolling(&SimFs::new(), false));
+        for round in 0..3 {
+            insert_rows(&db, round);
+        }
+        let position = db.position();
+        assert!(!db.graph.storage().is_behind());
+        let (reached, at_point) = mpsc::channel::<()>();
+        let (hold, held) = mpsc::channel::<()>();
+        let (finished, saw_finish) = mpsc::channel::<()>();
+        let reader = {
+            let db = Arc::clone(&db);
+            thread::spawn(move || {
+                arm(reached, held);
+                let read = db
+                    .changes_since(&Position::start(), 1 << 20)
+                    .map(|changes| changes.last().clone());
+                let _ = finished.send(());
+                read
+            })
+        };
+        at_point.recv().unwrap();
+        let gate = db.graph.storage().hold_follow_gate();
+        let _ = hold.send(());
+        let early = saw_finish.recv_timeout(Duration::from_millis(100)).is_ok();
+        let released = Instant::now();
+        drop(gate);
+        (early, released, reader.join().unwrap(), position)
+    }
+
+    #[test]
+    fn changes_since_waits_for_the_follow_gate_before_its_first_read() {
+        let observed = Arc::new(std::sync::Mutex::new(None));
+        let at = Arc::clone(&observed);
+        let (early, released, read, position) =
+            changes_since_beside_the_held_gate(move |reached, held| {
+                crash_point::die_at(Some((
+                    "changes-since-term-observed",
+                    1,
+                    Box::new(move || {
+                        *at.lock().unwrap() = Some(Instant::now());
+                    }),
+                )));
+                reached.send(()).unwrap();
+                held.recv().unwrap();
+            });
+        let observed = observed
+            .lock()
+            .unwrap()
+            .expect("changes_since never observed the term");
+        assert!(
+            observed > released,
+            "changes_since read its position and observed the term while the follow gate was held"
+        );
+        assert!(
+            !early,
+            "changes_since finished while the follow gate was held"
+        );
+        assert_eq!(read.unwrap(), position);
+    }
+
+    #[test]
+    fn changes_since_reads_the_position_and_the_terms_after_observing_a_term_under_the_follow_gate()
+    {
+        let (early, _, read, position) = changes_since_beside_the_held_gate(|reached, held| {
+            crash_point::die_at(Some((
+                "changes-since-term-observed",
+                1,
+                Box::new(move || {
+                    reached.send(()).unwrap();
+                    held.recv().unwrap();
+                }),
+            )));
+        });
+        assert!(
+            !early,
+            "changes_since read its position and terms while the follow gate was held"
+        );
+        assert_eq!(read.unwrap(), position);
     }
 }
