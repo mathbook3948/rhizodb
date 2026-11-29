@@ -10,7 +10,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 
 - Phase 1 is a read-only open while no writer has the file open, which takes a shared lock on the database file and uses no side file.
 - Phase 2 is this design.
-- Phase 3 lets read-only processes join a session whose one read-write process writes and checkpoints, and it builds the side file, catch-up, the slots, the cache journal, and recovery for the first process of a session.
+- Phase 3 lets read-only processes join a session whose one read-write process writes and checkpoints, and it builds the side file, catch-up, the slots, and recovery for the first process of a session.
 - In phase 3 the read-write process holds the write lock for as long as it is open, so a second read-write open of the session fails.
 - Phase 4 takes the write lock for each write transaction and lets the committing process checkpoint.
 - Phase 4 moves the replication role and the acknowledged peers into the side file.
@@ -43,7 +43,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows the registry is keyed by the volume serial number and the 128-bit file id of `FILE_ID_INFO`, since the 64-bit file index is not unique on ReFS.
 - The registry also holds the side file's one handle, so no other open in the process opens or closes a descriptor of it.
 - A session keeps its shared state in a side file named after the database file with `-shm`, which the first process of each session creates or resets in place and never truncates.
-- The side file holds the session's identity, a copy of the newest durable header, the end of the log, a journal of reused blocks, the acknowledged peers, the replication role, and one slot per process.
+- The side file holds the session's identity, a copy of the newest durable header, the end of the log, the acknowledged peers, the replication role, and one slot per process.
 - The session's identity is the side file's layout version, the engine format minor, the graph format version and the tokenizer fingerprint of the build, the database id, and the database file's identity, which is its device and inode on Unix and its volume serial number and 128-bit file id on Windows.
 - An open checks the side file's length and its layout's magic word before it maps or reads it, and a later process that finds a side file too short or of another layout fails to join without mapping it, since a mapping past a file's end raises `SIGBUS`.
 - A process whose build or file differs in any part of the identity fails to join.
@@ -115,7 +115,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A commit appends its record at the end of the log that the side file names, syncs it, publishes the new end in the side file, and only then joins its versions to its own memtable, so no process reads a record before it is durable.
 - A process publishes a commit's end and joins its versions under the lock its catch-up takes, so a reader in the same process never replays that commit from the log.
 - `apply` publishes the log's new end in the side file after each record it appends, as it publishes each record to its own readers today.
-- A writer appends at the end the side file names and writes over whatever a dead writer left past it, since no record past that end was published, and so none was acknowledged.
+- A writer appends at the end the side file names and clears whatever a dead writer left past it, since no record past that end was published, and so none was acknowledged.
 - A writer that finds a log segment after the one the side file names removes it, as recovery removes an unfinished rollover.
 - A writer that joins a session whose log another writer appended to loads the published header, replays the published log, and opens the log at the published tail, and only a writer that finds no published tail recovers the log.
 - A writer publishes the tail after each record it appends under the lock its catch-up takes, and takes the published tail over before its next append, opening any segment another writer started.
@@ -188,9 +188,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Each process keeps its own block cache.
 - A block that a durable header reaches is never written again, and a freed block is reused only once no slot holds a tree that reaches it, so a process's cache is right for every tree that process holds.
 - An extent in a reused slot has a new id, so the cached pages of the extent before it are never looked up again.
-- A checkpoint records an extent's id in the side file's journal under its generation before its first write into a free range of that extent, so a checkpoint that dies after the write still leaves the extent named.
-- The journal only appends, so a dead checkpoint's entries and the entries its successor writes under the same generation number both stay, and a process drops the extents of both.
-- Until the journal lands, a read-only process that adopts a header drops its whole block cache before any reader reads the new tree, which is correct since every block it cached afterwards is one a tree it holds reaches.
+- A process that adopts a header, a writer included, drops its whole block cache before any reader reads the new tree, which is correct since every block it caches afterwards is one a tree it holds reaches, and since another process may have reused a block it cached.
 - The first process of a session resets the side file under the session lock, held exclusively, and then opens the file as an open does today.
 - A first process that opened read-write recovers the log, or starts a new log on a clean file, before it lets another process join.
 - A first process that opened read-only replays the log into memory, and the first read-write process that joins later recovers the log under the write and checkpoint locks.
@@ -247,7 +245,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - An index definition is created or dropped in a write transaction like any other, so it takes the write lock, and the other processes reload definitions when they catch up with it.
 - `backup_to`, `export`, `check`, and snapshot exports run in any process, on that process's read snapshot or durable header.
 - A read transaction in a session costs one atomic load from the side file when nothing was committed since the last one began, and otherwise the replay of the new records.
-- A write transaction in a session adds the write lock, its release, and a few atomic stores after the sync, which is small beside the sync itself.
+- A write transaction in a session adds the write lock, a catch-up, a read of the block after the published end, the lock's release, and a few atomic stores after the sync.
 - Each process of a session holds its own memtable and block cache, so a session's memory grows with its processes.
 - The engine benchmarks of a single-process open must not regress at any phase.
 - The side file's mapping and the byte-range locks live in a small workspace crate of their own that allows audited unsafe code, over `windows-sys` on Windows and `nix` or `libc` on Unix.
@@ -276,7 +274,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Step 1 adds `rhizodb-shm`, with tests that spawn child processes to show that a byte-range lock conflicts across processes, drops when its holder is killed, and that a store into a mapping in one process shows in another.
 - Step 2 adds the side-file trait over the OS and the simulation, the process registry, the side file's layout and reset, the session lock with the election of the first process, the slots with their liveness locks, and the `OpenOptions` setting, and lets only read-only processes form a session.
 - Step 3 lands in three parts: first one read-write process joins or starts a session and read-only processes read the commits made before they opened, then they catch up with later commits and adopt later checkpoints, and last come the snapshot pins kept in slots, a writer that recovers the log its readers replayed, and the kill tests of a writer and its readers.
-- Step 3 as a whole lets one read-write process join or start a session of read-only processes, with the published log end, catch-up, adoption of headers, the slots' generations and pinned LSNs in checkpoints, the freed-space rules, the cache journal, recovery by a late read-write process, the close protocol, and kill tests of child read-only processes and their writer, which completes phase 3.
+- Step 3 as a whole lets one read-write process join or start a session of read-only processes, with the published log end, catch-up, adoption of headers, the slots' generations and pinned LSNs in checkpoints, the freed-space rules, recovery by a late read-write process, the close protocol, and kill tests of child read-only processes and their writer, which completes phase 3.
 - Each step adds the simulated-session tests and the Shuttle models of the protocols it builds: step 2 the election and the slots, step 3 the join against a checkpoint's reuse, catch-up, and adoption.
 - Step 4 adds the differential test and the long simulated runs.
 - Step 5 takes the write lock for each write transaction, catches up before each one, lets any process checkpoint under the checkpoint lock, and moves the replication role, the record behind it, and the acknowledged peers into the side file, with kill tests of writers in several child processes, which completes phase 4.
@@ -290,7 +288,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Whether CI runs the refusal paths on an SMB loopback share on Windows and a FUSE mount on Linux.
 - What `OpenOptions` calls the setting, and whether multi-process access becomes the default once its cost on one process is measured to be nothing, which the phase 4 benchmarks decide.
 - Whether adopting a whole checkpoint copies the memtable's versions after its LSN or replays the log after it, which a benchmark of adoption under write load decides.
-- How many slots the side file holds, how many generations its journal covers, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
+- How many slots the side file holds, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
+- Whether a journal of the extents each generation reused lets a process keep the rest of its block cache when it adopts a header, which a benchmark of reads after adoption under write load decides.
 - Whether a checkpoint may ignore a slot older than a time limit, as a snapshot pin expires, so a stopped process cannot keep the file from reusing space forever, at the cost of that process failing its reads as expired, which phase 3's tests with a stopped reader process decide by showing how far the file grows.
 - How the block cache budget is shared among the processes of a session, since each takes the default for itself, which a benchmark of a session of several processes against the machine's memory decides.
 - Whether writers waiting on the write lock are served in order, since neither `fcntl` nor `LockFileEx` promises it, which a phase 4 test of writers in several processes racing for the lock on each CI platform decides by measuring the longest wait.
