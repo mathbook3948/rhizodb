@@ -1817,12 +1817,27 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.shared.catch_up_holding(cursor, false)
     }
 
-    /// Whether another live process of this engine's multi-process session is importing a dump.
-    pub(crate) fn import_running_elsewhere(&self) -> Result<bool, EngineError> {
-        match &self.shared.session {
-            Some(session) => session.import_running(),
-            None => Ok(false),
+    /// Whether this engine takes part in a multi-process session.
+    pub(crate) fn in_session(&self) -> bool {
+        self.shared.session.is_some()
+    }
+
+    /// Runs `read` on the newest commits of the session once no process of it imports a dump,
+    /// holding the import lock shared so none starts meanwhile, or returns `None` while another
+    /// live process imports one.
+    pub(crate) fn without_import<R>(
+        &self,
+        read: impl FnOnce() -> R,
+    ) -> Result<Option<R>, EngineError> {
+        let Some(session) = &self.shared.session else {
+            return Ok(Some(read()));
+        };
+        if !session.try_hold_no_import()? {
+            return Ok(None);
         }
+        let caught_up = self.catch_up().map(|()| read());
+        session.release_import()?;
+        caught_up.map(Some)
     }
 
     /// Marks this process as importing a dump for the other processes of its session until the

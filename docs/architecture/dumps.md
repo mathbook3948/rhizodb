@@ -44,6 +44,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - The mark is a metadata key within the current file format, so it needs no format version.
 - A replica opens a file with the mark, since the mark is its writer's replicated state and clears when the replica applies the import's last batch, so a replica restarted during an import still catches up.
 - A process holds the side file's import lock while it imports, so an open that joins a multi-process session ignores the mark while the importing process lives and refuses it once that process died.
+- A joining open that sees the mark with the import lock free takes that lock shared and reads the mark again on the newest commits before it refuses, since the import may have finished after the open's snapshot.
 - Any open that is not a replica's refuses the mark, a fenced writer's included, since a writer that began a newer term reopens fenced.
 - An export and a promotion refuse a database with the mark, on a replica too, so a partial import neither becomes a dump that passes for whole nor a writer.
 - Export reads one snapshot and takes no write lock.
