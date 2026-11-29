@@ -46,6 +46,7 @@ Writes from several processes of one machine to one database file, relationships
 
 ### Fixed
 
+- A query with a long run of clauses that stream into an aggregate or a `LIMIT`, such as a hundred `MATCH` or `WITH` clauses before `RETURN count(*)`, or inside an `EXISTS`, `COUNT`, `COLLECT`, or `VALUE` subquery, no longer overflows the stack and aborts the host process. A run of more streamed clauses than a fixed bound, counting those of the runs it is nested in, now applies its clauses one at a time instead.
 - `Database::apply` on a replica no longer makes reads fail with `ErrorKind::FormatUpgradePending` when it refuses changes that carry an older graph format, with `ErrorKind::Gap`, `Fenced`, `Diverged`, or `ReadOnly`. The replica now starts waiting for an upgrade only once it applies the first of the changes, and a panic during the apply no longer leaves it waiting when the file still holds the current format.
 - A backup killed between linking its copy into place and removing the copy's staging name no longer leaves a file that `Database::open` refuses for its second hard link. On Linux, Android, and Apple platforms the copy now moves into place with a rename that fails rather than replace a file, and it is linked into place only where that rename is missing.
 
