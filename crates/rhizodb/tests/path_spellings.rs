@@ -603,7 +603,7 @@ fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts
 }
 
 // ast-grep-ignore
-// An install over a file beside which a damaged set lies under another letter case of its name starts the new file's log at a number that set may hold, which the volume reaches through the file's own name, so the install takes that number rather than fail once it has replaced the file.
+// An install to a name beside which a damaged set lies under another letter case of it starts the new file's log at a number that set may hold, which the volume reaches through the file's own name, so the install takes that number rather than fail once it has put the file in place.
 #[test]
 fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
     let directory = tempfile::tempdir().unwrap();
@@ -621,7 +621,6 @@ fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
     drop(snapshot);
     drop(db);
     let quiet = directory.path().join("graph.rhizodb");
-    drop(Database::open(&quiet).unwrap());
     let mut block = vec![0_u8; 4096];
     block[..37].fill(0xab);
     for number in 1..=8_u64 {
