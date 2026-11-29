@@ -762,6 +762,42 @@ mod crash {
     }
 
     #[test]
+    fn a_demotion_on_the_thread_that_writes_fails_and_leaves_the_writer_writing() {
+        let wait = std::time::Duration::from_millis(10);
+        for promoted in [true, false] {
+            let db = Database::in_memory().unwrap();
+            if promoted {
+                db.promote(5, b"q").unwrap();
+            }
+            let before = db.role();
+            let mut open = db.begin_write().unwrap();
+            open.execute("INSERT (:Q)", &Parameters::new()).unwrap();
+            assert_eq!(
+                db.demote(wait).unwrap_err().kind(),
+                ErrorKind::WriteTransactionOnThisThread,
+                "promoted: {promoted}"
+            );
+            open.commit().unwrap();
+            assert_eq!(db.role(), before, "promoted: {promoted}");
+            db.execute("INSERT (:Q)", &Parameters::new()).unwrap();
+            db.create_property_index("q", IndexTarget::Label("Q"), "k")
+                .unwrap();
+            let counted = db
+                .execute("MATCH (n:Q) RETURN count(n)", &Parameters::new())
+                .unwrap();
+            assert_eq!(
+                counted.rows(),
+                [vec![Value::Integer(2)]],
+                "promoted: {promoted}"
+            );
+            if promoted {
+                db.demote(wait).unwrap();
+                assert_eq!(db.role(), Role::Replica);
+            }
+        }
+    }
+
+    #[test]
     #[ignore = "left out of mise run check, run by mise run random"]
     fn a_crash_at_any_write_of_a_promotion_or_demotion_leaves_one_role() {
         let base = SimFs::new();

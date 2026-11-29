@@ -992,10 +992,17 @@ impl<S: Storage> Graph<S> {
     /// Runs `work` on the storage, which may take the storage's writer itself, and fails when
     /// this thread holds the write transaction that work would wait for.
     pub(crate) fn maintain<R>(&self, work: impl FnOnce(&S) -> R) -> Result<R, GraphError> {
+        self.refuse_on_writer_thread()?;
+        Ok(work(&self.storage))
+    }
+
+    /// Fails as [`Graph::maintain`] does when this thread holds the write transaction, so a
+    /// caller that changes the graph before its maintenance refuses before that change.
+    pub(crate) fn refuse_on_writer_thread(&self) -> Result<(), GraphError> {
         if lock(&self.writers.slot).writer == Some(thread::current().id()) {
             return Err(GraphError::WriterOnThisThread);
         }
-        Ok(work(&self.storage))
+        Ok(())
     }
 
     /// Runs `work` on the storage, which must take no writer, from any thread.

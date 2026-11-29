@@ -1211,6 +1211,83 @@ fn replacing_every_property_of_a_relationship_takes_time_linear_in_their_number(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Hub {
+    Committed,
+    CommittedWithRelationshipsOfTheTransaction,
+    CreatedInTheTransaction,
+}
+
+/// The fastest of three runs of `work` in a write transaction on a node `(:Hub)` with `count`
+/// outgoing `:SPOKE` relationships, which `hub` says were committed before or made in the
+/// transaction.
+fn fastest_on_a_hub_with_relationships(count: i64, work: &str, hub: Hub) -> Duration {
+    let spokes = format!("UNWIND range(1, {count}) AS i CREATE (h)-[:SPOKE {{k: i}}]->(:Leaf)");
+    (0..3)
+        .map(|_| {
+            let db = db();
+            match hub {
+                Hub::Committed => {
+                    db.execute(
+                        &format!("CREATE (h:Hub) WITH h {spokes}"),
+                        &Parameters::new(),
+                    )
+                    .unwrap();
+                }
+                Hub::CommittedWithRelationshipsOfTheTransaction => {
+                    db.execute("CREATE (:Hub)", &Parameters::new()).unwrap();
+                }
+                Hub::CreatedInTheTransaction => {}
+            }
+            let mut tx = db.begin_write().unwrap();
+            match hub {
+                Hub::Committed => {}
+                Hub::CommittedWithRelationshipsOfTheTransaction => {
+                    tx.execute(&format!("MATCH (h:Hub) {spokes}"), &Parameters::new())
+                        .unwrap();
+                }
+                Hub::CreatedInTheTransaction => {
+                    tx.execute(
+                        &format!("CREATE (h:Hub) WITH h {spokes}"),
+                        &Parameters::new(),
+                    )
+                    .unwrap();
+                }
+            }
+            let started = std::time::Instant::now();
+            tx.execute(work, &Parameters::new()).unwrap();
+            let elapsed = started.elapsed();
+            tx.commit().unwrap();
+            elapsed
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn deleting_every_relationship_of_a_node_takes_time_linear_in_their_number() {
+    for work in [
+        "MATCH (:Hub)-[r:SPOKE]->() DELETE r",
+        "MATCH (:Hub)-[r:SPOKE]->() WITH r ORDER BY r.k DESC DELETE r",
+        "MATCH (h:Hub) DETACH DELETE h",
+        "MATCH (l:Leaf) DETACH DELETE l",
+    ] {
+        for hub in [
+            Hub::Committed,
+            Hub::CommittedWithRelationshipsOfTheTransaction,
+            Hub::CreatedInTheTransaction,
+        ] {
+            let small = fastest_on_a_hub_with_relationships(1_000, work, hub);
+            let large = fastest_on_a_hub_with_relationships(16_000, work, hub);
+            assert!(
+                large < small * 100,
+                "{work} on a hub {hub:?}: {small:?} for 1000 relationships but {large:?} for 16000"
+            );
+        }
+    }
+}
+
 fn directory_bytes(directory: &std::path::Path) -> u64 {
     std::fs::read_dir(directory)
         .unwrap()
