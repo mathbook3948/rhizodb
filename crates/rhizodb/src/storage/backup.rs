@@ -44,9 +44,13 @@ pub(crate) fn write<S: Storage>(storage: &S, path: &Path) -> Result<(), StorageE
             error.in_context(|| format!("cannot write the backup to {}", path.display()))
         });
     let published = copied.and_then(|()| {
-        publish(&staging, path, rename_without_replacing, |from, to| {
-            fs::hard_link(from, to)
-        })
+        publish(
+            &staging,
+            path,
+            rename_without_replacing,
+            |from, to| fs::hard_link(from, to),
+            |staging| fs::remove_file(staging),
+        )
     });
     if published.is_err() {
         let _ = fs::remove_file(&staging);
@@ -92,11 +96,18 @@ fn staging_path(path: &Path) -> io::Result<PathBuf> {
     Ok(path.with_file_name(staged))
 }
 
+// ast-grep-ignore
+// How often a staging name that a link left is removed again, with a pause that doubles from 10 ms, since a scanner or an indexer that holds the file open on Windows lets go within moments.
+const REMOVALS: u32 = 6;
+
+// ast-grep-ignore
+// Once the link exists the backup is whole at `path`, so a staging name that cannot be removed is left for the hard-link refusal of an open to name, instead of failing a backup that a retry would then refuse as existing.
 fn publish(
     staging: &Path,
     path: &Path,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
     link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    mut remove: impl FnMut(&Path) -> io::Result<()>,
 ) -> Result<(), StorageError> {
     let failed = |what: &str, error| {
         StorageError::io(
@@ -116,8 +127,20 @@ fn publish(
             return Err(target_exists(path));
         }
         Err(rename_error) => match link(staging, path) {
-            Ok(()) => fs::remove_file(staging)
-                .map_err(|error| failed("remove the staging file of the backup at", error))?,
+            Ok(()) => {
+                let mut pause = std::time::Duration::from_millis(10);
+                for removal in 1..=REMOVALS {
+                    match remove(staging) {
+                        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                            if removal < REMOVALS {
+                                std::thread::sleep(pause);
+                                pause *= 2;
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 return Err(target_exists(path));
             }
@@ -151,7 +174,17 @@ fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
     )?)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+#[cfg(windows)]
+fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    rhizodb_shm::rename_without_replacing(from, to)
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_vendor = "apple",
+    windows
+)))]
 fn rename_without_replacing(_from: &Path, _to: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
