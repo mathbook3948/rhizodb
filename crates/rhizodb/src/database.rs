@@ -322,9 +322,10 @@ impl OpenOptions {
     /// may hold, which defaults to 1 GiB. A read the cache serves reads no file, and the cache
     /// drops the pages read least recently once it holds this much. It fills only as reads and
     /// checkpoints touch pages, so a small database holds less. A size below 256 KiB acts as
-    /// 256 KiB, since each of the cache's 64 parts holds at least one 4 KiB page. An
-    /// [in-memory](OpenOptions::in_memory) database keeps this cache on the heap beside its file,
-    /// so lowering it bounds how much memory it takes, as [`Database::in_memory`] describes.
+    /// 256 KiB, since each of the cache's 64 parts holds at least one 4 KiB page. Each process of
+    /// a [multi-process](OpenOptions::multi_process) session keeps a cache of its own of this size.
+    /// An [in-memory](OpenOptions::in_memory) database keeps this cache on the heap beside its
+    /// file, so lowering it bounds how much memory it takes, as [`Database::in_memory`] describes.
     ///
     /// ```
     /// use rhizodb::OpenOptions;
