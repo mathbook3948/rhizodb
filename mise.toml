@@ -36,6 +36,7 @@ run = [
   "cargo test --workspace --features rhizodb/test-hooks",
   "cargo test --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" -- engine::session::loom_models",
   "cargo test --package rhizodb --test multi_writer --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- each_step between_its_stages",
+  "cargo test --package rhizodb --test backup --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- killed_inside_its_copy",
   "cargo run --quiet --package rhizodb --example social",
   "cargo run --quiet --package rhizodb --example search",
   "cargo run --quiet --package rhizodb --example procedures",

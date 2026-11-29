@@ -692,8 +692,11 @@ impl Database {
     /// Where there is no such rename, on other platforms and on file systems that lack it, the
     /// staging file is linked to `path` and its staging name then removed, and a crash between
     /// the two leaves `path` with a second hard link, which [`Database::open`] refuses until the
-    /// staging file is removed. A crash can leave the staging file behind, and removing it is
-    /// safe. An in-memory database backs up to a file the same way.
+    /// staging file is removed. A crash can leave the staging file behind, together with its log
+    /// segments, named after it with `-wal-` and a sequence number, and the file that creates
+    /// it, named `.` and the staging name and `.creating`. The staging name holds the process
+    /// id, and once that process stopped, removing all of them is safe. An in-memory database
+    /// backs up to a file the same way.
     ///
     /// Fails with [`ErrorKind::BackupTargetExists`](crate::ErrorKind::BackupTargetExists) when a
     /// file or directory already exists at `path`, which is never replaced. A `path` that names

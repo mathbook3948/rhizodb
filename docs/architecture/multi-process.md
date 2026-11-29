@@ -17,7 +17,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Any number of processes on one machine read a database file at once, and one write transaction at a time, in any of them, writes it.
 - A read-write open takes part in multi-process access only when its `OpenOptions` ask for it.
 - The setting is `OpenOptions::multi_process`, and it stays off by default.
-- An open that does not ask keeps the exclusive lock, creates no side file, and runs none of the code below but the role rules it keeps in its own memory.
+- An open that does not ask keeps the exclusive lock, creates no side file, and runs none of the code below but the role rules it keeps in its own memory and the removal of a side file that a crashed session left.
 - The processes that have a file open with multi-process access form a session, which begins with the first of them and ends when the last one closes.
 - From phase 3 on, every read-only open joins a session, so a read-write process that joins later finds it.
 - A read-only open that may not create the side file, since its file system is read-only, its directory refuses the create, or its file system refuses multi-process access, opens as in phase 1 under a shared lock and joins no session, which keeps out a session's first process as it keeps out every open that writes.
@@ -39,6 +39,10 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - An open that holds the gate checks that the side file it opened is still the one the path names, by its file identity, and otherwise closes it and opens the path again, so no open joins a side file that a last process removed.
 - On Windows, a side file that another process is removing refuses access, which an open treats as a side file still being removed and opens the path again.
 - Only a crash of the last process of a session leaves a side file behind, and the next open of any process removes it or resets it, so no person needs to remove it.
+- An exclusive open removes a side file it finds once it holds the database file's exclusive lock, and only while it holds the side file's gate and session lock exclusively, as the last process of a session does, so a side file that a live session holds stays.
+- Every process of a session holds the session lock shared from its join to its close, and a first process holds the gate until it is ready, so those two locks are free only when no process takes part in a session of that side file, even when the side file belongs to another database file that a rename put in its place, or on macOS while a first process holds no whole-file lock as it turns its lock shared.
+- An open that opened that side file before the exclusive open removed it finds, once it holds the gate, that the path no longer names it, and opens the path again as after a last process removed it, which then finds the database file locked exclusively.
+- An exclusive open leaves a side file that it cannot open as a side file, as on a file system that refuses sessions, where a session of another machine may hold it, and it leaves the side file on any failure to remove it, since an open that holds the file alone needs no side file.
 - The first process of every session, not only the one that creates the side file, takes the database file's exclusive whole-file lock before it resets the side file, so two side files of one database file, reached through a hard link or another path, never hold two sessions at once.
 - An open that locks the file exclusively fails while a session is open, and a session's open fails while an exclusive open holds the file.
 - An open with multi-process access that finds no database file creates it under an exclusive lock, and when another process creates it at the same moment, it tries the session again for a bounded time instead of failing, so processes that create one new file at once join one session.

@@ -1033,6 +1033,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         options: EngineOptions,
     ) -> Result<Self, EngineError> {
         let file = open_or_create_whole_or_not_at_all(&*fs, name)?;
+        session::remove_left_side(&*fs, name);
         Self::open_loaded(fs, name, load(file, &options)?, options)
     }
 
