@@ -86,6 +86,48 @@ fn commits_through_another_letter_case_survive_a_crash_for_every_case() {
     }
 }
 
+// ast-grep-ignore
+// A release before 0.3.0 named the log after the path as given, so a crash through another letter case left segments whose names differ from the stored file name only in case; every open must still find them and recover every commit, read-only included.
+#[test]
+fn a_log_named_in_another_letter_case_is_found_by_every_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let stored = directory.path().join("graph.rhizodb");
+    let shouted = directory.path().join("GRAPH.RHIZODB");
+    crash_through(&stored, &stored);
+    let mut renamed = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("graph.rhizodb-wal-") {
+            std::fs::rename(
+                directory.path().join(&name),
+                directory
+                    .path()
+                    .join(format!("GRAPH.RHIZODB-wal-{sequence}")),
+            )
+            .unwrap();
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "the crash left no log segment");
+    for path in [&stored, &shouted] {
+        let db = OpenOptions::new().read_only(true).open(path).unwrap();
+        assert_eq!(count(&db), 150, "read-only through {}", path.display());
+    }
+    let recovered = Database::open(&stored).unwrap();
+    assert_eq!(
+        count(&recovered),
+        150,
+        "recovered through {}",
+        stored.display()
+    );
+    recovered.check().unwrap();
+    drop(recovered);
+    for path in [&stored, &shouted] {
+        let db = Database::open(path).unwrap();
+        assert_eq!(count(&db), 150, "through {}", path.display());
+    }
+}
+
 #[test]
 fn a_file_with_a_second_hard_link_is_refused_by_either_name_until_the_link_is_gone() {
     let directory = tempfile::tempdir().unwrap();
