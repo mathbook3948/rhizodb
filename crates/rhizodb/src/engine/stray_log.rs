@@ -17,7 +17,7 @@ use super::wal::segment_name;
 use super::wal::segment_sequence;
 
 /// Where a database file, or a symlink to it, lies: a directory and a file name in it.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Place {
     pub(crate) directory: PathBuf,
     pub(crate) name: String,
@@ -46,6 +46,20 @@ impl Place {
             directory: std::fs::canonicalize(directory)?,
             name: name.to_owned(),
         })
+    }
+
+    /// The place of the file `path` names, which is no symlink, under the name the file system
+    /// stores, whatever letter case, short name, or trailing dots `path` spells it with. A file
+    /// that does not exist yet keeps the name `path` gives, as the operating system normalizes
+    /// it, which is the name its creation stores.
+    pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
+        match std::fs::canonicalize(path) {
+            Ok(canonical) => Self::of(&canonical),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                Self::of(&std::path::absolute(path)?)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn path(&self) -> PathBuf {

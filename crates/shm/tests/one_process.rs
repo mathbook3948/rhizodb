@@ -94,6 +94,18 @@ fn a_file_has_one_identity_through_every_name() {
 }
 
 #[test]
+fn a_file_counts_its_hard_links_through_every_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one");
+    let first = open(&path);
+    assert_eq!(rhizodb_shm::link_count(&first).unwrap(), 1);
+    let link = dir.path().join("link");
+    std::fs::hard_link(&path, &link).unwrap();
+    assert_eq!(rhizodb_shm::link_count(&first).unwrap(), 2);
+    assert_eq!(rhizodb_shm::link_count(&open(&link)).unwrap(), 2);
+}
+
+#[test]
 fn a_temporary_directory_is_local() {
     let dir = tempfile::tempdir().unwrap();
     assert!(rhizodb_shm::is_local(&open(&dir.path().join("here"))).unwrap());

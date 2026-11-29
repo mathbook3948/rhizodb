@@ -34,6 +34,17 @@ pub fn file_id(file: &File) -> io::Result<FileId> {
     sys::file_id(file)
 }
 
+/// How many hard links the file `file` refers to has: one for a file with a single name.
+pub fn link_count(file: &File) -> io::Result<u64> {
+    sys::link_count(file)
+}
+
+#[cfg(unix)]
+fn unix_link_count(file: &File) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.nlink())
+}
+
 #[cfg(unix)]
 fn unix_file_id(file: &File) -> io::Result<FileId> {
     use std::os::unix::fs::MetadataExt;
@@ -52,6 +63,7 @@ mod sys {
     use rustix::fs::FallocateFlags;
 
     pub(super) use super::unix_file_id as file_id;
+    pub(super) use super::unix_link_count as link_count;
 
     const EXT: u32 = 0xEF53;
     const XFS: u32 = 0x5846_5342;
@@ -93,6 +105,7 @@ mod sys {
     use rustix::fs::FallocateFlags;
 
     pub(super) use super::unix_file_id as file_id;
+    pub(super) use super::unix_link_count as link_count;
 
     pub(super) fn reserve(file: &File, len: u64) -> io::Result<()> {
         match rustix::fs::fallocate(file, FallocateFlags::empty(), 0, len) {
@@ -128,6 +141,7 @@ mod sys {
     use std::io;
 
     pub(super) use super::unix_file_id as file_id;
+    pub(super) use super::unix_link_count as link_count;
 
     pub(super) fn reserve(_: &File, _: u64) -> io::Result<()> {
         Err(io::Error::new(
@@ -152,8 +166,10 @@ mod sys {
     use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO;
     use windows_sys::Win32::Storage::FileSystem::FILE_REMOTE_PROTOCOL_INFO;
+    use windows_sys::Win32::Storage::FileSystem::FILE_STANDARD_INFO;
     use windows_sys::Win32::Storage::FileSystem::FileIdInfo;
     use windows_sys::Win32::Storage::FileSystem::FileRemoteProtocolInfo;
+    use windows_sys::Win32::Storage::FileSystem::FileStandardInfo;
     use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
 
@@ -239,5 +255,11 @@ mod sys {
             volume: info.VolumeSerialNumber,
             file: u128::from_le_bytes(info.FileId.Identifier),
         })
+    }
+
+    pub(super) fn link_count(file: &File) -> io::Result<u64> {
+        // SAFETY: `FILE_STANDARD_INFO` is the plain C struct that this class fills.
+        let info = unsafe { information::<FILE_STANDARD_INFO>(file, FileStandardInfo) }?;
+        Ok(u64::from(info.NumberOfLinks))
     }
 }

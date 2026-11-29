@@ -1,0 +1,205 @@
+//! Opens one database file through names that a file system which ignores letter case resolves
+//! to the same file but that spell it differently (another letter case, a second hard link), and
+//! checks that every spelling finds the log a crash left and that a second hard link is refused,
+//! as `docs/architecture/storage-engine.md` decides for every path to one file. It runs on
+//! Windows and on macOS, whose default volumes ignore letter case.
+#![cfg(any(windows, target_os = "macos"))]
+
+mod support;
+
+use std::path::Path;
+use std::process::Command;
+use std::process::Stdio;
+
+use rhizodb::Database;
+use rhizodb::ErrorKind;
+use rhizodb::OpenOptions;
+use support::*;
+
+const DATABASE_ENV: &str = "RHIZODB_PATH_SPELLING_DATABASE";
+
+fn count(db: &Database) -> i64 {
+    ints(&run(db, "MATCH (n:Item) RETURN count(n)"))[0]
+}
+
+fn causes(error: &rhizodb::Error) -> String {
+    let mut causes = String::new();
+    let mut cause: Option<&dyn std::error::Error> = Some(error);
+    while let Some(next) = cause {
+        causes.push_str(&next.to_string());
+        cause = next.source();
+    }
+    causes
+}
+
+#[test]
+#[ignore = "child process of the path spelling tests, selected by RHIZODB_PATH_SPELLING_DATABASE"]
+fn path_spelling_child() {
+    let Ok(path) = std::env::var(DATABASE_ENV) else {
+        return;
+    };
+    let db = Database::open(&path).unwrap();
+    run(&db, "UNWIND range(101, 150) AS i INSERT (:Item {i: i})");
+    std::process::exit(0);
+}
+
+/// Commits 100 items through `real`, then 50 more through `alias` in a child process that exits
+/// without closing, so the last commits live only in log segments.
+fn crash_through(real: &Path, alias: &Path) {
+    let db = Database::open(real).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    drop(db);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["path_spelling_child", "--exact", "--ignored", "--nocapture"])
+        .env(DATABASE_ENV, alias)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+// ast-grep-ignore
+// Recovery itself runs through a third letter case, and every case then reads what it recovered, read-only and writable alike.
+#[test]
+fn commits_through_another_letter_case_survive_a_crash_for_every_case() {
+    let directory = tempfile::tempdir().unwrap();
+    let created = directory.path().join("Graph.rhizodb");
+    let shouted = directory.path().join("GRAPH.RHIZODB");
+    let quiet = directory.path().join("graph.rhizodb");
+    crash_through(&created, &shouted);
+    let recovered = Database::open(&quiet).unwrap();
+    assert_eq!(
+        count(&recovered),
+        150,
+        "recovered through {}",
+        quiet.display()
+    );
+    drop(recovered);
+    for path in [&quiet, &shouted, &created] {
+        let db = OpenOptions::new().read_only(true).open(path).unwrap();
+        assert_eq!(count(&db), 150, "read-only through {}", path.display());
+    }
+    for path in [&quiet, &shouted, &created] {
+        let db = Database::open(path).unwrap();
+        assert_eq!(count(&db), 150, "through {}", path.display());
+        db.check().unwrap();
+    }
+}
+
+#[test]
+fn a_file_with_a_second_hard_link_is_refused_by_either_name_until_the_link_is_gone() {
+    let directory = tempfile::tempdir().unwrap();
+    let real = directory.path().join("graph.rhizodb");
+    crash_through(&real, &real);
+    let link = directory.path().join("link.rhizodb");
+    std::fs::hard_link(&real, &link).unwrap();
+    let read_only = OpenOptions::new().read_only(true);
+    for path in [&real, &link] {
+        for opened in [Database::open(path), read_only.open(path)] {
+            let error = opened.map(drop).expect_err(&path.display().to_string());
+            assert_eq!(error.kind(), ErrorKind::Storage, "{error}");
+            assert!(causes(&error).contains("hard links"), "{error}");
+        }
+    }
+    std::fs::remove_file(&link).unwrap();
+    let db = Database::open(&real).unwrap();
+    assert_eq!(count(&db), 150);
+    db.check().unwrap();
+}
+
+const SHARED_ENV: &str = "RHIZODB_PATH_SPELLING_SHARED";
+const START_ENV: &str = "RHIZODB_PATH_SPELLING_START";
+
+#[test]
+#[ignore = "child process of the path spelling tests, selected by RHIZODB_PATH_SPELLING_SHARED"]
+fn path_spelling_shared_child() {
+    let Ok(path) = std::env::var(SHARED_ENV) else {
+        return;
+    };
+    let start = std::env::var(START_ENV).unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !Path::new(&start).exists() {
+        assert!(std::time::Instant::now() < until, "never started");
+        std::hint::spin_loop();
+    }
+    match OpenOptions::new().multi_process(true).open(&path) {
+        Ok(db) => {
+            run(&db, "INSERT (:Item {i: 1})");
+            println!("result ok");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            drop(db);
+        }
+        Err(error) => println!("result err {:?} {error}", error.kind()),
+    }
+}
+
+// ast-grep-ignore
+// The child's result line, read with the rest of its output to the end, so it never writes into a closed pipe.
+fn result_of(child: &mut std::process::Child) -> String {
+    use std::io::BufRead;
+    let lines: Vec<String> = std::io::BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .collect();
+    child.wait().unwrap();
+    lines
+        .into_iter()
+        .find(|line| line.starts_with("result "))
+        .unwrap_or_else(|| "result none".to_owned())
+}
+
+// ast-grep-ignore
+// Processes that create one new file at once with multi_process through different letter cases join one session under the name the file is stored with, so every commit lands in one database and every file beside it carries that one name.
+#[test]
+fn processes_that_create_one_file_at_once_through_different_letter_cases_join_one_session() {
+    let spellings = ["Graph.rhizodb", "GRAPH.RHIZODB", "graph.rhizodb"];
+    let mut failures = Vec::new();
+    for round in 0..5 {
+        let directory = tempfile::tempdir().unwrap();
+        let start = directory.path().join("start");
+        let children: Vec<_> = (0..6)
+            .map(|child| {
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "path_spelling_shared_child",
+                        "--exact",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env(SHARED_ENV, directory.path().join(spellings[child % 3]))
+                    .env(START_ENV, &start)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        std::fs::write(&start, b"").unwrap();
+        for mut child in children {
+            let line = result_of(&mut child);
+            if line != "result ok" {
+                failures.push(format!("round {round}: {line}"));
+            }
+        }
+        let names: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.to_lowercase().starts_with("graph.rhizodb"))
+            .collect();
+        let stored: Vec<&String> = names
+            .iter()
+            .filter(|name| name.eq_ignore_ascii_case("graph.rhizodb"))
+            .collect();
+        assert_eq!(stored.len(), 1, "round {round}: {names:?}");
+        assert!(
+            names
+                .iter()
+                .all(|name| name.starts_with(stored[0].as_str())),
+            "round {round}: a file beside the database carries another letter case: {names:?}"
+        );
+        let db = Database::open(directory.path().join("gRaPh.RhIzOdB")).unwrap();
+        assert_eq!(count(&db), 6, "round {round}");
+        db.check().unwrap();
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

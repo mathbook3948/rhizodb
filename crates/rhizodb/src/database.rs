@@ -559,9 +559,11 @@ impl Database {
     /// reads the damage, since every page carries a checksum.
     ///
     /// The log segments beside the file are named after it, found through `path` with every
-    /// symlink and `..` resolved, so every path to the file finds the same log. On Unix a file
-    /// with more than one hard link fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage),
-    /// since each of its names would find its own log.
+    /// symlink and `..` resolved and under the name the file system stores for the file, so
+    /// every path to the file finds the same log, in any letter case where names ignore it. A
+    /// file with more than one hard link fails with
+    /// [`ErrorKind::Storage`](crate::ErrorKind::Storage), since each of its names would find its
+    /// own log.
     ///
     /// It is the same as [`OpenOptions::new`] followed by [`OpenOptions::open`].
     ///
@@ -688,10 +690,10 @@ impl Database {
     /// renamed to `path` by a rename that fails when `path` exists, on Linux, Android, and Apple
     /// platforms, so after a crash or a failure `path` holds either nothing or the whole copy.
     /// Where there is no such rename, on other platforms and on file systems that lack it, the
-    /// staging file is linked to `path` and its staging name then removed, and on Unix a crash
-    /// between the two leaves `path` with a second hard link, which [`Database::open`] refuses
-    /// until the staging file is removed. A crash can leave the staging file behind, and
-    /// removing it is safe. An in-memory database backs up to a file the same way.
+    /// staging file is linked to `path` and its staging name then removed, and a crash between
+    /// the two leaves `path` with a second hard link, which [`Database::open`] refuses until the
+    /// staging file is removed. A crash can leave the staging file behind, and removing it is
+    /// safe. An in-memory database backs up to a file the same way.
     ///
     /// Fails with [`ErrorKind::BackupTargetExists`](crate::ErrorKind::BackupTargetExists) when a
     /// file or directory already exists at `path`, which is never replaced. A `path` that names
