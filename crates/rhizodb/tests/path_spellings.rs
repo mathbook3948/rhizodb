@@ -203,3 +203,50 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
         db.check().unwrap();
     }
 }
+
+#[test]
+fn diag_canonicalize_cases() {
+    let directory = tempfile::tempdir().unwrap();
+    let d = directory.path();
+    let show = |label: &str, given: &str| {
+        let got = std::fs::canonicalize(d.join(given))
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        println!("DIAG {label}: canonicalize({given}) = {got:?}");
+    };
+    std::fs::write(d.join("Graph.a"), b"x").unwrap();
+    show("a plain create", "graph.a");
+    show("a plain create", "GRAPH.A");
+    std::fs::write(d.join("Graph.b-staging"), b"x").unwrap();
+    std::fs::rename(d.join("Graph.b-staging"), d.join("Graph.b")).unwrap();
+    show("b rename same case", "graph.b");
+    std::fs::write(d.join("graph.c-staging"), b"x").unwrap();
+    std::fs::rename(d.join("Graph.c-staging"), d.join("Graph.c")).unwrap();
+    show("c rename staging stored lower", "graph.c");
+    show("c rename staging stored lower", "GRAPH.C");
+    std::fs::write(d.join("Graph.e"), b"x").unwrap();
+    let held = std::fs::File::open(d.join("graph.e")).unwrap();
+    show("e held via lower", "graph.e");
+    show("e held via lower", "GRAPH.E");
+    drop(held);
+    std::fs::write(d.join("graph.f-staging"), b"x").unwrap();
+    let held = std::fs::File::open(d.join("GRAPH.F-staging")).unwrap();
+    std::fs::rename(d.join("Graph.f-staging"), d.join("Graph.f")).unwrap();
+    show("f held staging then rename", "graph.f");
+    show("f held staging then rename", "GRAPH.F");
+    drop(held);
+    std::fs::write(d.join("Graph.g"), b"x").unwrap();
+    let _ = std::fs::metadata(d.join("graph.g"));
+    show("g after metadata lower", "graph.g");
+    std::fs::write(d.join("Graph.h"), b"x").unwrap();
+    let _ = std::fs::File::open(d.join("graph.h"));
+    show("h after open+close lower", "graph.h");
+    show("h after open+close lower", "GRAPH.H");
+    std::fs::write(d.join("Graph.i"), b"x").unwrap();
+    let _ = std::fs::canonicalize(d.join("GRAPH.I"));
+    show("i after canonicalize upper", "graph.i");
+    let names: Vec<String> = std::fs::read_dir(d)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    println!("DIAG names {names:?}");
+}
