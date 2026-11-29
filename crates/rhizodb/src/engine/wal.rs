@@ -779,10 +779,19 @@ impl<F: FileSystem> Wal<F> {
             .ok_or_else(|| EngineError::corrupt("the log has no segment"))
     }
 
+    // ast-grep-ignore
+    // Starts the next segment, first removing any file at its name: one a writer of the session that died started, or on a volume that ignores letter case a segment of a damaged stray set under another letter case of the name, which no open has judged yet when the file was installed at a name that held none.
     fn roll_over(&mut self, hlc: u64) -> Result<(), EngineError> {
         let sequence = self.active_segment()?.sequence + 1;
+        let next = segment_name(&self.base, sequence);
         if self.shared {
-            ignore_missing(self.fs.remove(&segment_name(&self.base, sequence)))?;
+            ignore_missing(self.fs.remove(&next))?;
+        } else {
+            match self.fs.holds_bytes(&next) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => self.fs.remove(&next)?,
+            }
         }
         let (file, header) = new_segment(
             &*self.fs,

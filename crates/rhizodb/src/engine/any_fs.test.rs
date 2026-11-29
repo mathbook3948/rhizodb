@@ -596,3 +596,47 @@ fn a_new_database_admits_no_other_open_of_this_process_until_its_creator_closed_
         drop(crate::engine::os_fs::Claim::take(path).unwrap());
     }
 }
+
+// ast-grep-ignore
+// A file at the name of the next segment a writer that holds the file alone rolls over to, which on a volume that ignores letter case a damaged stray set under another letter case of the name can leave until an open judges it, is removed before the segment is created, so the roll-over never fails on it.
+#[test]
+fn a_roll_over_takes_a_number_a_file_already_holds() {
+    use crate::storage::Storage as _;
+    use crate::storage::Table;
+    use crate::storage::WriteTransaction as _;
+    let options = EngineOptions {
+        segment_target: 8192,
+        ..EngineOptions::default()
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let engine = open_path(&path, options).unwrap();
+    let real = Place {
+        directory: directory.path().to_path_buf(),
+        name: "graph.rhizodb".into(),
+    };
+    let first = *real.segments().unwrap().last().unwrap();
+    std::fs::write(
+        directory
+            .path()
+            .join(segment_name("graph.rhizodb", first + 1)),
+        [0xab; 37],
+    )
+    .unwrap();
+    for number in 0..40_u64 {
+        let mut write = engine.begin_write().unwrap();
+        write
+            .put(Table::Metadata, &number.to_be_bytes(), &[1; 900])
+            .unwrap();
+        write.commit().unwrap();
+    }
+    assert!(real.segments().unwrap().len() > 1, "{:?}", real.segments());
+    engine.close().unwrap();
+    let engine = open_path(&path, options).unwrap();
+    let read = engine.begin_read().unwrap();
+    assert!(
+        crate::storage::ReadTransaction::get(&read, Table::Metadata, &39_u64.to_be_bytes())
+            .unwrap()
+            .is_some()
+    );
+}

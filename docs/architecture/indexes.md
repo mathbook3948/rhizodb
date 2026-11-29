@@ -12,6 +12,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - An index is updated in the same write transaction as the labels and properties it covers, so a search never sees an entry that disagrees with committed data.
 - A rolled-back transaction leaves every index as it was.
 - A search inside a write transaction sees that transaction's own writes.
+- A keyword or vector search checks that each element it finds exists and fails with `CorruptData` when one does not, so an index entry that damage left never yields a node or relationship the graph does not hold.
 - An index covers the nodes that carry one label or the relationships of one type.
 - A keyword or vector index entry is keyed by its element's ID alone.
 - Index names are case-sensitive and unique across every kind of index and both kinds of element.
