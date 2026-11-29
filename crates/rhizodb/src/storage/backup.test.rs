@@ -269,3 +269,60 @@ fn a_backup_whose_directory_syncs_stays() {
     super::settle(&target, copy, |_| Ok(())).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"copy");
 }
+
+// ast-grep-ignore
+// Where no identity of the copy could be read, a failed sync never removes the target, on every platform.
+#[test]
+fn a_failed_sync_without_the_copys_identity_leaves_the_target() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("backup.rhizodb");
+    fs::write(&target, b"copy").unwrap();
+    let error =
+        super::settle(&target, None, |_| Err(io::Error::other("no sync here"))).unwrap_err();
+    let (context, _) = error.io_cause().unwrap();
+    assert!(context.contains("remove it before backing up"), "{context}");
+    assert_eq!(fs::read(&target).unwrap(), b"copy");
+}
+
+// ast-grep-ignore
+// A file system may give a file that takes the target's name after the copy is gone the copy's volume and file number, so the identity also holds what tells the two apart, and that file stays.
+#[cfg(unix)]
+#[test]
+fn a_file_that_reuses_the_copys_file_number_is_not_taken_for_the_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("backup.rhizodb");
+    fs::write(&target, b"copy").unwrap();
+    let copy = super::identity(&target).ok();
+    fs::remove_file(&target).unwrap();
+    fs::write(&target, b"another file").unwrap();
+    let error =
+        super::settle(&target, copy, |_| Err(io::Error::other("no sync here"))).unwrap_err();
+    let (context, _) = error.io_cause().unwrap();
+    assert!(context.contains("remove it before backing up"), "{context}");
+    assert_eq!(fs::read(&target).unwrap(), b"another file");
+}
+
+// ast-grep-ignore
+// A whole backup whose directory sync fails leaves no target behind on Unix, so a retry to the same path makes the backup, which it could not while the failed one left the copy there.
+#[cfg(unix)]
+#[test]
+fn a_backup_retried_after_its_directory_failed_to_sync_succeeds() {
+    use crate::engine::any_fs::in_memory;
+    use crate::engine::store::EngineOptions;
+    use crate::storage::Storage as _;
+    use crate::storage::WriteTransaction as _;
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("backup.rhizodb");
+    let storage = in_memory(EngineOptions::default()).unwrap();
+    let mut write = storage.begin_write().unwrap();
+    write
+        .put(crate::storage::Table::Metadata, b"key", b"value")
+        .unwrap();
+    write.commit().unwrap();
+    let error = super::write_with(&storage, &target, |_| Err(io::Error::other("no sync here")))
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Storage);
+    assert!(!target.exists());
+    super::write_with(&storage, &target, |_| Ok(())).unwrap();
+    assert!(target.exists());
+}
