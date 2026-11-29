@@ -201,8 +201,9 @@ pub enum ErrorKind {
     DatabaseNotEmpty,
     /// An import into the database began and never finished, as when its process died, so the
     /// database holds only part of the dump. Opening the file fails with it, unless the open is a
-    /// replica's or joins a multi-process session another live process holds, and so does a
-    /// later import into it. Delete the file and import the dump into a new one.
+    /// replica's or joins a multi-process session while another of its processes is still
+    /// importing, and so do a later import into it, an export of it, and its promotion. Delete
+    /// the file and import the dump into a new one.
     ImportIncomplete,
     /// A database that is not the writer was asked to write: a query that updates the graph, a
     /// write transaction or its commit, an index change, or an import. A

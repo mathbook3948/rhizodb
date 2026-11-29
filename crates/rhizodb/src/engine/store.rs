@@ -1817,10 +1817,22 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.shared.catch_up_holding(cursor, false)
     }
 
-    /// Whether this engine joined a multi-process session that another live process already
-    /// held, rather than opening alone or as the session's first process.
-    pub(crate) fn joined_session(&self) -> bool {
-        self.shared.session.as_ref().is_some_and(Session::is_joined)
+    /// Whether another live process of this engine's multi-process session is importing a dump.
+    pub(crate) fn import_running_elsewhere(&self) -> Result<bool, EngineError> {
+        match &self.shared.session {
+            Some(session) => session.import_running(),
+            None => Ok(false),
+        }
+    }
+
+    /// Marks this process as importing a dump for the other processes of its session until the
+    /// returned guard drops.
+    pub(crate) fn importing(&self) -> Result<Importing<'_>, EngineError> {
+        let session = self.shared.session.as_ref();
+        if let Some(session) = session {
+            session.hold_import()?;
+        }
+        Ok(Importing { session })
     }
 
     /// The slot of the multi-process session this engine holds, if it takes part in one.
@@ -4128,3 +4140,17 @@ pub(crate) use replica::fork_lsn;
 #[cfg(test)]
 #[path = "store.test.rs"]
 mod tests;
+
+/// Holds [`SideLock::Import`](super::session::SideLock::Import) for the import that
+/// [`Engine::importing`] began, and releases it when dropped.
+pub(crate) struct Importing<'e> {
+    session: Option<&'e Session>,
+}
+
+impl Drop for Importing<'_> {
+    fn drop(&mut self) {
+        if let Some(session) = self.session {
+            let _ = session.release_import();
+        }
+    }
+}

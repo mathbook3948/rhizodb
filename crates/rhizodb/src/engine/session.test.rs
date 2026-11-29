@@ -1230,11 +1230,12 @@ fn the_side_file_layout_is_pinned_to_its_version() {
         SideLock::Write,
         SideLock::Checkpoint,
         SideLock::Peers,
+        SideLock::Import,
         SideLock::Slot(0),
         SideLock::Slot(SLOTS - 1),
     ]
     .map(|lock| lock.offset() - LOCKS_FROM);
-    assert_eq!(offsets, [0, 1, 2, 3, 4, 64, 191]);
+    assert_eq!(offsets, [0, 1, 2, 3, 4, 5, 64, 191]);
     assert_eq!(LOCKS_FROM, 1 << 40);
 }
 
