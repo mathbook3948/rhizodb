@@ -225,3 +225,24 @@ fn a_check_finds_a_damaged_page_that_no_query_read() {
     }
     assert!(refused > 0);
 }
+
+#[test]
+fn a_graph_whose_nodes_come_and_go_stays_the_same_size() {
+    let db = db();
+    let text = Parameters::from([("text".to_owned(), Value::String("t".repeat(200)))]);
+    let sizes: Vec<u64> = (0..12)
+        .map(|_| {
+            db.execute(
+                "UNWIND range(1, 4096) AS i CREATE (:Churn {i: i, text: $text + toString(i)})",
+                &text,
+            )
+            .unwrap();
+            run(&db, "MATCH (n:Churn) WHERE n.i <= 4032 DELETE n");
+            run(&db, "MATCH (n:Churn) DELETE n");
+            db.compact().unwrap();
+            db.stats().unwrap().live_bytes
+        })
+        .collect();
+    assert!(sizes[11] <= sizes[3] + (16 << 10), "{sizes:?}");
+    db.check().unwrap();
+}

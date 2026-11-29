@@ -93,6 +93,9 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A value of one of the four column types in a mixed segment reads back as that type, so a segment re-encoded from its values is the same bytes.
 - Only a live node's slot holds a property value, so deleting a node removes its value from every column of its group.
 - A segment with no value is not stored.
+- A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.
+- The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen.
+- The upgrade to graph format 16 deletes the column entries that earlier releases left for groups that hold no node, so an upgraded file passes that check, and the upgrade sweeps no file already of format 16, since no release wrote format 16 without the fix.
 - Each node with properties that differ from its group's segments keeps one delta, keyed by the group and the slot, that holds each such property's value now or that it holds none.
 - Deltas sort before every segment, so a load that fills groups in order writes each segment past the end of the column table, where the storage engine packs entries into full pages, and a scan of one column's segments reads no delta.
 - A commit writes the column entries of all its groups in key order.

@@ -936,6 +936,23 @@ impl<T: WriteTransaction> GraphTx<T> {
         result
     }
 
+    /// Deletes every property column entry of `group`, its segments and its deltas, once the
+    /// group holds no node, so a group that loses its last node leaves nothing in the columns.
+    /// Only [`GraphTx::commit`] calls it, after [`GraphTx::flush_columns`].
+    pub(crate) fn drop_group_columns(&mut self, group: u64) -> Result<(), GraphError> {
+        self.expect_commit();
+        self.transaction.delete_range(
+            Table::NodeColumns,
+            &columns::segments_start(group),
+            &columns::segments_end(group),
+        )?;
+        let (start, end) = columns::deltas_range(group);
+        self.transaction
+            .delete_range(Table::NodeColumns, &start, &end)?;
+        self.own_column_deltas.insert(group, 0);
+        Ok(())
+    }
+
     /// Writes the property columns this transaction changed into storage. Only
     /// [`GraphTx::commit`] calls it, as [`GraphTx::expect_commit`] checks.
     pub(crate) fn flush_columns(&mut self) -> Result<(), GraphError> {

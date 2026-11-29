@@ -551,6 +551,22 @@ fn a_segment_value_that_a_delta_overrides_is_not_a_violation() {
 }
 
 #[test]
+fn a_column_delta_of_a_group_without_nodes_is_caught() {
+    assert_caught(
+        |write| put_column_delta(write, 7, 3, None),
+        IntegrityViolation::OrphanColumns(7),
+    );
+}
+
+#[test]
+fn a_column_segment_of_a_group_without_nodes_is_caught() {
+    assert_caught(
+        |write| put_segment(write, 7, 3, &PropertyValue::Integer(1)),
+        IntegrityViolation::OrphanColumns(7),
+    );
+}
+
+#[test]
 fn more_column_deltas_than_a_group_keeps_are_caught() {
     assert_caught(
         |write| {

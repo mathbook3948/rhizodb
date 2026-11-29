@@ -116,6 +116,7 @@ pub(crate) enum IntegrityViolation {
     },
     NonCanonicalColumnDelta(NodeId),
     TooManyColumnDeltas(u64),
+    OrphanColumns(u64),
     NonCanonicalNodeMeta(u64),
     StrayNodeMetaDelta(NodeId),
     DuplicateIndexId(u32),
@@ -483,6 +484,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         let mut segments: BTreeMap<(u64, Token<PropertyKey>, usize), StoredSegment> =
             BTreeMap::new();
         let mut deltas: BTreeMap<u64, Vec<StoredDelta>> = BTreeMap::new();
+        let mut groups = BTreeSet::new();
         for (key, value) in entries {
             match columns::parse_key(&key) {
                 Ok(columns::ColumnKey::Segment {
@@ -491,6 +493,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     segment,
                     ..
                 }) => {
+                    groups.insert(group);
                     let stored = segments.entry((group, token, segment)).or_default();
                     match check_part(&key, &value) {
                         Ok(cells) => {
@@ -511,6 +514,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     stored.parts.push((key, value));
                 }
                 Ok(columns::ColumnKey::Delta { group, slot }) => {
+                    groups.insert(group);
                     deltas.entry(group).or_default().push((slot, key, value));
                 }
                 Err(_) => violations.push(IntegrityViolation::Undecodable {
@@ -519,6 +523,12 @@ impl<T: ReadTransaction> GraphTx<T> {
                 }),
             }
         }
+        let held: BTreeSet<u64> = live.keys().map(|node| meta::row_group(*node)).collect();
+        violations.extend(
+            groups
+                .difference(&held)
+                .map(|group| IntegrityViolation::OrphanColumns(*group)),
+        );
         for ((group, token, segment), stored) in segments {
             if stored.unreadable {
                 continue;

@@ -816,6 +816,58 @@ fn a_database_of_format_fifteen_stores_every_relationship_chunk_in_columns() {
 }
 
 #[test]
+fn an_upgrade_from_format_fifteen_drops_the_columns_of_groups_without_nodes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let mut write = graph.write().unwrap();
+    let key = write.intern_token::<PropertyKey>("k").unwrap();
+    let node = write
+        .create_node(NodeRecord {
+            labels: BTreeSet::new(),
+            properties: Properties::from([(key, PropertyValue::Integer(1))]),
+        })
+        .unwrap();
+    write.commit().unwrap();
+    let kept = graph
+        .storage
+        .begin_read()
+        .unwrap()
+        .scan_prefix(Table::NodeColumns, &[])
+        .unwrap();
+    let mut previous = graph.storage.begin_write().unwrap();
+    for group in 100..200 {
+        for slot in 0..64 {
+            let delta = columns::delta_key(group, slot);
+            let bytes = columns::encode_delta(&delta, [(key, None)]);
+            previous.put(Table::NodeColumns, &delta, &bytes).unwrap();
+        }
+        let value = PropertyValue::Integer(group as i64);
+        for (segment, bytes) in
+            columns::encode_segment(group, key, 0, &[(3, columns::Cell::of(&value))]).unwrap()
+        {
+            previous.put(Table::NodeColumns, &segment, &bytes).unwrap();
+        }
+    }
+    store_as_format(15, &mut previous);
+    previous.commit().unwrap();
+    drop(graph);
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let read = graph.read().unwrap();
+    assert_eq!(
+        read.transaction
+            .scan_prefix(Table::NodeColumns, &[])
+            .unwrap(),
+        kept
+    );
+    assert_eq!(
+        read.node(node).unwrap().unwrap().properties,
+        Properties::from([(key, PropertyValue::Integer(1))])
+    );
+    assert_eq!(read.check_integrity().unwrap(), vec![]);
+}
+
+#[test]
 fn an_upgrade_from_format_fifteen_takes_fewer_bytes_for_the_same_relationships() {
     let graph = memory_graph();
     many_relationships(&graph);

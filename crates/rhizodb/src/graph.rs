@@ -158,7 +158,7 @@ const RELATIONSHIP_CHUNKS_FORMAT_VERSION: u32 = 12;
 const POSTING_BLOCKS_FORMAT_VERSION: u32 = 14;
 const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
-const UPGRADE_STEPS: [(u32, UpgradeStep); 4] = [
+const UPGRADE_STEPS: [(u32, UpgradeStep); 5] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
         UpgradeStep::RelationshipChunks,
@@ -171,6 +171,10 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 4] = [
     (
         RELATIONSHIP_COLUMNS_FORMAT_VERSION,
         UpgradeStep::RelationshipColumns,
+    ),
+    (
+        RELATIONSHIP_COLUMNS_FORMAT_VERSION,
+        UpgradeStep::OrphanColumns,
     ),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
@@ -2296,7 +2300,10 @@ impl<T: WriteTransaction> GraphTx<T> {
                     let key = meta::meta_key(group);
                     match view.encode(group, |set| self.label_set(set))? {
                         Some(chunk) => self.transaction.put(Table::NodeChunks, &key, &chunk)?,
-                        None => self.transaction.delete(Table::NodeChunks, &key)?,
+                        None => {
+                            self.transaction.delete(Table::NodeChunks, &key)?;
+                            self.drop_group_columns(group)?;
+                        }
                     }
                     for slot in stale {
                         self.transaction
@@ -2409,6 +2416,7 @@ impl<T: WriteTransaction> GraphTx<T> {
                 self.upgrade_relationship_chunks_from(cursor, budget)
             }
             UpgradeStep::Tokenizer => self.rebuild_keyword_indexes_from(cursor, budget),
+            UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget),
         }
     }
 
@@ -2480,6 +2488,51 @@ impl<T: WriteTransaction> GraphTx<T> {
         for (key, bytes) in upgraded {
             self.transaction
                 .put(Table::RelationshipChunks, &key, &bytes)?;
+        }
+        Ok(if complete { None } else { next })
+    }
+
+    fn drop_orphan_columns_from(
+        &mut self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<Option<Vec<u8>>, GraphError> {
+        let mut orphans = Vec::new();
+        let mut next = None;
+        let mut seen: Option<(u64, bool)> = None;
+        let transaction = &self.transaction;
+        let complete = upgrade::finished(transaction.visit_range_peek(
+            Table::NodeColumns,
+            cursor.unwrap_or_default(),
+            &[0xff],
+            |key, _| {
+                let group = match columns::parse_key(key)? {
+                    columns::ColumnKey::Segment { group, .. }
+                    | columns::ColumnKey::Delta { group, .. } => group,
+                };
+                let orphan = match seen {
+                    Some((known, orphan)) if known == group => orphan,
+                    _ => {
+                        let orphan = transaction
+                            .get(Table::NodeChunks, &meta::meta_key(group))?
+                            .is_none();
+                        seen = Some((group, orphan));
+                        orphan
+                    }
+                };
+                if orphan {
+                    if budget.full() {
+                        next = Some(key.to_vec());
+                        return Err(upgrade::Scan::Full);
+                    }
+                    budget.spend(key.len());
+                    orphans.push(key.to_vec());
+                }
+                Ok(())
+            },
+        ))?;
+        for key in orphans {
+            self.transaction.delete(Table::NodeColumns, &key)?;
         }
         Ok(if complete { None } else { next })
     }

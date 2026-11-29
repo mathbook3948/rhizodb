@@ -37,6 +37,7 @@ pub(crate) enum UpgradeStep {
     Tokenizer,
     RelationshipChecksums,
     RelationshipColumns,
+    OrphanColumns,
 }
 
 impl UpgradeStep {
@@ -47,6 +48,7 @@ impl UpgradeStep {
             Self::Tokenizer => 3,
             Self::RelationshipChecksums => 4,
             Self::RelationshipColumns => 5,
+            Self::OrphanColumns => 6,
         }
     }
 
@@ -57,6 +59,7 @@ impl UpgradeStep {
             3 => Some(Self::Tokenizer),
             4 => Some(Self::RelationshipChecksums),
             5 => Some(Self::RelationshipColumns),
+            6 => Some(Self::OrphanColumns),
             _ => None,
         }
     }
