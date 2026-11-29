@@ -1429,8 +1429,8 @@ fn an_adjacency_segment_whose_deltas_remove_every_relationship_is_caught() {
             for (node, relationship) in [(BOB, FRIENDSHIP), (CAROL, LOOP)] {
                 let (_, position) = adjacency::locate(Side::Incoming, node, KNOWS);
                 let change = adjacency::Change {
-                    removed: vec![relationship],
-                    added: Vec::new(),
+                    removed: [relationship].into_iter().collect(),
+                    added: Default::default(),
                 };
                 let key = id.delta_key(position);
                 write
@@ -1449,8 +1449,8 @@ fn an_adjacency_delta_that_removes_what_its_segment_does_not_hold_is_caught() {
     assert_caught(
         |write| {
             let change = adjacency::Change {
-                removed: vec![LOOP],
-                added: Vec::new(),
+                removed: [LOOP].into_iter().collect(),
+                added: Default::default(),
             };
             write
                 .put(Table::Adjacency, &key, &change.encode(&key))

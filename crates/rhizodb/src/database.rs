@@ -1251,3 +1251,7 @@ mod read_only_tests;
 #[cfg(test)]
 #[path = "database_open.test.rs"]
 mod open_tests;
+
+#[cfg(test)]
+#[path = "database_upgrade_faults.test.rs"]
+mod upgrade_fault_tests;

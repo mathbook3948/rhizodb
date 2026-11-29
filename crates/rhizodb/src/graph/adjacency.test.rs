@@ -227,8 +227,11 @@ fn a_part_or_delta_read_under_another_key_is_caught() {
     other[GROUP_AT + 7] ^= 1;
     assert!(fails_with(PartRef::parse(&other, bytes), CHECKSUM_MISMATCH));
     let change = Change {
-        removed: vec![RelationshipId(4)],
-        added: vec![edge(8, 1)],
+        removed: [RelationshipId(4)].into_iter().collect(),
+        added: [edge(8, 1)]
+            .into_iter()
+            .map(|edge| (edge.relationship, edge))
+            .collect(),
     };
     let delta = change.encode(&ID.delta_key(3));
     assert_eq!(Change::parse(&ID.delta_key(3), &delta).unwrap(), change);
@@ -242,8 +245,13 @@ fn a_part_or_delta_read_under_another_key_is_caught() {
 fn every_damaged_byte_of_a_delta_is_caught() {
     let key = ID.delta_key(12);
     let change = Change {
-        removed: vec![RelationshipId(4), RelationshipId(900)],
-        added: vec![edge(1_000, 3), edge(1_001, 300_000)],
+        removed: [RelationshipId(4), RelationshipId(900)]
+            .into_iter()
+            .collect(),
+        added: [edge(1_000, 3), edge(1_001, 300_000)]
+            .into_iter()
+            .map(|edge| (edge.relationship, edge))
+            .collect(),
     };
     let bytes = change.encode(&key);
     for at in 0..bytes.len() {
@@ -274,8 +282,8 @@ fn a_delta_that_changes_nothing_or_is_not_in_shortest_form_is_refused() {
     assert_eq!(
         Change::parse(&key, &sealed_delta(&key, &[2, 5, 1, 0])).unwrap(),
         Change {
-            removed: vec![RelationshipId(5), RelationshipId(6)],
-            added: Vec::new(),
+            removed: [RelationshipId(5), RelationshipId(6)].into_iter().collect(),
+            added: Default::default(),
         }
     );
 }
@@ -336,8 +344,11 @@ fn store(entries: impl IntoIterator<Item = (Vec<u8>, Vec<u8>)>) -> BTreeMap<Vec<
 fn a_read_merges_the_delta_of_a_slot_with_its_part() {
     let mut stored = store(encode(&[(2, vec![edge(1, 10), edge(4, 11), edge(9, 12)])]));
     let change = Change {
-        removed: vec![RelationshipId(4)],
-        added: vec![edge(3, 20), edge(12, 21)],
+        removed: [RelationshipId(4)].into_iter().collect(),
+        added: [edge(3, 20), edge(12, 21)]
+            .into_iter()
+            .map(|edge| (edge.relationship, edge))
+            .collect(),
     };
     stored.insert(ID.delta_key(2).to_vec(), change.encode(&ID.delta_key(2)));
     assert_eq!(
@@ -351,8 +362,11 @@ fn a_read_merges_the_delta_of_a_slot_with_its_part() {
 fn a_delta_adds_to_a_slot_whose_part_is_not_stored() {
     let mut stored = store(encode(&[(2, vec![edge(1, 10)])]));
     let change = Change {
-        removed: Vec::new(),
-        added: vec![edge(5, 1)],
+        removed: Default::default(),
+        added: [edge(5, 1)]
+            .into_iter()
+            .map(|edge| (edge.relationship, edge))
+            .collect(),
     };
     stored.insert(
         ID.delta_key(LAST).to_vec(),
@@ -368,22 +382,25 @@ fn a_delta_that_does_not_amend_its_segment_is_caught() {
         (
             2,
             Change {
-                removed: vec![RelationshipId(3)],
-                added: Vec::new(),
+                removed: [RelationshipId(3)].into_iter().collect(),
+                added: Default::default(),
             },
         ),
         (
             2,
             Change {
-                removed: Vec::new(),
-                added: vec![edge(4, 11)],
+                removed: Default::default(),
+                added: [edge(4, 11)]
+                    .into_iter()
+                    .map(|edge| (edge.relationship, edge))
+                    .collect(),
             },
         ),
         (
             7,
             Change {
-                removed: vec![RelationshipId(1)],
-                added: Vec::new(),
+                removed: [RelationshipId(1)].into_iter().collect(),
+                added: Default::default(),
             },
         ),
     ] {
@@ -401,8 +418,11 @@ fn a_delta_that_does_not_amend_its_segment_is_caught() {
 #[test]
 fn a_delta_without_parts_is_caught() {
     let change = Change {
-        removed: Vec::new(),
-        added: vec![edge(5, 1)],
+        removed: Default::default(),
+        added: [edge(5, 1)]
+            .into_iter()
+            .map(|edge| (edge.relationship, edge))
+            .collect(),
     };
     let stored = store([(ID.delta_key(1).to_vec(), change.encode(&ID.delta_key(1)))]);
     assert!(fails_with(read_slot(&stored, 1), DELTA_WITHOUT_PARTS));
