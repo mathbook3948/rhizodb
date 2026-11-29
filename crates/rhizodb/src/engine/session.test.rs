@@ -3263,3 +3263,26 @@ fn a_snapshot_a_writer_takes_after_another_writers_checkpoint_keeps_the_log_afte
     second.catch_up().unwrap();
     assert_eq!(round_seen(&second, 8), 81);
 }
+
+#[test]
+fn a_joiner_whose_identity_differs_from_the_side_file_names_what_differs() {
+    let fs = SimFs::new();
+    let first = writer(&fs, EngineOptions::default()).unwrap();
+    put_round(&first, 1, 4);
+    let words = fs.open_side(&side_name(NAME)).unwrap().map(false).unwrap();
+    for (field, named) in [
+        (Field::Build, "another build or layout"),
+        (Field::DatabaseLow, "another database"),
+        (Field::FileLow, "another file"),
+    ] {
+        let word = words.word(field.index());
+        let kept = word.load(Ordering::SeqCst);
+        word.store(kept ^ 1, Ordering::SeqCst);
+        let error = writer(&fs, EngineOptions::default()).unwrap_err();
+        word.store(kept, Ordering::SeqCst);
+        let message = error.to_string();
+        assert_eq!(kind(error), ErrorKind::DatabaseAlreadyOpen);
+        assert!(message.contains(named), "{field:?}: {message}");
+    }
+    put_round(&writer(&fs, EngineOptions::default()).unwrap(), 2, 4);
+}

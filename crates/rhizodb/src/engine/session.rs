@@ -474,6 +474,8 @@ impl Elected {
                 return Err(already_open(
                     if magic != MAGIC || theirs[..3] != ours[..3] {
                         "a multi-process session of another build or layout holds the database file"
+                    } else if theirs[..5] != ours[..5] {
+                        "a multi-process session of another database holds the database file, such as one whose file a copy of another database overwrote"
                     } else {
                         "the -shm file of the database file belongs to a session of another file, such as one this path named before the file was replaced"
                     },
