@@ -4,7 +4,6 @@ use std::sync::Arc;
 
 use crate::storage::ReadTransaction;
 use crate::storage::Table;
-use crate::value::PropertyValue;
 
 use super::FORMAT_VERSION;
 use super::GraphError;
@@ -14,8 +13,6 @@ use super::NodeRecord;
 use super::RelationshipId;
 use super::RelationshipRecord;
 use super::adjacency;
-use super::adjacency::Amended;
-use super::adjacency::Change;
 use super::adjacency::Edge;
 use super::adjacency::PartRef;
 use super::adjacency::SegmentId;
@@ -42,7 +39,6 @@ use super::meta::Delta;
 use super::meta::Flush;
 use super::meta::LabelSetId;
 use super::meta::MetaBytes;
-use super::meta::MetaEdit;
 use super::meta::Part;
 use super::postings;
 use super::postings::Block;
@@ -50,94 +46,8 @@ use super::properties::ColumnWrite;
 use super::records::Properties;
 use super::relationships;
 use super::relationships::ChunkRef;
-use super::tokenize;
 
-const TOKEN_TAGS: [u8; 3] = [Label::TAG, RelationshipType::TAG, PropertyKey::TAG];
-
-/// A counter in the metadata table that must stay above every identifier it has handed out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Counter {
-    NodeId,
-    RelationshipId,
-    Token(u8),
-    IndexId,
-    LabelSetId,
-}
-
-/// One way a stored graph breaks an invariant of the key layout.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum IntegrityViolation {
-    FormatVersionMissing,
-    FormatVersionMismatch(u32),
-    TokenizerMismatch,
-    Undecodable {
-        table: Table,
-        key: Vec<u8>,
-    },
-    CounterNotAboveAllocated {
-        counter: Counter,
-        highest: u64,
-    },
-    UnknownTokenTag(u8),
-    TokenTablesDisagree {
-        tag: u8,
-        id: u32,
-    },
-    UnnamedToken {
-        tag: u8,
-        id: u32,
-    },
-    DanglingEndpoint {
-        relationship: RelationshipId,
-        node: NodeId,
-    },
-    MissingAdjacency {
-        side: Side,
-        relationship: RelationshipId,
-    },
-    OrphanAdjacency {
-        side: Side,
-        node: NodeId,
-        relationship: RelationshipId,
-    },
-    NonCanonicalAdjacency(SegmentId),
-    LabelSetTablesDisagree(u32),
-    LabelSetUses {
-        set: u32,
-        stored: u64,
-        actual: u64,
-    },
-    UnknownLabelSet {
-        node: NodeId,
-        set: u32,
-    },
-    PropertyOfMissingNode {
-        node: NodeId,
-        key: u32,
-    },
-    NonCanonicalColumn {
-        group: u64,
-        key: u32,
-    },
-    NonCanonicalColumnDelta(NodeId),
-    TooManyColumnDeltas(u64),
-    OrphanColumns(u64),
-    NonCanonicalNodeMeta(u64),
-    StrayNodeMetaDelta(NodeId),
-    DuplicateIndexId(u32),
-    MissingIndexEntry {
-        table: Table,
-        key: Vec<u8>,
-    },
-    UnexpectedIndexEntry {
-        table: Table,
-        key: Vec<u8>,
-    },
-    WrongIndexEntry {
-        table: Table,
-        key: Vec<u8>,
-    },
-}
+use super::check::*;
 
 type LabelSets = BTreeMap<LabelSetId, Arc<[Token<Label>]>>;
 
@@ -238,32 +148,29 @@ impl<T: ReadTransaction> GraphTx<T> {
             &label_sets,
             &mut violations,
         )?;
+        let committed = self.meta.is_empty()
+            && self.columns.is_empty()
+            && self.adjacency.is_empty()
+            && self.relationship_chunks.is_empty()
+            && self.postings.under(&[]).next().is_none()
+            && self.counters.is_empty()
+            && self.new_label_sets.is_empty();
+        if committed {
+            let listed = |violations: &[IntegrityViolation]| {
+                let mut listed: Vec<String> = violations
+                    .iter()
+                    .map(|violation| format!("{violation:?}"))
+                    .collect();
+                listed.sort();
+                listed
+            };
+            assert_eq!(
+                listed(&self.check_bounded()?.0),
+                listed(&violations),
+                "the bounded check disagrees with the integrity check"
+            );
+        }
         Ok(violations)
-    }
-
-    fn check_format_version(
-        &self,
-        violations: &mut Vec<IntegrityViolation>,
-    ) -> Result<(), GraphError> {
-        match self
-            .transaction
-            .get(Table::Metadata, keys::FORMAT_VERSION_KEY)?
-        {
-            None => violations.push(IntegrityViolation::FormatVersionMissing),
-            Some(bytes) => match decode_u32(&bytes) {
-                Ok(FORMAT_VERSION) => {}
-                Ok(found) => violations.push(IntegrityViolation::FormatVersionMismatch(found)),
-                Err(_) => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Metadata,
-                    key: keys::FORMAT_VERSION_KEY.to_vec(),
-                }),
-            },
-        }
-        let tokenizer = self.transaction.get(Table::Metadata, keys::TOKENIZER_KEY)?;
-        if tokenizer.as_deref() != Some(tokenize::fingerprint()) {
-            violations.push(IntegrityViolation::TokenizerMismatch);
-        }
-        Ok(())
     }
 
     fn check_tokens(
@@ -490,7 +397,8 @@ impl<T: ReadTransaction> GraphTx<T> {
         }
         let mut live = BTreeMap::new();
         for (group, stored) in groups {
-            let Some(edit) = check_group(group, stored, label_sets, violations)? else {
+            let resolve = |set: LabelSetId| label_sets.get(&set).cloned();
+            let Some(edit) = check_group(group, stored, &resolve, violations)? else {
                 continue;
             };
             for (slot, set) in edit.live() {
@@ -546,133 +454,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 }
             }
         }
-        let mut base: BTreeMap<columns::ColumnId, BTreeMap<usize, PropertyValue>> = BTreeMap::new();
-        let mut segments: BTreeMap<(u64, Token<PropertyKey>, usize), StoredSegment> =
-            BTreeMap::new();
-        let mut deltas: BTreeMap<u64, Vec<StoredDelta>> = BTreeMap::new();
-        let mut groups = BTreeSet::new();
-        for (key, value) in entries {
-            match columns::parse_key(&key) {
-                Ok(columns::ColumnKey::Segment {
-                    group,
-                    token,
-                    segment,
-                    ..
-                }) => {
-                    groups.insert(group);
-                    let stored = segments.entry((group, token, segment)).or_default();
-                    match check_part(&key, &value) {
-                        Ok(cells) => {
-                            let column = base.entry((group, token)).or_default();
-                            for (at, value) in &cells {
-                                column.insert(segment * columns::SEGMENT_SLOTS + at, value.clone());
-                            }
-                            stored.cells.extend(cells);
-                        }
-                        Err(_) => {
-                            stored.unreadable = true;
-                            violations.push(IntegrityViolation::Undecodable {
-                                table: Table::NodeColumns,
-                                key: key.clone(),
-                            });
-                        }
-                    }
-                    stored.parts.push((key, value));
-                }
-                Ok(columns::ColumnKey::Delta { group, slot }) => {
-                    groups.insert(group);
-                    deltas.entry(group).or_default().push((slot, key, value));
-                }
-                Err(_) => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::NodeColumns,
-                    key,
-                }),
-            }
-        }
-        let held: BTreeSet<u64> = live.keys().map(|node| meta::row_group(*node)).collect();
-        violations.extend(
-            groups
-                .difference(&held)
-                .map(|group| IntegrityViolation::OrphanColumns(*group)),
-        );
-        for ((group, token, segment), stored) in segments {
-            if stored.unreadable {
-                continue;
-            }
-            let cells: Vec<(usize, columns::Cell<'_>)> = stored
-                .cells
-                .iter()
-                .map(|(at, value)| (*at, columns::Cell::of(value)))
-                .collect();
-            let canonical = columns::encode_segment(group, token, segment, &cells)?
-                .into_iter()
-                .map(|(key, bytes)| (key.to_vec(), bytes))
-                .eq(stored.parts);
-            if !canonical {
-                violations.push(IntegrityViolation::NonCanonicalColumn {
-                    group,
-                    key: token.id(),
-                });
-            }
-        }
-        let mut changes: Vec<(columns::ColumnId, usize, Option<PropertyValue>)> = Vec::new();
-        for (group, stored) in deltas {
-            if stored.len() > columns::MAX_DELTAS {
-                violations.push(IntegrityViolation::TooManyColumnDeltas(group));
-            }
-            for (slot, key, bytes) in stored {
-                let Ok(entries) = decode_delta(&key, &bytes) else {
-                    violations.push(IntegrityViolation::Undecodable {
-                        table: Table::NodeColumns,
-                        key,
-                    });
-                    continue;
-                };
-                let encoded = columns::encode_delta(
-                    &columns::delta_key(group, slot),
-                    entries
-                        .iter()
-                        .map(|(token, value)| (*token, value.as_ref().map(columns::Cell::of))),
-                );
-                let mut canonical = encoded == bytes;
-                for (token, after) in entries {
-                    let before = base
-                        .get(&(group, token))
-                        .and_then(|column| column.get(&slot))
-                        .map(columns::Cell::of);
-                    canonical &=
-                        !columns::same_state(before, after.as_ref().map(columns::Cell::of));
-                    changes.push(((group, token), slot, after));
-                }
-                if !canonical {
-                    violations.push(IntegrityViolation::NonCanonicalColumnDelta(meta::node_at(
-                        group, slot,
-                    )));
-                }
-            }
-        }
-        for (id, slot, after) in changes {
-            let column = base.entry(id).or_default();
-            match after {
-                Some(value) => column.insert(slot, value),
-                None => column.remove(&slot),
-            };
-        }
-        let mut properties: BTreeMap<NodeId, Properties> = BTreeMap::new();
-        for ((group, token), column) in base {
-            for (slot, value) in column {
-                let node = meta::node_at(group, slot);
-                if live.contains_key(&node) {
-                    properties.entry(node).or_default().insert(token, value);
-                } else {
-                    violations.push(IntegrityViolation::PropertyOfMissingNode {
-                        node,
-                        key: token.id(),
-                    });
-                }
-            }
-        }
-        Ok(properties)
+        check_columns(entries, live, violations)
     }
 
     fn load_relationships(
@@ -782,28 +564,6 @@ impl<T: ReadTransaction> GraphTx<T> {
             }
         }
         Ok(entries)
-    }
-
-    fn load_indexes(
-        &self,
-        violations: &mut Vec<IntegrityViolation>,
-    ) -> Result<Vec<Index>, GraphError> {
-        let mut indexes: Vec<Index> = Vec::new();
-        for (key, value) in self.transaction.scan_prefix(Table::Indexes, &[])? {
-            match (String::from_utf8(key.clone()), Index::decode(&value)) {
-                (Ok(_), Ok(index)) => {
-                    if indexes.iter().any(|held| held.id == index.id) {
-                        violations.push(IntegrityViolation::DuplicateIndexId(index.id));
-                    }
-                    indexes.push(index);
-                }
-                _ => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Indexes,
-                    key,
-                }),
-            }
-        }
-        Ok(indexes)
     }
 
     fn check_index_entries(
@@ -963,193 +723,6 @@ impl<T: ReadTransaction> GraphTx<T> {
             check(Counter::Token(tag), &keys::next_token_key(tag), highest)?;
         }
         Ok(())
-    }
-}
-
-#[derive(Default)]
-struct StoredGroup {
-    chunk: Option<Vec<u8>>,
-    deltas: Vec<(Vec<u8>, Vec<u8>)>,
-}
-
-fn check_group(
-    group: u64,
-    stored: StoredGroup,
-    label_sets: &LabelSets,
-    violations: &mut Vec<IntegrityViolation>,
-) -> Result<Option<MetaEdit>, GraphError> {
-    let undecodable = |key: Vec<u8>| IntegrityViolation::Undecodable {
-        table: Table::NodeChunks,
-        key,
-    };
-    let Some(chunk) = stored.chunk else {
-        for (key, value) in stored.deltas {
-            match Delta::parse(&key, &value) {
-                Ok(delta) => violations.push(IntegrityViolation::StrayNodeMetaDelta(
-                    meta::node_at(group, delta.slot),
-                )),
-                Err(_) => violations.push(undecodable(key)),
-            }
-        }
-        return Ok(None);
-    };
-    let Some(mut edit) = MetaBytes::parse(group, &chunk)
-        .ok()
-        .and_then(|bytes| bytes.to_edit().ok())
-    else {
-        violations.push(undecodable(meta::meta_key(group).to_vec()));
-        return Ok(None);
-    };
-    let known = edit.live().all(|(_, set)| label_sets.contains_key(&set));
-    let mut canonical = !known || encode(group, &edit, label_sets)? == Some(chunk);
-    canonical &= stored.deltas.len() <= meta::MAX_DELTAS;
-    for (key, value) in stored.deltas {
-        let Ok(delta) = Delta::parse(&key, &value) else {
-            violations.push(undecodable(key));
-            continue;
-        };
-        if edit.label_set(delta.slot) != delta.before {
-            violations.push(IntegrityViolation::StrayNodeMetaDelta(meta::node_at(
-                group, delta.slot,
-            )));
-            continue;
-        }
-        canonical &= delta.before != delta.after;
-        edit.set(delta.slot, delta.after);
-    }
-    canonical &= !edit.is_empty();
-    if !canonical {
-        violations.push(IntegrityViolation::NonCanonicalNodeMeta(group));
-    }
-    Ok(Some(edit))
-}
-
-type StoredDelta = (usize, Vec<u8>, Vec<u8>);
-
-type DeltaEntry = (Token<PropertyKey>, Option<PropertyValue>);
-
-#[derive(Default)]
-struct StoredSegment {
-    parts: Vec<(Vec<u8>, Vec<u8>)>,
-    cells: Vec<(usize, PropertyValue)>,
-    unreadable: bool,
-}
-
-fn check_part(key: &[u8], bytes: &[u8]) -> Result<Vec<(usize, PropertyValue)>, GraphError> {
-    columns::SegmentRef::parse(key, bytes)?
-        .cells()
-        .map(|cell| {
-            let (at, cell) = cell?;
-            Ok((at, cell.to_value()?))
-        })
-        .collect()
-}
-
-fn decode_delta(key: &[u8], bytes: &[u8]) -> Result<Vec<DeltaEntry>, GraphError> {
-    columns::DeltaRef::parse(key, bytes)?
-        .entries()
-        .map(|entry| {
-            let (token, cell) = entry?;
-            Ok((token, cell.map(columns::Cell::to_value).transpose()?))
-        })
-        .collect()
-}
-
-fn encode(
-    group: u64,
-    edit: &MetaEdit,
-    label_sets: &LabelSets,
-) -> Result<Option<Vec<u8>>, GraphError> {
-    edit.encode(group, |set| {
-        label_sets.get(&set).cloned().ok_or(GraphError::Corrupt(
-            "a node has a label set that does not exist",
-        ))
-    })
-}
-
-fn check_segment(
-    id: &SegmentId,
-    stored: &[adjacency::Stored],
-    violations: &mut Vec<IntegrityViolation>,
-) -> Result<Option<adjacency::Slots>, GraphError> {
-    let undecodable = |key: &[u8]| IntegrityViolation::Undecodable {
-        table: Table::Adjacency,
-        key: key.to_vec(),
-    };
-    let mut parts = BTreeMap::new();
-    let mut changes = BTreeMap::new();
-    let mut readable = true;
-    for (key, value) in stored {
-        match adjacency::parse_key(key)? {
-            (_, adjacency::Entry::Delta(position)) => match Change::parse(key, value) {
-                Ok(change) => {
-                    changes.insert(position, (change, value));
-                }
-                Err(_) => {
-                    violations.push(undecodable(key));
-                    readable = false;
-                }
-            },
-            (_, adjacency::Entry::Part { .. }) => {
-                match PartRef::parse(key, value).and_then(|part| part.slots()) {
-                    Ok(slots) => parts.extend(slots),
-                    Err(_) => {
-                        violations.push(undecodable(key));
-                        readable = false;
-                    }
-                }
-            }
-        }
-    }
-    if !readable {
-        return Ok(None);
-    }
-    let held: Vec<(usize, &[Edge])> = parts
-        .iter()
-        .map(|(position, edges)| (*position, edges.as_slice()))
-        .collect();
-    let encoded = adjacency::encode_segment(id, &held)?;
-    let stored_parts: Vec<adjacency::Stored> = stored
-        .iter()
-        .filter(|(key, _)| {
-            matches!(
-                adjacency::parse_key(key),
-                Ok((_, adjacency::Entry::Part { .. }))
-            )
-        })
-        .cloned()
-        .collect();
-    let mut canonical = encoded == stored_parts && changes.len() <= adjacency::MAX_DELTAS;
-    canonical &= changes.is_empty() || !stored_parts.is_empty();
-    let mut slots = parts;
-    for (position, (change, bytes)) in changes {
-        canonical &= change.encode(&id.delta_key(position)) == *bytes;
-        let stored = slots.remove(&position).unwrap_or_default();
-        let mut amended = Amended::new(Some(&change));
-        let mut edges = Vec::new();
-        let mut agrees = true;
-        for edge in stored {
-            agrees &= amended.stored(edge, &mut |edge| edges.push(edge)).is_ok();
-        }
-        agrees &= amended.finish(&mut |edge| edges.push(edge)).is_ok();
-        if !agrees {
-            violations.push(undecodable(&id.delta_key(position)));
-            return Ok(None);
-        }
-        if !edges.is_empty() {
-            slots.insert(position, edges);
-        }
-    }
-    canonical &= !slots.is_empty();
-    if !canonical {
-        violations.push(IntegrityViolation::NonCanonicalAdjacency(*id));
-    }
-    Ok(Some(slots.into_iter().collect()))
-}
-
-fn check_properties(properties: &Properties, check_named: &mut impl FnMut(u8, u32)) {
-    for key in properties.keys() {
-        check_named(PropertyKey::TAG, key.id());
     }
 }
 

@@ -405,6 +405,27 @@ impl Error {
 /// [`Database::apply`]. They come from [`Database::changes_since`] and travel between nodes as
 /// the bytes of [`Changes::as_bytes`].
 ///
+/// # What the host does
+///
+/// The library keeps no log for a peer it has not heard of and never promotes a database on its
+/// own, so a host that runs a writer and its replicas does four things:
+///
+/// - It seeds a new replica with a [`Snapshot`](crate::Snapshot) of the writer, installed with
+///   [`Database::install_snapshot`], and calls [`Database::acknowledge`] on the writer for that
+///   replica with [`Snapshot::position`](crate::Snapshot::position) before it drops the
+///   snapshot, so the writer keeps the log the replica asks for next. A replica the writer kept
+///   no log for fails [`Database::changes_since`] with
+///   [`ErrorKind::TooFarBehind`](crate::ErrorKind::TooFarBehind) and needs a new snapshot.
+/// - After a handover it calls [`Database::acknowledge`] on the new writer at once for the old
+///   writer, now a replica, with the old writer's final position, which [`Database::demote`]
+///   returned.
+/// - It promotes a writer that restarted with that writer's own newest term and writer id,
+///   since a writer opens [fenced](Role::Fenced) after every restart, of its whole session
+///   under multi-process access.
+/// - It takes [`ErrorKind::Diverged`](crate::ErrorKind::Diverged) from such a promotion to mean
+///   that a later handover demoted the file meanwhile, so the file is a replica and follows the
+///   new writer.
+///
 /// ```
 /// use rhizodb::Changes;
 /// use rhizodb::Database;

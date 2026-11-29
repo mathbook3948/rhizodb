@@ -1223,19 +1223,35 @@ impl Database {
     /// Reads every page that the database file's last checkpoint reaches and checks its
     /// checksum, its key order, and every count the file records. Commits since that checkpoint
     /// are checked as they are read back from the log. Then it checks every committed
-    /// relationship record against the checksum of the chunk that stores it.
+    /// relationship record against the checksum of the chunk that stores it. Last it checks that
+    /// the graph's tables agree: every index entry against the elements it covers, adjacency
+    /// against relationships, property columns against live nodes, label sets and their counts,
+    /// tokens, and counters, holding a fixed number of row groups, chunks, and segments at once,
+    /// so its memory does not grow with the database.
     ///
     /// Fails with [`ErrorKind::CorruptData`](crate::ErrorKind::CorruptData) on the first page,
-    /// count, or chunk that does not hold, and with
+    /// count, or chunk that does not hold, or naming how many of the graph's invariants do not
+    /// hold and the first of them, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
     /// when the calling thread holds a write transaction.
     ///
     /// It also checks a database that waits for its writer's upgrade, as
     /// [`ErrorKind::FormatUpgradePending`](crate::ErrorKind::FormatUpgradePending) describes,
-    /// whose relationship chunks it skips, since an older format stored them without checksums.
+    /// whose relationship chunks and tables it skips, since an older format stored them otherwise.
     pub fn check(&self) -> Result<(), Error> {
         self.graph.maintain(Maintenance::check)??;
-        Ok(self.graph.check_relationship_chunks()?)
+        self.graph.check_relationship_chunks()?;
+        let violations = self.graph.check_graph()?;
+        match violations.first() {
+            None => Ok(()),
+            Some(first) => Err(Error::new(
+                ErrorKind::CorruptData,
+                format!(
+                    "the graph breaks {} of its invariants, the first {first:?}",
+                    violations.len()
+                ),
+            )),
+        }
     }
 
     /// Drops the index `name` and all its entries in one write transaction. Returns whether an
@@ -1286,3 +1302,7 @@ mod open_tests;
 #[cfg(test)]
 #[path = "database_upgrade_faults.test.rs"]
 mod upgrade_fault_tests;
+
+#[cfg(test)]
+#[path = "database_errors.test.rs"]
+mod error_tests;

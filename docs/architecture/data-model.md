@@ -38,6 +38,12 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - That upgrade fails on a chunk whose records do not decode instead of sealing damage under a valid checksum.
 - Opening a database written before chunk columns rewrites each chunk in columns as a step of the upgrade, and that step leaves a chunk already in columns as it is.
 - `Database::check` checks every relationship chunk against its checksum, except while the database waits for its writer's upgrade.
+- `Database::check` then checks that the graph's tables agree with each other, as the integrity check that tests run does, and reports the same violations, except while the database waits for an upgrade of its graph format or tokenizer, whose older layout it does not read.
+- That check holds a fixed number of row groups, relationship chunks, adjacency segments, names, and label sets at once and reads every table in batches of a fixed size, so its memory does not grow with the database, and a single adjacency part, which holds one slot's relationships however many, is held whole.
+- It checks each row group's node meta and columns together, each relationship chunk against the nodes and adjacency it names, and each adjacency segment against the relationships it lists, reading what an element names by point lookups rather than holding a table.
+- It checks every index entry an element calls for by its key, and scans an index table for entries no element calls for only when the table holds more entries than the elements call for that it found, so a consistent file needs no lookup from an index entry back to its element.
+- It counts the row groups that name each label set over windows of a fixed number of label sets, reading node meta once per window.
+- Tests keep the integrity check that holds the whole graph as the oracle for this one, and each of its runs on committed state requires both to report the same violations.
 - Adjacency is stored per row group, side, run of 16 slots, and relationship type, as one segment in compressed sparse row form, so reading one node's adjacency of one type usually meets one part.
 - An adjacency key holds the side, the group, the segment, the relationship type, and the entry, so the segments of one run of slots of every type are one run of keys.
 - A segment lists each slot's relationships in ascending ID order, each ID after the first as its distance from the one before and each far node as a varint, all varints in their shortest form.

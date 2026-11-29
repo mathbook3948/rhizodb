@@ -52,7 +52,6 @@ const BAD_KEY: GraphError = GraphError::Corrupt("an adjacency key names no entry
 pub(crate) type Stored = (Vec<u8>, Vec<u8>);
 
 /// The slots of a segment that hold relationships, ascending, each with its relationships.
-#[cfg(test)]
 pub(crate) type Slots = Vec<(usize, Vec<Edge>)>;
 
 /// A stored adjacency value that a reader or an edit holds: its bytes, or only its length when it
@@ -135,7 +134,6 @@ pub(crate) fn locate(side: Side, node: NodeId, rel_type: u32) -> (SegmentId, usi
 
 impl SegmentId {
     /// The node at `position` of the segment.
-    #[cfg(test)]
     pub(crate) fn node_at(&self, position: usize) -> NodeId {
         meta::node_at(
             self.group,
@@ -449,7 +447,6 @@ fn part_len(run: usize, data: usize) -> usize {
 /// covers the same number of positions, its span, except that the last ends with the segment.
 /// The span is the largest under which every part fits `PART_BYTES`, or 1 when none does. A
 /// part that would hold no relationship is not stored.
-#[cfg(test)]
 pub(crate) fn encode_segment(
     id: &SegmentId,
     slots: &[(usize, &[Edge])],
@@ -462,7 +459,6 @@ pub(crate) fn encode_segment(
     Ok(lay_out(id, &borrowed, None))
 }
 
-#[cfg(test)]
 fn encode_slots(slots: &[(usize, &[Edge])]) -> Result<Vec<(usize, Vec<u8>)>, GraphError> {
     let mut last = None;
     let mut out = Vec::with_capacity(slots.len());
@@ -696,7 +692,6 @@ impl<'a> PartRef<'a> {
     }
 
     /// Each position the part covers with its relationships, for the positions that have some.
-    #[cfg(test)]
     pub(crate) fn slots(&self) -> Result<Slots, GraphError> {
         let start = self.index * self.span;
         let mut out = Vec::new();

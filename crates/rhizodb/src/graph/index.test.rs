@@ -1764,3 +1764,62 @@ proptest! {
         prop_assert_eq!(phrase_hits(&graph.read().unwrap(), &phrase), expected);
     }
 }
+
+fn search(graph: &Graph<TestStorage>, query: &str) -> Result<usize, crate::error::Error> {
+    crate::query::execute(
+        graph,
+        &crate::query::Statements::default(),
+        query,
+        &crate::result::Parameters::new(),
+    )
+    .map(|result| result.rows().len())
+}
+
+fn copy_entries_of_the_first_block(graph: &Graph<TestStorage>, table: Table) {
+    let mut write = graph.storage().begin_write().unwrap();
+    for (key, value) in write.scan_prefix(table, &[]).unwrap() {
+        if key.ends_with(&0u64.to_be_bytes()) {
+            let mut moved = key.clone();
+            let at = moved.len() - 8;
+            moved[at..].copy_from_slice(&1u64.to_be_bytes());
+            write.put(table, &moved, &value).unwrap();
+        }
+    }
+    write.commit().unwrap();
+}
+
+#[test]
+fn a_search_whose_index_names_a_node_that_does_not_exist_fails_as_corrupt_data() {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    write
+        .create_keyword_index("notes", IndexTarget::Label("D"), &["body"])
+        .unwrap();
+    write
+        .create_vector_index(
+            "points",
+            IndexTarget::Label("D"),
+            "e",
+            2,
+            VectorMetric::Euclidean,
+        )
+        .unwrap();
+    write.commit().unwrap();
+    let queries = [
+        "CALL db.index.keyword.queryNodes('notes', 'alpha', 10) YIELD node RETURN id(node)",
+        "CALL db.index.vector.queryNodes('points', [1.0, 0.0], 10) YIELD node RETURN id(node)",
+    ];
+    search(&graph, "CREATE (:D {body: 'alpha', e: [1.0, 0.0]})").unwrap();
+    for query in queries {
+        assert_eq!(search(&graph, query).unwrap(), 1, "{query}");
+    }
+    copy_entries_of_the_first_block(&graph, Table::KeywordPostings);
+    copy_entries_of_the_first_block(&graph, Table::Vectors);
+    for query in queries {
+        assert_eq!(
+            search(&graph, query).unwrap_err().kind(),
+            crate::error::ErrorKind::CorruptData,
+            "{query}"
+        );
+    }
+}

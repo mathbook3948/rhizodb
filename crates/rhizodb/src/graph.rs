@@ -29,6 +29,7 @@ use crate::value::Reader;
 
 mod adjacency;
 mod budget;
+mod check;
 mod columns;
 mod dump;
 #[cfg(any(test, fuzzing))]
@@ -811,6 +812,24 @@ impl<S: Storage> Graph<S> {
         let mut counts = lock(&self.committed_column_deltas);
         let floor = self.storage.position();
         counts.reset(floor);
+    }
+
+    /// The violations of the graph's invariants in its committed state, found in memory that
+    /// does not grow with the graph, or none while the file waits for an upgrade of its graph
+    /// format or tokenizer, whose older layout the check does not read.
+    pub(crate) fn check_graph(&self) -> Result<Vec<check::IntegrityViolation>, GraphError> {
+        self.catch_up()?;
+        let tx = GraphTx::bare(self.storage.begin_read()?);
+        let format = tx
+            .transaction
+            .get(Table::Metadata, keys::FORMAT_VERSION_KEY)?;
+        let tokenizer = tx.transaction.get(Table::Metadata, keys::TOKENIZER_KEY)?;
+        if format.as_deref() != Some(FORMAT_VERSION.to_be_bytes().as_slice())
+            || tokenizer.as_deref() != Some(tokenize::fingerprint())
+        {
+            return Ok(Vec::new());
+        }
+        Ok(tx.check_bounded()?.0)
     }
 
     /// Checks every committed relationship chunk against its checksum, unless the graph holds an
