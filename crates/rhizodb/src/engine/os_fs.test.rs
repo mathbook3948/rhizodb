@@ -75,3 +75,34 @@ fn claiming_a_file_keeps_the_processs_classic_locks_on_it_even_when_the_claim_is
     );
     drop(claim);
 }
+
+// ast-grep-ignore
+// The creation step of an open looks at whatever database already lies at its name, which another thread of this process may hold a session on, whose byte-range locks are classic fcntl locks off Linux that the process loses when it closes any descriptor of the file, so the look must never open and close one. A classic whole-file lock on another descriptor stands in for those locks here, and it must survive the look.
+#[test]
+fn creating_a_database_that_lies_at_the_name_keeps_the_processs_classic_locks_on_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let files = OsFs::new(directory.path());
+    crate::engine::store::create_database_if_missing(&files, "graph.rhizodb").unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    let other = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let held = || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+    assert!(
+        held(),
+        "the classic lock is visible from another description"
+    );
+    crate::engine::store::create_database_if_missing(&files, "graph.rhizodb").unwrap();
+    assert!(
+        held(),
+        "creation closed a descriptor of the database file it found"
+    );
+}
