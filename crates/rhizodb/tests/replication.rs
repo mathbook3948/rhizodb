@@ -109,6 +109,48 @@ fn dump(db: &Database) -> Vec<u8> {
     out
 }
 
+#[test]
+fn a_replica_restarted_during_its_writers_import_reopens_and_applies_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("replica.rhizodb");
+    let source = Database::in_memory().unwrap();
+    source
+        .execute(
+            "UNWIND range(1, 25000) AS i INSERT (:N {i: i})",
+            &Parameters::new(),
+        )
+        .unwrap();
+    let writer = Database::in_memory().unwrap();
+    writer.promote(1, b"a").unwrap();
+    writer.import(dump(&source).as_slice()).unwrap();
+    let replica = replica_at(&path);
+    let count = |db: &Database| match db
+        .execute("MATCH (n:N) RETURN count(n)", &Parameters::new())
+        .unwrap()
+        .rows()[0][0]
+    {
+        rhizodb::Value::Integer(count) => count,
+        ref other => panic!("{other:?}"),
+    };
+    while count(&replica) == 0 {
+        let changes = writer.changes_since(&replica.position(), 4096).unwrap();
+        replica
+            .apply(&rhizodb::Changes::from_bytes(changes.as_bytes()).unwrap())
+            .unwrap();
+    }
+    assert!(count(&replica) < 25000, "{}", count(&replica));
+    drop(replica);
+    let replica = replica_at(&path);
+    assert_eq!(sync(&writer, &replica), writer.position());
+    assert_eq!(dump(&replica), dump(&writer));
+    replica.promote(2, b"b").unwrap();
+    assert_eq!(
+        replica.import(dump(&source).as_slice()).unwrap_err().kind(),
+        ErrorKind::DatabaseNotEmpty
+    );
+    replica.check().unwrap();
+}
+
 fn in_memory_replica() -> Database {
     OpenOptions::new().replica(true).in_memory().unwrap()
 }

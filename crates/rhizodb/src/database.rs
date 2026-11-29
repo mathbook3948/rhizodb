@@ -478,6 +478,9 @@ pub(crate) fn graph_on(backend: Backend, replica: bool) -> Result<Graph<Backend>
             .map_err(StorageError::from)?;
     }
     Graph::check_readable(&backend)?;
+    if !replica && backend.role() == Role::Writer && !backend.joined_session() {
+        Graph::refuse_incomplete_import(&backend)?;
+    }
     backend.finish_open().map_err(StorageError::from)?;
     if replica {
         backend.declare_replica().map_err(StorageError::from)?;
@@ -912,8 +915,10 @@ impl Database {
     /// the mark. So a file whose import failed, or whose process died during the import, fails
     /// every later open and every later import with
     /// [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete), and is never taken
-    /// for a whole database. A process that opens the file while another process of its
-    /// multi-process session imports into it fails the same way.
+    /// for a whole database. A replica opens such a file all the same, since the mark is its
+    /// writer's and clears when the replica applies the import's last batch, and so does a
+    /// process that joins a multi-process session another live process holds, since that
+    /// process may still be importing.
     ///
     /// Fails with [`ErrorKind::DatabaseNotEmpty`](crate::ErrorKind::DatabaseNotEmpty) when the
     /// database is not new, with

@@ -455,13 +455,22 @@ fn a_file_whose_import_died_midway_refuses_every_open_and_a_second_import() {
     assert_eq!(status.code(), Some(KILLED_EXIT));
     for options in [
         rhizodb::OpenOptions::new(),
-        rhizodb::OpenOptions::new().read_only(true),
         rhizodb::OpenOptions::new().multi_process(true),
     ] {
         let error = options.open(&path).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}");
         assert!(error.to_string().contains("import the dump"), "{error}");
     }
+    let read_only = rhizodb::OpenOptions::new()
+        .read_only(true)
+        .open(&path)
+        .unwrap_err();
+    let refused = if cfg!(windows) {
+        ErrorKind::ReadOnly
+    } else {
+        ErrorKind::ImportIncomplete
+    };
+    assert_eq!(read_only.kind(), refused, "{read_only}");
     let fresh = directory.path().join("fresh.rhizodb");
     Database::open(&fresh)
         .unwrap()
@@ -490,6 +499,55 @@ fn a_failed_import_leaves_a_database_that_a_second_import_refuses_as_incomplete(
     drop(db);
     assert_eq!(
         Database::open(&path).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+}
+
+const JOINED_DATABASE_ENV: &str = "RHIZODB_JOINED_IMPORT_DATABASE";
+
+#[test]
+#[ignore = "child process of the joined session test, selected by RHIZODB_JOINED_IMPORT_DATABASE"]
+fn joined_session_child() {
+    let Ok(path) = std::env::var(JOINED_DATABASE_ENV) else {
+        return;
+    };
+    let joined = rhizodb::OpenOptions::new()
+        .multi_process(true)
+        .open(path)
+        .unwrap();
+    let counted = ints(&run(&joined, "MATCH (n:N) RETURN count(n)"))[0];
+    assert!((1..25000).contains(&counted), "{counted}");
+}
+
+#[test]
+fn a_process_that_joins_a_live_session_opens_beside_an_unfinished_import() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let source = db();
+    run(&source, "UNWIND range(1, 25000) AS i INSERT (:N {i: i})");
+    let mut dump = Vec::new();
+    source.export(&mut dump).unwrap();
+    let options = rhizodb::OpenOptions::new().multi_process(true);
+    let first = options.open(&path).unwrap();
+    assert_eq!(
+        first.import(&dump[..dump.len() - 40]).unwrap_err().kind(),
+        ErrorKind::InvalidDump
+    );
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "joined_session_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(JOINED_DATABASE_ENV, &path)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    drop(first);
+    assert_eq!(
+        options.open(&path).unwrap_err().kind(),
         ErrorKind::ImportIncomplete
     );
 }

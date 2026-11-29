@@ -560,13 +560,18 @@ impl<S: Storage> Graph<S> {
     /// damaged file before its storage writes to it.
     pub(crate) fn check_readable(storage: &S) -> Result<(), GraphError> {
         let tx = GraphTx::bare(storage.begin_read()?);
-        tx.refuse_incomplete_import()?;
         let current = Self::stored_format(&tx)?
             .is_some_and(|(found, upgrading)| !upgrading && found == FORMAT_VERSION);
         if current && tx.tokenizer_is_current()? {
             tx.index_definitions()?;
         }
         Ok(())
+    }
+
+    /// Fails with [`GraphError::ImportIncomplete`] when an import into `storage` began and never
+    /// committed its last batch.
+    pub(crate) fn refuse_incomplete_import(storage: &S) -> Result<(), GraphError> {
+        GraphTx::bare(storage.begin_read()?).refuse_incomplete_import()
     }
 
     fn stored_format(

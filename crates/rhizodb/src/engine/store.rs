@@ -1817,6 +1817,12 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.shared.catch_up_holding(cursor, false)
     }
 
+    /// Whether this engine joined a multi-process session that another live process already
+    /// held, rather than opening alone or as the session's first process.
+    pub(crate) fn joined_session(&self) -> bool {
+        self.shared.session.as_ref().is_some_and(Session::is_joined)
+    }
+
     /// The slot of the multi-process session this engine holds, if it takes part in one.
     /// Lets other processes join this process's session, once its open ended, when the first
     /// process of the session held them out with [`EngineOptions::admit_after_open`]. It does

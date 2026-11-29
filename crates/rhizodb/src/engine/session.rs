@@ -534,6 +534,7 @@ impl Elected {
             words,
             slot,
             getting_ready: AtomicBool::new(first),
+            joined: !first,
             published: AtomicU64::new(u64::MAX),
             writing: AtomicBool::new(writing),
             checkpointing: AtomicBool::new(false),
@@ -796,6 +797,7 @@ pub(crate) struct Session {
     words: Box<dyn SideWords>,
     slot: usize,
     getting_ready: AtomicBool,
+    joined: bool,
     published: AtomicU64,
     writing: AtomicBool,
     checkpointing: AtomicBool,
@@ -907,6 +909,12 @@ impl Session {
     /// The newest durable header that the session published, or `None` before any.
     pub(crate) fn published_header(&self) -> Result<Option<Header>, EngineError> {
         published_header(&*self.words)
+    }
+
+    /// Whether this process joined a session that another live process already held, rather
+    /// than becoming its first process.
+    pub(crate) fn is_joined(&self) -> bool {
+        self.joined
     }
 
     /// Whether this process got the session ready and has not let others join yet.

@@ -42,6 +42,8 @@ A backup file only opens in a build that reads its storage format, and a host th
 - A failed import leaves its committed batches behind, so a host imports into a new file and deletes it on failure.
 - The first batch of an import writes a mark into the file's metadata and the last batch clears it, so a file whose import failed or whose process died fails every open and every later import with `ImportIncomplete` instead of passing for a whole database.
 - The mark is a metadata key within the current file format, so it needs no format version.
+- A replica opens a file with the mark, since the mark is its writer's replicated state and clears when the replica applies the import's last batch, so a replica restarted during an import still catches up.
+- An open that joins a multi-process session another live process holds ignores the mark, since that process may still be importing, and only an open that finds no live session refuses it.
 - Export reads one snapshot and takes no write lock.
 - A malformed or cut dump fails as an invalid dump, a newer version as an unsupported dump version, a used database as not empty, a database with an unfinished import as an incomplete import, and a failing reader or writer as an I/O error.
 - The version is a positive integer that counts up from one whenever the format changes.

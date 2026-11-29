@@ -76,6 +76,7 @@ fn process(words: &Arc<ModelWords>, slot: usize, checkpointing: bool) -> Session
         words: Box::new(SharedWords(Arc::clone(words))),
         slot,
         getting_ready: AtomicBool::new(false),
+        joined: true,
         published: AtomicU64::new(0),
         writing: AtomicBool::new(false),
         checkpointing: AtomicBool::new(checkpointing),
