@@ -466,6 +466,55 @@ fn a_writer_killed_at_each_step_of_a_commit_a_tail_hand_over_or_a_checkpoint_los
 }
 
 // ast-grep-ignore
+// A writer dies after a stage of its checkpoint wrote a header that no other process adopts, and a writer that joins later dies as its first checkpoint begins, beside a reader that keeps the session alive throughout.
+#[cfg(crash_points)]
+#[test]
+fn a_checkpoint_after_a_writer_died_between_its_stages_keeps_the_file_opening_alone() {
+    let tuning = ("RHIZODB_CRASH_TUNING", "1".to_owned());
+    for hit in [1, 2, 3] {
+        let what = format!("a checkpoint after a death at stage-written hit {hit}");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.rhizodb");
+        drop(writer_options().open(&path).unwrap());
+        let (reader, _) = Peer::spawn(&path, "read", &[]);
+        let dying = Peer::start(
+            &path,
+            "write",
+            &[
+                (TAG_ENV, "0".to_owned()),
+                (COMPACT_ENV, "3".to_owned()),
+                (PAD_ENV, "6000".to_owned()),
+                (CHURN_ENV, "60000".to_owned()),
+                tuning.clone(),
+                ("RHIZODB_CRASH_POINT", format!("stage-written:{hit}")),
+            ],
+        )
+        .wait_for_abort("stage-written");
+        let mut reported = BTreeMap::new();
+        if let Some(last) = dying.last() {
+            reported.insert(0, last + 1);
+        }
+        let joined = Peer::start(
+            &path,
+            "write",
+            &[
+                (TAG_ENV, "1".to_owned()),
+                (COMPACT_ENV, "3".to_owned()),
+                (PAD_ENV, "6000".to_owned()),
+                tuning.clone(),
+                ("RHIZODB_CRASH_POINT", "checkpoint-trimmed:1".to_owned()),
+            ],
+        )
+        .wait_for_abort("checkpoint-trimmed");
+        if let Some(last) = joined.last() {
+            reported.insert(1, last + 1);
+        }
+        reader.close_reader();
+        holds_every_reported_commit(&path, &reported, &what);
+    }
+}
+
+// ast-grep-ignore
 // On Windows a removed segment keeps its name while any process holds it open, so a writer that joins after a recovery still finds a segment of the log before it.
 #[test]
 fn a_writer_joins_after_a_recovery_while_a_segment_of_the_older_log_is_held_open() {
