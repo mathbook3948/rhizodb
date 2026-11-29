@@ -1164,3 +1164,96 @@ fn a_read_only_open_of_a_checkpoint_cut_between_its_stages_refuses_to_pin_it_as_
     }
     assert!(staged > 0, "no failure left a staged header");
 }
+
+fn fail_each_operation_of_a_reopen_and_its_commits_then_lose_power(unclean: bool, seeds: u64) {
+    let transactions = transactions(17, 20);
+    let (first, second) = transactions.split_at(10);
+    let states = states(&transactions);
+    let fs = SimFs::new();
+    let engine = open(&fs, options()).unwrap();
+    for writes in first {
+        commit(&engine, writes).unwrap();
+    }
+    if !unclean {
+        drop(engine);
+    }
+    let base = fs.crash(Crash::DropUnsynced);
+    let total = {
+        let copy = base.crash(Crash::DropUnsynced);
+        let before = copy.operations();
+        let engine = open(&copy, options()).unwrap();
+        run_until_failure(&engine, second);
+        drop(engine);
+        copy.operations() - before
+    };
+    assert!(total > 50, "the reopen ran only {total} operations");
+    for fail_at in 0..=total {
+        let copy = base.crash(Crash::DropUnsynced);
+        copy.fail_after(fail_at, Failure::FromThenOn);
+        let (run, images) = match open(&copy, options()) {
+            Ok(engine) => {
+                let run = run_until_failure(&engine, second);
+                let images: Vec<(Crash, SimFs)> = crashes(seeds)
+                    .into_iter()
+                    .map(|crash| (crash, copy.crash(crash)))
+                    .collect();
+                drop(engine);
+                (run, images)
+            }
+            Err(_) => (
+                Run {
+                    acknowledged: 0,
+                    in_flight: false,
+                },
+                Vec::new(),
+            ),
+        };
+        let after_close: Vec<(Crash, SimFs)> = crashes(seeds)
+            .into_iter()
+            .map(|crash| (crash, copy.crash(crash)))
+            .collect();
+        for (crash, image) in images.into_iter().chain(after_close) {
+            let engine = open(&image, options())
+                .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
+            engine.check().unwrap_or_else(|error| {
+                panic!("check after fail at {fail_at}, {crash:?}: {error}")
+            });
+            let found = dump(&engine);
+            let at = first.len() + run.acknowledged;
+            assert!(
+                found == states[at] || (run.in_flight && found == states[at + 1]),
+                "fail at {fail_at}, {crash:?}: {} commits acknowledged after the reopen, state \
+                 differs",
+                run.acknowledged
+            );
+            let extra = &transactions[0];
+            commit(&engine, extra).unwrap();
+            let expected = applied(&found, extra);
+            drop(engine);
+            let reopened = open(&image.crash(Crash::DropUnsynced), options()).unwrap();
+            assert_eq!(
+                dump(&reopened),
+                expected,
+                "fail at {fail_at}, {crash:?}, again"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn every_failure_reopening_an_unclean_database_then_power_loss_keeps_each_acknowledged_commit() {
+    fail_each_operation_of_a_reopen_and_its_commits_then_lose_power(
+        true,
+        u64::from(test_scale::cases(3)),
+    );
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn every_failure_reopening_a_clean_database_then_power_loss_keeps_each_acknowledged_commit() {
+    fail_each_operation_of_a_reopen_and_its_commits_then_lose_power(
+        false,
+        u64::from(test_scale::cases(3)),
+    );
+}
