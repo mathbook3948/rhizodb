@@ -1225,6 +1225,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 options.cache_bytes,
             ));
             session.repair_log_end();
+            pages.sync()?;
             let (loaded, layers, replayed) = Self::replay_published(&fs, name, &session, &pages)?;
             if replayed.lsn + 1 != tail.next_lsn || replayed.chain != tail.chain {
                 return Err(EngineError::corrupt(format!(

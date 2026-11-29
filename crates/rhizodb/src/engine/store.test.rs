@@ -1891,3 +1891,29 @@ fn a_commit_that_releases_the_log_does_not_wait_for_a_running_checkpoint() {
         "a commit that released the log waited for the checkpoint's durable state"
     );
 }
+
+// ast-grep-ignore
+// On Windows a read-only first process cannot sync, so it publishes the header it loaded as it found it; a writer that joins takes the published generation as durable, so it must make it so before it relies on it, which the header it writes and syncs at open does when it finds no tail.
+#[test]
+fn a_writer_that_joins_makes_the_header_a_read_only_first_process_published_durable() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    fill(&engine, 3);
+    drop(engine);
+    let reader =
+        Engine::open_read_only(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let published = write_an_unsynced_newer_header(&fs);
+    let (header, _) = read_header(&fs.open(NAME, block_size().unwrap()).unwrap()).unwrap();
+    assert_eq!(header.generation, published);
+    let session = reader.shared.session.as_ref().unwrap();
+    session.lock_checkpoint(true).unwrap();
+    reader.shared.publish_header(&header);
+    session.unlock_checkpoint().unwrap();
+    let writer = Engine::open_shared(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop((writer, reader));
+    assert!(
+        newest_generation(&crashed) >= published,
+        "a power loss after a writer joined lost the header the session published"
+    );
+}
