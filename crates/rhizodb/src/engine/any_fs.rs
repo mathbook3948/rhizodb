@@ -343,18 +343,17 @@ impl Resolved {
     // ast-grep-ignore
     // The strays whose segments name no database and include one that cannot be opened or read, which an open that writes removes only once it found the file's own log whole without them, where they lie under another name of the file itself.
     fn damaged(&self) -> Result<Vec<Place>, EngineError> {
-        self.strays_judged(|verdict| verdict == Verdict::Damaged)
+        self.strays_judged(|verdict| matches!(verdict, Verdict::Damaged(_)))
     }
 
     // ast-grep-ignore
-    // Removes every damaged stray set under another name of the file itself, once an open holds the file's lock and found its own log whole, or before an install replaces the file.
-    fn remove_damaged(&self, damaged: &[Place]) -> Result<(), EngineError> {
-        for stray in damaged {
+    // Removes, as a best effort, every damaged stray set under another name of the file itself, once an open holds the file's lock and found its own log whole, or an install replaced the file.
+    fn remove_damaged(&self, damaged: &[(Place, u128)]) {
+        for (stray, database) in damaged {
             if self.is_another_name_of_the_file(stray) {
-                stray_log::remove_damaged(stray)?;
+                stray_log::remove_damaged(stray, *database);
             }
         }
-        Ok(())
     }
 
     // ast-grep-ignore
@@ -380,7 +379,10 @@ impl Resolved {
 
 // ast-grep-ignore
 // Moves every stray set that may hold the file's log under the file's name, as `adopt` checks and does, and removes a stale set that lies under another name of the file itself, whose numbers the file's own new log could otherwise take; a stale set beside a symlink stays, as it never collides, and a damaged set waits for the open, which alone can tell whether the file needs it. Returns the damaged sets.
-fn reconcile(resolved: &Resolved, options: EngineOptions) -> Result<Vec<Place>, EngineError> {
+fn reconcile(
+    resolved: &Resolved,
+    options: EngineOptions,
+) -> Result<Vec<(Place, u128)>, EngineError> {
     let mut damaged = Vec::new();
     for stray in resolved.strays()? {
         match stray_log::holds_the_log(&resolved.real, &stray)? {
@@ -388,7 +390,7 @@ fn reconcile(resolved: &Resolved, options: EngineOptions) -> Result<Vec<Place>, 
                 stray_log::remove_stale(&resolved.real, &stray)?;
             }
             Verdict::Stale => {}
-            Verdict::Damaged => damaged.push(stray),
+            Verdict::Damaged(database) => damaged.push((stray, database)),
             Verdict::Log | Verdict::Unsure => adopt(&resolved.real, &stray, options)?,
         }
     }
@@ -525,7 +527,7 @@ pub(crate) fn open_path_deferred(
         }
         opened => opened,
     }?;
-    resolved.remove_damaged(&damaged)?;
+    resolved.remove_damaged(&damaged);
     Ok(engine)
 }
 
@@ -620,8 +622,9 @@ pub(crate) fn install_path(
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
     let damaged = reconcile(&resolved, options)?;
-    resolved.remove_damaged(&damaged)?;
-    install(resolved.fs(), &resolved.real.name, input, options, force)
+    let engine = install(resolved.fs(), &resolved.real.name, input, options, force)?;
+    resolved.remove_damaged(&damaged);
+    Ok(engine)
 }
 
 /// A database of the engine that lives in memory and is gone when dropped.

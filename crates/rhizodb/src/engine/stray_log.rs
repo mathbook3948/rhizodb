@@ -88,10 +88,10 @@ pub(crate) enum Verdict {
     /// Segments of this database that only a replay can place, as one kept for a peer carries the
     /// salt of the older log that wrote it.
     Unsure,
-    /// No segment of this database, but one that cannot be opened or that holds bytes that are no
-    /// segment header, as a torn header write leaves, which the file needs only when its own log
-    /// is missing, so only an open of the file without them can tell.
-    Damaged,
+    /// No segment of this database, whose id it carries, but one that cannot be opened or that
+    /// holds bytes that are no segment header, as a torn header write leaves, which the file needs
+    /// only when its own log is missing, so only an open of the file without them can tell.
+    Damaged(u128),
     /// Every segment that holds anything names another database, a segment a crash left before
     /// its header was written holding nothing.
     Stale,
@@ -131,7 +131,7 @@ fn holds_the_log_read_through(database: &OsFile, stray: &Place) -> Result<Verdic
     Ok(if ours {
         Verdict::Unsure
     } else if damaged {
-        Verdict::Damaged
+        Verdict::Damaged(header.database_id)
     } else {
         Verdict::Stale
     })
@@ -189,12 +189,27 @@ pub(crate) fn remove_stale(real: &Place, stray: &Place) -> Result<(), EngineErro
     remove_segments(stray)
 }
 
-/// Removes the segments named after `stray`, another name of the file, whose verdict was
-/// [`Verdict::Damaged`], once an open of the file holds its lock and found its own log whole
-/// without them, so the file's new log never meets a segment of the same number on a volume that
-/// ignores letter case.
-pub(crate) fn remove_damaged(stray: &Place) -> Result<(), EngineError> {
-    remove_segments(stray)
+/// Removes the segments named after `stray`, another name of the file whose verdict was
+/// [`Verdict::Damaged`] with `database`, once an open of the file holds its lock and found its
+/// own log whole without them, so the file's new log never meets a segment of the same number on
+/// a volume that ignores letter case. Judges the set again first and leaves it whole when a
+/// segment of it now names `database`. Each removal is a best effort, since the open stands
+/// without it and a later one tries again: a segment a scanner holds open stays.
+pub(crate) fn remove_damaged(stray: &Place, database: u128) {
+    let Ok(sequences) = stray.segments() else {
+        return;
+    };
+    for &sequence in &sequences {
+        if let Ok(Header::Read(segment)) = segment_header(stray, sequence)
+            && segment.database_id == database
+        {
+            return;
+        }
+    }
+    for sequence in sequences {
+        let _ = std::fs::remove_file(stray.segment(sequence));
+    }
+    let _ = OsFs::new(&stray.directory).sync_names();
 }
 
 fn remove_segments(stray: &Place) -> Result<(), EngineError> {
