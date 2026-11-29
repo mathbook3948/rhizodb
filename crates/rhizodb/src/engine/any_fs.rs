@@ -22,6 +22,7 @@ use super::store::EngineOptions;
 use super::store::staging_name;
 use super::stray_log;
 use super::stray_log::Place;
+use super::stray_log::Verdict;
 use super::stray_log::adopt;
 use super::wal::segment_files;
 use super::wal::segment_name;
@@ -340,15 +341,37 @@ impl Resolved {
     }
 
     // ast-grep-ignore
-    // The strays whose segments may hold the file's log, which every open that writes moves under the file's name and a read-only open refuses for; a set that names another database or log is stale.
-    fn logs_elsewhere(&self) -> Result<Vec<Place>, EngineError> {
-        let mut logs = Vec::new();
+    // The strays whose verdict is `verdict`.
+    fn strays_judged(&self, verdict: impl Fn(Verdict) -> bool) -> Result<Vec<Place>, EngineError> {
+        let mut judged = Vec::new();
         for stray in self.strays()? {
-            if stray_log::holds_the_log(&self.real, &stray)? != Some(false) {
-                logs.push(stray);
+            if verdict(stray_log::holds_the_log(&self.real, &stray)?) {
+                judged.push(stray);
             }
         }
-        Ok(logs)
+        Ok(judged)
+    }
+
+    // ast-grep-ignore
+    // The strays whose segments may hold the file's log, which every open that writes moves under the file's name and a read-only open refuses for; a set that names another database or log is stale, and a damaged one counts only once the file's own log is missing.
+    fn logs_elsewhere(&self) -> Result<Vec<Place>, EngineError> {
+        self.strays_judged(|verdict| matches!(verdict, Verdict::Log | Verdict::Unsure))
+    }
+
+    // ast-grep-ignore
+    // The strays whose segments name no database and include one that cannot be opened or read, which an open that writes removes only once it found the file's own log whole without them, where they lie under another name of the file itself.
+    fn damaged(&self) -> Result<Vec<Place>, EngineError> {
+        self.strays_judged(|verdict| matches!(verdict, Verdict::Damaged(_)))
+    }
+
+    // ast-grep-ignore
+    // Removes, as a best effort, every damaged stray set under another name of the file itself, once an open holds the file's lock and found its own log whole, or an install replaced the file.
+    fn remove_damaged(&self, damaged: &[(Place, u128)]) {
+        for (stray, database) in damaged {
+            if self.is_another_name_of_the_file(stray) {
+                stray_log::remove_damaged(stray, *database);
+            }
+        }
     }
 
     // ast-grep-ignore
@@ -362,7 +385,7 @@ impl Resolved {
     // Whether an open that writes has strays to move or remove before it opens the file.
     fn needs_reconciling(&self) -> Result<bool, EngineError> {
         for stray in self.strays()? {
-            if stray_log::holds_the_log(&self.real, &stray)? != Some(false)
+            if stray_log::holds_the_log(&self.real, &stray)? != Verdict::Stale
                 || self.is_another_name_of_the_file(&stray)
             {
                 return Ok(true);
@@ -373,18 +396,23 @@ impl Resolved {
 }
 
 // ast-grep-ignore
-// Moves every stray set that may hold the file's log under the file's name, as `adopt` checks and does, and removes a stale set that lies under another name of the file itself, whose numbers the file's own new log could otherwise take; a stale set beside a symlink stays, as it never collides.
-fn reconcile(resolved: &Resolved, options: EngineOptions) -> Result<(), EngineError> {
+// Moves every stray set that may hold the file's log under the file's name, as `adopt` checks and does, and removes a stale set that lies under another name of the file itself, whose numbers the file's own new log could otherwise take; a stale set beside a symlink stays, as it never collides, and a damaged set waits for the open, which alone can tell whether the file needs it. Returns the damaged sets.
+fn reconcile(
+    resolved: &Resolved,
+    options: EngineOptions,
+) -> Result<Vec<(Place, u128)>, EngineError> {
+    let mut damaged = Vec::new();
     for stray in resolved.strays()? {
         match stray_log::holds_the_log(&resolved.real, &stray)? {
-            Some(false) if resolved.is_another_name_of_the_file(&stray) => {
+            Verdict::Stale if resolved.is_another_name_of_the_file(&stray) => {
                 stray_log::remove_stale(&resolved.real, &stray)?;
             }
-            Some(false) => {}
-            _ => adopt(&resolved.real, &stray, options)?,
+            Verdict::Stale => {}
+            Verdict::Damaged(database) => damaged.push((stray, database)),
+            Verdict::Log | Verdict::Unsure => adopt(&resolved.real, &stray, options)?,
         }
     }
-    Ok(())
+    Ok(damaged)
 }
 
 // ast-grep-ignore
@@ -506,9 +534,9 @@ pub(crate) fn open_path_deferred(
         }
         resolved.real = Place::of_file(&resolved.real.path())?;
     }
-    reconcile(&resolved, options)?;
+    let damaged = reconcile(&resolved, options)?;
     let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
-    match open() {
+    let engine = match open() {
         Err(EngineError::WalMissing) => {
             for stray in resolved.strays()? {
                 adopt(&resolved.real, &stray, options)?;
@@ -516,7 +544,9 @@ pub(crate) fn open_path_deferred(
             open()
         }
         opened => opened,
-    }
+    }?;
+    resolved.remove_damaged(&damaged);
+    Ok(engine)
 }
 
 /// Opens the database file at `path` as the process of its multi-process session that writes,
@@ -592,9 +622,10 @@ pub(crate) fn open_path_read_only(
     if stray && !resolved.real.segments()?.is_empty() {
         return Err(STRAY);
     }
+    let damaged = !resolved.damaged()?.is_empty();
     let fs = OsFs::read_only(&resolved.real.directory, &resolved.real.name)?;
     match Engine::open_read_only(Arc::new(AnyFs::Os(fs)), &resolved.real.name, options) {
-        Err(EngineError::WalMissing) if stray => Err(STRAY),
+        Err(EngineError::WalMissing) if stray || damaged => Err(STRAY),
         opened => opened,
     }
 }
@@ -608,8 +639,10 @@ pub(crate) fn install_path(
     force: bool,
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
-    reconcile(&resolved, options)?;
-    install(resolved.fs(), &resolved.real.name, input, options, force)
+    let damaged = reconcile(&resolved, options)?;
+    let engine = install(resolved.fs(), &resolved.real.name, input, options, force)?;
+    resolved.remove_damaged(&damaged);
+    Ok(engine)
 }
 
 /// A database of the engine that lives in memory and is gone when dropped.

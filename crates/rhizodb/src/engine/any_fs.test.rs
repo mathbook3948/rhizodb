@@ -440,7 +440,7 @@ fn a_log_that_keeps_an_older_logs_segments_for_a_peer_is_the_files_log_under_ano
     assert!(segments.len() > 1, "{segments:?}");
     assert_ne!(
         stray_log::holds_the_log(&real, &stray).unwrap(),
-        Some(false)
+        stray_log::Verdict::Stale
     );
     stray_log::remove_stale(&real, &stray).unwrap();
     assert_eq!(stray.segments().unwrap(), segments);

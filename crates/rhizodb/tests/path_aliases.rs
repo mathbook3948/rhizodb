@@ -620,3 +620,66 @@ fn an_empty_log_under_another_name_of_the_file_blocks_no_open() {
         assert_eq!(count(&Database::open(&a.real).unwrap()), 101);
     }
 }
+
+/// Writes at `path` a segment whose header write tore: a first block whose first bytes are set
+/// and whose rest is zero, which decodes as no segment header.
+fn write_torn_segment(path: &Path) {
+    let mut block = vec![0_u8; 4096];
+    block[..37].fill(0xab);
+    std::fs::write(path, block).unwrap();
+}
+
+// ast-grep-ignore
+// A lone segment beside a symlink to a file whose own log starts beside it, which tore its header or cannot be opened, names no database, and the file needs nothing of it, so it locks no open out of the file and stays as it is; the second shape opens on no process without the permission to read, and as root it still tears.
+#[test]
+fn a_torn_or_unopenable_segment_beside_a_symlink_never_blocks_a_file_whose_log_starts_beside_it() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for unopenable in [false, true] {
+        let a = aliases();
+        crash_through(&a.real, &a.real);
+        assert!(!segments(&a.real).is_empty());
+        let sibling = a.real.with_file_name("sibling.rhizodb");
+        std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+        let torn = a
+            .real
+            .with_file_name("sibling.rhizodb-wal-0000000000000009");
+        write_torn_segment(&torn);
+        if unopenable {
+            std::fs::set_permissions(&torn, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        let shape = if unopenable { "unopenable" } else { "torn" };
+        let db = OpenOptions::new().read_only(true).open(&a.real).unwrap();
+        assert_eq!(count(&db), 150, "read-only, {shape}");
+        drop(db);
+        let db = Database::open(&a.real).unwrap();
+        assert_eq!(count(&db), 150, "{shape}");
+        run(&db, "INSERT (:Item {i: 151})");
+        drop(db);
+        assert_eq!(count(&Database::open(&a.real).unwrap()), 151, "{shape}");
+        assert_eq!(segments(&sibling), vec![torn], "{shape}");
+    }
+}
+
+// ast-grep-ignore
+// A torn segment where the file's log should start, beside a symlink to a file whose log is gone from beside it, may be the file's own log broken, so every open refuses the file, the one that writes naming the segment, and nothing moves.
+#[test]
+fn a_torn_log_that_may_be_the_files_own_is_refused_by_name() {
+    let a = aliases();
+    crash_through(&a.real, &a.real);
+    let own = segments(&a.real);
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&own, &sibling);
+    let moved = segments(&sibling);
+    write_torn_segment(&moved[0]);
+    let error = Database::open(&a.real).unwrap_err();
+    let named = moved[0].file_name().unwrap().to_str().unwrap();
+    assert!(causes(&error).contains(named), "{}", causes(&error));
+    let error = OpenOptions::new()
+        .read_only(true)
+        .open(&a.real)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ReadOnly, "{error}");
+    assert_eq!(segments(&sibling), moved);
+    assert!(segments(&a.real).is_empty());
+}
