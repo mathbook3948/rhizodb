@@ -28,9 +28,19 @@ The executor applied each clause to every row before the next clause began, so `
 - A match reads its start nodes one row group at a time, as a column scan or as the row-at-a-time matcher, so a match that stops early reads only the groups it reached.
 - `UNWIND range(...)` gives its integers one at a time instead of building the list, while still checking its arguments and the value limits as `range()` does.
 - A run that stops early at the projection right after its match splits across threads by row group, as parallel reads decide, and any other run that stops early stays on one thread.
+- A query counts the bytes of the rows it holds at once against `OpenOptions::max_query_bytes`: the rows a clause reads, the rows it gives as it gives each one, so a match fails while it expands, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an aggregate.
+- A held row counts its slots and the bytes of its strings, byte strings and paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
+- The rows of the result count every list and map in them in full, since the result copies them.
+- A run that stays within the budget gives exactly the results and errors of applying the clauses in turn, and the budget error is raised in the run's own order, after any error that order raises first.
+- A streamed run whose budget error is not one applying the clauses in turn would raise starts over with each clause applied in turn, as for any other such error, and gives the budget error that run raises.
+- A worker of a parallel read counts its own morsel, and a budget error on a worker, or a split whose workers together counted more than the budget, makes the clause run again on the calling thread.
+- A query split across threads that raises the budget error runs again on one thread and gives that run's outcome, since a split may hold rows that one thread streams.
+- A split that holds fewer rows than one thread can give the outcome of applying the clauses in turn where one thread raises the budget error first.
 - Tests compare streamed runs with every clause applied in turn, on one thread and split across threads, over random graphs and queries that include failing expressions, and count the matches a run produces to check where it stops.
 
 ## Open
 
+- A `DISTINCT` projection without a `LIMIT` holds every row its input gives before it drops duplicates, so a match that finds many paths to few nodes passes the budget instead of streaming.
+- A query that reads without holding rows, such as a count of the paths of a dense graph, can run for as long as the graph allows, since nothing bounds its time or cancels it.
 - The check for expressions that cannot fail does not know the type of a property, so arithmetic such as `a.k % 7`, which fails on a string, keeps a `LIMIT` reading to the end.
 - Which clauses cannot fail is decided again on every run, since it depends on the parameters and on what the statement deleted.

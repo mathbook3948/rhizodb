@@ -283,7 +283,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             sink: &mut sink,
         };
         self.streaming.set(outer + clauses.len());
-        let ran = stream.run(rows);
+        let ran = self.scoped(|| stream.run(rows));
         self.streaming.set(outer);
         match ran {
             Ok(()) => Ok(Streamed::Done),
@@ -659,6 +659,7 @@ impl<'s, T: ReadTransaction> Stream<'s, '_, T> {
             if !seen.insert(&outputs) {
                 return Ok(true);
             }
+            env.hold(&outputs)?;
         }
         let index = plain.passed;
         plain.passed += 1;
@@ -708,6 +709,13 @@ pub(crate) fn sort_row<'c, T: ReadTransaction>(
                 return;
             }
         }
+    }
+    if sorted.heap.len() < sorted.kept
+        && let Err(error) = env.hold(&row).and_then(|()| env.hold(&sorted.keys))
+    {
+        sorted.failed = Some(error);
+        sorted.heap.clear();
+        return;
     }
     sorted.offer(&projection.order_by, row);
 }

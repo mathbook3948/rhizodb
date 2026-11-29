@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::mem::size_of;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
@@ -7,6 +8,7 @@ use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::storage::ReadTransaction;
 
+use super::budget::row_bytes;
 use super::compare::order;
 use super::datum::Datum;
 use super::datum::Limits;
@@ -179,7 +181,16 @@ impl<'p> Groups<'p> {
         env: &Env<'_, T>,
         row: &Row,
     ) -> Result<(), Error> {
-        self.add_with(|_, expr| env.eval(expr, row))
+        let groups = self.groups.len();
+        self.add_with(|_, expr| env.eval(expr, row))?;
+        if let Some((keys, accumulators)) = self.groups.get(groups) {
+            env.charge(
+                row_bytes(keys, false)
+                    .saturating_mul(2)
+                    .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>())),
+            )?;
+        }
+        Ok(())
     }
 
     /// Adds one row whose values `eval` gives, asked in the order a row is evaluated.

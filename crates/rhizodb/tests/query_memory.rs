@@ -1,0 +1,157 @@
+use rhizodb::Database;
+use rhizodb::ErrorKind;
+use rhizodb::OpenOptions;
+use rhizodb::Parameters;
+
+fn none() -> Parameters {
+    Parameters::new()
+}
+
+fn complete_digraph(options: OpenOptions, nodes: i64) -> Database {
+    let db = options.in_memory().unwrap();
+    db.execute(
+        "UNWIND range(0, $n - 1) AS i CREATE (:N {i: i})",
+        &Parameters::new().with("n", nodes),
+    )
+    .unwrap();
+    db.execute(
+        "MATCH (a:N), (b:N) WHERE a <> b CREATE (a)-[:E]->(b)",
+        &none(),
+    )
+    .unwrap();
+    db
+}
+
+fn kind(db: &Database, text: &str) -> Option<ErrorKind> {
+    db.execute(text, &none()).err().map(|error| error.kind())
+}
+
+#[test]
+fn an_explosive_match_fails_with_an_error_instead_of_taking_the_host_down() {
+    for threads in [1, 4] {
+        let db = complete_digraph(
+            OpenOptions::new().threads(threads).max_query_bytes(1 << 20),
+            30,
+        );
+        for text in [
+            "MATCH (a:N {i: 0})-[*]->(b) RETURN DISTINCT b",
+            "MATCH (a:N {i: 0})-[*1..12]->(b) RETURN DISTINCT b.i",
+            "MATCH (a:N {i: 0})-[*]->(b) WITH DISTINCT b RETURN b",
+            "MATCH (a:N {i: 0})-[*]->(b) RETURN b",
+        ] {
+            assert_eq!(
+                kind(&db, text),
+                Some(ErrorKind::QueryMemoryExceeded),
+                "{text} on {threads} threads"
+            );
+        }
+        let rows = db
+            .execute("MATCH (a:N {i: 0})-[*1..2]->(b) RETURN DISTINCT b", &none())
+            .unwrap();
+        assert_eq!(rows.rows().len(), 30);
+    }
+}
+
+#[test]
+fn the_default_budget_stops_an_explosive_match() {
+    let db = complete_digraph(OpenOptions::new(), 30);
+    assert_eq!(
+        kind(&db, "MATCH (a:N {i: 0})-[*1..7]->(b) RETURN b.i"),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+}
+
+#[test]
+fn rows_that_share_one_list_count_it_once_as_a_slot() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    let rows = db
+        .execute(
+            "WITH range(1, 100000) AS l UNWIND range(1, 1000) AS i \
+             WITH i, l ORDER BY i DESC RETURN i, size(l)",
+            &none(),
+        )
+        .unwrap();
+    assert_eq!(rows.rows().len(), 1000);
+}
+
+#[test]
+fn rows_that_each_hold_a_list_of_their_own_count_it_as_a_slot_too() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    let rows = db
+        .execute(
+            "UNWIND range(1, 1000) AS i WITH i, range(i, i + 1000) AS l \
+             WITH i, l ORDER BY i DESC RETURN i, size(l)",
+            &none(),
+        )
+        .unwrap();
+    assert_eq!(rows.rows().len(), 1000);
+}
+
+#[test]
+fn the_result_counts_every_list_in_it_in_full() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    assert_eq!(
+        kind(
+            &db,
+            "WITH range(1, 100000) AS l UNWIND range(1, 10) AS i RETURN i, l"
+        ),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+    assert_eq!(
+        kind(
+            &db,
+            "WITH range(1, 1000) AS l UNWIND range(1, 10) AS i RETURN i, l"
+        ),
+        None
+    );
+}
+
+#[test]
+fn an_error_of_a_clause_applied_first_comes_before_the_budget_of_a_later_one() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    assert_eq!(
+        kind(&db, "UNWIND range(1, 100000) AS i RETURN 1 / (i - 1)"),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+    assert_eq!(
+        kind(&db, "UNWIND range(1, 1000) AS i RETURN 1 / (i - 1)"),
+        Some(ErrorKind::DivisionByZero)
+    );
+    assert_eq!(
+        kind(
+            &db,
+            "UNWIND [0, 1] AS z UNWIND range(1, 100000) AS i RETURN 1 / z"
+        ),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+    assert_eq!(
+        kind(&db, "UNWIND range(1, 100000) AS i RETURN count(*)"),
+        None
+    );
+}
+
+#[test]
+fn a_write_that_passes_the_budget_rolls_back() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    assert_eq!(
+        kind(&db, "UNWIND range(1, 100000) AS i CREATE (:X {i: i})"),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+    let count = db.execute("MATCH (x:X) RETURN count(*)", &none()).unwrap();
+    assert_eq!(format!("{:?}", count.rows()), "[[Integer(0)]]");
+}

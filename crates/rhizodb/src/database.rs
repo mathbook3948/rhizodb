@@ -403,6 +403,38 @@ impl OpenOptions {
         self
     }
 
+    /// How many bytes of rows one query may hold at once, which defaults to 1 GiB. A query that
+    /// would hold more fails with
+    /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded) instead of
+    /// exhausting the host's memory. A held row counts its slots and the bytes of its strings,
+    /// byte strings and paths, while a list or map in it counts as one slot, since rows share
+    /// lists and maps, and [`OpenOptions::max_value_items`] and
+    /// [`OpenOptions::max_value_bytes`] bound each one. So rows that each hold a list or map of
+    /// their own, such as `nodes(p)` of every path a match finds, can take more memory than
+    /// this counts. The rows of the result count every list and map in them in full, since the
+    /// result copies them. The rows a clause gives count as it gives them, alongside the rows it
+    /// reads, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an
+    /// aggregate.
+    ///
+    /// ```
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::OpenOptions;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = OpenOptions::new().max_query_bytes(1 << 20).in_memory()?;
+    /// let none = Parameters::new();
+    /// db.execute("UNWIND range(1, 10) AS i RETURN i", &none)?;
+    /// let error = db
+    ///     .execute("UNWIND range(1, 100000) AS i RETURN i", &none)
+    ///     .unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::QueryMemoryExceeded);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn max_query_bytes(mut self, bytes: usize) -> Self {
+        self.limits.query_bytes = bytes;
+        self
+    }
+
     /// How many bytes one line of a dump may hold for [`Database::import`], counting a carriage
     /// return before its line feed but not the line feed, which is not limited by default. A
     /// line that passes it fails with [`ErrorKind::InvalidDump`](crate::ErrorKind::InvalidDump)

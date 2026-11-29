@@ -190,11 +190,13 @@ pub(crate) const MAX_NESTING: usize = 128;
 const SHARED_KEYS: usize = 16;
 
 /// How large one value that a query builds may grow: list items and map entries, and bytes of
-/// strings and byte strings, each counted through every nested list and map.
+/// strings and byte strings, each counted through every nested list and map. Also how many bytes
+/// of rows one query may hold at once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
     pub(crate) items: usize,
     pub(crate) bytes: usize,
+    pub(crate) query_bytes: usize,
 }
 
 impl Default for Limits {
@@ -202,6 +204,7 @@ impl Default for Limits {
         Self {
             items: 10_000_000,
             bytes: 1 << 28,
+            query_bytes: 1 << 30,
         }
     }
 }
@@ -655,4 +658,27 @@ fn shared_key(keys: &mut Vec<Arc<str>>, key: &str) -> Arc<str> {
         keys.push(Arc::clone(&key));
     }
     key
+}
+
+/// The bytes `value` holds beyond its own slot: the text of a string, the bytes of a byte
+/// string, and the IDs of a path. A list or map counts every item and entry through each list
+/// and map nested in it when `deep` is set, and nothing otherwise, since rows share lists and
+/// maps without copying them.
+pub(crate) fn heap_bytes(value: &Datum, deep: bool) -> usize {
+    match value {
+        Datum::String(text) => text.len(),
+        Datum::Bytes(bytes) => bytes.len(),
+        Datum::Path(path) => (path.nodes.len() + path.relationships.len())
+            .saturating_mul(std::mem::size_of::<NodeId>()),
+        Datum::List(_) | Datum::Map(_) if deep => {
+            measure(value, MAX_NESTING).map_or(0, |measure| {
+                measure
+                    .size
+                    .items
+                    .saturating_mul(std::mem::size_of::<Datum>())
+                    .saturating_add(measure.size.bytes)
+            })
+        }
+        _ => 0,
+    }
 }

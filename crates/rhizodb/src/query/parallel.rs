@@ -17,6 +17,7 @@ use rayon_core::ThreadPool;
 use rayon_core::ThreadPoolBuilder;
 
 use crate::error::Error;
+use crate::error::ErrorKind;
 use crate::graph::GraphTx;
 use crate::graph::Label;
 use crate::graph::NodeId;
@@ -28,6 +29,8 @@ use crate::storage::ReadTransaction;
 use crate::temporal::Clocks;
 
 use super::aggregate::Groups;
+use super::budget::row_bytes;
+use super::budget::rows_bytes;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::eval::Env;
@@ -218,7 +221,7 @@ where
         return exec::run_read(tx, program, parameters, now, limits);
     }
     let _running = workers.enter();
-    exec::read_program(
+    let split = exec::read_program(
         tx,
         program,
         parameters,
@@ -233,7 +236,7 @@ where
                     return Ok(done);
                 }
                 match split(env, parallelism, workers, clauses, streamed, &rows) {
-                    Some(read) => match read.run(env) {
+                    Some(read) => match env.scoped(|| read.run(env)) {
                         Some(done) => Ok(done),
                         None => env.read_clauses_at(clauses, streamed, rows),
                     },
@@ -241,7 +244,13 @@ where
                 }
             })
         },
-    )
+    );
+    match split {
+        Err(error) if error.kind() == ErrorKind::QueryMemoryExceeded => {
+            exec::run_read(tx, program, parameters, now, limits)
+        }
+        split => split,
+    }
 }
 
 fn split_relationships<T: ReadTransaction>(
@@ -592,6 +601,7 @@ impl<'q> Split<'q, '_> {
         let failed = AtomicBool::new(false);
         let last = AtomicUsize::new(usize::MAX);
         let counts = Mutex::new(Vec::new());
+        let charged = AtomicUsize::new(0);
         let (tx, slots, parameters, now, limits, holds) = (
             env.tx,
             env.slots,
@@ -655,7 +665,16 @@ impl<'q> Split<'q, '_> {
                 };
                 taken += read;
                 morsel.stops.set(false);
+                worker.held.set(0);
                 let part = self.part_of(&worker);
+                let spent = worker.charged.replace(0);
+                if charged
+                    .fetch_add(spent, Ordering::Relaxed)
+                    .saturating_add(spent)
+                    > limits.query_bytes
+                {
+                    failed.store(true, Ordering::Relaxed);
+                }
                 match &part {
                     Err(_) => failed.store(true, Ordering::Relaxed),
                     Ok(Part::Rows(rows, 2)) if morsel.stops.get() => {
@@ -717,9 +736,18 @@ impl<'q> Split<'q, '_> {
             parts[index] = Some(part.ok()?);
         }
         let parts = parts.into_iter().collect::<Option<Vec<_>>>()?;
-        self.combine(env, parts.into_iter().flatten().collect())
+        if failed.into_inner() {
+            return None;
+        }
+        let (rows, applied) = self
+            .combine(env, parts.into_iter().flatten().collect())
             .ok()
-            .flatten()
+            .flatten()?;
+        let bound = charged
+            .into_inner()
+            .saturating_add(row_bytes(self.row, false))
+            .saturating_add(rows_bytes(&rows));
+        (bound <= limits.query_bytes).then_some((rows, applied))
     }
 
     fn part_of<T: ReadTransaction>(&self, worker: &Env<'_, T>) -> Result<Part<'q>, Error> {
