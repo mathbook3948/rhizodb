@@ -115,8 +115,10 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - Opening a cleanly closed database starts a log with a new salt, which a header without the clean flag records before any commit, and removes leftover segments once that header is durable.
 - Opening a database after an unclean shutdown writes every replayed commit into the file under a clean header and then starts a new log as for a cleanly closed database, so no commit rests on log records or a header that only the page cache held, and a power loss before that header is durable leaves the old log as it was.
 - That checkpoint places nothing in free blocks or free slots and cuts nothing off the file, since the header the open read may be one only the page cache held, and the older header in the other slot may still reach those blocks.
-- An exclusive open of an existing file writes nothing until it has read the header, the catalog, and the log and replayed the log into memory.
+- An exclusive open of an existing file writes nothing until it has read the header, the catalog, and the log, replayed the log into memory, and let the graph above read its format, its tokenizer, and its index definitions, so a file the open cannot read is refused as it was found.
 - An exclusive open asked for a replica decides whether the file holds a writer's changes from that replay, and refuses it with `NotReplica` before it writes anything.
+- When the checkpoint that makes the replayed commits durable fails before it writes a header, the open cuts the file back to the blocks it had, since no header reaches the blocks the checkpoint appended.
+- The open cuts the torn tail of the log only once that checkpoint has written its header, so a failed checkpoint leaves the log as the shutdown left it.
 - The open compacts the file only once the new log's header is durable, since a compaction that cannot reuse free space only grows the file.
 - A database in memory keeps its log on the in-memory file system too.
 - A read reaches its snapshot's layers newest first: the memtable commits go to, the memtable a checkpoint is writing out, and the tree of the last checkpoint.
@@ -215,5 +217,5 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - How a point read that overlaps a background checkpoint keeps its speed, since the checkpoint's memory traffic slows it.
 - Where extents are placed across files, disks, and servers.
 - How data is replicated, erasure-coded, and partitioned across servers.
-- How the first process of a multi-process session defers the writes of its open, as an exclusive open does.
+- How the first process of a multi-process session defers the writes of its open until the graph above has read the file, as an exclusive open does.
 - How an open makes a header that only the page cache held durable without risking the one durable header, since the open's clean header goes to that header's slot, and a torn write there falls back to an older header and loses acknowledged commits without an error.

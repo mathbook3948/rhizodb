@@ -1149,9 +1149,10 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     /// Makes the writes [`Engine::open_deferred`] left: a new log after a clean header, or the
-    /// recovery of the log an unclean shutdown left. Does nothing for an engine opened any
-    /// other way, or a second time. A failure poisons the engine, which then writes nothing
-    /// more.
+    /// recovery of the log an unclean shutdown left, which cuts the file back to the blocks it
+    /// had when its checkpoint fails before it writes a header. Does nothing for an engine
+    /// opened any other way, or a second time. A failure poisons the engine, which then writes
+    /// nothing more.
     pub(crate) fn finish_open(&self) -> Result<(), EngineError> {
         let shared = &*self.shared;
         let Some(opening) = lock(&shared.opening).take() else {
@@ -1165,12 +1166,28 @@ impl<F: FileSystem + 'static> Engine<F> {
                 begin_log(shared, &mut writer, &mut durable, &retained)
                     .map(|()| shared.pages.note_synced(durable.header.generation))
             }
-            Opening::Recovered(torn) => make_recovery_durable(shared, Some(torn)),
+            Opening::Recovered(torn) => Self::recover_or_cut_back(shared, torn),
         };
         if let Err(error) = &finished {
             shared.poison_with(error);
         }
         finished
+    }
+
+    // ast-grep-ignore
+    // No header reaches the blocks a recovery checkpoint that wrote none appended, so cutting them off leaves the file as the open found it.
+    fn recover_or_cut_back(shared: &Shared<F>, torn: TornTail) -> Result<(), EngineError> {
+        let blocks = shared.pages.file().block_count()?;
+        let generation = lock(&shared.durable).header.generation;
+        let recovered = make_recovery_durable(shared, Some(torn));
+        if recovered.is_err() && lock(&shared.durable).header.generation == generation {
+            let _ = shared
+                .pages
+                .file()
+                .set_block_count(blocks)
+                .and_then(|()| shared.pages.file().sync());
+        }
+        recovered
     }
 
     /// Opens the existing database file `name` on `fs` under a shared lock, which any number of

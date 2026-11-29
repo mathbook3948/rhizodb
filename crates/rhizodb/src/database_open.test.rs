@@ -6,6 +6,7 @@ use crate::engine::any_fs::AnyFs;
 use crate::engine::block_file::BlockFile as _;
 use crate::engine::block_file::BlockSize;
 use crate::engine::block_file::FileSystem as _;
+use crate::engine::layout::BLOCK;
 use crate::engine::sim_fs::Crash;
 use crate::engine::sim_fs::SimFs;
 use crate::engine::store::CheckpointMode;
@@ -77,6 +78,45 @@ fn crashed() -> SimFs {
     let crashed = fs.crash(Crash::KeepUnsynced);
     drop(db);
     crashed
+}
+
+fn zero_block(fs: &SimFs, block: u64) -> bool {
+    let file = fs.open(NAME, BlockSize::new(BLOCK).unwrap()).unwrap();
+    if block >= file.block_count().unwrap() {
+        return false;
+    }
+    file.write(block, &[0; BLOCK]).unwrap();
+    file.sync().unwrap();
+    true
+}
+
+fn damaged_opens(fs: &SimFs) -> (Vec<u64>, Vec<String>) {
+    let mut refused = Vec::new();
+    let mut changed = Vec::new();
+    for block in 2.. {
+        let damaged = fs.fork();
+        if !zero_block(&damaged, block) {
+            break;
+        }
+        let before = image(&damaged);
+        let Err(error) = open(&damaged, false) else {
+            continue;
+        };
+        refused.push(block);
+        if image(&damaged) != before {
+            changed.push(format!("block {block}: {error}"));
+        }
+    }
+    (refused, changed)
+}
+
+// ast-grep-ignore
+// docs/architecture/storage.md: opening an existing file that the engine cannot read never rewrites it.
+#[test]
+fn an_open_that_fails_on_a_damaged_page_after_a_crash_changes_no_file() {
+    let (refused, changed) = damaged_opens(&crashed());
+    assert!(!refused.is_empty(), "no damaged block failed the open");
+    assert!(changed.is_empty(), "{changed:#?}");
 }
 
 #[test]
