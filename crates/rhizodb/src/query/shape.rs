@@ -116,6 +116,29 @@ pub(crate) fn binary_error(op: BinaryOp, lhs: Shape, rhs: Shape) -> Option<Error
     (!takes).then_some(ErrorKind::TypeMismatch)
 }
 
+/// The shape an arithmetic or concatenating operator gives on operands of these shapes, when the
+/// shapes alone decide it.
+pub(crate) fn operated_shape(op: BinaryOp, lhs: Shape, rhs: Shape) -> Option<Shape> {
+    match op {
+        BinaryOp::Concat => {
+            (lhs == rhs && matches!(lhs, Shape::String | Shape::List)).then_some(lhs)
+        }
+        BinaryOp::Add
+        | BinaryOp::Subtract
+        | BinaryOp::Multiply
+        | BinaryOp::Divide
+        | BinaryOp::Modulo
+        | BinaryOp::Power => (NUMBER.contains(&lhs) && NUMBER.contains(&rhs)).then_some(
+            if lhs == Shape::Integer && rhs == Shape::Integer && op != BinaryOp::Power {
+                Shape::Integer
+            } else {
+                Shape::Float
+            },
+        ),
+        _ => None,
+    }
+}
+
 /// The error indexing a `base` with an `index` raises, or none when it takes them.
 pub(crate) fn index_error(base: Shape, index: Shape) -> Option<ErrorKind> {
     match base {

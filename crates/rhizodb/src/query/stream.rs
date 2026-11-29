@@ -825,6 +825,9 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
             )
             | Expr::Negate(_)
             | Expr::UnaryPlus(_) => self.number(expr).is_some(),
+            Expr::Chain(_, rest) if rest.iter().all(|(op, _)| *op != BinaryOp::Concat) => {
+                self.number(expr).is_some()
+            }
             _ => self.condition(expr, fixed_fails),
         }
     }
@@ -844,22 +847,27 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
                 Number::Float => Some(Number::Float),
                 Number::Integer => self.integer(expr).map(|_| Number::Integer),
             },
-            Expr::Binary(op, lhs, rhs) => {
-                let (left, right) = (self.number(lhs)?, self.number(rhs)?);
-                let float = left == Number::Float || right == Number::Float;
-                match op {
-                    BinaryOp::Power => Some(Number::Float),
-                    BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply if float => {
-                        Some(Number::Float)
-                    }
-                    BinaryOp::Divide | BinaryOp::Modulo if float => Some(Number::Float),
-                    BinaryOp::Divide | BinaryOp::Modulo => {
-                        let divisor = self.integer(rhs)?;
-                        let fails = divisor == 0 || (*op == BinaryOp::Divide && divisor == -1);
-                        (!fails).then_some(left)
-                    }
-                    _ => None,
-                }
+            Expr::Binary(op, lhs, rhs) => self.operated(*op, self.number(lhs)?, rhs),
+            Expr::Chain(first, rest) => rest
+                .iter()
+                .try_fold(self.number(first)?, |left, (op, rhs)| {
+                    self.operated(*op, left, rhs)
+                }),
+            _ => None,
+        }
+    }
+
+    fn operated(&self, op: BinaryOp, left: Number, rhs: &Expr) -> Option<Number> {
+        let right = self.number(rhs)?;
+        let float = left == Number::Float || right == Number::Float;
+        match op {
+            BinaryOp::Power => Some(Number::Float),
+            BinaryOp::Add | BinaryOp::Subtract | BinaryOp::Multiply if float => Some(Number::Float),
+            BinaryOp::Divide | BinaryOp::Modulo if float => Some(Number::Float),
+            BinaryOp::Divide | BinaryOp::Modulo => {
+                let divisor = self.integer(rhs)?;
+                let fails = divisor == 0 || (op == BinaryOp::Divide && divisor == -1);
+                (!fails).then_some(left)
             }
             _ => None,
         }

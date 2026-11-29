@@ -36,6 +36,9 @@ pub(crate) fn any_expr(expr: &Expr, found: &mut dyn FnMut(&Expr) -> bool) -> boo
         Expr::Comparison { first, rest } => {
             any_expr(first, found) || rest.iter().any(|(_, operand)| any_expr(operand, found))
         }
+        Expr::Chain { first, rest } => {
+            any_expr(first, found) || rest.iter().any(|(_, operand)| any_expr(operand, found))
+        }
         Expr::Function(call) => call.args.iter().any(|arg| any_expr(arg, found)),
         Expr::Case(case) => {
             case.scrutinee

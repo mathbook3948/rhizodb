@@ -125,7 +125,12 @@ impl Parser {
                 lhs = self.logic_chain(op, precedence, lhs)?;
                 continue;
             }
-            if !(in_comparison_chain && matches!(infix, Infix::Comparison(_))) {
+            let chained = match infix {
+                Infix::Comparison(_) => in_comparison_chain,
+                Infix::Binary(op, _) => chains(op) && chain_precedence(&lhs) == Some(precedence),
+                Infix::Is => false,
+            };
+            if !chained {
                 self.deepen()?;
             }
             lhs = match infix {
@@ -134,12 +139,12 @@ impl Parser {
                     self.is_suffix(lhs)?
                 }
                 Infix::Comparison(op) => {
-                    let chained = std::mem::replace(&mut in_comparison_chain, true);
+                    in_comparison_chain = true;
                     self.comparison_rest(op, precedence, lhs, chained)?
                 }
                 Infix::Binary(op, token_count) => {
                     in_comparison_chain = false;
-                    self.binary_rest(op, token_count, precedence, lhs)?
+                    self.binary_rest(op, token_count, precedence, lhs, chained)?
                 }
             };
         }
@@ -260,13 +265,28 @@ impl Parser {
         token_count: usize,
         precedence: u8,
         lhs: Expr,
+        chained: bool,
     ) -> ParseResult<Expr> {
         self.pos += token_count;
         let rhs = self.binary(precedence + 1)?;
-        Ok(Expr::Binary {
-            op,
-            lhs: Box::new(lhs),
-            rhs: Box::new(rhs),
+        Ok(match lhs {
+            Expr::Chain { first, mut rest } if chained => {
+                rest.push((op, rhs));
+                Expr::Chain { first, rest }
+            }
+            Expr::Binary {
+                op: first_op,
+                lhs: first,
+                rhs: second,
+            } if chained => Expr::Chain {
+                first,
+                rest: vec![(first_op, *second), (op, rhs)],
+            },
+            lhs => Expr::Binary {
+                op,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            },
         })
     }
 
@@ -888,6 +908,28 @@ fn quantifier_named(name: &Name) -> Option<Quantifier> {
     } else {
         None
     }
+}
+
+fn chain_precedence(expr: &Expr) -> Option<u8> {
+    let op = match expr {
+        Expr::Binary { op, .. } => *op,
+        Expr::Chain { rest, .. } => rest.first()?.0,
+        _ => return None,
+    };
+    chains(op).then(|| Infix::Binary(op, 1).precedence())
+}
+
+fn chains(op: BinaryOp) -> bool {
+    matches!(
+        op,
+        BinaryOp::Add
+            | BinaryOp::Subtract
+            | BinaryOp::Concat
+            | BinaryOp::Multiply
+            | BinaryOp::Divide
+            | BinaryOp::Modulo
+            | BinaryOp::Power
+    )
 }
 
 fn balanced(op: BinaryOp, mut operands: Vec<(Expr, usize)>) -> (Expr, usize) {

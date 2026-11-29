@@ -635,6 +635,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Expr::Negate(operand) => self.negated(operand, row),
             Expr::UnaryPlus(operand) => self.plus(operand, row),
             Expr::Binary(op, lhs, rhs) => self.binary(*op, lhs, rhs, row),
+            Expr::Chain(first, rest) => self.chain(first, rest, row),
             Expr::Comparison(first, rest) => self.comparison(first, rest, row),
             Expr::IsNull { operand, negated } => self.is_null(operand, *negated, row),
             Expr::Call(function, args) => self.called(*function, args, row),
@@ -865,6 +866,35 @@ impl<T: ReadTransaction> Env<'_, T> {
         row: &Row,
     ) -> Result<(Datum, Taint), Error> {
         let (lhs, lhs_taint) = self.tracked(lhs, row)?;
+        self.operated(op, lhs, lhs_taint, rhs, row)
+    }
+
+    #[inline(never)]
+    fn chain(
+        &self,
+        first: &Expr,
+        rest: &[(BinaryOp, Expr)],
+        row: &Row,
+    ) -> Result<(Datum, Taint), Error> {
+        let (mut lhs, mut lhs_taint) = self.tracked(first, row)?;
+        let Some(((last_op, last), init)) = rest.split_last() else {
+            return Ok((lhs, lhs_taint));
+        };
+        for (op, rhs) in init {
+            (lhs, lhs_taint) = self.tolerated(self.operated(*op, lhs, lhs_taint, rhs, row))?;
+        }
+        self.operated(*last_op, lhs, lhs_taint, last, row)
+    }
+
+    #[inline(always)]
+    fn operated(
+        &self,
+        op: BinaryOp,
+        lhs: Datum,
+        lhs_taint: Taint,
+        rhs: &Expr,
+        row: &Row,
+    ) -> Result<(Datum, Taint), Error> {
         let (rhs, rhs_taint) = self.tracked(rhs, row)?;
         let result = match (op, &lhs, &rhs) {
             (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {

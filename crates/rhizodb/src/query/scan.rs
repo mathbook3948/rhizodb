@@ -166,6 +166,15 @@ enum Value {
     Row(Slot),
     /// An arithmetic or concatenating operator, evaluated on each node as the row path would.
     Operation(Box<Operation>),
+    /// Arithmetic or concatenating operators of one precedence, applied from the left.
+    Chain(Box<Chain>),
+}
+
+#[derive(Clone, Debug)]
+struct Chain {
+    first: Value,
+    rest: Vec<(BinaryOp, Value)>,
+    limits: Limits,
 }
 
 #[derive(Clone, Debug)]
@@ -262,6 +271,9 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
     }
 
     fn operand(&mut self, expr: &Expr) -> Result<Option<Value>, Error> {
+        if let Expr::Chain(first, rest) = expr {
+            return self.chain(first, rest);
+        }
         let Expr::Binary(
             op @ (BinaryOp::Add
             | BinaryOp::Subtract
@@ -286,6 +298,27 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
             op: *op,
             lhs,
             rhs,
+            limits: self.env.limits,
+        }))))
+    }
+
+    fn chain(&mut self, first: &Expr, rest: &[(BinaryOp, Expr)]) -> Result<Option<Value>, Error> {
+        if !self.allows_operations {
+            return Ok(None);
+        }
+        let Some(first) = self.operand(first)? else {
+            return Ok(None);
+        };
+        let mut operands = Vec::with_capacity(rest.len());
+        for (op, rhs) in rest {
+            let Some(rhs) = self.operand(rhs)? else {
+                return Ok(None);
+            };
+            operands.push((*op, rhs));
+        }
+        Ok(Some(Value::Chain(Box::new(Chain {
+            first,
+            rest: operands,
             limits: self.env.limits,
         }))))
     }
@@ -575,6 +608,7 @@ impl At<'_, '_> {
                 None => Arg::Datum(Cow::Owned(Datum::Null)),
             },
             Value::Operation(operation) => Arg::Datum(Cow::Owned(self.operate(operation)?)),
+            Value::Chain(chain) => Arg::Datum(Cow::Owned(self.chained(chain)?)),
         })
     }
 
@@ -585,6 +619,7 @@ impl At<'_, '_> {
             Value::Fixed(value) => return Ok(value.clone()),
             Value::Row(slot) => return Ok(self.row.get(*slot).cloned().unwrap_or(Datum::Null)),
             Value::Operation(operation) => return self.operate(operation),
+            Value::Chain(chain) => return self.chained(chain),
         };
         match self.group.quick(self.node, column) {
             Quick::Absent => Ok(Datum::Null),
@@ -601,6 +636,20 @@ impl At<'_, '_> {
         let lhs = self.datum(&operation.lhs)?;
         let rhs = self.datum(&operation.rhs)?;
         binary(operation.limits, operation.op, lhs, rhs)
+    }
+
+    #[inline(never)]
+    fn chained(&self, chain: &Chain) -> Result<Datum, Error> {
+        let Some(((last_op, last), init)) = chain.rest.split_last() else {
+            return self.datum(&chain.first);
+        };
+        let mut lhs = self.datum(&chain.first)?;
+        for (op, rhs) in init {
+            let rhs = self.datum(rhs)?;
+            lhs = binary(chain.limits, *op, lhs, rhs)?;
+        }
+        let rhs = self.datum(last)?;
+        binary(chain.limits, *last_op, lhs, rhs)
     }
 
     #[inline]
@@ -1219,7 +1268,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let by_far = key_values.iter().all(|value| match value {
             HopValue::Scanned(Value::Fixed(_)) => true,
             HopValue::Scanned(Value::Row(slot)) => *slot != relationship.slot,
-            HopValue::Scanned(Value::Column(_) | Value::Node | Value::Operation(_)) => false,
+            HopValue::Scanned(
+                Value::Column(_) | Value::Node | Value::Operation(_) | Value::Chain(_),
+            ) => false,
             HopValue::Row(Expr::Property(base, _)) => {
                 matches!(base.as_ref(), Expr::Slot(slot) if *slot == far)
             }
@@ -1535,6 +1586,9 @@ fn reads(value: &Value, column: usize) -> bool {
         Value::Column(held) => *held == column,
         Value::Operation(operation) => {
             reads(&operation.lhs, column) || reads(&operation.rhs, column)
+        }
+        Value::Chain(chain) => {
+            reads(&chain.first, column) || chain.rest.iter().any(|(_, value)| reads(value, column))
         }
         Value::Node | Value::Fixed(_) | Value::Row(_) => false,
     }
