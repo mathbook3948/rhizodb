@@ -113,6 +113,13 @@ fn damaged_opens(fs: &SimFs) -> (Vec<u64>, Vec<String>) {
 // ast-grep-ignore
 // docs/architecture/storage.md: opening an existing file that the engine cannot read never rewrites it.
 #[test]
+fn an_open_that_fails_on_a_damaged_page_of_a_closed_file_changes_no_file() {
+    let (refused, changed) = damaged_opens(&closed());
+    assert!(!refused.is_empty(), "no damaged block failed the open");
+    assert!(changed.is_empty(), "{changed:#?}");
+}
+
+#[test]
 fn an_open_that_fails_on_a_damaged_page_after_a_crash_changes_no_file() {
     let (refused, changed) = damaged_opens(&crashed());
     assert!(!refused.is_empty(), "no damaged block failed the open");
