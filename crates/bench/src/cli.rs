@@ -14,6 +14,9 @@ use crate::engine::Engine;
 use crate::engine::EngineKind;
 use crate::falkor::FalkorEngine;
 use crate::ladybug::LadybugEngine;
+use crate::multi_process::multi_process_json;
+use crate::multi_process::multi_process_table;
+use crate::multi_process::run_multi_process;
 use crate::replication::replication_json;
 use crate::replication::replication_table;
 use crate::replication::run_replication;
@@ -63,6 +66,9 @@ pub struct Arguments {
     /// Whether to measure snapshot export, install, and commits during an export in place of the
     /// workload suite.
     pub replication: bool,
+    /// Whether to measure commits and point reads of one open alone against one with
+    /// multi-process access in place of the workload suite.
+    pub multi_process: bool,
 }
 
 /// A command line the binary cannot read.
@@ -73,7 +79,7 @@ impl fmt::Display for UsageError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "{}\nusage: bench [--scale tiny|small|medium|large] [--reps N] [--only SUBSTRING] [--skip SUBSTRING] [--engines a,b] [--out FILE.json] [--neo4j bolt://HOST:PORT] [--memgraph bolt://HOST:PORT] [--falkordb redis://HOST:PORT] [--load readers,mixed,sustained|all] [--threads 1,2,4,8] [--seconds N] [--replication]",
+            "{}\nusage: bench [--scale tiny|small|medium|large] [--reps N] [--only SUBSTRING] [--skip SUBSTRING] [--engines a,b] [--out FILE.json] [--neo4j bolt://HOST:PORT] [--memgraph bolt://HOST:PORT] [--falkordb redis://HOST:PORT] [--load readers,mixed,sustained|all] [--threads 1,2,4,8] [--seconds N] [--replication] [--multi-process]",
             self.0
         )
     }
@@ -94,6 +100,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Arguments, U
         servers: Servers::default(),
         load: Load::default(),
         replication: false,
+        multi_process: false,
     };
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
@@ -151,6 +158,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Arguments, U
                 parsed.load.duration = Duration::from_secs(seconds);
             }
             "--replication" => parsed.replication = true,
+            "--multi-process" => parsed.multi_process = true,
             "--neo4j" => parsed.servers.neo4j = Some(value()?),
             "--memgraph" => parsed.servers.memgraph = Some(value()?),
             "--falkordb" => parsed.servers.falkordb = Some(value()?),
@@ -314,6 +322,9 @@ pub fn main() -> ExitCode {
     if arguments.replication {
         return replication_main(&arguments);
     }
+    if arguments.multi_process {
+        return multi_process_main(&arguments);
+    }
     let options = Options {
         scale: arguments.scale,
         reps: arguments.reps,
@@ -404,6 +415,44 @@ fn replication_main(arguments: &Arguments) -> ExitCode {
         });
         let text =
             serde_json::to_string_pretty(&replication_json(&report, header)).unwrap_or_default();
+        if let Err(error) = fs::write(path, text) {
+            eprintln!("cannot write {}: {error}", path.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn multi_process_main(arguments: &Arguments) -> ExitCode {
+    let plan = arguments.scale.plan();
+    let data = Dataset::generate(SEED, plan);
+    let scratch = match tempfile_dir() {
+        Ok(scratch) => scratch,
+        Err(error) => {
+            eprintln!("cannot create the scratch directory: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let outcome = run_multi_process(&scratch, &data, arguments.reps);
+    let _ = fs::remove_dir_all(&scratch);
+    let report = match outcome {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("multi-process run failed: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print!("{}", multi_process_table(&report));
+    if let Some(path) = &arguments.out {
+        let header = json!({
+            "scale": arguments.scale.name(),
+            "reps": arguments.reps,
+            "seed": SEED,
+            "persons": plan.persons,
+            "cores": std::thread::available_parallelism().map_or(0, |cores| cores.get()),
+        });
+        let text =
+            serde_json::to_string_pretty(&multi_process_json(&report, header)).unwrap_or_default();
         if let Err(error) = fs::write(path, text) {
             eprintln!("cannot write {}: {error}", path.display());
             return ExitCode::FAILURE;

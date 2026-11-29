@@ -22,6 +22,7 @@ pub mod falkor;
 pub mod fingerprint;
 pub mod ladybug;
 pub mod measure;
+pub mod multi_process;
 pub mod random;
 pub mod readme;
 pub mod replication;

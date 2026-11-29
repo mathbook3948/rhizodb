@@ -16,6 +16,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Phase 4 moves the replication role and the acknowledged peers into the side file.
 - Any number of processes on one machine read a database file at once, and one write transaction at a time, in any of them, writes it.
 - A read-write open takes part in multi-process access only when its `OpenOptions` ask for it.
+- The setting is `OpenOptions::multi_process`, and it stays off by default, since a commit in a process of a session costs measurably more than in a process alone, which `bench --multi-process` measures on one loaded file.
 - An open that does not ask keeps the exclusive lock, creates no side file, and runs none of the code below but the role rules it keeps in its own memory.
 - The processes that have a file open with multi-process access form a session, which begins with the first of them and ends when the last one closes.
 - From phase 3 on, every read-only open joins a session, so a read-write process that joins later finds it.
@@ -286,7 +287,6 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 
 - How a read-only open joins a session whose side file it may only read, as another user's, or whether it reads a private copy of the shared state, as SQLite falls back to on read-only media.
 - Whether CI runs the refusal paths on an SMB loopback share on Windows and a FUSE mount on Linux.
-- What `OpenOptions` calls the setting, and whether multi-process access becomes the default once its cost on one process is measured to be nothing, which the phase 4 benchmarks decide.
 - Whether adopting a whole checkpoint copies the memtable's versions after its LSN or replays the log after it, which a benchmark of adoption under write load decides.
 - How many slots the side file holds, how many generations its journal covers, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
 - Whether a checkpoint may ignore a slot older than a time limit, as a snapshot pin expires, so a stopped process cannot keep the file from reusing space forever, at the cost of that process failing its reads as expired, which phase 3's tests with a stopped reader process decide by showing how far the file grows.
