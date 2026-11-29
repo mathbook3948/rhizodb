@@ -1977,12 +1977,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// Pins the last durable checkpoint: no block it reaches is written or cut off, and the log
     /// after it is kept as an acknowledged peer's would be, until the pin is dropped.
     pub(crate) fn pin(&self) -> Result<Pinned<'_, F>, EngineError> {
-        let Some(session) = self
-            .shared
-            .session
-            .as_ref()
-            .filter(|_| self.shared.read_only)
-        else {
+        let Some(session) = self.shared.session.as_ref() else {
             return self.pin_durable();
         };
         for _ in 0..JOIN_TRIES {
@@ -1994,12 +1989,12 @@ impl<F: FileSystem + 'static> Engine<F> {
             }
         }
         Err(EngineError::corrupt(
-            "the writer kept publishing checkpoints while a read-only process pinned one",
+            "the session kept publishing checkpoints while a process pinned one",
         ))
     }
 
     // ast-grep-ignore
-    // A read-only process pins only once caught up, and the writer must see the pin before it moves on.
+    // A process of a session pins only once caught up with the newest checkpoint, since another process may have released the log after an older one, and the writers must see the pin before they move on.
     fn pin_durable(&self) -> Result<Pinned<'_, F>, EngineError> {
         let shared = &*self.shared;
         if shared.is_poisoned() {

@@ -3410,3 +3410,61 @@ fn a_catch_up_between_the_two_stores_of_a_published_tail_completes() {
     follower.catch_up().unwrap();
     assert_eq!(round_seen(&follower, 64), 2);
 }
+
+// ast-grep-ignore
+// A writer of the session pins the newest checkpoint for a snapshot, not its own older one, since another process may already have released the log after its own.
+#[test]
+fn a_snapshot_a_writer_takes_after_another_writers_checkpoint_keeps_the_log_after_it() {
+    let options = EngineOptions {
+        segment_target: 4096,
+        memtable_limit: 1 << 30,
+        wal_limit: 64 << 10,
+        ..churning()
+    };
+    let fs = SimFs::new();
+    let first = writer(&fs, options).unwrap();
+    let second = writer(&fs, options).unwrap();
+    for round in 1..=80 {
+        put_round(&second, round, 8);
+    }
+    second.checkpoint().unwrap();
+    second.compact().unwrap();
+    let export = first.export(&[]).unwrap();
+    let (lsn, chain) = (export.position(), export.chain());
+    assert!(
+        lsn > 0,
+        "the snapshot pinned the writer's own first checkpoint"
+    );
+    second
+        .read_changes(lsn, chain, usize::MAX)
+        .unwrap_or_else(|error| {
+            panic!("a replica of the snapshot at LSN {lsn} cannot follow: {error}")
+        });
+    drop(export);
+    put_round(&first, 81, 8);
+    second.catch_up().unwrap();
+    assert_eq!(round_seen(&second, 8), 81);
+}
+
+#[test]
+fn a_joiner_whose_identity_differs_from_the_side_file_names_what_differs() {
+    let fs = SimFs::new();
+    let first = writer(&fs, EngineOptions::default()).unwrap();
+    put_round(&first, 1, 4);
+    let words = fs.open_side(&side_name(NAME)).unwrap().map(false).unwrap();
+    for (field, named) in [
+        (Field::Build, "another build or layout"),
+        (Field::DatabaseLow, "another database"),
+        (Field::FileLow, "another file"),
+    ] {
+        let word = words.word(field.index());
+        let kept = word.load(Ordering::SeqCst);
+        word.store(kept ^ 1, Ordering::SeqCst);
+        let error = writer(&fs, EngineOptions::default()).unwrap_err();
+        word.store(kept, Ordering::SeqCst);
+        let message = error.to_string();
+        assert_eq!(kind(error), ErrorKind::DatabaseAlreadyOpen);
+        assert!(message.contains(named), "{field:?}: {message}");
+    }
+    put_round(&writer(&fs, EngineOptions::default()).unwrap(), 2, 4);
+}
