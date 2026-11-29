@@ -241,3 +241,33 @@ fn an_open_that_finds_a_new_file_its_creator_still_holds_waits_and_joins() {
     joined.map(drop).map_err(|error| error.to_string()).unwrap();
     assert!(creator.wait_with_output().unwrap().status.success());
 }
+
+// ast-grep-ignore
+// An exclusive read-only holder of a file without a log, such as an older build's reader of a file closed cleanly, looks like a creator to an open that finds it held, so the open waits out the creation bound and then refuses, rather than waiting longer or failing at once.
+#[test]
+fn an_open_kept_out_by_a_holder_of_a_file_without_a_log_refuses_once_the_bound_passes() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    let real = Resolved::of(&path).unwrap().real;
+    assert!(
+        real.segments().unwrap().is_empty(),
+        "a clean close left a log"
+    );
+    let holder = std::fs::File::open(&path).unwrap();
+    holder.lock_shared().unwrap();
+    let started = std::time::Instant::now();
+    let error = open_path_shared(&path, EngineOptions::default())
+        .map(drop)
+        .unwrap_err();
+    let waited = started.elapsed();
+    drop(holder);
+    assert!(is_held(&error), "{error}");
+    assert!(
+        waited >= CREATION_RACE && waited < CREATION_RACE + std::time::Duration::from_secs(10),
+        "the refused open waited {waited:?}"
+    );
+}
