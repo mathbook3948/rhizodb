@@ -43,7 +43,7 @@ index 5f08738..6844423 100644
      Ok(engine)
  }
 diff --git a/crates/rhizodb/src/engine/os_fs.rs b/crates/rhizodb/src/engine/os_fs.rs
-index 84d5658..d75cd70 100644
+index 84d5658..9122d8d 100644
 --- a/crates/rhizodb/src/engine/os_fs.rs
 +++ b/crates/rhizodb/src/engine/os_fs.rs
 @@ -49,7 +49,7 @@ impl Claim {

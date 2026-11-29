@@ -19,16 +19,16 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - run: cargo test -p rhizodb --lib -- --exact engine::any_fs::tests::an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_other_processes
+      - run: cargo test -p rhizodb --lib -- --exact engine::any_fs::tests::an_exclusive_open_refused_by_a_read_only_open_of_this_process_leaves_its_lock_to_other_processes
         shell: bash
       - run: |
           set -o pipefail
           git apply -R ci/fix.patch
           cargo test -p rhizodb --lib --no-run || { echo "DOES NOT BUILD WITHOUT THE FIX"; exit 1; }
-          if cargo test -p rhizodb --lib -- --exact engine::any_fs::tests::an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_other_processes 2>&1 | tee without.log; then
+          if cargo test -p rhizodb --lib -- --exact engine::any_fs::tests::an_exclusive_open_refused_by_a_read_only_open_of_this_process_leaves_its_lock_to_other_processes 2>&1 | tee without.log; then
             echo "PASSED WITHOUT THE FIX"
             exit 1
           fi
-          grep -q "the refused open closed a descriptor of the file" without.log || { echo "FAILED WITHOUT THE FIX FOR ANOTHER REASON"; exit 1; }
-          echo "fails without the fix, as the refused open dropped the session's locks"
+          grep -q "the exclusive open closed a descriptor of the file" without.log || { echo "FAILED WITHOUT THE FIX FOR ANOTHER REASON"; exit 1; }
+          echo "fails without the fix, as the exclusive open dropped the read-only open's lock"
         shell: bash
