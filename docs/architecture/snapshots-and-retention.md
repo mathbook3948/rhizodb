@@ -51,6 +51,7 @@ A replica starts from a copy of the database file and then follows the log from 
 - A checkpoint starts on the log written since the last checkpoint, not on the segments kept for pins.
 - Each header records the acknowledged position of every peer and the first log segment kept for them, so a restart or a crash keeps following peers without a new snapshot.
 - Acknowledgements reach the file with the next header a checkpoint or a clean open or close writes, never with a sync of their own.
+- The log is never released past what a peer still kept needs from the position the newest durable header records for it, even past `max_retained_bytes`, so a crash, which keeps each peer at that position, never forgets a peer the log was kept for, and the next header that records a newer position lets the log go.
 - A header records at most 32 peers, and acknowledging another one fails.
 - A clean close keeps the segments peers still need, and a clean open keeps them before the new log it starts.
 - Once recovery's checkpoint is durable, the new log keeps the segments recovery read before it, and every header records the segments the log still holds before the first one that header needs as kept, so replicas still read those changes after a crash, and a second crash, until a checkpoint releases what no peer needs.

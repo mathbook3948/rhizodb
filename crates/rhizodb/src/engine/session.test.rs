@@ -1985,6 +1985,51 @@ fn a_checkpoint_records_the_peers_another_process_acknowledged_since_its_own_las
 }
 
 #[test]
+fn a_crash_in_a_session_after_a_peer_moved_past_the_last_checkpoint_keeps_its_log() {
+    use crate::engine::sim_fs::Crash;
+    let by_hand = EngineOptions {
+        memtable_limit: u64::MAX,
+        wal_limit: u64::MAX,
+        ..churning()
+    };
+    let fs = SimFs::new();
+    let first = writer(&fs, by_hand).unwrap();
+    let second = writer(&fs, by_hand).unwrap();
+    for round in 1..=20 {
+        put_round(&first, round, 4);
+    }
+    second.acknowledge(b"peer", 20).unwrap();
+    first.checkpoint().unwrap();
+    for round in 21..=40 {
+        put_round(&first, round, 4);
+    }
+    first.checkpoint().unwrap();
+    first.acknowledge(b"peer", 40).unwrap();
+    for round in 41..=45 {
+        put_round(&first, round, 4);
+    }
+    let kept = first.log_start();
+    assert!(
+        kept > 20,
+        "the log was never released past the old position"
+    );
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop((first, second));
+    let alone = Engine::open(Arc::new(crashed), NAME, by_hand).unwrap();
+    for round in 46..=65 {
+        put_round(&alone, round, 4);
+    }
+    alone.checkpoint().unwrap();
+    put_round(&alone, 66, 4);
+    let start = alone.log_start();
+    assert!(
+        start <= kept,
+        "a crash forgot a peer, whose log now starts at {start}, not {kept}"
+    );
+    assert!(alone.forget(b"peer"));
+}
+
+#[test]
 fn a_fence_between_the_read_and_the_change_of_the_role_word_fails_the_promotion() {
     use super::super::store::replica::Role;
     let fs = SimFs::new();

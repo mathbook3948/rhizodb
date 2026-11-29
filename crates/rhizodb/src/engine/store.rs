@@ -1747,7 +1747,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         let Some(wal) = writer.wal.as_mut() else {
             return;
         };
-        let detached = wal.detach_before(self.shared.retained_from(wal, sequence));
+        let detached = wal.detach_before(self.shared.releasable_from(wal, sequence));
         self.shared.wal_bytes.store(wal.size(), Ordering::Relaxed);
         self.shared
             .log_first
@@ -2534,11 +2534,28 @@ impl<F: FileSystem + 'static> Shared<F> {
             return;
         };
         if let Some(wal) = writer.wal.as_mut() {
-            wal.drop_before(self.retained_from(wal, sequence));
+            wal.drop_before(self.releasable_from(wal, sequence));
             self.wal_bytes.store(wal.size(), Ordering::Relaxed);
             self.log_first
                 .store(wal.first_sequence(), Ordering::Relaxed);
         }
+    }
+
+    // ast-grep-ignore
+    // Never past the log that a peer kept now needs from the position the newest durable header records for it, since recovery keeps each peer at that position and forgets one whose log is gone; the next header records the newer position and lets the log go.
+    fn releasable_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
+        let keep = self.retained_from(wal, needed);
+        let Ok((_, recorded)) = read_header(self.pages.file()) else {
+            return 0;
+        };
+        let first = wal.first_lsn();
+        let retention = lock(&self.retention);
+        recorded
+            .peers
+            .iter()
+            .filter(|(peer, lsn)| *lsn + 1 >= first && retention.peers.contains_key(peer))
+            .map(|(_, lsn)| wal.first_needed(*lsn))
+            .fold(keep, u64::min)
     }
 
     fn retained_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
