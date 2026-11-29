@@ -367,15 +367,15 @@ impl Ascending {
     }
 }
 
-fn edges_len(edges: &[Edge]) -> usize {
+fn edges_len<'e>(edges: impl IntoIterator<Item = &'e Edge>) -> usize {
     let mut ascending = Ascending::default();
     edges
-        .iter()
+        .into_iter()
         .map(|edge| ascending.len(edge.relationship) + varint_len(edge.other.0))
         .sum()
 }
 
-fn put_edges(out: &mut Vec<u8>, edges: &[Edge]) {
+fn put_edges<'e>(out: &mut Vec<u8>, edges: impl IntoIterator<Item = &'e Edge>) {
     let mut ascending = Ascending::default();
     for edge in edges {
         ascending.put(out, edge.relationship);
@@ -478,8 +478,8 @@ fn encode_slots(slots: &[(usize, &[Edge])]) -> Result<Vec<(usize, Vec<u8>)>, Gra
             ));
         }
         last = Some(*position);
-        let mut bytes = Vec::with_capacity(edges_len(edges));
-        put_edges(&mut bytes, edges);
+        let mut bytes = Vec::with_capacity(edges_len(edges.iter()));
+        put_edges(&mut bytes, edges.iter());
         out.push((*position, bytes));
     }
     Ok(out)
@@ -711,11 +711,12 @@ impl<'a> PartRef<'a> {
 }
 
 /// What a delta changes in one slot: the relationships of the stored parts it drops, and the
-/// ones it adds, both ascending by ID.
+/// ones it adds, both ascending by ID, kept in ordered collections so that a transaction that
+/// adds or drops many relationships of one node spends logarithmic time on each.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Change {
-    pub(crate) removed: Vec<RelationshipId>,
-    pub(crate) added: Vec<Edge>,
+    pub(crate) removed: BTreeSet<RelationshipId>,
+    pub(crate) added: BTreeMap<RelationshipId, Edge>,
 }
 
 impl Change {
@@ -734,7 +735,7 @@ impl Change {
             + varint_len(self.removed.len() as u64)
             + removed
             + varint_len(self.added.len() as u64)
-            + edges_len(&self.added)
+            + edges_len(self.added.values())
     }
 
     /// The delta stored under `key`.
@@ -748,7 +749,7 @@ impl Change {
             ascending.put(&mut bytes, *relationship);
         }
         put_varint(&mut bytes, self.added.len() as u64);
-        put_edges(&mut bytes, &self.added);
+        put_edges(&mut bytes, self.added.values());
         seal(key, &mut bytes);
         bytes
     }
@@ -759,20 +760,23 @@ impl Change {
         checked(key, bytes)?;
         let mut varints = Varints::new(&bytes[FLAGS_AT..]);
         let count = varints.count()?;
-        let mut removed = Vec::with_capacity(count);
+        let mut removed = BTreeSet::new();
         let mut ascending = Ascending::default();
         for _ in 0..count {
-            removed.push(ascending.next(&mut varints)?);
+            removed.insert(ascending.next(&mut varints)?);
         }
         let count = varints.count()?;
-        let mut added = Vec::with_capacity(count);
+        let mut added = BTreeMap::new();
         let mut ascending = Ascending::default();
         for _ in 0..count {
             let relationship = ascending.next(&mut varints)?;
-            added.push(Edge {
+            added.insert(
                 relationship,
-                other: NodeId(varints.next()?),
-            });
+                Edge {
+                    relationship,
+                    other: NodeId(varints.next()?),
+                },
+            );
         }
         varints.finish()?;
         let change = Self { removed, added };
@@ -802,23 +806,26 @@ impl Laid<'_> {
 /// none it adds may be.
 #[derive(Debug)]
 pub(crate) struct Amended<'c> {
-    removed: std::slice::Iter<'c, RelationshipId>,
+    removed: std::collections::btree_set::Iter<'c, RelationshipId>,
     next_removed: Option<RelationshipId>,
-    added: std::iter::Peekable<std::slice::Iter<'c, Edge>>,
+    added: std::iter::Peekable<std::collections::btree_map::Values<'c, RelationshipId, Edge>>,
 }
+
+static UNCHANGED: Change = Change {
+    removed: BTreeSet::new(),
+    added: BTreeMap::new(),
+};
 
 impl<'c> Amended<'c> {
     pub(crate) fn new(change: Option<&'c Change>) -> Self {
-        let (removed, added): (&[RelationshipId], &[Edge]) = match change {
-            Some(change) => (&change.removed, &change.added),
-            None => (&[], &[]),
-        };
+        let change = change.unwrap_or(&UNCHANGED);
+        let (removed, added) = (&change.removed, &change.added);
         let mut removed = removed.iter();
         let next_removed = removed.next().copied();
         Self {
             removed,
             next_removed,
-            added: added.iter().peekable(),
+            added: added.values().peekable(),
         }
     }
 
@@ -1100,9 +1107,11 @@ impl SegmentEdit {
 
     pub(crate) fn add(&mut self, position: usize, edge: Edge) {
         self.touched.insert(position);
-        let added = &mut self.changes.entry(position).or_default().added;
-        let at = added.partition_point(|held| held.relationship < edge.relationship);
-        added.insert(at, edge);
+        self.changes
+            .entry(position)
+            .or_default()
+            .added
+            .insert(edge.relationship, edge);
     }
 
     /// Drops relationship `relationship` from `position`, which must hold it.
@@ -1114,11 +1123,8 @@ impl SegmentEdit {
     ) -> Result<(), GraphError> {
         self.touched.insert(position);
         if let Some(change) = self.changes.get_mut(&position)
-            && let Ok(at) = change
-                .added
-                .binary_search_by_key(&relationship, |edge| edge.relationship)
+            && change.added.remove(&relationship).is_some()
         {
-            change.added.remove(at);
             return Ok(());
         }
         let stored = self
@@ -1126,15 +1132,12 @@ impl SegmentEdit {
             .binary_search_by_key(&relationship, |edge| edge.relationship)
             .is_ok();
         let removed = &mut self.changes.entry(position).or_default().removed;
-        match removed.binary_search(&relationship) {
-            Err(at) if stored => {
-                removed.insert(at, relationship);
-                Ok(())
-            }
-            _ => Err(GraphError::Corrupt(
-                "a relationship is missing from the adjacency of its node",
-            )),
+        if stored && removed.insert(relationship) {
+            return Ok(());
         }
+        Err(GraphError::Corrupt(
+            "a relationship is missing from the adjacency of its node",
+        ))
     }
 
     #[cfg(test)]

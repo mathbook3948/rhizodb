@@ -56,6 +56,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Laying a segment out again copies the encoded relationships of each slot no change touched as they are stored, and writes only the parts whose bytes differ, so a change beside a hub does not rewrite the hub's part.
 - A commit that leaves a segment without relationships deletes its parts and deltas.
 - A write transaction loads a segment, with its deltas, the first time it changes it, and keeps each changed slot as its change against the stored parts until commit.
+- A transaction keeps the relationships a changed slot removes and adds in ordered collections rather than sorted lists, so each relationship of a node it adds or deletes costs logarithmic time, and deleting the many relationships of one node that it made is not quadratic.
 - A write transaction reads a part larger than a part may be only to read, remove from, or fold its slot, so a commit beside a hub, or one that adds to the hub's delta, never reads the hub's part.
 - A commit writes the segments it changed in key order.
 - Each adjacency part and delta carries a CRC-32 that covers its key, so a damaged entry or one read under another key is reported as corruption.
