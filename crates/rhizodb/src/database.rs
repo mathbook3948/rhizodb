@@ -468,8 +468,6 @@ impl OpenOptions {
     }
 }
 
-/// The graph over `backend`, which becomes a replica first when `replica` asks for one. A file
-/// that is not the writer, or that is open read-only, opens without writing.
 /// Opens the graph on `backend`, as a replica when `replica` is true. A backend whose open
 /// deferred its writes refuses a file the graph cannot read, or a writer's file asked for as a
 /// replica, before it makes them.

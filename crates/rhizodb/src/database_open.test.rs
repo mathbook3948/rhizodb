@@ -31,6 +31,19 @@ fn open(fs: &SimFs, replica: bool) -> Result<Database, Error> {
     ))
 }
 
+fn open_shared(fs: &SimFs, replica: bool) -> Result<Database, Error> {
+    let options = EngineOptions {
+        admit_after_open: true,
+        ..options()
+    };
+    let engine = Engine::open_shared(Arc::new(AnyFs::Sim(fs.clone())), NAME, options)
+        .map_err(StorageError::from)?;
+    Ok(Database::from_parts(
+        graph_on(engine, replica)?,
+        Statements::default(),
+    ))
+}
+
 fn image(fs: &SimFs) -> [BTreeMap<String, Vec<u8>>; 2] {
     [fs.clone(), fs.crash(Crash::DropUnsynced)].map(|fs| {
         let sector = BlockSize::new(512).unwrap();
@@ -90,7 +103,10 @@ fn zero_block(fs: &SimFs, block: u64) -> bool {
     true
 }
 
-fn damaged_opens(fs: &SimFs) -> (Vec<u64>, Vec<String>) {
+fn damaged_opens(
+    fs: &SimFs,
+    open: impl Fn(&SimFs, bool) -> Result<Database, Error>,
+) -> (Vec<u64>, Vec<String>) {
     let mut refused = Vec::new();
     let mut changed = Vec::new();
     for block in 2.. {
@@ -114,14 +130,14 @@ fn damaged_opens(fs: &SimFs) -> (Vec<u64>, Vec<String>) {
 // docs/architecture/storage.md: opening an existing file that the engine cannot read never rewrites it.
 #[test]
 fn an_open_that_fails_on_a_damaged_page_of_a_closed_file_changes_no_file() {
-    let (refused, changed) = damaged_opens(&closed());
+    let (refused, changed) = damaged_opens(&closed(), open);
     assert!(!refused.is_empty(), "no damaged block failed the open");
     assert!(changed.is_empty(), "{changed:#?}");
 }
 
 #[test]
 fn an_open_that_fails_on_a_damaged_page_after_a_crash_changes_no_file() {
-    let (refused, changed) = damaged_opens(&crashed());
+    let (refused, changed) = damaged_opens(&crashed(), open);
     assert!(!refused.is_empty(), "no damaged block failed the open");
     assert!(changed.is_empty(), "{changed:#?}");
 }
@@ -173,4 +189,54 @@ fn an_open_of_an_undamaged_file_makes_its_writes_before_it_returns() {
         open(&empty, false).unwrap().role(),
         crate::replication::Role::Replica
     );
+}
+
+#[test]
+fn a_first_process_of_a_session_that_fails_on_a_damaged_page_changes_no_file() {
+    for fs in [closed(), crashed()] {
+        let (refused, changed) = damaged_opens(&fs, open_shared);
+        assert!(!refused.is_empty(), "no damaged block failed the open");
+        assert!(changed.is_empty(), "{changed:#?}");
+    }
+}
+
+#[test]
+fn a_first_process_of_a_session_asked_for_a_replica_refuses_a_writers_file_unchanged() {
+    for fs in [closed(), crashed()] {
+        let before = image(&fs);
+        let error = open_shared(&fs, true).map(drop).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotReplica, "{error}");
+        assert!(image(&fs) == before, "the refused open changed a file");
+    }
+}
+
+#[test]
+fn a_first_process_of_a_session_makes_its_writes_before_another_process_joins() {
+    for (fs, count) in [(closed(), 15), (crashed(), 40)] {
+        let first = open_shared(&fs, false).unwrap();
+        let names = fs.names().unwrap();
+        assert!(
+            names.contains(&crate::engine::wal::segment_name(NAME, 2)),
+            "the open started no new log: {names:?}"
+        );
+        let engine = Engine::open_read_only(Arc::new(AnyFs::Sim(fs.clone())), NAME, options())
+            .map_err(StorageError::from)
+            .unwrap();
+        let reader = Database::from_parts(graph_on(engine, false).unwrap(), Statements::default());
+        let second = open_shared(&fs, false).unwrap();
+        assert_eq!(
+            fs.names().unwrap(),
+            names,
+            "a joining process started a log"
+        );
+        insert(&second, count, count + 1);
+        for db in [&reader, &first, &second] {
+            assert_eq!(
+                db.execute("MATCH (d:Doc) RETURN count(d)", &Parameters::new())
+                    .unwrap()
+                    .rows(),
+                [vec![Value::Integer(count + 1)]]
+            );
+        }
+    }
 }

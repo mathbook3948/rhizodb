@@ -414,7 +414,7 @@ pub(crate) fn open_path_shared(
 }
 
 // ast-grep-ignore
-// How long an open waits for another process that creates the file at once, which holds it exclusively only while it writes the new database, before any log lies beside it, so the two join one session instead of one refusing; an open that found no file waits so, and so does one that finds the file held and still without a log, since every open that holds a database exclusively starts its log. A loaded machine or a slow disk stretches that creation, so the bound is generous, and an open that a real exclusive holder keeps out still fails once it passes.
+// How long an open waits for another process that creates the file at once, which holds it exclusively only while it writes the new database, before any log lies beside it, so the two join one session instead of one refusing; an open that found no file waits so, and so does one that finds the file held and still without a log, since every open that holds a database exclusively starts its log before it returns, once the graph above has read the file. A loaded machine or a slow disk stretches that creation, so the bound is generous, and an open that a real exclusive holder keeps out still fails once it passes.
 const CREATION_RACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn is_held(error: &EngineError) -> bool {

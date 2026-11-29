@@ -119,6 +119,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - An exclusive open asked for a replica decides whether the file holds a writer's changes from that replay, and refuses it with `NotReplica` before it writes anything.
 - When the checkpoint that makes the replayed commits durable fails before it writes a header, the open cuts the file back to the blocks it had, since no header reaches the blocks the checkpoint appended.
 - The open cuts the torn tail of the log only once that checkpoint has written its header, so a failed checkpoint leaves the log as the shutdown left it.
+- The first process of a multi-process session defers the writes of its open as an exclusive open does, holding the write and checkpoint locks and the gate until it made them, and publishes the header, the log's tail, the replication record, and the peers to the side file only after them, so no process joins before the file and the side file agree.
 - The open compacts the file only once the new log's header is durable, since a compaction that cannot reuse free space only grows the file.
 - A database in memory keeps its log on the in-memory file system too.
 - A read reaches its snapshot's layers newest first: the memtable commits go to, the memtable a checkpoint is writing out, and the tree of the last checkpoint.
@@ -217,5 +218,4 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - How a point read that overlaps a background checkpoint keeps its speed, since the checkpoint's memory traffic slows it.
 - Where extents are placed across files, disks, and servers.
 - How data is replicated, erasure-coded, and partitioned across servers.
-- How the first process of a multi-process session defers the writes of its open until the graph above has read the file, as an exclusive open does.
 - How an open makes a header that only the page cache held durable without risking the one durable header, since the open's clean header goes to that header's slot, and a torn write there falls back to an older header and loses acknowledged commits without an error.

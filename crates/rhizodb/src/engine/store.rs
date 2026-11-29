@@ -1169,6 +1169,17 @@ impl<F: FileSystem + 'static> Engine<F> {
             }
             Opening::Recovered(torn) => Self::recover_or_cut_back(shared, torn),
         };
+        let finished = finished.and_then(|()| match &shared.session {
+            Some(session) => {
+                shared.publish_open(false, false)?;
+                session.unlock_checkpoint()?;
+                session.unlock_write()
+            }
+            None => {
+                session::remove_left_side(&*shared.fs, &shared.name);
+                Ok(())
+            }
+        });
         if let Err(error) = &finished {
             shared.poison_with(error);
         }
@@ -1395,13 +1406,22 @@ impl<F: FileSystem + 'static> Engine<F> {
             )?;
             session.lock_checkpoint(true)?;
             let loaded = load(file, &options)?;
-            let engine = Self::start(fs, name, loaded, options, false, Some(session), Log::Own)?;
-            if let Some(session) = &engine.shared.session {
+            let log = if options.admit_after_open {
+                Log::Deferred
+            } else {
+                Log::Own
+            };
+            let engine = Self::start(fs, name, loaded, options, false, Some(session), log)?;
+            if let Some(session) = &engine.shared.session
+                && lock(&engine.shared.opening).is_none()
+            {
                 session.unlock_checkpoint()?;
             }
             engine
         };
-        if let Some(session) = &engine.shared.session {
+        if let Some(session) = &engine.shared.session
+            && lock(&engine.shared.opening).is_none()
+        {
             session.unlock_write()?;
         }
         Ok(engine)
@@ -1626,48 +1646,14 @@ impl<F: FileSystem + 'static> Engine<F> {
             make_recovery_durable(&shared, None)?;
         }
         if let Some(session) = &shared.session {
-            if read_only && session.is_getting_ready() {
-                session.publish_header(&lock(&shared.durable).header);
-                session.publish_replayed_end(lock(&shared.writer).last_lsn);
-            } else if !read_only && !published {
-                session.publish_header(&lock(&shared.durable).header);
-                let writer = lock(&shared.writer);
-                if let Some(wal) = &writer.wal {
-                    let (segment, end_block, next_lsn) = wal.tail()?;
-                    session.publish_tail(Tail {
-                        segment,
-                        end_block,
-                        next_lsn,
-                        chain: writer.chain,
-                        hlc: writer.last_hlc,
-                    });
-                }
-            }
             if session.role_word().role().is_none() {
                 let _ = session.change_role(RoleWord::from_bits(0), RoleWord::new(role));
             }
-            if session.is_getting_ready() || (!read_only && !published) {
-                let replication = lock(&shared.durable).header.replication;
-                session.publish_replication(ReplicationRecord {
-                    seen_term: replication.seen_term,
-                    replica: replication.replica,
-                    incarnation: replication.incarnation,
-                });
-                let peers: Vec<(Vec<u8>, u64)> = lock(&shared.retention)
-                    .peers
-                    .iter()
-                    .map(|(peer, lsn)| (peer.clone(), *lsn))
-                    .collect();
-                let held = session.is_getting_ready() || session.lock_peers().is_ok();
-                if held {
-                    session.publish_peers(&peers);
-                    if !session.is_getting_ready() {
-                        session.unlock_peers()?;
-                    }
+            if !deferred {
+                shared.publish_open(read_only, published)?;
+                if !options.admit_after_open {
+                    session.ready()?;
                 }
-            }
-            if !options.admit_after_open {
-                session.ready()?;
             }
         }
         let (jobs, worker) = match options.checkpoint {
@@ -2702,6 +2688,52 @@ impl<F: FileSystem + 'static> Shared<F> {
         if !freed.is_empty() {
             lock(&self.freed).insert(generation, freed);
         }
+    }
+
+    // ast-grep-ignore
+    // What an open tells its session once its writes are made: its header and log tail when it writes, and the replication record and peers when it writes or gets the session ready.
+    fn publish_open(&self, read_only: bool, published: bool) -> Result<(), EngineError> {
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        if read_only && session.is_getting_ready() {
+            session.publish_header(&lock(&self.durable).header);
+            session.publish_replayed_end(lock(&self.writer).last_lsn);
+        } else if !read_only && !published {
+            session.publish_header(&lock(&self.durable).header);
+            let writer = lock(&self.writer);
+            if let Some(wal) = &writer.wal {
+                let (segment, end_block, next_lsn) = wal.tail()?;
+                session.publish_tail(Tail {
+                    segment,
+                    end_block,
+                    next_lsn,
+                    chain: writer.chain,
+                    hlc: writer.last_hlc,
+                });
+            }
+        }
+        if session.is_getting_ready() || (!read_only && !published) {
+            let replication = lock(&self.durable).header.replication;
+            session.publish_replication(ReplicationRecord {
+                seen_term: replication.seen_term,
+                replica: replication.replica,
+                incarnation: replication.incarnation,
+            });
+            let peers: Vec<(Vec<u8>, u64)> = lock(&self.retention)
+                .peers
+                .iter()
+                .map(|(peer, lsn)| (peer.clone(), *lsn))
+                .collect();
+            let held = session.is_getting_ready() || session.lock_peers().is_ok();
+            if held {
+                session.publish_peers(&peers);
+                if !session.is_getting_ready() {
+                    session.unlock_peers()?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Publishes `header`, once durable, to the other processes of the session, unless it holds

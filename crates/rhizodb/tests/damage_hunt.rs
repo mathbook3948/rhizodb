@@ -4,8 +4,7 @@
 //! mode by a child under a time and memory limit, which checks, exports and queries what opens.
 //! A probe must end without a panic, abort or hang, fail only with a documented kind, never
 //! answer from a file `check` calls clean with a graph no commit left, and never change a file
-//! it failed to open, except as the first process of a multi-process session, whose open writes
-//! before the graph above reads the file. Seeded by `RHIZODB_TEST_SEED`; `RHIZODB_DMG_TRIALS`
+//! it failed to open. Seeded by `RHIZODB_TEST_SEED`; `RHIZODB_DMG_TRIALS`
 //! sets trials per shape, which `RHIZODB_TEST_SCALE` scales otherwise.
 
 mod support;
@@ -425,9 +424,6 @@ fn probe_mode(files: &BTreeMap<String, Vec<u8>>, mode: &str, built: &Built) -> O
         let kind = open.split(' ').nth(1).unwrap_or("?");
         if !DOCUMENTED.contains(&kind) {
             return Some(format!("{mode}: undocumented open kind: {open}"));
-        }
-        if mode == "multi_process" {
-            return None;
         }
         let after = read_files(directory.path());
         for (name, bytes) in files {
