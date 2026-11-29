@@ -397,6 +397,12 @@ pub(crate) fn join<F: FileSystem>(
                     side.unlock(SideLock::Gate)?;
                 }
                 side.unlock(SideLock::Session)?;
+                if !first && error.kind() == io::ErrorKind::InvalidInput {
+                    return Err(already_open(
+                        "the -shm file of the database file is shorter than this build maps, as \
+                         a session of another build leaves it",
+                    ));
+                }
                 return Err(error.into());
             }
         };
@@ -890,6 +896,24 @@ impl Session {
             .store(tail.next_lsn - 1, Ordering::Release);
     }
 
+    /// Raises the session's last commit to the published tail's when a writer died between
+    /// publishing the tail and its last LSN, since the tail names only records that are
+    /// durable. Only a holder of the write lock repairs it, as only one publishes it.
+    pub(crate) fn repair_log_end(&self) {
+        assert!(
+            self.writing.load(Ordering::SeqCst),
+            "the log's end is repaired only under the session's write lock"
+        );
+        if let Some(tail) = self.published_tail() {
+            let end = tail.next_lsn - 1;
+            if self.log_end() < end {
+                self.words
+                    .word(Field::LogEnd.index())
+                    .store(end, Ordering::Release);
+            }
+        }
+    }
+
     /// Publishes `lsn` as the last commit of a log that no writer of the session appends to,
     /// as a first process that opened read-only replayed it.
     pub(crate) fn publish_replayed_end(&self, lsn: u64) {
@@ -1203,3 +1227,7 @@ mod loom_models;
 #[cfg(test)]
 #[path = "session.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_open.test.rs"]
+mod open_tests;
