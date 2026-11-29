@@ -603,7 +603,7 @@ fn seen_held_by_another_process(path: &Path) -> bool {
 }
 
 // ast-grep-ignore
-// On macOS a read-only open holds the file with a classic fcntl range lock alone, which this process loses when it closes any descriptor of the file, so an open that holds the file alone must be refused without one and leave that lock for another process to see. A session also holds a whole-file lock, which macOS keeps in the same list and which outlives the close, so only a read-only holder shows the loss there.
+// On macOS a read-only open holds the file with a classic fcntl range lock alone, which this process loses when it closes any descriptor of the file, so an open that holds the file alone must be refused without one and leave that lock for another process to see; a bare descriptor closed first shows the test can see that loss at all. A session also holds a whole-file lock, which macOS keeps in the same list and which outlives the close, so only a read-only holder shows the loss there.
 #[cfg(target_os = "macos")]
 #[test]
 fn an_exclusive_open_refused_by_a_read_only_open_of_this_process_leaves_its_lock_to_other_processes()
@@ -616,9 +616,22 @@ fn an_exclusive_open_refused_by_a_read_only_open_of_this_process_leaves_its_lock
         .unwrap();
     let reader = open_path_read_only(&path, EngineOptions::default()).unwrap();
     assert!(seen_held_by_another_process(&path));
-    let refused = open_path(&path, EngineOptions::default())
-        .err()
-        .is_some_and(|error| is_held(&error));
+    drop(std::fs::File::open(&path).unwrap());
+    assert!(
+        !seen_held_by_another_process(&path),
+        "closing another descriptor of the file kept the read-only open's lock, so this test \
+         cannot see the loss"
+    );
+    drop(reader);
+    let reader = open_path_read_only(&path, EngineOptions::default()).unwrap();
+    assert!(seen_held_by_another_process(&path));
+    let opened = open_path(&path, EngineOptions::default());
+    let outcome = match &opened {
+        Ok(_) => "opened".to_owned(),
+        Err(error) => format!("refused: {error} ({error:?})"),
+    };
+    println!("the exclusive open {outcome}");
+    let refused = opened.err().is_some_and(|error| is_held(&error));
     assert!(
         seen_held_by_another_process(&path),
         "the exclusive open closed a descriptor of the file"
