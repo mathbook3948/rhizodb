@@ -318,6 +318,27 @@ impl OpenOptions {
         self
     }
 
+    /// How many bytes the cache of pages and long values that reads took from the database file
+    /// may hold, which defaults to 1 GiB. A read the cache serves reads no file, and the cache
+    /// drops the pages read least recently once it holds this much. It fills only as reads and
+    /// checkpoints touch pages, so a small database holds less. A size below 256 KiB acts as
+    /// 256 KiB, since each of the cache's 64 parts holds at least one 4 KiB page. An
+    /// [in-memory](OpenOptions::in_memory) database keeps this cache on the heap beside its file,
+    /// so lowering it bounds how much memory it takes, as [`Database::in_memory`] describes.
+    ///
+    /// ```
+    /// use rhizodb::OpenOptions;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = OpenOptions::new().cache_bytes(16 << 20).in_memory()?;
+    /// db.execute("INSERT (:Person {name: 'Ada'})", &Parameters::new())?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn cache_bytes(mut self, bytes: usize) -> Self {
+        self.engine.cache_bytes = bytes;
+        self
+    }
+
     /// Whether [`OpenOptions::install_snapshot`] replaces a database it would otherwise keep,
     /// which it does not unless this is set to `true`: one that has seen a newer term of its
     /// history than the snapshot holds, refused with
@@ -395,7 +416,10 @@ impl OpenOptions {
     }
 
     /// Creates a database with these settings that lives in memory and is gone when dropped, as
-    /// [`Database::in_memory`] describes.
+    /// [`Database::in_memory`] describes. Its file, its write-ahead log, its memtables, and its
+    /// [cache](OpenOptions::cache_bytes) all live on the heap, so under sustained writes even a
+    /// small graph grows to about the cache size plus the 256 MiB of log that starts a checkpoint
+    /// plus two 64 MiB memtables, and lowering [`OpenOptions::cache_bytes`] bounds it.
     ///
     /// Fails with [`ErrorKind::DatabaseNotFound`](crate::ErrorKind::DatabaseNotFound) when
     /// [`OpenOptions::read_only`] is `true`, since a database in memory starts with nothing to
@@ -615,6 +639,12 @@ impl Database {
 
     /// Creates a database that lives in memory and is gone when dropped. It adds no
     /// [`ErrorKind`]s of its own to the ones every call can fail with.
+    ///
+    /// The database keeps its file, its write-ahead log, its memtables, and its page cache on
+    /// the heap, so under sustained writes even a small graph grows to about the cache size,
+    /// 1 GiB by default, plus the 256 MiB of log that starts a checkpoint plus two 64 MiB
+    /// memtables. [`OpenOptions::cache_bytes`] lowers the first of these, through
+    /// [`OpenOptions::in_memory`].
     ///
     /// ```
     /// let db = rhizodb::Database::in_memory()?;

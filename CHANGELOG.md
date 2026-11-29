@@ -28,6 +28,7 @@ Writes from several processes of one machine to one database file, relationships
   - It needs a local file system with byte-range locks and shared mappings, and a directory that can hold the side file, or the open fails with `ErrorKind::Storage`.
 - `ErrorKind::TooManyProcesses`: an open found every slot of the file's multi-process session taken.
 - `ErrorKind::ImportIncomplete`: an import into the file began and never finished, as the entry under Fixed describes.
+- `OpenOptions::cache_bytes`: sets how many bytes the cache of pages and long values may hold, 1 GiB by default. An in-memory database keeps that cache on the heap beside its file, its log, and its memtables, so lowering it bounds the memory an in-memory database takes under sustained writes.
 
 ### Changed
 

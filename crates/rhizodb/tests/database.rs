@@ -7,6 +7,8 @@ use std::thread;
 
 use rhizodb::Database;
 use rhizodb::ErrorKind;
+use rhizodb::OpenOptions;
+use rhizodb::Parameters;
 use rhizodb::Value;
 use support::*;
 
@@ -197,4 +199,24 @@ fn opening_without_create_refuses_an_empty_file_and_leaves_it_empty() {
         .unwrap_err();
     assert_eq!(refused.kind(), rhizodb::ErrorKind::DatabaseNotFound);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+}
+
+#[test]
+fn a_cache_smaller_than_the_graph_misses_on_a_second_scan_and_the_default_one_does_not() {
+    let second_scan_misses = |options: OpenOptions| {
+        let db = options.in_memory().unwrap();
+        db.execute(
+            "UNWIND range(1, 20000) AS i INSERT (:N {i: i, bio: 'a biography long enough to fill pages ' + toString(i)})",
+            &Parameters::new(),
+        )
+        .unwrap();
+        db.compact().unwrap();
+        let scan = "MATCH (n:N) RETURN sum(size(n.bio))";
+        db.execute(scan, &Parameters::new()).unwrap();
+        let before = db.stats().unwrap().cache_misses;
+        db.execute(scan, &Parameters::new()).unwrap();
+        db.stats().unwrap().cache_misses - before
+    };
+    assert_eq!(second_scan_misses(OpenOptions::new()), 0);
+    assert!(second_scan_misses(OpenOptions::new().cache_bytes(256 << 10)) > 0);
 }
