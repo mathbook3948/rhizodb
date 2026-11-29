@@ -165,19 +165,19 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - The catalog holds every table's root, height, and entry count, and the whole extent table, written as a run at each checkpoint.
 - The extent table records each extent's slot, written and live blocks, state, and purpose, and keeps room for a replication scheme and the term that opened it.
 - A checkpoint appends tree pages, runs of keys and values, and the catalog to one open extent, so a file ends after its live blocks instead of after a mostly empty extent for each kind of block.
-- A block goes to the first open extent with room for it, and when none has room, every open extent is sealed and one new extent is opened.
+- A block goes to the first open extent with room for it, and when none has room, a run of more than half an extent takes an extent of its own, sealed at once, so the open extent keeps its room for the pages and short runs after it, while anything shorter goes to the end of an extent the same checkpoint sealed with room for it, or else every open extent is sealed and one new extent is opened.
 - A file of engine format minor 1 may hold an open extent for each kind of block, and checkpoints fill the room left in each of them before the first new extent.
 - Every new extent is recorded with the tree purpose as the first open extent, so the layout needs no new format minor and an earlier build still reads and writes the file.
 - Extents stay 1024 blocks at every file size, since the space a small file lost was the empty room of one open extent per kind of block.
 - The extent table records which blocks of each extent hold a live page or run, stored as the free ranges below its written length.
-- A checkpoint places each page and run in the first free range that fits it in the lowest slot, and appends to the open extent only when no free range fits.
+- A checkpoint places each page and short run in the first free range that fits it in the lowest slot, and a run of more than half an extent in the smallest free range that fits it, so it leaves the larger ranges to the runs that need them, and appends only when no free range fits.
 - A block freed by a checkpoint takes a new page only in a later checkpoint and only once no reader holds a tree older than the one that freed it, as a freed slot does.
 - The catalog goes only to an open extent, in a free range or at its end, so its first run always lies in an open extent the header names.
 - A checkpoint seals the open extent and opens one in the lowest free slot when that slot lies below it, so the slots above it can empty and be cut off the file.
 - A checkpoint with no commits to write still writes a new catalog when that moves the open extent down, and a clean close runs one more such checkpoint, so a file that has emptied its last extents shrinks before it closes.
 - Writing a block removes the page or value the block cache held for it, so a reused block never reads back its old page or value.
 - The block cache keys a long value, and writing removes it, by its chain's first block alone, since a block of a later run is written again only once no tree reaches the chain, so no tree can still look up a pointer to it.
-- A compaction places nothing in free ranges, so its first copy empties every old extent and its second fills the lowest free slots.
+- A compaction places nothing in free ranges, and its first copy takes no free slot either, so it empties every old extent and lands above them all, and its second fills the lowest free slots from the first, so a compaction that no reader holds back leaves no free slot below its data and never grows the file.
 - Opening a file of engine format minor 1, whose catalog counts each extent's live blocks without naming them, finds them by walking every tree, and the first checkpoint stores them.
 - A checkpoint drops every sealed extent left with no live block from the extent table, and its slot becomes free.
 - A free slot takes a new extent only in a later checkpoint and only once no reader holds a tree older than the one that dropped it, so neither a durable header nor a snapshot loses a page.

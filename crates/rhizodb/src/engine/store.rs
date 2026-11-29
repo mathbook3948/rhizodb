@@ -3493,10 +3493,12 @@ impl<F: FileSystem + 'static> Shared<F> {
         if self.keeping_free_space.load(Ordering::Acquire) {
             extents.reusable = BTreeSet::new();
             extents.holes = Vec::new();
+            extents.fresh = Vec::new();
             return extents;
         }
         extents.reusable = self.reusable_slots(&extents, oldest);
         extents.holes = self.reusable_holes(&extents, oldest);
+        extents.fresh = Vec::new();
         extents
     }
 
@@ -3514,17 +3516,16 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     fn compact(&self) -> Result<(), EngineError> {
-        for _ in 0..2 {
+        for pass in 0..2 {
             let mut durable = lock(&self.durable);
             self.trim(&mut durable)?;
             let generation = durable.header.generation + 1;
             let lsn = durable.header.checkpoint_lsn;
-            let mut checkpointer = Checkpointer::new(
-                &self.pages,
-                self.extents_to_place(&durable.extents),
-                lsn,
-                generation,
-            );
+            let mut extents = self.extents_to_place(&durable.extents);
+            if pass == 0 {
+                extents.reusable.clear();
+            }
+            let mut checkpointer = Checkpointer::new(&self.pages, extents, lsn, generation);
             checkpointer.evacuate();
             let old = Arc::clone(&durable.tree);
             let mut roots = BTreeMap::new();

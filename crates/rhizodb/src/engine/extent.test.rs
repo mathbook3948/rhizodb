@@ -194,3 +194,56 @@ fn fitting_the_file_drops_free_slots_past_the_last_extent_and_refuses_an_extent_
     let error = table.fit_file(physical_block(2, 0).unwrap()).unwrap_err();
     assert!(error.is_corrupt(), "{error}");
 }
+
+#[test]
+fn a_long_run_that_fits_no_open_extent_takes_one_of_its_own_and_the_open_extent_keeps_its_tail() {
+    let mut table = ExtentTable::default();
+    let page = table.place(10, |_, _| {}).unwrap();
+    assert_eq!(page, BlockRef::new(ExtentId(1), 0).unwrap());
+    let run = table.place(EXTENT_BLOCKS - 5, |_, _| {}).unwrap();
+    assert_eq!(run, BlockRef::new(ExtentId(2), 0).unwrap());
+    assert_eq!(table.entries[&ExtentId(2)].state, ExtentState::Sealed);
+    assert_eq!(table.open[0], Some(ExtentId(1)));
+    let next = table.place(10, |_, _| {}).unwrap();
+    assert_eq!(next, BlockRef::new(ExtentId(1), 10).unwrap());
+}
+
+#[test]
+fn a_long_run_takes_the_smallest_hole_it_fits_in_and_a_short_one_the_lowest() {
+    let mut table = ExtentTable::default();
+    for _ in 0..3 {
+        table.place(EXTENT_BLOCKS, |_, _| {}).unwrap();
+    }
+    let at = |extent: u64, block: u32| BlockRef::new(ExtentId(extent), block).unwrap();
+    table.free(at(1, 0), 700).unwrap();
+    table.free(at(2, 0), 520).unwrap();
+    table.free(at(3, 0), 600).unwrap();
+    table.holes = (1..=3)
+        .map(|id| (ExtentId(id), table.entries[&ExtentId(id)].free()))
+        .collect();
+    assert_eq!(table.place(513, |_, _| {}).unwrap(), at(2, 0));
+    assert_eq!(table.place(100, |_, _| {}).unwrap(), at(1, 0));
+    assert_eq!(table.place(600, |_, _| {}).unwrap(), at(1, 100));
+}
+
+#[test]
+fn a_checkpoint_appends_to_the_tails_of_extents_it_sealed_and_a_catalog_only_to_open_ones() {
+    let mut table = ExtentTable::default();
+    table.place(EXTENT_BLOCKS - 100, |_, _| {}).unwrap();
+    let short = table.place(200, |_, _| {}).unwrap();
+    assert_eq!(short, BlockRef::new(ExtentId(2), 0).unwrap());
+    assert_eq!(table.entries[&ExtentId(1)].state, ExtentState::Sealed);
+    let tail = table.place(100, |_, _| {}).unwrap();
+    assert_eq!(tail, BlockRef::new(ExtentId(2), 200).unwrap());
+    let mut fresh = ExtentTable::default();
+    fresh.place(EXTENT_BLOCKS - 100, |_, _| {}).unwrap();
+    fresh.place(200, |_, _| {}).unwrap();
+    fresh.place(EXTENT_BLOCKS - 200, |_, _| {}).unwrap();
+    let in_sealed_tail = fresh.place(50, |_, _| {}).unwrap();
+    assert_eq!(
+        in_sealed_tail,
+        BlockRef::new(ExtentId(1), EXTENT_BLOCKS - 100).unwrap()
+    );
+    let catalog = fresh.place_in_open(50, |_, _| {}).unwrap();
+    assert!(fresh.open.contains(&Some(catalog.extent())), "{catalog:?}");
+}

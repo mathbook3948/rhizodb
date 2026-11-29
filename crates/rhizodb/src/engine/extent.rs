@@ -179,7 +179,7 @@ impl ExtentEntry {
 
 /// Every extent of the file, the counters that name the next ones, and the open extent of
 /// each purpose.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct ExtentTable {
     pub(crate) entries: BTreeMap<ExtentId, ExtentEntry>,
     pub(crate) next_extent: ExtentId,
@@ -192,7 +192,23 @@ pub(crate) struct ExtentTable {
     /// extent in slot order. The engine fills it at the start of each checkpoint, and it is
     /// never stored.
     pub(crate) holes: Vec<(ExtentId, Blocks)>,
+    /// Extents this checkpoint opened and sealed, whose unwritten tails it may still append to,
+    /// since no older checkpoint reads past what they hold. It is never stored.
+    pub(crate) fresh: Vec<ExtentId>,
 }
+
+impl PartialEq for ExtentTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.next_extent == other.next_extent
+            && self.next_slot == other.next_slot
+            && self.open == other.open
+            && self.reusable == other.reusable
+            && self.holes == other.holes
+    }
+}
+
+impl Eq for ExtentTable {}
 
 impl Default for ExtentTable {
     fn default() -> Self {
@@ -203,13 +219,15 @@ impl Default for ExtentTable {
             open: [None; OPEN_EXTENTS],
             reusable: BTreeSet::new(),
             holes: Vec::new(),
+            fresh: Vec::new(),
         }
     }
 }
 
 impl ExtentTable {
-    /// Reserves `blocks` blocks in a row in the lowest hole they fit in, or else as
-    /// [`Self::append`] does.
+    /// Reserves `blocks` blocks in a row in the lowest hole they fit in, or for a run of more
+    /// than half an extent in the smallest hole it fits in, so the run leaves the larger holes to
+    /// the runs that need them, or else appends them.
     pub(crate) fn place(
         &mut self,
         blocks: u32,
@@ -239,17 +257,39 @@ impl ExtentTable {
         }
         self.holes.retain(|(_, free)| !free.is_empty());
         let open = self.open;
-        let found = self.holes.iter_mut().find_map(|(id, free)| {
-            if open_only && !open.contains(&Some(*id)) {
-                return None;
-            }
-            let start = free.first_run(blocks)?;
+        let eligible = |id: &ExtentId| !open_only || open.contains(&Some(*id));
+        let chosen = if blocks > EXTENT_BLOCKS / 2 {
+            self.holes
+                .iter()
+                .enumerate()
+                .filter(|(_, (id, _))| eligible(id))
+                .filter_map(|(index, (_, free))| {
+                    free.ranges()
+                        .filter(|(_, length)| *length >= blocks)
+                        .min_by_key(|(_, length)| *length)
+                        .map(|(start, length)| (length, index, start))
+                })
+                .min_by_key(|(length, index, _)| (*length, *index))
+                .map(|(_, index, start)| (index, start))
+        } else {
+            self.holes
+                .iter()
+                .enumerate()
+                .find_map(|(index, (id, free))| {
+                    eligible(id)
+                        .then(|| free.first_run(blocks))
+                        .flatten()
+                        .map(|start| (index, start))
+                })
+        };
+        let found = chosen.map(|(index, start)| {
+            let (id, free) = &mut self.holes[index];
             let taken = Blocks::range(start, blocks);
             *free = free.without(&taken);
-            Some((*id, start, taken))
+            (*id, start, taken)
         });
         let Some((id, start, taken)) = found else {
-            return self.append(blocks, opened);
+            return self.append_where(blocks, open_only, opened);
         };
         let entry = self.entry_mut(id)?;
         if entry.used.intersects(&taken) || start + blocks > entry.written {
@@ -263,11 +303,23 @@ impl ExtentTable {
     }
 
     /// Reserves `blocks` blocks in a row at the end of the first open extent they fit in. When
-    /// they fit in none, it seals every open extent and opens a new one. Calls `opened` with each
-    /// new extent and its slot.
+    /// they fit in none, a run of more than half an extent takes a new extent of its own, sealed
+    /// at once, so the open extent keeps its free tail for the pages and short runs after it, and
+    /// anything shorter seals every open extent and opens a new one. Calls `opened` with each new
+    /// extent and its slot.
+    #[cfg(test)]
     pub(crate) fn append(
         &mut self,
         blocks: u32,
+        opened: impl FnMut(ExtentId, u64),
+    ) -> Result<BlockRef, EngineError> {
+        self.append_where(blocks, false, opened)
+    }
+
+    fn append_where(
+        &mut self,
+        blocks: u32,
+        open_only: bool,
         mut opened: impl FnMut(ExtentId, u64),
     ) -> Result<BlockRef, EngineError> {
         if blocks == 0 || blocks > EXTENT_BLOCKS {
@@ -282,10 +334,34 @@ impl ExtentTable {
                 return Ok(at);
             }
         }
+        for index in (0..self.fresh.len()).filter(|_| !open_only) {
+            let id = self.fresh[index];
+            let entry = self.entry_mut(id)?;
+            if entry.state == ExtentState::Sealed && entry.written + blocks <= EXTENT_BLOCKS {
+                let at = BlockRef::new(id, entry.written)?;
+                entry.used = entry.used.with(&Blocks::range(entry.written, blocks));
+                entry.written += blocks;
+                return Ok(at);
+            }
+        }
+        if blocks > EXTENT_BLOCKS / 2 && !open_only {
+            let (id, slot) = self.add_extent(blocks, ExtentState::Sealed);
+            self.fresh.push(id);
+            opened(id, slot);
+            return BlockRef::new(id, 0);
+        }
         for id in self.open.into_iter().flatten() {
             self.entry_mut(id)?.state = ExtentState::Sealed;
         }
+        self.fresh.extend(self.open.into_iter().flatten());
         self.open = [None; OPEN_EXTENTS];
+        let (id, slot) = self.add_extent(blocks, ExtentState::Open);
+        self.open[0] = Some(id);
+        opened(id, slot);
+        BlockRef::new(id, 0)
+    }
+
+    fn add_extent(&mut self, blocks: u32, state: ExtentState) -> (ExtentId, u64) {
         let id = self.next_extent;
         self.next_extent = ExtentId(id.0 + 1);
         let slot = match self.reusable.pop_first() {
@@ -301,15 +377,13 @@ impl ExtentTable {
                 slot,
                 written: blocks,
                 used: Blocks::range(0, blocks),
-                state: ExtentState::Open,
+                state,
                 purpose: Purpose::Tree,
                 scheme: 0,
                 opened_term: 0,
             },
         );
-        self.open[0] = Some(id);
-        opened(id, slot);
-        BlockRef::new(id, 0)
+        (id, slot)
     }
 
     /// Seals the open extents when a free slot lies below the lowest of them, so the next block
