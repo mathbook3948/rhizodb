@@ -64,7 +64,14 @@ impl Place {
         inode: impl Fn(&Path) -> io::Result<Option<u64>>,
         list: impl FnMut(&Path) -> io::Result<Vec<(String, u64)>>,
     ) -> io::Result<Self> {
-        match resolve(path) {
+        let resolved = resolve(path);
+        eprintln!(
+            "DIAG canonicalize pid={} {} -> {:?}",
+            std::process::id(),
+            path.display(),
+            resolved.as_ref().map(|p| p.display().to_string())
+        );
+        match resolved {
             Ok(canonical) => Self::of_resolved(&canonical, inode, list),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::of(&std::path::absolute(path)?)
@@ -87,8 +94,22 @@ impl Place {
         for _ in 0..LISTING_TRIES {
             let entries = list(&place.directory)?;
             match listed_name(&place.name, inode, entries.clone()) {
-                Listed::AsIs => return Ok(place),
-                Listed::As(name) => return Ok(Self { name, ..place }),
+                Listed::AsIs => {
+                    eprintln!(
+                        "DIAG resolved pid={} as-is {} inode {inode}: {entries:?}",
+                        std::process::id(),
+                        place.name
+                    );
+                    return Ok(place);
+                }
+                Listed::As(name) => {
+                    eprintln!(
+                        "DIAG resolved pid={} {} as {name} inode {inode}: {entries:?}",
+                        std::process::id(),
+                        place.name
+                    );
+                    return Ok(Self { name, ..place });
+                }
                 Listed::Unsettled => {
                     eprintln!(
                         "DIAG unsettled listing for {} inode {inode}: {entries:?}",
