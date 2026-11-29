@@ -326,7 +326,7 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
 }
 
 // ast-grep-ignore
-// The other names of the file at `real` in its own directory, found by the file's identity rather than by a name pattern, so a staging name of a live backup, a leftover copy, or a name in another letter case never passes for the second link. The file's own entry is skipped by the name the directory stores, which the canonical path spells, since the typed name can differ from it as a short name, another Unicode normalization or another letter case.
+// The other names of the file at `real` in its own directory, found by the file's identity rather than by a name pattern, so a staging name of a live backup, a leftover copy, or a name in another letter case never passes for the second link. The file's own entry is skipped both by the typed name and by the name the canonical path spells, since the typed name can differ from the stored one as a short name, another Unicode normalization or another letter case, and a canonical path of a file with several links may spell another of them.
 fn other_names(real: &Path) -> Vec<String> {
     let Some(directory) = real.parent() else {
         return Vec::new();
@@ -334,7 +334,7 @@ fn other_names(real: &Path) -> Vec<String> {
     let Ok(canonical) = std::fs::canonicalize(real) else {
         return Vec::new();
     };
-    let Some(own) = canonical.file_name() else {
+    let (Some(own), Some(typed)) = (canonical.file_name(), real.file_name()) else {
         return Vec::new();
     };
     let directory = if directory.as_os_str().is_empty() {
@@ -350,7 +350,7 @@ fn other_names(real: &Path) -> Vec<String> {
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .filter(|entry| entry.file_name() != own)
+        .filter(|entry| entry.file_name() != own && entry.file_name() != typed)
         .filter(|entry| {
             entry
                 .metadata()
