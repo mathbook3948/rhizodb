@@ -509,7 +509,7 @@ impl<F: FileSystem> Wal<F> {
         for sequence in first..segment {
             match open_segment(&*wal.fs, base, identity, sequence) {
                 Ok((_, _, found)) => wal.segments_oldest_first.push(found),
-                Err(EngineError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                Err(EngineError::Io(error)) if gone(&error) => {
                     wal.segments_oldest_first.clear();
                 }
                 Err(error) => return Err(error),
@@ -552,7 +552,7 @@ impl<F: FileSystem> Wal<F> {
             let after = segment_name(&self.base, segment + 1);
             match self.fs.remove(&after) {
                 Ok(()) => self.fs.sync_names()?,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) if gone(&error) => {}
                 Err(error) => return Err(error.into()),
             }
             return self.clear_past_end();
@@ -569,7 +569,7 @@ impl<F: FileSystem> Wal<F> {
             for sequence in last..segment {
                 match open_segment(&*self.fs, &self.base, self.identity, sequence) {
                     Ok((_, _, found)) => self.segments_oldest_first.push(found),
-                    Err(EngineError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(EngineError::Io(error)) if gone(&error) => {}
                     Err(error) => return Err(error),
                 }
             }
@@ -881,9 +881,16 @@ fn check_segment(
 
 fn ignore_missing(outcome: io::Result<()>) -> io::Result<()> {
     match outcome {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) if gone(&error) => Ok(()),
         outcome => outcome,
     }
+}
+
+// ast-grep-ignore
+// Windows refuses access to a file that another process is removing, which is gone all the same, as a follower of the session's log takes it.
+fn gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound
+        || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 // ast-grep-ignore
