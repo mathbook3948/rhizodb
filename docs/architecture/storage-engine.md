@@ -39,8 +39,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - Opening an empty file with no log segments creates a new database in its place.
 - The write-ahead log is a separate log made of segment files next to the database file.
 - An open resolves the database path once, following every symlink and `..`, and finds the segments, the staging file, and the `-shm` file beside the file it reaches, under the name its directory stores for that file, so every path to one file finds the same log, whatever letter case, short name, or trailing dots the path spells the name with.
-- The name an open finds those files under is the one the directory lists for the file, not the one a resolved path gives, since realpath on macOS can keep the letter case or Unicode form it was given while the log is found by listing.
-- An open lists the directory again while a listing holds the file under no name or two, not counting the staging name of a new database, as another process renaming its new database into place can leave one, and fails with an error that is not `CorruptData` once a bound passes, rather than keep a name the listing does not hold.
+- An open with `multi_process` resolves the file's name again once the file exists, since one that resolved the path before another process created the file keeps the spelling the path gives, and on a volume that ignores letter case that spelling names no log the session wrote.
 - An open of a database file that does not exist yet names it, and its log, as the path does once the operating system normalizes it, which is the name the file is created under.
 - An open through a symlink whose target does not exist creates the database file at the target and keeps the symlink.
 - An open refuses a database file with more than one hard link, on Windows as on Unix, since each name would find its own log.

@@ -53,50 +53,13 @@ impl Place {
     /// that does not exist yet keeps the name `path` gives, as the operating system normalizes
     /// it, which is the name its creation stores.
     pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
-        Self::of_file_resolved_by(path, |path| std::fs::canonicalize(path), inode_of, listing)
-    }
-
-    // ast-grep-ignore
-    // The place of_file returns, with `resolve` standing for realpath, `inode` for reading a path's inode number, and `list` for listing a directory.
-    fn of_file_resolved_by(
-        path: &Path,
-        resolve: impl Fn(&Path) -> io::Result<PathBuf>,
-        inode: impl Fn(&Path) -> io::Result<Option<u64>>,
-        list: impl FnMut(&Path) -> io::Result<Vec<(String, u64)>>,
-    ) -> io::Result<Self> {
-        match resolve(path) {
-            Ok(canonical) => Self::of_resolved(&canonical, inode, list),
+        match std::fs::canonicalize(path) {
+            Ok(canonical) => Self::of(&canonical),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::of(&std::path::absolute(path)?)
             }
             Err(error) => Err(error),
         }
-    }
-
-    // ast-grep-ignore
-    // The place of `resolved`, a path realpath returned for an existing file, under the name its directory lists for that file, which every lookup of the files beside it by listing matches exactly: realpath on macOS can keep the letter case it was given instead of the stored one. `inode` reads a path's inode number, None for a file that is gone, and `list` lists a directory, again while a listing settles nothing.
-    fn of_resolved(
-        resolved: &Path,
-        inode: impl Fn(&Path) -> io::Result<Option<u64>>,
-        mut list: impl FnMut(&Path) -> io::Result<Vec<(String, u64)>>,
-    ) -> io::Result<Self> {
-        let place = Self::of(resolved)?;
-        let Some(inode) = inode(&place.path())? else {
-            return Ok(place);
-        };
-        for _ in 0..LISTING_TRIES {
-            match listed_name(&place.name, inode, list(&place.directory)?) {
-                Listed::AsIs => return Ok(place),
-                Listed::As(name) => return Ok(Self { name, ..place }),
-                Listed::Unsettled => std::thread::sleep(std::time::Duration::from_millis(1)),
-            }
-        }
-        Err(io::Error::other(format!(
-            "the directory {} kept listing the database file {} under no single name, as while \
-             other processes rename files into it",
-            place.directory.display(),
-            place.name
-        )))
     }
 
     pub(crate) fn path(&self) -> PathBuf {
@@ -110,87 +73,6 @@ impl Place {
     fn segment(&self, sequence: u64) -> PathBuf {
         self.directory.join(segment_name(&self.name, sequence))
     }
-}
-
-// ast-grep-ignore
-// The inode number of the file at `path`, None for a file that is gone. Windows resolves a path to the name the file system stores, so it reads none and keeps the name it resolved.
-#[cfg(unix)]
-fn inode_of(path: &Path) -> io::Result<Option<u64>> {
-    use std::os::unix::fs::MetadataExt;
-    match std::fs::metadata(path) {
-        Ok(metadata) => Ok(Some(metadata.ino())),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-#[cfg(not(unix))]
-fn inode_of(_: &Path) -> io::Result<Option<u64>> {
-    Ok(None)
-}
-
-// ast-grep-ignore
-// The names `directory` lists that are UTF-8, each with its inode number, which is 0 where the platform reports none.
-fn listing(directory: &Path) -> io::Result<Vec<(String, u64)>> {
-    let mut entries = Vec::new();
-    for entry in std::fs::read_dir(directory)? {
-        let entry = entry?;
-        if let Ok(name) = entry.file_name().into_string() {
-            entries.push((name, entry_inode(&entry)));
-        }
-    }
-    Ok(entries)
-}
-
-#[cfg(unix)]
-fn entry_inode(entry: &std::fs::DirEntry) -> u64 {
-    use std::os::unix::fs::DirEntryExt;
-    entry.ino()
-}
-
-#[cfg(not(unix))]
-fn entry_inode(_: &std::fs::DirEntry) -> u64 {
-    0
-}
-
-// ast-grep-ignore
-// How many times an open lists the directory for the name of the file it resolved before it gives up: another process that renames its new database or a staging file into the directory can leave a listing that holds the file under two names or none for a moment.
-const LISTING_TRIES: usize = 1000;
-
-// ast-grep-ignore
-// What a directory listing says of the name of a file it should list.
-#[derive(Debug, PartialEq)]
-enum Listed {
-    AsIs,
-    As(String),
-    Unsettled,
-}
-
-// ast-grep-ignore
-// What `entries`, a directory's names with their inode numbers, say of the file `name` spells with inode `inode`: it is listed as it is, as a volume that keeps letter case and Unicode forms apart always lists it, or under the one other listed name of that inode, however that differs in case or Unicode form, since an open refuses a file with a second hard link before it gets here. A staging name of a new database counts for nothing, since a listing taken while another process renames its new database into place can still hold it beside the new name. A listing with no name or two names of that inode settles nothing.
-fn listed_name(name: &str, inode: u64, entries: impl IntoIterator<Item = (String, u64)>) -> Listed {
-    let mut listed = Vec::new();
-    for (entry, entry_inode) in entries {
-        if entry == name {
-            return Listed::AsIs;
-        }
-        if entry_inode == inode && !is_staging_name(&entry) {
-            listed.push(entry);
-        }
-    }
-    match <[String; 1]>::try_from(listed) {
-        Ok([only]) => Listed::As(only),
-        Err(_) => Listed::Unsettled,
-    }
-}
-
-// ast-grep-ignore
-// Whether `entry` is the name a new database is written under before it is renamed into place.
-fn is_staging_name(entry: &str) -> bool {
-    entry
-        .strip_prefix('.')
-        .and_then(|rest| rest.strip_suffix(".creating"))
-        .is_some_and(|name| super::store::staging_name(name) == entry)
 }
 
 /// Moves the log segments beside `stray`, under its name, to `real`, the database file `stray`
@@ -423,7 +305,3 @@ impl BlockFile for ViewFile {
         self.file.sync()
     }
 }
-
-#[cfg(test)]
-#[path = "stray_log.test.rs"]
-mod tests;

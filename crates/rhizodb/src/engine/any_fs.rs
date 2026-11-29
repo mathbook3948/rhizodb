@@ -369,6 +369,7 @@ pub(crate) fn open_path_shared(
     options: EngineOptions,
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
+    super::crash_point::reached("shared-open-named");
     let real = &resolved.real;
     let creating = !real.directory.join(&real.name).exists();
     super::crash_point::reached("shared-open-resolved");
@@ -385,18 +386,14 @@ pub(crate) fn open_path_shared(
     let mut pause = std::time::Duration::from_millis(1);
     loop {
         let racing = creating && started.elapsed() < CREATION_RACE;
-        let created = if creating {
-            match Place::of_file(&real.path()) {
-                Ok(created) => created,
-                Err(_) if racing => {
-                    std::thread::sleep(pause);
-                    pause = (pause * 2).min(std::time::Duration::from_millis(50));
-                    continue;
-                }
-                Err(error) => return Err(error.into()),
+        let created = match Place::of_file(&real.path()) {
+            Ok(created) => created,
+            Err(_) if racing => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(50));
+                continue;
             }
-        } else {
-            real.clone()
+            Err(error) => return Err(error.into()),
         };
         let fs = OsFs::shared(&created.directory, &created.name)?;
         match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &created.name, options) {
