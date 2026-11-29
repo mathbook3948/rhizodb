@@ -195,6 +195,7 @@ pub(crate) enum GraphError {
     InvalidQueryVector(String),
     NotWriter(&'static str),
     ReadOnly(&'static str),
+    ImportIncomplete,
 }
 
 /// What a graph may write as it opens its storage and afterwards.
@@ -228,6 +229,11 @@ impl fmt::Display for GraphError {
                  database's writer upgrades it to format {FORMAT_VERSION}"
             ),
             Self::IdSpaceExhausted => write!(formatter, "no identifiers left to allocate"),
+            Self::ImportIncomplete => write!(
+                formatter,
+                "an import into this database did not finish, so it holds only part of its \
+                 dump: delete the file and import the dump into a new one"
+            ),
             Self::NodeNotFound(node) => write!(formatter, "node {} does not exist", node.0),
             Self::RelationshipNotFound(relationship) => {
                 write!(formatter, "relationship {} does not exist", relationship.0)
@@ -560,6 +566,12 @@ impl<S: Storage> Graph<S> {
             tx.index_definitions()?;
         }
         Ok(())
+    }
+
+    /// Fails with [`GraphError::ImportIncomplete`] when an import into `storage` began and never
+    /// committed its last batch.
+    pub(crate) fn refuse_incomplete_import(storage: &S) -> Result<(), GraphError> {
+        GraphTx::bare(storage.begin_read()?).refuse_incomplete_import()
     }
 
     fn stored_format(

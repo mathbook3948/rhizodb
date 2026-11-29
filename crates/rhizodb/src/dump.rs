@@ -869,6 +869,7 @@ pub(crate) fn import<S: Storage>(
 ) -> Result<(), Error> {
     let _exclusive = graph.exclusive_writes()?;
     let mut tx = graph.write()?;
+    tx.refuse_incomplete_import()?;
     if tx.next_ids()? != (0, 0) || !tx.indexes()?.is_empty() {
         return Err(Error::new(
             ErrorKind::DatabaseNotEmpty,
@@ -884,6 +885,7 @@ pub(crate) fn import<S: Storage>(
         nodes: 0,
         relationships: 0,
     };
+    tx.begin_import()?;
     let mut buffer = Vec::new();
     let mut line = 0u64;
     let mut pending_lines = 0usize;
@@ -928,7 +930,7 @@ pub(crate) fn import<S: Storage>(
     if state.stage != Stage::Ended {
         return Err(invalid(line, "the dump ends before its end line"));
     }
-    tx.advance_ids(state.next_node, state.next_relationship)?;
+    tx.finish_import(state.next_node, state.next_relationship)?;
     Ok(tx.commit()?)
 }
 

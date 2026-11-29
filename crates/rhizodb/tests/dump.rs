@@ -394,6 +394,415 @@ fn only_a_new_database_takes_an_import() {
     );
 }
 
+const KILLED_DUMP_ENV: &str = "RHIZODB_KILLED_IMPORT_DUMP";
+const KILLED_DATABASE_ENV: &str = "RHIZODB_KILLED_IMPORT_DATABASE";
+const KILLED_MODE_ENV: &str = "RHIZODB_KILLED_IMPORT_MODE";
+const JOINED_DATABASE_ENV: &str = "RHIZODB_JOINED_IMPORT_DATABASE";
+const JOINED_EXPECT_ENV: &str = "RHIZODB_JOINED_IMPORT_EXPECT";
+const KILLED_EXIT: i32 = 9;
+const KILLED_AT_READ: usize = 400;
+
+/// What the child that imports does once its reader reaches its 400th read: `exit` ends the
+/// process, and any other value names a file it creates and waits for the parent to remove.
+struct StoppingReader {
+    file: std::fs::File,
+    reads: usize,
+    stop: String,
+}
+
+impl io::Read for StoppingReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        if self.reads == KILLED_AT_READ {
+            if self.stop == "exit" {
+                std::process::exit(KILLED_EXIT);
+            }
+            let paused = std::path::Path::new(&self.stop);
+            std::fs::File::create(paused).unwrap();
+            while paused.exists() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        self.file.read(buffer)
+    }
+}
+
+#[test]
+#[ignore = "child process of the killed import tests, selected by RHIZODB_KILLED_IMPORT_DATABASE"]
+fn killed_import_child() {
+    let (Ok(dump), Ok(path)) = (
+        std::env::var(KILLED_DUMP_ENV),
+        std::env::var(KILLED_DATABASE_ENV),
+    ) else {
+        return;
+    };
+    let mode = std::env::var(KILLED_MODE_ENV).unwrap_or_default();
+    let (options, stop) = match mode.as_str() {
+        "promote" => (rhizodb::OpenOptions::new(), "exit".to_owned()),
+        "" => (rhizodb::OpenOptions::new(), "exit".to_owned()),
+        paused => (
+            rhizodb::OpenOptions::new().multi_process(true),
+            paused.to_owned(),
+        ),
+    };
+    let db = options.open(path).unwrap();
+    if mode == "promote" {
+        db.promote(1, b"a").unwrap();
+    }
+    let reader = StoppingReader {
+        file: std::fs::File::open(dump).unwrap(),
+        reads: 0,
+        stop,
+    };
+    db.import(io::BufReader::new(reader)).unwrap();
+}
+
+#[test]
+#[ignore = "child process of the joined session test, selected by RHIZODB_JOINED_IMPORT_DATABASE"]
+fn joined_session_child() {
+    let (Ok(path), Ok(expect)) = (
+        std::env::var(JOINED_DATABASE_ENV),
+        std::env::var(JOINED_EXPECT_ENV),
+    ) else {
+        return;
+    };
+    let opened = rhizodb::OpenOptions::new().multi_process(true).open(path);
+    match expect.as_str() {
+        "opens" => {
+            let joined = opened.unwrap();
+            let counted = ints(&run(&joined, "MATCH (n:N) RETURN count(n)"))[0];
+            assert!((1..=50000).contains(&counted), "{counted}");
+        }
+        _ => assert_eq!(opened.unwrap_err().kind(), ErrorKind::ImportIncomplete),
+    }
+}
+
+/// A dump of 50,000 nodes, long enough that its import commits several batches before the
+/// reader's 400th read.
+fn long_dump(directory: &std::path::Path) -> std::path::PathBuf {
+    let dump = directory.join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 50000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    dump
+}
+
+fn child(test: &str, envs: &[(&str, &std::ffi::OsStr)]) -> std::process::Command {
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command
+        .args([test, "--exact", "--ignored", "--nocapture"])
+        .stdout(std::process::Stdio::null());
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    command
+}
+
+fn import_killed(dump: &std::path::Path, path: &std::path::Path, mode: &str) {
+    let status = child(
+        "killed_import_child",
+        &[
+            (KILLED_DUMP_ENV, dump.as_os_str()),
+            (KILLED_DATABASE_ENV, path.as_os_str()),
+            (KILLED_MODE_ENV, mode.as_ref()),
+        ],
+    )
+    .status()
+    .unwrap();
+    assert_eq!(status.code(), Some(KILLED_EXIT));
+}
+
+#[test]
+fn a_file_whose_import_died_midway_refuses_every_open_and_a_second_import() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = long_dump(directory.path());
+    let path = directory.path().join("new.rhizodb");
+    import_killed(&dump, &path, "");
+    for options in [
+        rhizodb::OpenOptions::new(),
+        rhizodb::OpenOptions::new().multi_process(true),
+    ] {
+        let error = options.open(&path).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}");
+        assert!(error.to_string().contains("import the dump"), "{error}");
+    }
+    let read_only = rhizodb::OpenOptions::new()
+        .read_only(true)
+        .open(&path)
+        .unwrap_err();
+    let refused = if cfg!(windows) {
+        ErrorKind::ReadOnly
+    } else {
+        ErrorKind::ImportIncomplete
+    };
+    assert_eq!(read_only.kind(), refused, "{read_only}");
+    let fresh = directory.path().join("fresh.rhizodb");
+    Database::open(&fresh)
+        .unwrap()
+        .import(io::BufReader::new(std::fs::File::open(&dump).unwrap()))
+        .unwrap();
+    let reopened = Database::open(&fresh).unwrap();
+    reopened.check().unwrap();
+    assert_eq!(single(&reopened, "MATCH (n:N) RETURN count(n)"), int(50000));
+}
+
+#[test]
+fn a_writer_of_a_newer_term_whose_import_died_reopens_fenced_and_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = long_dump(directory.path());
+    let path = directory.path().join("new.rhizodb");
+    import_killed(&dump, &path, "promote");
+    assert_eq!(
+        Database::open(&path).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+}
+
+/// Starts a child that imports `dump` into `path` in a multi-process session and pauses on its
+/// 400th read until `paused` is removed, and waits until it paused.
+fn paused_importer(
+    dump: &std::path::Path,
+    path: &std::path::Path,
+    paused: &std::path::Path,
+) -> std::process::Child {
+    let importer = child(
+        "killed_import_child",
+        &[
+            (KILLED_DUMP_ENV, dump.as_os_str()),
+            (KILLED_DATABASE_ENV, path.as_os_str()),
+            (KILLED_MODE_ENV, paused.as_os_str()),
+        ],
+    )
+    .spawn()
+    .unwrap();
+    let started = std::time::Instant::now();
+    while !paused.exists() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(120));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    importer
+}
+
+fn joiner(path: &std::path::Path, expect: &str) -> std::process::Command {
+    child(
+        "joined_session_child",
+        &[
+            (JOINED_DATABASE_ENV, path.as_os_str()),
+            (JOINED_EXPECT_ENV, expect.as_ref()),
+        ],
+    )
+}
+
+#[test]
+fn a_process_that_joins_during_a_live_import_opens_beside_its_mark() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = long_dump(directory.path());
+    let path = directory.path().join("graph.rhizodb");
+    let holder = rhizodb::OpenOptions::new()
+        .multi_process(true)
+        .open(&path)
+        .unwrap();
+    let paused = directory.path().join("paused");
+    let mut importer = paused_importer(&dump, &path, &paused);
+    let mut joined = joiner(&path, "opens").spawn().unwrap();
+    std::fs::remove_file(&paused).unwrap();
+    assert!(importer.wait().unwrap().success());
+    assert!(joined.wait().unwrap().success());
+    drop(holder);
+}
+
+#[test]
+fn a_process_that_joins_after_the_importer_died_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = long_dump(directory.path());
+    let path = directory.path().join("graph.rhizodb");
+    let holder = rhizodb::OpenOptions::new()
+        .multi_process(true)
+        .open(&path)
+        .unwrap();
+    let paused = directory.path().join("paused");
+    let mut importer = paused_importer(&dump, &path, &paused);
+    importer.kill().unwrap();
+    importer.wait().unwrap();
+    assert!(joiner(&path, "refused").status().unwrap().success());
+    drop(holder);
+    assert_eq!(
+        rhizodb::OpenOptions::new()
+            .multi_process(true)
+            .open(&path)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::ImportIncomplete
+    );
+}
+
+#[test]
+fn a_failed_import_leaves_a_database_that_a_second_import_and_an_export_refuse() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let source = db();
+    run(&source, "UNWIND range(1, 25000) AS i INSERT (:N {i: i})");
+    let mut dump = Vec::new();
+    source.export(&mut dump).unwrap();
+    let cut = &dump[..dump.len() - 40];
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.import(cut).unwrap_err().kind(), ErrorKind::InvalidDump);
+    assert_eq!(
+        db.import(dump.as_slice()).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+    assert_eq!(
+        db.export(Vec::new()).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+    drop(db);
+    assert_eq!(
+        Database::open(&path).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+}
+
+const PROMOTED_DATABASE_ENV: &str = "RHIZODB_PROMOTED_IMPORT_DATABASE";
+
+#[test]
+#[ignore = "child process of the promoted writer's killed import test, selected by RHIZODB_PROMOTED_IMPORT_DATABASE"]
+fn promoted_killed_import_child() {
+    let (Ok(dump), Ok(path)) = (
+        std::env::var(KILLED_DUMP_ENV),
+        std::env::var(PROMOTED_DATABASE_ENV),
+    ) else {
+        return;
+    };
+    let reader = StoppingReader {
+        file: std::fs::File::open(dump).unwrap(),
+        reads: 0,
+        stop: "exit".to_owned(),
+    };
+    let db = Database::open(path).unwrap();
+    db.promote(1, b"a").unwrap();
+    db.import(io::BufReader::new(reader)).unwrap();
+}
+
+#[test]
+fn a_promoted_writer_whose_import_died_midway_refuses_the_open_and_a_promotion() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = directory.path().join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 50000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    let path = directory.path().join("new.rhizodb");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "promoted_killed_import_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(KILLED_DUMP_ENV, &dump)
+        .env(PROMOTED_DATABASE_ENV, &path)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(KILLED_EXIT));
+    match Database::open(&path) {
+        Err(error) => assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}"),
+        Ok(db) => {
+            let promoted = db.promote(1, b"a").map(drop).unwrap_err();
+            assert_eq!(promoted.kind(), ErrorKind::ImportIncomplete, "{promoted}");
+        }
+    }
+}
+
+const ORPHANED_DUMP_ENV: &str = "RHIZODB_ORPHANED_IMPORT_DUMP";
+const ORPHANED_DATABASE_ENV: &str = "RHIZODB_ORPHANED_IMPORT_DATABASE";
+
+#[test]
+#[ignore = "child process of the orphaned import test, selected by RHIZODB_ORPHANED_IMPORT_DATABASE"]
+fn orphaned_import_child() {
+    let Ok(path) = std::env::var(ORPHANED_DATABASE_ENV) else {
+        return;
+    };
+    let options = rhizodb::OpenOptions::new().multi_process(true);
+    match std::env::var(ORPHANED_DUMP_ENV) {
+        Ok(dump) => {
+            let reader = StoppingReader {
+                file: std::fs::File::open(dump).unwrap(),
+                reads: 0,
+                stop: "exit".to_owned(),
+            };
+            options
+                .open(path)
+                .unwrap()
+                .import(io::BufReader::new(reader))
+                .unwrap();
+        }
+        Err(_) => {
+            let error = options.open(path).map(drop).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_process_that_joins_after_the_importing_process_died_refuses_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = directory.path().join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 50000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    let path = directory.path().join("new.rhizodb");
+    let holder = rhizodb::OpenOptions::new()
+        .multi_process(true)
+        .open(&path)
+        .unwrap();
+    let child = |dump: Option<&std::path::Path>| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "orphaned_import_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(ORPHANED_DATABASE_ENV, &path)
+            .stdout(std::process::Stdio::null());
+        if let Some(dump) = dump {
+            command.env(ORPHANED_DUMP_ENV, dump);
+        }
+        command.status().unwrap()
+    };
+    assert_eq!(child(Some(&dump)).code(), Some(KILLED_EXIT));
+    assert!(child(None).success(), "a joiner opened the partial file");
+    drop(holder);
+}
+
+#[test]
+fn a_dump_that_fails_in_its_first_batch_leaves_a_new_database() {
+    let db = db();
+    assert_eq!(
+        db.import(&FIXTURE.as_bytes()[..FIXTURE.len() - 10])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidDump
+    );
+    db.import(FIXTURE.as_bytes()).unwrap();
+}
+
 struct Failing {
     left: usize,
 }

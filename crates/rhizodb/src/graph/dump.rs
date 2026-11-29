@@ -24,6 +24,18 @@ impl<T: ReadTransaction> GraphTx<T> {
         ))
     }
 
+    /// Fails with [`GraphError::ImportIncomplete`] when an import into the graph began and never
+    /// committed its last batch.
+    pub(crate) fn refuse_incomplete_import(&self) -> Result<(), GraphError> {
+        match self
+            .transaction
+            .get(Table::Metadata, keys::IMPORT_IN_PROGRESS_KEY)?
+        {
+            Some(_) => Err(GraphError::ImportIncomplete),
+            None => Ok(()),
+        }
+    }
+
     fn stored_counter(&self, key: &[u8]) -> Result<u64, GraphError> {
         match self.transaction.get(Table::Metadata, key)? {
             Some(bytes) => Ok(decode_u64(&bytes)?),
@@ -108,9 +120,25 @@ impl<T: WriteTransaction> GraphTx<T> {
         }
     }
 
-    /// Moves the node and relationship counters up to `nodes` and `relationships`.
-    pub(crate) fn advance_ids(&mut self, nodes: u64, relationships: u64) -> Result<(), GraphError> {
+    /// Records that an import has begun, which every open refuses until
+    /// [`GraphTx::finish_import`] commits.
+    pub(crate) fn begin_import(&mut self) -> Result<(), GraphError> {
+        Ok(self
+            .transaction
+            .put(Table::Metadata, keys::IMPORT_IN_PROGRESS_KEY, &[])?)
+    }
+
+    /// Moves the node and relationship counters up to `nodes` and `relationships`, and clears the
+    /// mark [`GraphTx::begin_import`] wrote.
+    pub(crate) fn finish_import(
+        &mut self,
+        nodes: u64,
+        relationships: u64,
+    ) -> Result<(), GraphError> {
         self.advance_counter(keys::NEXT_NODE_ID_KEY, nodes)?;
-        self.advance_counter(keys::NEXT_RELATIONSHIP_ID_KEY, relationships)
+        self.advance_counter(keys::NEXT_RELATIONSHIP_ID_KEY, relationships)?;
+        Ok(self
+            .transaction
+            .delete(Table::Metadata, keys::IMPORT_IN_PROGRESS_KEY)?)
     }
 }
