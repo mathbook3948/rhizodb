@@ -475,3 +475,45 @@ fn a_log_beside_the_file_under_another_name_of_the_file_replays_through_the_file
     assert!(segments(&sibling).is_empty());
     assert_every_path_sees_every_commit(&[&a.real, &sibling]);
 }
+
+// ast-grep-ignore
+// A symlink's log, left under the name of one link, is found through another link beside it to the same file, as through another letter case or short name of the link on a volume that ignores case.
+#[test]
+fn a_log_left_beside_a_symlink_is_found_through_another_link_beside_it() {
+    let a = aliases();
+    older_release_layout(&a, 0);
+    let other = a.linked_file.with_file_name("other.rhizodb");
+    std::os::unix::fs::symlink(&a.real, &other).unwrap();
+    let db = Database::open(&other).unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    assert!(segments(&a.linked_file).is_empty());
+    assert_every_path_sees_every_commit(&[&a.real, &a.linked_file, &other]);
+}
+
+// ast-grep-ignore
+// A read-only open that finds the file's log under another name of the file refuses as read-only, naming the writable open that moves the log, and changes no file, rather than call the file corrupt; a multi-process open moves it as an exclusive open does.
+#[test]
+fn a_log_under_another_name_of_the_file_is_refused_read_only_and_moved_by_a_multi_process_open() {
+    let a = aliases();
+    crash_through(&a.real, &a.real);
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&segments(&a.real), &sibling);
+    let before = files(a.real.parent().unwrap());
+    let error = OpenOptions::new()
+        .read_only(true)
+        .open(&a.real)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ReadOnly, "{error}");
+    assert_eq!(files(a.real.parent().unwrap()), before);
+    let db = OpenOptions::new()
+        .multi_process(true)
+        .open(&a.real)
+        .unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    assert!(segments(&sibling).is_empty());
+    assert_every_path_sees_every_commit(&[&a.real, &sibling]);
+}

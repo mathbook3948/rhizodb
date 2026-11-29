@@ -236,3 +236,53 @@ fn a_log_left_under_another_letter_case_by_a_crash_replays_through_the_stored_na
         names()
     );
 }
+
+/// Leaves 150 commits in `graph.rhizodb`, the last 50 only in a log whose segments a crash left
+/// as `GRAPH.RHIZODB-wal-*`, as 0.2.0 named the log after the path it was given.
+fn log_left_under_another_case(directory: &Path) -> std::path::PathBuf {
+    let quiet = directory.join("graph.rhizodb");
+    crash_through(&quiet, &quiet);
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("graph.rhizodb-wal-") {
+            std::fs::rename(
+                directory.join(&name),
+                directory.join(format!("GRAPH.RHIZODB-wal-{sequence}")),
+            )
+            .unwrap();
+        }
+    }
+    quiet
+}
+
+// ast-grep-ignore
+// A log that 0.2.0 named after another letter case of the path replays through every kind of open that writes, and a read-only open refuses as read-only until one has moved it, never as corrupt.
+#[test]
+fn a_log_an_older_release_named_in_another_letter_case_replays_on_any_open_that_writes() {
+    for multi_process in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let quiet = log_left_under_another_case(directory.path());
+        let error = OpenOptions::new()
+            .read_only(true)
+            .open(&quiet)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ReadOnly, "{error}");
+        let db = OpenOptions::new()
+            .multi_process(multi_process)
+            .open(&quiet)
+            .unwrap();
+        assert_eq!(count(&db), 150, "multi_process {multi_process}");
+        drop(db);
+        let names: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+            "{names:?}"
+        );
+        let db = OpenOptions::new().read_only(true).open(&quiet).unwrap();
+        assert_eq!(count(&db), 150);
+    }
+}

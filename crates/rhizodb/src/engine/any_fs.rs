@@ -307,29 +307,50 @@ impl Resolved {
         let Ok(file) = std::fs::canonicalize(self.real.path()) else {
             return Ok(None);
         };
-        let mut bases: Vec<String> = Vec::new();
-        for entry in std::fs::read_dir(&self.real.directory)? {
-            let Ok(name) = entry?.file_name().into_string() else {
-                continue;
-            };
-            let Some((base, _)) = name.rsplit_once("-wal-") else {
-                continue;
-            };
-            if base == self.real.name
-                || bases.iter().any(|known| known == base)
-                || super::wal::segment_sequence(base, &name).is_none()
-            {
-                continue;
-            }
-            if std::fs::canonicalize(self.real.directory.join(base)).ok() == Some(file.clone()) {
-                bases.push(base.to_owned());
+        let mut directories = vec![&self.real.directory];
+        if self.given.directory != self.real.directory {
+            directories.push(&self.given.directory);
+        }
+        for directory in directories {
+            let own = (directory == &self.real.directory).then_some(self.real.name.as_str());
+            if let Some(name) = other_name_with_a_log(directory, own, &file)? {
+                return Ok(Some(Place {
+                    directory: directory.clone(),
+                    name,
+                }));
             }
         }
-        Ok(bases.into_iter().next().map(|name| Place {
-            directory: self.real.directory.clone(),
-            name,
-        }))
+        Ok(None)
     }
+}
+
+// ast-grep-ignore
+// A name in `directory` other than `own` that reaches `file`, a canonical path, and has log segments named after it, as another letter case or short name of the file or of a symlink to it does on a volume that ignores case. Another spelling reaches only the file it names, so a case-sensitive volume's other file of that spelling never counts.
+fn other_name_with_a_log(
+    directory: &Path,
+    own: Option<&str>,
+    file: &Path,
+) -> io::Result<Option<String>> {
+    let mut checked: Vec<String> = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let Some((base, _)) = name.rsplit_once("-wal-") else {
+            continue;
+        };
+        if Some(base) == own
+            || checked.iter().any(|known| known == base)
+            || super::wal::segment_sequence(base, &name).is_none()
+        {
+            continue;
+        }
+        checked.push(base.to_owned());
+        if std::fs::canonicalize(directory.join(base)).ok().as_deref() == Some(file) {
+            return Ok(Some(base.to_owned()));
+        }
+    }
+    Ok(None)
 }
 
 fn refuse_hard_links(real: &Path) -> io::Result<()> {
@@ -467,8 +488,9 @@ pub(crate) fn open_path_read_only(
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
     const STRAY: EngineError = EngineError::ReadOnly(
-        "move the log that an older release left beside a symlink to the file, under the \
-         symlink's name, to the file, which one open that writes does",
+        "move the log that an older release or a crash left beside a symlink to the file, or \
+         under another spelling of the file's name, under the file's name, which one open that \
+         writes does",
     );
     let stray = !resolved.stray_segments()?.is_empty();
     if stray && !resolved.real.segments()?.is_empty() {
