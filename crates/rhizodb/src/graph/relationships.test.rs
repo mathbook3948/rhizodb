@@ -77,6 +77,10 @@ proptest! {
         for slot in 0..CHUNK_SLOTS {
             prop_assert_eq!(chunk.get(slot).unwrap(), model.get(&slot).cloned());
         }
+        for slot in 0..CHUNK_SLOTS {
+            let read = chunk.record(slot).unwrap().map(|record| record.encode());
+            prop_assert_eq!(read, model.get(&slot).cloned());
+        }
         for (slot, record) in &model {
             let decoded = RelationshipRecord::decode(record).unwrap();
             prop_assert_eq!(chunk.rel_type(*slot).unwrap(), Some(decoded.rel_type.id()));
@@ -171,7 +175,12 @@ proptest! {
         let stored = with_checksum(&KEY, stored);
         if let Ok(chunk) = ChunkRef::parse(&KEY, &stored) {
             for slot in 0..CHUNK_SLOTS {
-                let _ = chunk.get(slot);
+                let whole = chunk.get(slot).map(|record| {
+                    record.map(|record| RelationshipRecord::decode(&record))
+                });
+                if let (Ok(Some(Ok(whole))), Ok(Some(record))) = (whole, chunk.record(slot)) {
+                    prop_assert_eq!(record.encode(), whole.encode());
+                }
                 let _ = chunk.rel_type(slot);
                 let _ = chunk.keys(slot);
                 for key in 0..6 {
@@ -516,6 +525,10 @@ proptest! {
                 kept.get(slot).unwrap().map(|record| record.to_vec()),
                 decoded.get(slot).unwrap().map(|record| record.to_vec())
             );
+            let whole = decoded.get(slot).unwrap().map(|record| record.to_vec());
+            let read = |edit: &ChunkEdit| edit.record(slot).unwrap().map(|record| record.encode());
+            prop_assert_eq!(read(&kept), whole.clone());
+            prop_assert_eq!(read(&decoded), whole);
         }
         let entries = |edit: &ChunkEdit| -> Vec<(usize, Vec<u8>)> {
             edit.entries().unwrap().into_iter().map(|(slot, record)| (slot, record.to_vec())).collect()
