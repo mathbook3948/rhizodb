@@ -1,6 +1,7 @@
 //! Opens a database with `OpenOptions::multi_process` beside a `-shm` side file that is shorter
 //! or longer than this build maps, left between sessions or truncated under a live session by
-//! another program, with real files and real child processes.
+//! another program, with real files and real child processes. Windows refuses to change the
+//! length of a file another process maps, so the cases under a live session run on Unix alone.
 
 mod support;
 
@@ -197,6 +198,7 @@ fn a_side_file_left_by_a_first_process_killed_before_it_reset_it_is_reset_by_the
 
 /// A live session's side file cut to `len`: the open that joins next must refuse cleanly, and
 /// once the live process is gone, by whatever means, the next session must open the file.
+#[cfg(unix)]
 fn truncated_under_a_live_session(len: u64) -> String {
     let (_directory, path) = database();
     let mut holder = Holder::spawn(&path);
@@ -223,12 +225,14 @@ fn truncated_under_a_live_session(len: u64) -> String {
 
 // ast-grep-ignore
 // A process of the session dies of SIGBUS once it touches a word past the new end, which a truncation by another program, outside the engine's contract, causes, and the next session must still open.
+#[cfg(unix)]
 #[test]
 fn the_session_after_a_live_side_file_cut_past_its_header_opens_the_file() {
     let outcome = truncated_under_a_live_session(16_384);
     assert!(outcome.ends_with("next session count 4"), "{outcome}");
 }
 
+#[cfg(unix)]
 #[test]
 fn the_session_after_a_live_side_file_cut_to_nothing_opens_the_file() {
     let outcome = truncated_under_a_live_session(0);
@@ -237,6 +241,7 @@ fn the_session_after_a_live_side_file_cut_to_nothing_opens_the_file() {
 
 /// Changes a live session's side file as a first process of another build would have left it,
 /// and returns how an open that joins it fails, read-write and read-only alike.
+#[cfg(unix)]
 fn join_beside(change: impl FnOnce(&std::fs::File)) -> rhizodb::ErrorKind {
     let (_directory, path) = database();
     let mut holder = Holder::spawn(&path);
@@ -270,6 +275,7 @@ fn a_join_of_a_side_file_of_another_layout_fails_as_database_already_open() {
 
 // ast-grep-ignore
 // A build with a smaller word area grows the side file only as far as its own words.
+#[cfg(unix)]
 #[test]
 fn a_join_of_a_side_file_shorter_than_this_build_maps_fails_as_database_already_open() {
     let kind = join_beside(|file| file.set_len(MAPPED / 2).unwrap());
