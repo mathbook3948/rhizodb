@@ -88,7 +88,14 @@ impl Place {
             match listed_name(&place.name, inode, list(&place.directory)?) {
                 Listed::AsIs => return Ok(place),
                 Listed::As(name) => return Ok(Self { name, ..place }),
-                Listed::Unsettled => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Listed::Unsettled => {
+                    eprintln!(
+                        "DIAG unsettled listing for {} inode {inode}: {:?}",
+                        place.name,
+                        list(&place.directory)?
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
             }
         }
         Err(io::Error::other(format!(
