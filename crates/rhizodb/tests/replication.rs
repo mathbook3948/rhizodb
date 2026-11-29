@@ -676,6 +676,19 @@ fn a_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_own_older_
 }
 
 // ast-grep-ignore
+// A writer that demoted itself and heard of no newer term cannot take its old term back, since the demotion ended that term on this file, so the promotion diverges rather than fences.
+#[test]
+fn a_demoted_writer_that_promotes_its_old_term_again_diverges() {
+    let old = Database::in_memory().unwrap();
+    old.promote(1, b"old").unwrap();
+    insert(&old, 0);
+    old.demote(WAIT).unwrap();
+    assert_eq!(old.role(), Role::Replica);
+    let error = old.promote(1, b"old").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Diverged, "{error}");
+}
+
+// ast-grep-ignore
 // A demotion alone makes a promotion of the old term diverge, but a writer that heard of a newer term before it was demoted is fenced instead, so the host learns that term is over.
 #[test]
 fn a_demoted_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_old_term() {
