@@ -49,6 +49,7 @@ Writes from several processes of one machine to one database file, relationships
 
 ### Fixed
 
+- An open with `OpenOptions::multi_process` on macOS or Windows through a path that spells the file in another letter case than the one it is stored under no longer fails with `ErrorKind::CorruptData` "the log that a multi-process session published kept being released while it was read". An open that resolved the path while another process was still creating the file kept the spelling the path gave, so it looked for the session's log under a name the directory did not list. Such an open now resolves the name again once the file exists.
 - `OpenOptions::replica` refuses a file that holds a writer's changes with `ErrorKind::NotReplica` before it writes to the file. Before, it first wrote both header slots, and after an unclean shutdown it also checkpointed the replayed log into the file and removed the log.
 - An open of a file that an unclean shutdown left, and that fails as `ErrorKind::CorruptData` on a damaged page, leaves the file and its log as it found them. Before, it could write the replayed commits into the file and remove the log first, or grow the file by a checkpoint that then failed.
 - An open that fails as `ErrorKind::CorruptData` on a damaged page of a cleanly closed file no longer rewrites both header slots first.

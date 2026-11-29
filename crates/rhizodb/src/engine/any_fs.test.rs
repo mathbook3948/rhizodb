@@ -271,3 +271,38 @@ fn an_open_kept_out_by_a_holder_of_a_file_without_a_log_refuses_once_the_bound_p
         "the refused open waited {waited:?}"
     );
 }
+
+// ast-grep-ignore
+// An open that resolved the path before another process created the file under another letter case still names the log and the side file after the file as it is stored, since it resolves the name again once the file exists, so it joins that process's session rather than look for a log under the spelling it was given.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn an_open_that_resolved_before_another_spelling_created_the_file_names_its_files_as_stored() {
+    use crate::engine::crash_point;
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let creator = directory.clone();
+    crash_point::die_at(Some((
+        "shared-open-named",
+        1,
+        Box::new(move || {
+            crate::engine::store::create_database_if_missing(&OsFs::new(&creator), "Graph.rhizodb")
+                .unwrap();
+        }),
+    )));
+    let opened = open_path_shared(&directory.join("graph.rhizodb"), EngineOptions::default());
+    crash_point::die_at(None);
+    let engine = opened.unwrap();
+    let names: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    drop(engine);
+    assert!(
+        names.iter().all(|name| name.starts_with("Graph.rhizodb")),
+        "{names:?}"
+    );
+    assert!(
+        names.iter().any(|name| name == "Graph.rhizodb-shm"),
+        "{names:?}"
+    );
+}
