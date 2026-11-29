@@ -1051,6 +1051,62 @@ mod crash {
             assert_eq!(count(&writer).unwrap(), [vec![Value::Integer(2)]]);
         }
 
+        fn gapped_older_changes() -> (Database, Database, crate::replication::Changes) {
+            let writer = open_on(&SimFs::new(), false);
+            writer.promote(1, b"w").unwrap();
+            insert(&writer, 1);
+            let replica = open_on(&SimFs::new(), true);
+            sync(&writer, &replica).unwrap();
+            insert(&writer, 2);
+            let skipped = writer.position();
+            store(&writer, b"format_version", &OLDER.to_be_bytes());
+            let changes = writer.changes_since(&skipped, 1 << 20).unwrap();
+            (writer, replica, changes)
+        }
+
+        #[test]
+        fn a_replica_that_refuses_older_changes_with_a_gap_keeps_serving_reads() {
+            let (_writer, replica, changes) = gapped_older_changes();
+            let waited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let hooked = Arc::clone(&waited);
+            replica.graph.hook_reads(Arc::new(move |point| {
+                if point == 2 {
+                    hooked.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+            let error = replica.apply(&changes).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Gap);
+            assert!(
+                !waited.load(std::sync::atomic::Ordering::SeqCst),
+                "a refused apply made reads wait for an upgrade"
+            );
+            assert!(!replica.graph.upgrade_pending());
+            assert_eq!(count(&replica).unwrap(), [vec![Value::Integer(1)]]);
+        }
+
+        #[test]
+        fn a_replica_whose_apply_panics_before_it_publishes_an_older_format_keeps_serving_reads() {
+            let writer = open_on(&SimFs::new(), false);
+            writer.promote(1, b"w").unwrap();
+            insert(&writer, 1);
+            let replica = open_on(&SimFs::new(), true);
+            sync(&writer, &replica).unwrap();
+            let before = replica.position();
+            store(&writer, b"format_version", &OLDER.to_be_bytes());
+            let changes = writer.changes_since(&before, 1 << 20).unwrap();
+            replica.graph.hook_reads(Arc::new(|point| {
+                assert_ne!(
+                    point, 2,
+                    "the apply panics after it marks the graph pending"
+                );
+            }));
+            let panicked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replica.apply(&changes)));
+            assert!(panicked.is_err());
+            assert!(!replica.graph.upgrade_pending());
+            assert_eq!(count(&replica).unwrap(), [vec![Value::Integer(1)]]);
+        }
+
         fn large_older_file() -> (SimFs, Vec<Vec<Value>>, Vec<u8>) {
             large_older_file_followed_by(None)
         }
