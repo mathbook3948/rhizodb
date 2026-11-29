@@ -569,3 +569,60 @@ fn a_stored_chunk_that_fails_to_read_fails_to_load_as_it_did_when_decoded_whole(
         format!("{error:?}")
     );
 }
+
+fn distances() -> impl Strategy<Value = (u64, Vec<u64>)> {
+    (0u32..=64, any::<u64>()).prop_flat_map(|(width, base)| {
+        let mask = u64::MAX.checked_shr(64 - width).unwrap_or(0);
+        (
+            Just(base),
+            prop::collection::vec(any::<u64>().prop_map(move |value| value & mask), 0..=40),
+        )
+    })
+}
+
+fn packs_as_bitwise(base: u64, distances: &[u64]) -> Result<(), TestCaseError> {
+    let mut packed = Vec::new();
+    put_packed(&mut packed, base, distances.iter().copied());
+    let mut bitwise = Vec::new();
+    put_packed_bitwise(&mut bitwise, base, distances.iter().copied());
+    prop_assert_eq!(packed, bitwise);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::test_scale::cases(64)))]
+
+    #[test]
+    fn packing_writes_the_bytes_of_packing_bit_by_bit((base, distances) in distances()) {
+        packs_as_bitwise(base, &distances)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::test_scale::cases(4096)))]
+
+    #[test]
+    #[ignore = "left out of mise run check, run by mise run random"]
+    fn packing_writes_the_bytes_of_packing_bit_by_bit_for_many_columns(
+        (base, distances) in distances(),
+    ) {
+        packs_as_bitwise(base, &distances)?;
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::test_scale::cases(32)))]
+
+    #[test]
+    fn a_record_decoded_from_the_columns_encodes_as_the_record_put(edits in edits()) {
+        let (edit, model) = edited(edits);
+        let Some(stored) = edit.encode(&KEY).unwrap() else {
+            return Ok(());
+        };
+        let chunk = ChunkRef::parse(&KEY, &stored).unwrap();
+        for slot in 0..CHUNK_SLOTS {
+            let read = chunk.record(slot).unwrap().map(|record| record.encode());
+            prop_assert_eq!(read, model.get(&slot).cloned());
+        }
+    }
+}
