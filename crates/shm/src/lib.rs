@@ -1,7 +1,7 @@
 //! The operating-system calls that RhizoDB's multi-process sessions need and that no safe crate
 //! covers: a shared mapping of a file seen only as atomic words, byte-range locks, growth of a
-//! file with its blocks reserved, whether a file lies on a local file system, and how many hard
-//! links a file has.
+//! file with its blocks reserved, whether a file lies on a local file system, how many hard
+//! links a file has, and a move of a file on Windows that never replaces another.
 //!
 //! Every lock here is one the operating system releases when its holder dies. On Linux the
 //! locks are open-file-description locks, so closing another descriptor of the file drops none
@@ -15,6 +15,7 @@ use std::io;
 
 mod lock;
 mod map;
+mod rename;
 mod space;
 
 pub use lock::Lock;
@@ -24,6 +25,7 @@ pub use lock::lock;
 pub use lock::try_lock;
 pub use lock::unlock;
 pub use map::Mapping;
+pub use rename::rename_without_replacing;
 pub use space::FileId;
 pub use space::file_id;
 pub use space::is_local;
