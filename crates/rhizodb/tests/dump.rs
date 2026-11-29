@@ -667,6 +667,130 @@ fn a_failed_import_leaves_a_database_that_a_second_import_and_an_export_refuse()
     );
 }
 
+const PROMOTED_DATABASE_ENV: &str = "RHIZODB_PROMOTED_IMPORT_DATABASE";
+
+#[test]
+#[ignore = "child process of the promoted writer's killed import test, selected by RHIZODB_PROMOTED_IMPORT_DATABASE"]
+fn promoted_killed_import_child() {
+    let (Ok(dump), Ok(path)) = (
+        std::env::var(KILLED_DUMP_ENV),
+        std::env::var(PROMOTED_DATABASE_ENV),
+    ) else {
+        return;
+    };
+    let reader = StoppingReader {
+        file: std::fs::File::open(dump).unwrap(),
+        reads: 0,
+        stop: "exit".to_owned(),
+    };
+    let db = Database::open(path).unwrap();
+    db.promote(1, b"a").unwrap();
+    db.import(io::BufReader::new(reader)).unwrap();
+}
+
+#[test]
+fn a_promoted_writer_whose_import_died_midway_refuses_the_open_and_a_promotion() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = directory.path().join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 50000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    let path = directory.path().join("new.rhizodb");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "promoted_killed_import_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(KILLED_DUMP_ENV, &dump)
+        .env(PROMOTED_DATABASE_ENV, &path)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(KILLED_EXIT));
+    match Database::open(&path) {
+        Err(error) => assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}"),
+        Ok(db) => {
+            let promoted = db.promote(1, b"a").map(drop).unwrap_err();
+            assert_eq!(promoted.kind(), ErrorKind::ImportIncomplete, "{promoted}");
+        }
+    }
+}
+
+const ORPHANED_DUMP_ENV: &str = "RHIZODB_ORPHANED_IMPORT_DUMP";
+const ORPHANED_DATABASE_ENV: &str = "RHIZODB_ORPHANED_IMPORT_DATABASE";
+
+#[test]
+#[ignore = "child process of the orphaned import test, selected by RHIZODB_ORPHANED_IMPORT_DATABASE"]
+fn orphaned_import_child() {
+    let Ok(path) = std::env::var(ORPHANED_DATABASE_ENV) else {
+        return;
+    };
+    let options = rhizodb::OpenOptions::new().multi_process(true);
+    match std::env::var(ORPHANED_DUMP_ENV) {
+        Ok(dump) => {
+            let reader = StoppingReader {
+                file: std::fs::File::open(dump).unwrap(),
+                reads: 0,
+                stop: "exit".to_owned(),
+            };
+            options
+                .open(path)
+                .unwrap()
+                .import(io::BufReader::new(reader))
+                .unwrap();
+        }
+        Err(_) => {
+            let error = options.open(path).map(drop).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}");
+        }
+    }
+}
+
+#[test]
+fn a_process_that_joins_after_the_importing_process_died_refuses_the_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = directory.path().join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 50000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    let path = directory.path().join("new.rhizodb");
+    let holder = rhizodb::OpenOptions::new()
+        .multi_process(true)
+        .open(&path)
+        .unwrap();
+    let child = |dump: Option<&std::path::Path>| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "orphaned_import_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env(ORPHANED_DATABASE_ENV, &path)
+            .stdout(std::process::Stdio::null());
+        if let Some(dump) = dump {
+            command.env(ORPHANED_DUMP_ENV, dump);
+        }
+        command.status().unwrap()
+    };
+    assert_eq!(child(Some(&dump)).code(), Some(KILLED_EXIT));
+    assert!(child(None).success(), "a joiner opened the partial file");
+    drop(holder);
+}
+
 #[test]
 fn a_dump_that_fails_in_its_first_batch_leaves_a_new_database() {
     let db = db();
