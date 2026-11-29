@@ -114,7 +114,7 @@ pub(crate) const FORMAT_VERSION: u32 = 16;
 /// The graph format and keyword tokenizer of this build in one word, which every process of a
 /// multi-process session must share.
 pub(crate) fn build_identity() -> u64 {
-    twox_hash::XxHash3_64::oneshot_with_seed(u64::from(FORMAT_VERSION), &tokenize::fingerprint())
+    twox_hash::XxHash3_64::oneshot_with_seed(u64::from(FORMAT_VERSION), tokenize::fingerprint())
 }
 
 /// The graph format a write of `value` under `key` of the metadata table records, when it is
@@ -138,8 +138,7 @@ pub(crate) fn older_format_put(key: &[u8], value: &[u8]) -> Option<u32> {
         }
         return (version < FORMAT_VERSION).then_some(version);
     }
-    (key == keys::TOKENIZER_KEY && value != tokenize::fingerprint().as_slice())
-        .then_some(FORMAT_VERSION)
+    (key == keys::TOKENIZER_KEY && value != tokenize::fingerprint()).then_some(FORMAT_VERSION)
 }
 
 enum Upgrade {

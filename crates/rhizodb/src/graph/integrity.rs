@@ -252,7 +252,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             },
         }
         let tokenizer = self.transaction.get(Table::Metadata, keys::TOKENIZER_KEY)?;
-        if tokenizer != Some(tokenize::fingerprint()) {
+        if tokenizer.as_deref() != Some(tokenize::fingerprint()) {
             violations.push(IntegrityViolation::TokenizerMismatch);
         }
         Ok(())
