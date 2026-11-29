@@ -126,6 +126,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Every process of a session, a writer included, catches up from a thread of its own while idle, and records its oldest tree and its oldest pin in its slot, since a checkpoint in any other process reads both.
 - A writer that adopts a header records the space it freed as a checkpoint of its own does, so space that a tree of the generation before still reaches stays held.
 - A checkpoint gives its header a generation above every header in the file, a stage's header that a dead process left included, so no later open chooses that stage's header over it.
+- A checkpoint that finds such a stage's header writes its process's last header again above it before it trims the file or reuses a block.
 - Before a read or write transaction begins, a process compares the log end the side file publishes with the last LSN it holds, and begins at once when they match.
 - When records are new, the process reads them from the log segments up to the published end, checks each record's checksum and chain hash, and applies it to its memtable, as an open replays the log.
 - A process never reads a record past the published end, so it never sees a record that is still being appended or that a dead writer tore.
