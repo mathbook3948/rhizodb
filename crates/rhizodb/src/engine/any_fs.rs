@@ -333,8 +333,19 @@ fn link_count(path: &Path) -> io::Result<u64> {
 /// segments that an older release named after a symlink to the file move beside the file once
 /// the open finds the log missing, or finds that an earlier move stopped part way.
 pub(crate) fn open_path(path: &Path, options: EngineOptions) -> Result<Engine<AnyFs>, EngineError> {
+    let engine = open_path_deferred(path, options)?;
+    engine.finish_open()?;
+    Ok(engine)
+}
+
+/// Opens the database file at `path` as [`open_path`] does, but leaves every write the open
+/// makes to an existing file for [`Engine::finish_open`], as [`Engine::open_deferred`] does.
+pub(crate) fn open_path_deferred(
+    path: &Path,
+    options: EngineOptions,
+) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
-    let open = || Engine::open(resolved.fs(), &resolved.real.name, options);
+    let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
     if resolved.stray_segments()?.is_empty() {
         return open();
     }

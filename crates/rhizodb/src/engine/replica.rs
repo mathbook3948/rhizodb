@@ -398,13 +398,26 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// writer holds.
     pub(crate) fn declare_replica(&self) -> Result<(), EngineError> {
         let writer = self.lock_writer()?;
+        if self.becomes_replica(writer.last_lsn)? {
+            self.write_replication(|replication| replication.replica = true)?;
+            self.set_role(Role::Replica);
+        }
+        Ok(())
+    }
+
+    /// Fails as [`Engine::declare_replica`] would, writing nothing, so an open that was asked
+    /// for a replica refuses a writer's file before it writes to it.
+    pub(crate) fn refuse_unless_replica(&self) -> Result<(), EngineError> {
+        let last_lsn = lock(&self.shared.writer).last_lsn;
+        self.becomes_replica(last_lsn).map(drop)
+    }
+
+    // ast-grep-ignore
+    // Whether declaring this database a replica records that it is one, failing when it holds a writer's changes up to `last_lsn`.
+    fn becomes_replica(&self, last_lsn: u64) -> Result<bool, EngineError> {
         match self.role() {
-            Role::Replica => Ok(()),
-            Role::Writer if writer.last_lsn == 0 && self.epochs().is_empty() => {
-                self.write_replication(|replication| replication.replica = true)?;
-                self.set_role(Role::Replica);
-                Ok(())
-            }
+            Role::Replica => Ok(false),
+            Role::Writer if last_lsn == 0 && self.epochs().is_empty() => Ok(true),
             Role::Writer | Role::Fenced => Err(refuse(
                 ErrorKind::NotReplica,
                 "the file holds a writer's changes, so it opens as a replica only after a demotion"

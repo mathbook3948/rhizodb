@@ -74,6 +74,7 @@ use super::view::prefix_end;
 use super::wal::Detached;
 use super::wal::LogIdentity;
 use super::wal::Segment;
+use super::wal::TornTail;
 use super::wal::Wal;
 use super::wal::retained_segments;
 use super::wal::segment_files;
@@ -312,6 +313,9 @@ struct Shared<F: FileSystem> {
     needed: AtomicU64,
     log_first: AtomicU64,
     retention: Mutex<Retention>,
+    // ast-grep-ignore
+    // The writes a deferred open has yet to make, which keep every write and checkpoint out until finish_open makes them.
+    opening: Mutex<Option<Opening>>,
     compaction_due: AtomicBool,
     session: Option<Session>,
     left_to_session: AtomicBool,
@@ -616,12 +620,26 @@ fn find_live_blocks(
 enum Log {
     /// In its own log, which it replays or recovers.
     Own,
+    /// In its own log, which it replays without changing any file, leaving every write an open
+    /// makes for [`Engine::finish_open`].
+    Deferred,
     /// In the published log of its session, which it already replayed into `layers`.
     Replayed {
         layers: Arc<Layers>,
         replayed: Replayed,
         tail: Option<Tail>,
     },
+}
+
+// ast-grep-ignore
+// What an open whose writes were deferred still writes in finish_open.
+#[derive(Debug)]
+enum Opening {
+    /// A cleanly closed file starts a new log, keeping the log it kept for peers.
+    Clean(Retained),
+    /// A file after an unclean shutdown cuts off its log's torn tail, writes every replayed
+    /// commit into the file, and starts a new log.
+    Recovered(TornTail),
 }
 
 const JOIN_TRIES: usize = 1000;
@@ -978,10 +996,48 @@ fn make_replayed_log_durable<F: FileSystem>(fs: &F, wal: &Wal<F>) -> Result<(), 
     }
 }
 
+// ast-grep-ignore
+// Starts the new log after the durable clean header, keeping `retained` for peers, and makes it the writer's.
+fn begin_log<F: FileSystem + 'static>(
+    shared: &Shared<F>,
+    writer: &mut Writer<F>,
+    durable: &mut Durable,
+    retained: &Retained,
+) -> Result<(), EngineError> {
+    let (wal, header) = start_log(
+        &shared.fs,
+        &shared.name,
+        &shared.pages,
+        &durable.header,
+        retained,
+        writer.last_lsn,
+        writer.last_hlc,
+        shared.options.segment_target,
+    )?;
+    shared.publish_header(&header);
+    shared
+        .needed
+        .store(header.wal.first_segment, Ordering::Relaxed);
+    *lock(&shared.identity) = Identity {
+        database_id: header.database_id,
+        replication: header.replication,
+    };
+    durable.header = header;
+    shared.wal_bytes.store(wal.size(), Ordering::Relaxed);
+    shared
+        .log_first
+        .store(wal.first_sequence(), Ordering::Relaxed);
+    let mut wal = wal;
+    if shared.session.is_some() {
+        wal.share();
+    }
+    writer.wal = Some(wal);
+    Ok(())
+}
+
 fn make_recovery_durable<F: FileSystem + 'static>(
     shared: &Shared<F>,
-    fs: &Arc<F>,
-    name: &str,
+    torn: Option<TornTail>,
 ) -> Result<(), EngineError> {
     let mut writer = lock(&shared.writer);
     shared.keeping_free_space.store(true, Ordering::Release);
@@ -1002,41 +1058,17 @@ fn make_recovery_durable<F: FileSystem + 'static>(
         return Err(EngineError::Poisoned);
     }
     lock(&shared.droppable).take();
-    let recovered_from = writer.wal.take().map_or(0, |wal| wal.first_sequence());
-    let hlc = hybrid_clock_after(writer.last_hlc);
-    let (wal, header) = start_log(
-        fs,
-        name,
-        &shared.pages,
-        &durable.header,
-        &Retained {
-            from: recovered_from,
-            peers: shared.retained_area(&durable.header).peers,
-        },
-        writer.last_lsn,
-        hlc,
-        shared.options.segment_target,
-    )?;
-    shared.publish_header(&header);
-    shared
-        .needed
-        .store(header.wal.first_segment, Ordering::Relaxed);
-    *lock(&shared.identity) = Identity {
-        database_id: header.database_id,
-        replication: header.replication,
-    };
-    durable.header = header;
-    drop(durable);
-    writer.last_hlc = hlc;
-    shared.wal_bytes.store(wal.size(), Ordering::Relaxed);
-    shared
-        .log_first
-        .store(wal.first_sequence(), Ordering::Relaxed);
-    let mut wal = wal;
-    if shared.session.is_some() {
-        wal.share();
+    if let (Some(torn), Some(wal)) = (torn, writer.wal.as_mut()) {
+        wal.repair(torn)?;
     }
-    writer.wal = Some(wal);
+    let recovered_from = writer.wal.take().map_or(0, |wal| wal.first_sequence());
+    writer.last_hlc = hybrid_clock_after(writer.last_hlc);
+    let retained = Retained {
+        from: recovered_from,
+        peers: shared.retained_area(&durable.header).peers,
+    };
+    begin_log(shared, &mut writer, &mut durable, &retained)?;
+    drop(durable);
     if shared.holds_too_much_free_space() {
         shared.compact_unless_held();
     }
@@ -1100,6 +1132,45 @@ impl<F: FileSystem + 'static> Engine<F> {
         let file = open_or_create_whole_or_not_at_all(&*fs, name)?;
         session::remove_left_side(&*fs, name);
         Self::open_loaded(fs, name, load(file, &options)?, options)
+    }
+
+    /// Opens the database file `name` on `fs` as [`Engine::open`] does, but writes nothing to
+    /// an existing file: it reads the file and replays its log into memory, and starts the new
+    /// log or makes the replayed commits durable only in [`Engine::finish_open`], which the
+    /// caller runs once it found the database readable. Dropping it before then writes nothing.
+    pub(crate) fn open_deferred(
+        fs: Arc<F>,
+        name: &str,
+        options: EngineOptions,
+    ) -> Result<Self, EngineError> {
+        let file = open_or_create_whole_or_not_at_all(&*fs, name)?;
+        let loaded = load(file, &options)?;
+        Self::start(fs, name, loaded, options, false, None, Log::Deferred)
+    }
+
+    /// Makes the writes [`Engine::open_deferred`] left: a new log after a clean header, or the
+    /// recovery of the log an unclean shutdown left. Does nothing for an engine opened any
+    /// other way, or a second time. A failure poisons the engine, which then writes nothing
+    /// more.
+    pub(crate) fn finish_open(&self) -> Result<(), EngineError> {
+        let shared = &*self.shared;
+        let Some(opening) = lock(&shared.opening).take() else {
+            return Ok(());
+        };
+        let finished = match opening {
+            Opening::Clean(retained) => {
+                let mut writer = lock(&shared.writer);
+                let mut durable = lock(&shared.durable);
+                writer.last_hlc = hybrid_clock_after(writer.last_hlc);
+                begin_log(shared, &mut writer, &mut durable, &retained)
+                    .map(|()| shared.pages.note_synced(durable.header.generation))
+            }
+            Opening::Recovered(torn) => make_recovery_durable(shared, Some(torn)),
+        };
+        if let Err(error) = &finished {
+            shared.poison_with(error);
+        }
+        finished
     }
 
     /// Opens the existing database file `name` on `fs` under a shared lock, which any number of
@@ -1348,6 +1419,8 @@ impl<F: FileSystem + 'static> Engine<F> {
         } = loaded;
         let loaded_generation = header.generation;
         let published = matches!(log, Log::Replayed { .. });
+        let deferred = matches!(log, Log::Deferred);
+        let mut opening = None;
         let mut joined_tail = None;
         let (layers, mut replayed) = match log {
             Log::Replayed {
@@ -1358,7 +1431,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 joined_tail = tail;
                 (layers, replayed)
             }
-            Log::Own => (
+            Log::Own | Log::Deferred => (
                 Arc::new(Layers {
                     active: Arc::new(Memtable::default()),
                     frozen: None,
@@ -1401,6 +1474,9 @@ impl<F: FileSystem + 'static> Engine<F> {
                 Some(wal)
             };
             (wal, header)
+        } else if header.clean && deferred {
+            opening = Some(Opening::Clean(retained.clone()));
+            (None, header)
         } else if header.clean {
             replayed.hlc = hybrid_clock_after(replayed.hlc);
             let (wal, header) = start_log(
@@ -1413,6 +1489,17 @@ impl<F: FileSystem + 'static> Engine<F> {
                 replayed.hlc,
                 options.segment_target,
             )?;
+            (Some(wal), header)
+        } else if deferred {
+            let (wal, torn) = Wal::recover_later(
+                Arc::clone(&fs),
+                name,
+                &header,
+                retained.from,
+                options.segment_target,
+                |record| replay_into(&layers, &mut replayed, record),
+            )?;
+            opening = Some(Opening::Recovered(torn));
             (Some(wal), header)
         } else {
             let wal = Wal::recover(
@@ -1498,6 +1585,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 peers: retained.peers.into_iter().collect(),
                 ..Retention::default()
             }),
+            opening: Mutex::new(opening),
             compaction_due: AtomicBool::new(false),
             session,
             left_to_session: AtomicBool::new(false),
@@ -1516,8 +1604,8 @@ impl<F: FileSystem + 'static> Engine<F> {
             #[cfg(test)]
             role_steps: Mutex::new(None),
         });
-        if recovered && !read_only {
-            make_recovery_durable(&shared, &fs, name)?;
+        if recovered && !read_only && !deferred {
+            make_recovery_durable(&shared, None)?;
         }
         if let Some(session) = &shared.session {
             if read_only && session.is_getting_ready() {
@@ -1608,6 +1696,12 @@ impl<F: FileSystem + 'static> Engine<F> {
     // In a session it waits for the write lock and catches up, so a write begins on the newest commit of every process.
     fn lock_writer(&self) -> Result<Writing<'_, F>, EngineError> {
         let shared = &*self.shared;
+        if lock(&shared.opening).is_some() {
+            return Err(io::Error::other(
+                "the database is still being opened, so it takes no write yet",
+            )
+            .into());
+        }
         let mut writing = Writing {
             writer: lock(&shared.writer),
             session: None,
@@ -1943,7 +2037,10 @@ impl<F: FileSystem + 'static> Engine<F> {
     pub(crate) fn close(mut self) -> Result<(), EngineError> {
         self.stop_checkpoints();
         self.shared.close();
-        if self.shared.read_only || self.shared.left_to_session.load(Ordering::Acquire) {
+        if self.shared.read_only
+            || self.shared.left_to_session.load(Ordering::Acquire)
+            || lock(&self.shared.opening).is_some()
+        {
             return Ok(());
         }
         if self.shared.is_poisoned() {
@@ -3340,6 +3437,9 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     fn close(&self) {
+        if lock(&self.opening).is_some() {
+            return;
+        }
         if let Some(session) = &self.session
             && !self.read_only
             && !session.leave_last().unwrap_or(false)

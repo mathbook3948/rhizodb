@@ -1,0 +1,129 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use super::*;
+use crate::engine::any_fs::AnyFs;
+use crate::engine::block_file::BlockFile as _;
+use crate::engine::block_file::BlockSize;
+use crate::engine::block_file::FileSystem as _;
+use crate::engine::sim_fs::Crash;
+use crate::engine::sim_fs::SimFs;
+use crate::engine::store::CheckpointMode;
+use crate::result::Value;
+
+const NAME: &str = "graph.rhizodb";
+
+fn options() -> EngineOptions {
+    EngineOptions {
+        segment_target: 1 << 20,
+        checkpoint: CheckpointMode::Inline,
+        ..EngineOptions::default()
+    }
+}
+
+fn open(fs: &SimFs, replica: bool) -> Result<Database, Error> {
+    let engine = Engine::open_deferred(Arc::new(AnyFs::Sim(fs.clone())), NAME, options())
+        .map_err(StorageError::from)?;
+    Ok(Database::from_parts(
+        graph_on(engine, replica)?,
+        Statements::default(),
+    ))
+}
+
+fn image(fs: &SimFs) -> [BTreeMap<String, Vec<u8>>; 2] {
+    [fs.clone(), fs.crash(Crash::DropUnsynced)].map(|fs| {
+        let sector = BlockSize::new(512).unwrap();
+        fs.names()
+            .unwrap()
+            .into_iter()
+            .map(|name| {
+                let file = fs.open(&name, sector).unwrap();
+                let mut bytes = vec![0; file.block_count().unwrap() as usize * 512];
+                file.read(0, &mut bytes).unwrap();
+                (name, bytes)
+            })
+            .collect()
+    })
+}
+
+fn insert(db: &Database, from: i64, to: i64) {
+    for k in from..to {
+        db.execute(
+            "INSERT (:Doc {k: $k, text: $text})",
+            &Parameters::from([
+                ("k".to_owned(), Value::Integer(k)),
+                (
+                    "text".to_owned(),
+                    Value::String(format!("doc {k} {}", "w".repeat(300))),
+                ),
+            ]),
+        )
+        .unwrap();
+    }
+}
+
+fn closed() -> SimFs {
+    let fs = SimFs::new();
+    insert(&open(&fs, false).unwrap(), 0, 15);
+    fs
+}
+
+fn crashed() -> SimFs {
+    let fs = SimFs::new();
+    let db = open(&fs, false).unwrap();
+    insert(&db, 0, 20);
+    db.compact().unwrap();
+    insert(&db, 20, 40);
+    let crashed = fs.crash(Crash::KeepUnsynced);
+    drop(db);
+    crashed
+}
+
+#[test]
+fn an_open_as_a_replica_refuses_a_writers_file_before_it_changes_a_file() {
+    for fs in [closed(), crashed()] {
+        let before = image(&fs);
+        let error = open(&fs, true).map(drop).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotReplica, "{error}");
+        assert!(image(&fs) == before, "the refused open changed a file");
+        let reopened = open(&fs, false).unwrap();
+        assert_eq!(
+            reopened
+                .execute("MATCH (d:Doc) RETURN count(d)", &Parameters::new())
+                .unwrap()
+                .rows(),
+            [vec![Value::Integer(if before[0].len() > 1 {
+                40
+            } else {
+                15
+            })]]
+        );
+    }
+}
+
+#[test]
+fn an_open_of_an_undamaged_file_makes_its_writes_before_it_returns() {
+    let fs = crashed();
+    let db = open(&fs, false).unwrap();
+    let names = fs.names().unwrap();
+    assert!(
+        names.contains(&crate::engine::wal::segment_name(NAME, 2)),
+        "the recovery started no new log: {names:?}"
+    );
+    assert_eq!(
+        db.execute("MATCH (d:Doc) RETURN count(d)", &Parameters::new())
+            .unwrap()
+            .rows(),
+        [vec![Value::Integer(40)]]
+    );
+    insert(&db, 40, 41);
+    drop(db);
+    let db = open(&fs, true).map(drop);
+    assert_eq!(db.unwrap_err().kind(), ErrorKind::NotReplica);
+    let empty = SimFs::new();
+    drop(open(&empty, true).unwrap());
+    assert_eq!(
+        open(&empty, false).unwrap().role(),
+        crate::replication::Role::Replica
+    );
+}

@@ -30,7 +30,7 @@ use crate::transaction::WriteTransaction;
 pub(crate) type Backend = Engine<AnyFs>;
 
 fn open_backend(path: &Path, options: EngineOptions) -> Result<Backend, Error> {
-    any_fs::open_path(path, options).map_err(|error| {
+    any_fs::open_path_deferred(path, options).map_err(|error| {
         StorageError::from(error)
             .in_context(|| format!("cannot open the database at {}", path.display()))
             .into()
@@ -470,7 +470,15 @@ impl OpenOptions {
 
 /// The graph over `backend`, which becomes a replica first when `replica` asks for one. A file
 /// that is not the writer, or that is open read-only, opens without writing.
+/// Opens the graph on `backend`, as a replica when `replica` is true. A backend whose open
+/// deferred its writes refuses a writer's file asked for as a replica before it makes them.
 pub(crate) fn graph_on(backend: Backend, replica: bool) -> Result<Graph<Backend>, Error> {
+    if replica {
+        backend
+            .refuse_unless_replica()
+            .map_err(StorageError::from)?;
+    }
+    backend.finish_open().map_err(StorageError::from)?;
     if replica {
         backend.declare_replica().map_err(StorageError::from)?;
     }
@@ -1200,3 +1208,7 @@ mod format_tests;
 #[cfg(test)]
 #[path = "database_read_only.test.rs"]
 mod read_only_tests;
+
+#[cfg(test)]
+#[path = "database_open.test.rs"]
+mod open_tests;
