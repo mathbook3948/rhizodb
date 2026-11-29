@@ -40,7 +40,8 @@ The graph layer needs ordered key-value tables that survive a crash. A storage t
 - A backup is written under a staging name that holds the target's file name, the process, and a counter, in the target's directory, synced, and renamed into place with a rename that fails when the target exists, so the target holds nothing or the whole copy, and never has two names.
 - A backup never replaces an existing file or directory, and fails as a storage error instead.
 - A backup on a platform or file system without such a rename is hard-linked into place and its staging name removed, and fails as a storage error where there are no hard links either.
-- A failed backup removes its staging file, and a crashed one leaves it behind for the host to delete.
+- A failed backup removes its staging file, and a crashed one leaves behind for the host to delete its staging file, the staging file's log segments, which are named after it with `-wal-` and a sequence number, and the file that creates the staging file, which is named `.` and the staging name and `.creating`.
+- No backup removes the staging files of another, since a backup's copy holds no lock on its staging file between closing the copy and moving it into place, so a backup cannot tell a crashed backup's staging file from a live one's.
 - The own engine closes its copy before moving it into place, which checkpoints the whole log into the file, and fails the backup when a log segment is left.
 - When the own engine fails its copy, it removes the copy's log segments too, since they belong to a staging file that no later open finds.
 

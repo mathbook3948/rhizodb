@@ -1,6 +1,7 @@
 //! Kills a child process that writes and backs its database up in turn, at varied points, and
 //! checks that each backup file it left opens and holds one whole commit, and that the files a
-//! killed backup left behind are only its staging files.
+//! killed backup left behind are only its staging file, the staging file's log segments, and
+//! the file its creation staged it under.
 
 mod support;
 
@@ -122,5 +123,97 @@ fn a_killed_backup_leaves_its_target_absent_or_whole() {
                 );
             }
         }
+    }
+}
+
+#[test]
+#[ignore = "child process of the backup crash point test, selected by RHIZODB_BACKUP_DIRECTORY"]
+fn backup_once_child() {
+    let Ok(directory) = std::env::var(DIRECTORY_ENV) else {
+        return;
+    };
+    let directory = Path::new(&directory);
+    let db = Database::open(directory.join("source")).unwrap();
+    db.backup_to(directory.join("backup")).unwrap();
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "backed up").unwrap();
+    stdout.flush().unwrap();
+}
+
+/// The staging name of a backup that `name` belongs to: the staging file itself, one of its
+/// log segments, or the file its creation staged it under.
+#[cfg(crash_points)]
+fn staging_of(name: &str) -> &str {
+    if let Some(created) = name.strip_suffix(".creating") {
+        return created.strip_prefix('.').unwrap_or(created);
+    }
+    match name.rsplit_once("-wal-") {
+        Some((staging, digits))
+            if digits.len() == 16 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
+        {
+            staging
+        }
+        _ => name,
+    }
+}
+
+#[cfg(crash_points)]
+#[test]
+fn a_backup_killed_inside_its_copy_leaves_only_files_of_its_staging_name() {
+    let points = [
+        "commit-durable:1",
+        "header-written:1",
+        "header-published:1",
+        "checkpoint-trimmed:1",
+    ];
+    for point in points {
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let db = Database::open(directory.path().join("source")).unwrap();
+            db.create_keyword_index("tick_text", IndexTarget::Label("Tick"), &["text"])
+                .unwrap();
+            run(&db, "INSERT (:Counter {n: 0})");
+            for i in 1..=5 {
+                tick(&db, i);
+            }
+        }
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["backup_once_child", "--exact", "--ignored", "--nocapture"])
+            .env(DIRECTORY_ENV, directory.path())
+            .env("RHIZODB_CRASH_POINT", point)
+            .output()
+            .unwrap();
+        assert!(
+            !output.status.success()
+                && !String::from_utf8_lossy(&output.stdout).contains("backed up"),
+            "{point}: the backup never reached its crash point: {output:?}"
+        );
+        let left: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with("source") && name != "backup")
+            .collect();
+        let stagings: std::collections::BTreeSet<&str> =
+            left.iter().map(|name| staging_of(name)).collect();
+        assert!(stagings.len() <= 1, "{point}: left {left:?}");
+        for staging in &stagings {
+            assert!(
+                staging.starts_with(".backup.backup-"),
+                "{point}: left {left:?}"
+            );
+        }
+        for name in &left {
+            std::fs::remove_file(directory.path().join(name)).unwrap();
+        }
+        let target = directory.path().join("backup");
+        if target.exists() {
+            check_backup(&target, 5);
+        }
+        let source = Database::open(directory.path().join("source")).unwrap();
+        source.check().unwrap();
+        assert_eq!(
+            single(&source, "MATCH (c:Counter) RETURN c.n"),
+            Value::Integer(5)
+        );
     }
 }

@@ -198,7 +198,7 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
             "round {round}: a file beside the database carries another letter case: {names:?}"
         );
         let db = Database::open(directory.path().join("gRaPh.RhIzOdB")).unwrap();
-        assert_eq!(count(&db), 6, "round {round}");
+        assert_eq!(count(&db), 6, "round {round}: {failures:#?}");
         db.check().unwrap();
     }
     assert!(failures.is_empty(), "{failures:#?}");
