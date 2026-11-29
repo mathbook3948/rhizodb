@@ -1186,12 +1186,16 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     // ast-grep-ignore
-    // No header reaches the blocks a recovery checkpoint that wrote none appended, so cutting them off leaves the file as the open found it.
+    // No header reaches the blocks a recovery checkpoint that wrote none appended, so cutting them off leaves the file as the open found it; a header whose write landed but whose sync failed leaves the in-memory generation unchanged yet reaches those blocks, so the cut also needs the file's newest header to be the one the open found.
     fn recover_or_cut_back(shared: &Shared<F>, torn: TornTail) -> Result<(), EngineError> {
         let blocks = shared.pages.file().block_count()?;
         let generation = lock(&shared.durable).header.generation;
         let recovered = make_recovery_durable(shared, Some(torn));
-        if recovered.is_err() && lock(&shared.durable).header.generation == generation {
+        if recovered.is_err()
+            && lock(&shared.durable).header.generation == generation
+            && read_header(shared.pages.file())
+                .is_ok_and(|(found, _)| found.generation == generation)
+        {
             let _ = shared
                 .pages
                 .file()

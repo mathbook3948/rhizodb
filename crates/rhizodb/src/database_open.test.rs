@@ -240,3 +240,40 @@ fn a_first_process_of_a_session_makes_its_writes_before_another_process_joins() 
         }
     }
 }
+
+// ast-grep-ignore
+// A failure at each operation of an open that recovers, a header's sync among them, must leave a file that opens with every commit, whether the page cache survives or a power loss follows.
+#[test]
+fn every_failure_of_an_open_after_a_crash_leaves_a_file_that_opens_with_every_commit() {
+    use crate::engine::sim_fs::Failure;
+    let base = crashed();
+    let mut failures = Vec::new();
+    let mut successes = 0;
+    for fail_at in 0.. {
+        let fs = base.crash(Crash::KeepUnsynced);
+        fs.fail_after(fail_at, Failure::Once);
+        let failed = open(&fs, false).map(drop).is_err();
+        fs.heal();
+        if !failed {
+            successes += 1;
+            if successes > 3 {
+                break;
+            }
+        }
+        for (image, crash) in [
+            (fs.crash(Crash::KeepUnsynced), "kept"),
+            (fs.crash(Crash::DropUnsynced), "lost"),
+        ] {
+            let found = open(&image, false).and_then(|db| {
+                db.execute("MATCH (d:Doc) RETURN count(d)", &Parameters::new())
+                    .map(|result| result.rows().to_vec())
+            });
+            if !matches!(&found, Ok(rows) if rows == &vec![vec![Value::Integer(40)]]) {
+                failures.push(format!(
+                    "fail at {fail_at}, unsynced writes {crash}: {found:?}"
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
