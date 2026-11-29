@@ -14,6 +14,8 @@ use crate::storage::ReadTransaction;
 use crate::storage::Storage;
 use crate::storage::Table;
 use crate::storage::WriteTransaction;
+use std::sync::mpsc;
+use std::time::Instant;
 
 const NAME: &str = "graph.rhizo";
 
@@ -3099,4 +3101,154 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
         reopened.check().unwrap();
     }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never: {what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn gate_held(side: &dyn SideFile) -> bool {
+    let free = side.try_lock(SideLock::Gate, Lock::Exclusive).unwrap();
+    if free {
+        side.unlock(SideLock::Gate).unwrap();
+    }
+    !free
+}
+
+// ast-grep-ignore
+// The last process holds the session lock exclusively from leave_last until it drops, while an open that holds the gate waits for that lock shared, so a closer that then waited for the gate would wait for that open forever.
+#[test]
+fn an_open_arriving_while_the_last_process_closes_never_deadlocks_with_it() {
+    let fs = written(1);
+    let (last, _file) = first_session(&fs);
+    assert!(last.leave_last().unwrap(), "the only process is the last");
+    let opener_fs = fs.clone();
+    let (opened_tx, opened_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let opened = Engine::open_read_only(Arc::new(opener_fs), NAME, EngineOptions::default())
+            .map(|engine| engine.session_slot());
+        let _ = opened_tx.send(opened.map_err(|error| error.to_string()));
+    });
+    let probe = fs.open_side(&side_name(NAME)).unwrap();
+    wait_until("the gate is held", || gate_held(&*probe));
+    let (closed_tx, closed_rx) = mpsc::channel();
+    thread::spawn(move || {
+        drop(last);
+        let _ = closed_tx.send(());
+    });
+    assert!(
+        closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the last process never finished closing: it waits for the gate the opener holds"
+    );
+    let opened = opened_rx.recv_timeout(Duration::from_secs(5));
+    assert!(opened.is_ok(), "the opener never finished: {opened:?}");
+}
+
+// ast-grep-ignore
+// The same over the operating system's open-file-description locks, where two OsFs of one directory in one test process stand for two processes, since such locks of two descriptions conflict.
+#[cfg(target_os = "linux")]
+#[test]
+fn over_os_locks_an_open_arriving_while_the_last_process_closes_never_deadlocks_with_it() {
+    use crate::engine::os_fs::OsFs;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(
+        Arc::new(OsFs::new(directory.path())),
+        NAME,
+        EngineOptions::default(),
+    )
+    .unwrap();
+    engine.close().unwrap();
+    let fs = OsFs::new(directory.path());
+    let file = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    let Joined::Session(elected) = join(&fs, NAME, &file).unwrap() else {
+        panic!("a local directory takes side files");
+    };
+    let header = crate::engine::store::read_header(&file).unwrap().0;
+    let identity = Identity {
+        build: 0,
+        database_id: header.database_id,
+        file: file.identity().unwrap(),
+    };
+    let last = elected.finish(&file, identity, header.generation).unwrap();
+    last.publish_header(&header);
+    last.ready().unwrap();
+    assert!(last.leave_last().unwrap(), "the only process is the last");
+    let path = directory.path().to_owned();
+    let (opened_tx, opened_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let fs = OsFs::new(&path);
+        let file = fs
+            .open(NAME, crate::engine::store::block_size().unwrap())
+            .unwrap();
+        let joined = join(&fs, NAME, &file).map(|joined| matches!(joined, Joined::Session(_)));
+        let _ = opened_tx.send(joined.map_err(|error| error.to_string()));
+    });
+    let probe = OsFs::new(directory.path())
+        .open_side(&side_name(NAME))
+        .unwrap();
+    wait_until("the gate is held", || gate_held(&*probe));
+    let (closed_tx, closed_rx) = mpsc::channel();
+    thread::spawn(move || {
+        drop(last);
+        let _ = closed_tx.send(());
+    });
+    assert!(
+        closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the last process never finished closing: it waits for the gate the opener holds"
+    );
+    let opened = opened_rx.recv_timeout(Duration::from_secs(5));
+    assert!(opened.is_ok(), "the opener never finished: {opened:?}");
+}
+
+// ast-grep-ignore
+// The same through the engine: a read-only open arrives while the last writer of a session runs the checkpoint of its close.
+#[test]
+fn a_read_only_open_during_the_last_writers_closing_checkpoint_never_hangs_both() {
+    let fs = written(1);
+    let options = EngineOptions {
+        checkpoint: crate::engine::store::CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let last = Engine::open_shared(Arc::new(fs.clone()), NAME, options).unwrap();
+    let mut write = last.begin_write().unwrap();
+    write.put(Table::Nodes, &[9], &[9]).unwrap();
+    write.commit().unwrap();
+    let (opened_tx, opened_rx) = mpsc::channel();
+    let (closed_tx, closed_rx) = mpsc::channel();
+    let closer_fs = fs.clone();
+    thread::spawn(move || {
+        let hook_fs = closer_fs.clone();
+        crate::engine::crash_point::die_at(Some((
+            "checkpoint-lock-taken",
+            1,
+            Box::new(move || {
+                let opener_fs = hook_fs.clone();
+                thread::spawn(move || {
+                    let opened =
+                        Engine::open_read_only(Arc::new(opener_fs), NAME, EngineOptions::default())
+                            .map(|engine| engine.session_slot());
+                    let _ = opened_tx.send(opened.map_err(|error| error.to_string()));
+                });
+                let probe = hook_fs.open_side(&side_name(NAME)).unwrap();
+                wait_until("the gate is held", || gate_held(&*probe));
+            }),
+        )));
+        drop(last);
+        let _ = closed_tx.send(());
+    });
+    assert!(
+        closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the last writer never finished closing"
+    );
+    let opened = opened_rx.recv_timeout(Duration::from_secs(5));
+    assert!(
+        opened.is_ok(),
+        "the read-only open never finished: {opened:?}"
+    );
 }
