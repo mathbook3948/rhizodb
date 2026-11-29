@@ -1,8 +1,9 @@
-//! Opens one database file through names that Windows resolves to the same file but that spell
-//! it differently (another letter case, a second hard link), and checks that every spelling
-//! finds the log a crash left and that a second hard link is refused, as
-//! `docs/architecture/storage-engine.md` decides for every path to one file.
-#![cfg(windows)]
+//! Opens one database file through names that a file system which ignores letter case resolves
+//! to the same file but that spell it differently (another letter case, a second hard link), and
+//! checks that every spelling finds the log a crash left and that a second hard link is refused,
+//! as `docs/architecture/storage-engine.md` decides for every path to one file. It runs on
+//! Windows and on macOS, whose default volumes ignore letter case.
+#![cfg(any(windows, target_os = "macos"))]
 
 mod support;
 
@@ -15,7 +16,7 @@ use rhizodb::ErrorKind;
 use rhizodb::OpenOptions;
 use support::*;
 
-const DATABASE_ENV: &str = "RHIZODB_WINDOWS_PATH_DATABASE";
+const DATABASE_ENV: &str = "RHIZODB_PATH_SPELLING_DATABASE";
 
 fn count(db: &Database) -> i64 {
     ints(&run(db, "MATCH (n:Item) RETURN count(n)"))[0]
@@ -32,8 +33,8 @@ fn causes(error: &rhizodb::Error) -> String {
 }
 
 #[test]
-#[ignore = "child process of the Windows path tests, selected by RHIZODB_WINDOWS_PATH_DATABASE"]
-fn windows_path_child() {
+#[ignore = "child process of the path spelling tests, selected by RHIZODB_PATH_SPELLING_DATABASE"]
+fn path_spelling_child() {
     let Ok(path) = std::env::var(DATABASE_ENV) else {
         return;
     };
@@ -49,7 +50,7 @@ fn crash_through(real: &Path, alias: &Path) {
     run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
     drop(db);
     let status = Command::new(std::env::current_exe().unwrap())
-        .args(["windows_path_child", "--exact", "--ignored", "--nocapture"])
+        .args(["path_spelling_child", "--exact", "--ignored", "--nocapture"])
         .env(DATABASE_ENV, alias)
         .stdout(Stdio::null())
         .status()
