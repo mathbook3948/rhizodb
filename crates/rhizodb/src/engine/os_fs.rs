@@ -299,6 +299,30 @@ impl SideFile for OsSide {
 }
 
 impl FileSystem for OsFs {
+    fn diag_inodes(&self, name: &str) -> String {
+        use std::os::unix::fs::DirEntryExt;
+        use std::os::unix::fs::MetadataExt;
+        let mut out = format!("[inodes dir={} ", self.directory.display());
+        match std::fs::metadata(self.directory.join(name)) {
+            Ok(m) => out.push_str(&format!("meta({name})={} ", m.ino())),
+            Err(e) => out.push_str(&format!("meta({name}) err {e} ")),
+        }
+        match std::fs::canonicalize(self.directory.join(name)) {
+            Ok(p) => out.push_str(&format!("canon={} ", p.display())),
+            Err(e) => out.push_str(&format!("canon err {e} ")),
+        }
+        match std::fs::read_dir(&self.directory) {
+            Ok(entries) => {
+                for entry in entries.flatten() {
+                    out.push_str(&format!("{:?}={} ", entry.file_name(), entry.ino()));
+                }
+            }
+            Err(e) => out.push_str(&format!("list err {e}")),
+        }
+        out.push(']');
+        out
+    }
+
     type File = OsFile;
 
     fn open_side(&self, name: &str) -> io::Result<Box<dyn SideFile>> {

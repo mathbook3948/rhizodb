@@ -1187,3 +1187,36 @@ pub(crate) fn replay_published<F: FileSystem>(
     }
     Ok(false)
 }
+
+pub(crate) fn diagnose_published<F: FileSystem>(
+    fs: &F,
+    name: &str,
+    header: &Header,
+    (until, last_segment): (u64, u64),
+) -> String {
+    let mut out = format!(
+        "[diag name={name} gen={} ckpt_lsn={} first_seg={} salt={:x} until={until} last_seg={last_segment} names=",
+        header.generation, header.checkpoint_lsn, header.wal.first_segment, header.wal.salt
+    );
+    match fs.names() {
+        Ok(names) => out.push_str(&format!("{names:?}")),
+        Err(error) => out.push_str(&format!("err {error}")),
+    }
+    out.push_str(" segs=");
+    match segment_files(fs, name) {
+        Ok(sequences) => {
+            for sequence in sequences {
+                match open_segment(fs, name, sequence, header.database_id) {
+                    Ok((_, segment)) => out.push_str(&format!(
+                        "({sequence} salt={:x} first={}) ",
+                        segment.salt, segment.first_lsn
+                    )),
+                    Err(error) => out.push_str(&format!("({sequence} err {error}) ")),
+                }
+            }
+        }
+        Err(error) => out.push_str(&format!("err {error}")),
+    }
+    out.push(']');
+    out
+}

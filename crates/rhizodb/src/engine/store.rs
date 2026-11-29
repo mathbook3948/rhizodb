@@ -1316,9 +1316,18 @@ impl<F: FileSystem + 'static> Engine<F> {
             }
             thread::sleep(Duration::from_millis(1));
         }
-        Err(EngineError::corrupt(
-            "the log that a multi-process session published kept being released while it was read",
-        ))
+        let header = held_header(session)?;
+        let bounds = (
+            session.log_end(),
+            session
+                .published_tail()
+                .map_or(u64::MAX, |tail| tail.segment),
+        );
+        Err(EngineError::corrupt(format!(
+            "the log that a multi-process session published kept being released while it was read (replay) {} {}",
+            replica::diagnose_published(&**fs, name, &header, bounds),
+            fs.diag_inodes(name)
+        )))
     }
 
     /// Opens the database file `name` on `fs` as a writing process of its multi-process session,
@@ -2560,9 +2569,20 @@ impl<F: FileSystem + 'static> Shared<F> {
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        Err(EngineError::corrupt(
-            "the log that a multi-process session published kept being released while it was read",
-        ))
+        let header = lock(&shared.durable).header;
+        let bounds = (
+            session.log_end(),
+            session
+                .published_tail()
+                .map_or(u64::MAX, |tail| tail.segment),
+        );
+        Err(EngineError::corrupt(format!(
+            "the log that a multi-process session published kept being released while it was read (follow next={} cursor={:?}) {} {}",
+            lock(&shared.published).view.snapshot + 1,
+            **cursor,
+            replica::diagnose_published(&*shared.fs, &shared.name, &header, bounds),
+            shared.fs.diag_inodes(&shared.name)
+        )))
     }
 
     fn follow_record(&self, record: super::wal_format::Record) -> Result<(), EngineError> {

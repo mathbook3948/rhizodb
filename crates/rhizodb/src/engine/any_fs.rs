@@ -45,6 +45,14 @@ pub(crate) enum AnyFile {
 impl FileSystem for AnyFs {
     type File = AnyFile;
 
+    fn diag_inodes(&self, name: &str) -> String {
+        match self {
+            AnyFs::Os(fs) => fs.diag_inodes(name),
+            #[allow(unreachable_patterns, reason = "diag only")]
+            _ => String::new(),
+        }
+    }
+
     fn create(&self, name: &str, size: BlockSize) -> io::Result<AnyFile> {
         match self {
             AnyFs::Os(fs) => fs.create(name, size).map(AnyFile::Os),
@@ -399,7 +407,20 @@ pub(crate) fn open_path_shared(
             real.clone()
         };
         let fs = OsFs::shared(&created.directory, &created.name)?;
-        match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &created.name, options) {
+        let diag_note = format!(
+            "[open creating={creating} real={} created={} elapsed_ms={}]",
+            real.name,
+            created.name,
+            started.elapsed().as_millis()
+        );
+        match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &created.name, options).map_err(
+            |error| match error {
+                EngineError::Corrupt(message) => {
+                    EngineError::Corrupt(format!("{message} {diag_note}"))
+                }
+                other => other,
+            },
+        ) {
             Err(error)
                 if is_held(&error)
                     && started.elapsed() < CREATION_RACE

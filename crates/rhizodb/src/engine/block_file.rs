@@ -105,6 +105,10 @@ pub(crate) trait BlockFile: Send + Sync + fmt::Debug {
 pub(crate) trait FileSystem: Send + Sync {
     type File: BlockFile + 'static;
 
+    fn diag_inodes(&self, _name: &str) -> String {
+        String::new()
+    }
+
     /// Creates an empty file of blocks of `size`, and fails when `name` exists.
     fn create(&self, name: &str, size: BlockSize) -> io::Result<Self::File>;
 
