@@ -46,6 +46,7 @@ Writes from several processes of one machine to one database file, relationships
 
 ### Fixed
 
+- A chain of 127 or more `+`, `-`, `*`, `/`, `%`, `^`, or `||` operators of one precedence, such as `n.p0 + n.p1 + … + n.p199`, no longer fails with `SyntaxErrorKind::NestingTooDeep`. Such a chain now counts as one level of nesting whatever its length, as a chain of `OR` or of comparisons does, and still applies its operators from the left.
 - `Database::apply` on a replica no longer makes reads fail with `ErrorKind::FormatUpgradePending` when it refuses changes that carry an older graph format, with `ErrorKind::Gap`, `Fenced`, `Diverged`, or `ReadOnly`. The replica now starts waiting for an upgrade only once it applies the first of the changes, and a panic during the apply no longer leaves it waiting when the file still holds the current format.
 - A backup killed between linking its copy into place and removing the copy's staging name no longer leaves a file that `Database::open` refuses for its second hard link. On Linux, Android, and Apple platforms the copy now moves into place with a rename that fails rather than replace a file, and it is linked into place only where that rename is missing.
 

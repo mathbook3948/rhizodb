@@ -102,6 +102,9 @@ pub(super) fn sexp(expr: &Expr) -> String {
         Expr::Binary { op, lhs, rhs } => {
             format!("({} {} {})", binary_symbol(*op), sexp(lhs), sexp(rhs))
         }
+        Expr::Chain { first, rest } => rest.iter().fold(sexp(first), |lhs, (op, rhs)| {
+            format!("({} {lhs} {})", binary_symbol(*op), sexp(rhs))
+        }),
         Expr::Comparison { first, rest } => {
             let rest: Vec<String> = rest
                 .iter()

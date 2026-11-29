@@ -283,6 +283,9 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
         Expr::Slice(list, from, to) => {
             reads_only(list, readable) && maybe(from.as_deref()) && maybe(to.as_deref())
         }
+        Expr::Chain(first, rest) => {
+            reads_only(first, readable) && rest.iter().all(|(_, item)| reads_only(item, readable))
+        }
         Expr::Comparison(first, rest) => {
             reads_only(first, readable) && rest.iter().all(|(_, item)| reads_only(item, readable))
         }

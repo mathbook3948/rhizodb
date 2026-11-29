@@ -190,6 +190,74 @@ fn the_remainder_by_minus_one_is_zero_even_for_the_smallest_integer() {
 }
 
 #[test]
+fn a_chain_of_operators_of_one_precedence_applies_them_from_the_left_at_any_length() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "RETURN 'x' + 1 + 2 + 3, 1 + 2 + 'x', 20 - 4 - 3 - 2, 64 / 4 / 2 / 2, 2 ^ 3 ^ 2 ^ 1, \
+             [1] || [2] || [3], 1 + 2 * 3 * 2 - 1"
+        ),
+        [vec![
+            string("x123"),
+            string("3x"),
+            int(11),
+            int(4),
+            float(64.0),
+            list([int(1), int(2), int(3)]),
+            int(12)
+        ]]
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN 9223372036854775807 + 1 - 1 - 1"),
+        ErrorKind::IntegerOverflow
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN 1 + 1 - 'a' + 1"),
+        ErrorKind::InvalidArgumentType
+    );
+    let terms: Vec<String> = (0..1_000).map(|index| format!("n.p{index}")).collect();
+    let properties: Vec<String> = (0..1_000)
+        .map(|index| format!("p{index}: {index}"))
+        .collect();
+    run(
+        &db,
+        &format!("INSERT (:Wide {{{}}})", properties.join(", ")),
+    );
+    for (operator, expected) in [(" + ", int(499_500)), (" - ", int(-499_500))] {
+        let text = format!("MATCH (n:Wide) RETURN {}", terms.join(operator));
+        assert_eq!(single(&db, &text), expected, "{operator}");
+    }
+    let filter = format!(
+        "MATCH (n:Wide) WHERE {} = 499500 RETURN count(*)",
+        terms.join(" + ")
+    );
+    assert_eq!(single(&db, &filter), int(1));
+    let words = format!("RETURN size('a'{})", " || 'a'".repeat(999));
+    assert_eq!(single(&db, &words), int(1_000));
+    let products = format!("RETURN 1{}", " * 1 / 1 % 2".repeat(400));
+    assert_eq!(single(&db, &products), int(1));
+}
+
+#[test]
+fn the_start_of_a_chain_of_operators_can_name_a_projected_item_or_fail_before_any_row() {
+    let db = db();
+    for query in [
+        "UNWIND [1, 2, 2] AS x WITH DISTINCT x + 1 AS y ORDER BY x + 1 + 1 DESC RETURN y",
+        "UNWIND [1, 2, 2] AS x WITH DISTINCT x + 1 + 1 AS y ORDER BY x + 1 + 1 + 1 - 1 DESC \
+         RETURN y - 1 AS y",
+        "UNWIND [1, 2, 2] AS x WITH DISTINCT (x + 1) + 1 AS y ORDER BY x + 1 + 1 DESC \
+         RETURN y - 1 AS y",
+    ] {
+        assert_eq!(run(&db, query), [vec![int(3)], vec![int(2)]], "{query}");
+    }
+    assert_eq!(
+        error_kind(&db, "MATCH (n:Absent) RETURN coalesce('a') - 1 + n.x + 1"),
+        ErrorKind::InvalidArgumentType
+    );
+}
+
+#[test]
 fn plus_concatenates_strings_and_lists() {
     let db = db();
     assert_eq!(

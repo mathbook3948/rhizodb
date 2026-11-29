@@ -373,6 +373,9 @@ pub(crate) enum Expr {
     Negate(Box<Expr>),
     UnaryPlus(Box<Expr>),
     Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    /// Arithmetic or concatenating operators of one precedence, applied from the left. It holds
+    /// at least two operators, so a chain of any length nests no deeper than one.
+    Chain(Box<Expr>, Vec<(BinaryOp, Expr)>),
     Comparison(Box<Expr>, Vec<(ComparisonOp, Expr)>),
     IsNull {
         operand: Box<Expr>,

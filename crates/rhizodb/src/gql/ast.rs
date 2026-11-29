@@ -409,6 +409,12 @@ pub(crate) enum Expr {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
+    /// `a + b - c` is one chain of operators of one precedence, applied from the left. `rest`
+    /// holds at least two operators.
+    Chain {
+        first: Box<Expr>,
+        rest: Vec<(BinaryOp, Expr)>,
+    },
     /// `a < b <= c` is one chain meaning `a < b AND b <= c`. `rest` is never empty.
     Comparison {
         first: Box<Expr>,
