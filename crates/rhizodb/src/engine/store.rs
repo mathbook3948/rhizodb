@@ -550,9 +550,8 @@ fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, 
             }
             write_new_database(&file)?;
             eprintln!(
-                "DIAG rename pid={} via={} {staging} -> {name} before={:?}",
+                "DIAG rename pid={} via=try_create {staging} -> {name} before={:?}",
                 std::process::id(),
-                "try_create",
                 fs.names()
             );
             fs.rename(staging, name)?;
@@ -587,9 +586,8 @@ fn try_open_or_create<F: FileSystem>(
             }
             write_new_database(&file)?;
             eprintln!(
-                "DIAG rename pid={} via={} {staging} -> {name} before={:?}",
+                "DIAG rename pid={} via=try_open_or_create {staging} -> {name} before={:?}",
                 std::process::id(),
-                "try_open_or_create",
                 fs.names()
             );
             fs.rename(staging, name)?;
