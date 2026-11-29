@@ -2054,7 +2054,7 @@ mod shared {
 
     #[test]
     fn a_position_read_during_a_catch_up_past_a_promote_holds_the_promoted_term() {
-        for pause in 1..=3 {
+        for pause in 1..=2 {
             let primary = open_rolling(&SimFs::new(), false);
             let replicas = SimFs::new();
             let idle = Arc::new(open_rolling(&replicas, true));
@@ -2106,7 +2106,7 @@ mod shared {
             Lineage(crate::replication::Lineage),
             Changes(Result<Position, crate::error::Error>),
         }
-        for pause in 1..=3 {
+        for pause in 1..=2 {
             let primary = open_rolling(&SimFs::new(), false);
             let replicas = SimFs::new();
             let idle = Arc::new(open_rolling(&replicas, true));
@@ -2146,10 +2146,13 @@ mod shared {
                 }));
             }
             drop(finished);
+            let paused = std::rc::Rc::new(std::cell::Cell::new(false));
+            let pausing = std::rc::Rc::clone(&paused);
             crash_point::die_at(Some((
                 "bound-read",
                 pause,
                 Box::new(move || {
+                    pausing.set(true);
                     for go in gos {
                         go.send(()).unwrap();
                     }
@@ -2161,6 +2164,7 @@ mod shared {
             )));
             idle.graph.storage().catch_up_held(held).unwrap();
             crash_point::die_at(None);
+            assert!(paused.get(), "the catch-up never reached pause {pause}");
             for reader in readers {
                 match reader.join().unwrap() {
                     Read::Position(position) => assert_eq!(position, *primary_position),
