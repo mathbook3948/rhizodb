@@ -155,3 +155,33 @@ fn a_write_that_passes_the_budget_rolls_back() {
     let count = db.execute("MATCH (x:X) RETURN count(*)", &none()).unwrap();
     assert_eq!(format!("{:?}", count.rows()), "[[Integer(0)]]");
 }
+
+#[test]
+fn what_the_aggregates_of_a_group_keep_counts_toward_the_budget() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(16 << 20)
+            .in_memory()
+            .unwrap();
+        for text in [
+            "UNWIND range(1, 100) AS g UNWIND range(1, 100000) AS i RETURN g, size(collect(i))",
+            "UNWIND range(1, 3000) AS a UNWIND range(1, 3000) AS b RETURN count(DISTINCT a * 10000 + b)",
+            "UNWIND range(1, 3000) AS a UNWIND range(1, 1000) AS b RETURN percentileDisc(a * 1000 + b, 0.5)",
+            "UNWIND range(1, 2000000) AS i RETURN size(collect('some text ' + toString(i)))",
+        ] {
+            assert_eq!(
+                kind(&db, text),
+                Some(ErrorKind::QueryMemoryExceeded),
+                "{text} on {threads} threads"
+            );
+        }
+        let rows = db
+            .execute(
+                "UNWIND range(1, 100) AS g UNWIND range(1, 100) AS i RETURN g, size(collect(i)), count(DISTINCT i) ORDER BY g LIMIT 1",
+                &none(),
+            )
+            .unwrap();
+        assert_eq!(rows.rows().len(), 1);
+    }
+}

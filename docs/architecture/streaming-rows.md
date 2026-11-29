@@ -28,7 +28,7 @@ The executor applied each clause to every row before the next clause began, so `
 - A match reads its start nodes one row group at a time, as a column scan or as the row-at-a-time matcher, so a match that stops early reads only the groups it reached.
 - `UNWIND range(...)` gives its integers one at a time instead of building the list, while still checking its arguments and the value limits as `range()` does.
 - A run that stops early at the projection right after its match splits across threads by row group, as parallel reads decide, and any other run that stops early stays on one thread.
-- A query counts the bytes of the rows it holds at once against `OpenOptions::max_query_bytes`: the rows a clause reads, the rows it gives as it gives each one, so a match fails while it expands, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an aggregate.
+- A query counts the bytes of the rows it holds at once against `OpenOptions::max_query_bytes`: the rows a clause reads, the rows it gives as it gives each one, so a match fails while it expands, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an aggregate with the values its aggregates keep.
 - A held row counts its slots and the bytes of its strings, byte strings and paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
 - The rows of the result count every list and map in them in full, since the result copies them.
 - A run that stays within the budget gives exactly the results and errors of applying the clauses in turn, and the budget error is raised in the run's own order, after any error that order raises first.

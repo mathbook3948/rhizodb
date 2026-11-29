@@ -414,7 +414,8 @@ impl OpenOptions {
     /// this counts. The rows of the result count every list and map in them in full, since the
     /// result copies them. The rows a clause gives count as it gives them, alongside the rows it
     /// reads, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an
-    /// aggregate.
+    /// aggregate with the values its aggregates keep, such as the items of `collect`, the values
+    /// a `DISTINCT` aggregate has seen, and the values of a percentile.
     ///
     /// ```
     /// use rhizodb::ErrorKind;

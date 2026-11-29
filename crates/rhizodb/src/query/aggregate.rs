@@ -13,6 +13,7 @@ use super::compare::order;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::datum::ListBuilder;
+use super::datum::heap_bytes;
 use super::eval::Env;
 use super::eval::Row;
 use super::eval::set;
@@ -62,6 +63,7 @@ pub(crate) struct Groups<'p> {
     groups: Vec<(Vec<Datum>, Vec<Accumulator>)>,
     partial: bool,
     limits: Limits,
+    retained: usize,
 }
 
 /// The state of one aggregate that a scan folded from integers alone, bounded so that no order
@@ -157,6 +159,7 @@ impl<'p> Groups<'p> {
             groups: Vec::new(),
             partial: false,
             limits,
+            retained: 0,
         }
     }
 
@@ -190,7 +193,14 @@ impl<'p> Groups<'p> {
                     .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>())),
             )?;
         }
-        Ok(())
+        env.charge(self.take_retained())
+    }
+
+    /// The bytes of argument values the aggregates kept since the last call, such as the items
+    /// of `collect`, the sets of `DISTINCT`, and the values of a percentile, so that what the
+    /// groups hold counts toward what the query may hold.
+    pub(crate) fn take_retained(&mut self) -> usize {
+        std::mem::take(&mut self.retained)
     }
 
     /// Adds one row whose values `eval` gives, asked in the order a row is evaluated.
@@ -245,7 +255,8 @@ impl<'p> Groups<'p> {
             for (index, ((aggregate, _), accumulator)) in
                 self.aggregates.iter().zip(accumulators).enumerate()
             {
-                accumulator.add(aggregate, index, self.partial, &mut eval)?;
+                let kept = accumulator.add(aggregate, index, self.partial, &mut eval)?;
+                self.retained = self.retained.saturating_add(kept);
             }
         }
         Ok(())
@@ -371,28 +382,46 @@ impl Accumulator {
         index: usize,
         partial: bool,
         eval: &mut impl FnMut(Part, &Expr) -> Result<Datum, Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         self.rows += 1;
         let Some(argument) = &aggregate.argument else {
-            return Ok(());
+            return Ok(0);
         };
         let function = aggregate.function;
         let value = eval(Part::Argument(index), argument)?;
+        let mut kept: usize = 0;
         if !value.is_null() {
             function.admit(&value)?;
-            match function {
-                AggregateFunction::Min | AggregateFunction::Max => self.offer(aggregate, value),
-                _ if aggregate.distinct && !self.seen.insert(&value) => {}
-                AggregateFunction::Count if partial && aggregate.distinct => {
-                    self.values.push(value);
+            let bytes = size_of::<Datum>().saturating_add(heap_bytes(&value, true));
+            let ranked = matches!(function, AggregateFunction::Min | AggregateFunction::Max);
+            let fresh = ranked || !aggregate.distinct || self.seen.insert(&value);
+            if fresh && aggregate.distinct && !ranked {
+                kept = kept.saturating_add(bytes);
+            }
+            if fresh {
+                match function {
+                    AggregateFunction::Min | AggregateFunction::Max => {
+                        self.offer(aggregate, value);
+                    }
+                    AggregateFunction::Count if partial && aggregate.distinct => {
+                        kept = kept.saturating_add(bytes);
+                        self.values.push(value);
+                    }
+                    AggregateFunction::Count => self.counted += 1,
+                    AggregateFunction::Sum | AggregateFunction::Avg if partial => {
+                        kept = kept.saturating_add(bytes);
+                        self.values.push(value);
+                    }
+                    AggregateFunction::Sum | AggregateFunction::Avg => self.total.add(&value)?,
+                    AggregateFunction::Collect => {
+                        kept = kept.saturating_add(bytes);
+                        self.list.push(value)?;
+                    }
+                    _ => {
+                        kept = kept.saturating_add(bytes);
+                        self.values.push(value);
+                    }
                 }
-                AggregateFunction::Count => self.counted += 1,
-                AggregateFunction::Sum | AggregateFunction::Avg if partial => {
-                    self.values.push(value);
-                }
-                AggregateFunction::Sum | AggregateFunction::Avg => self.total.add(&value)?,
-                AggregateFunction::Collect => self.list.push(value)?,
-                _ => self.values.push(value),
             }
         }
         if let Some(extra) = &aggregate.extra
@@ -405,7 +434,7 @@ impl Accumulator {
             function.admit(&value)?;
             self.same_percentile(value)?;
         }
-        Ok(())
+        Ok(kept)
     }
 
     fn same_percentile(&mut self, value: Datum) -> Result<(), Error> {

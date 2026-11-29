@@ -1205,6 +1205,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                         None => Ok(Datum::Null),
                     }
                 })?;
+                self.charge(groups.take_retained())?;
                 Ok(true)
             })?;
         }
@@ -1356,6 +1357,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                             None => Ok(Datum::Null),
                         }
                     })?;
+                    self.charge(groups.take_retained())?;
                 }
                 Ok(true)
             },
