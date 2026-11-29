@@ -682,16 +682,18 @@ impl Database {
     /// snapshot as a [`ReadTransaction`] reads it. Readers and writers carry on while it runs,
     /// and commits made meanwhile stay out of the copy. The copy is written under a staging name
     /// that starts with `.` and the file name of `path`, in the same directory, synced, and then
-    /// linked to `path`, so after a crash or a failure `path` holds either nothing or the whole
-    /// copy. On a file system without hard links, the staging file is renamed to `path` by a
-    /// rename that fails when `path` exists, on Linux, Android, and Apple platforms. A crash can
-    /// leave the staging file behind, and removing it is safe. An in-memory database backs up to
-    /// a file the same way.
+    /// renamed to `path` by a rename that fails when `path` exists, on Linux, Android, and Apple
+    /// platforms, so after a crash or a failure `path` holds either nothing or the whole copy.
+    /// Where there is no such rename, on other platforms and on file systems that lack it, the
+    /// staging file is linked to `path` and its staging name then removed, and on Unix a crash
+    /// between the two leaves `path` with a second hard link, which [`Database::open`] refuses
+    /// until the staging file is removed. A crash can leave the staging file behind, and
+    /// removing it is safe. An in-memory database backs up to a file the same way.
     ///
     /// Fails with [`ErrorKind::BackupTargetExists`](crate::ErrorKind::BackupTargetExists) when a
     /// file or directory already exists at `path`, which is never replaced. A `path` that names
-    /// no file, one whose directory cannot be written, or one on a file system with neither hard
-    /// links nor such a rename, as on other platforms or many FUSE servers, fails with
+    /// no file, one whose directory cannot be written, or one on a file system with neither such
+    /// a rename nor hard links fails with
     /// [`ErrorKind::Storage`](crate::ErrorKind::Storage), and the I/O error behind it is the
     /// error's [`source`](std::error::Error::source).
     ///

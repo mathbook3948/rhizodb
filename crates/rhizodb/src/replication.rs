@@ -527,7 +527,10 @@ impl Database {
 
     /// The position of the last change this database holds, which every read that begins now
     /// sees. A host that must not lose a commit waits until a replica reports a position at or
-    /// past the writer's position right after that commit.
+    /// past the writer's position right after that commit. When this process cannot read the
+    /// commits of another process sharing the file, it reports the newest position it holds,
+    /// which can be behind but never ahead, and the next read retries and returns the error if
+    /// it fails again.
     pub fn position(&self) -> Position {
         let _ = self.graph.catch_up();
         let engine = self.graph.storage();
@@ -696,14 +699,19 @@ impl Database {
             },
             None => &changes.decoded,
         };
-        if self.role() == Role::Replica
-            && let Some(found) = first_metadata_put(readable, older_format_put)
-        {
-            self.graph.wait_for_upgrade(found.1);
-        }
+        let older = (self.role() == Role::Replica)
+            .then(|| first_metadata_put(readable, older_format_put))
+            .flatten()
+            .map(|(_, version)| version);
         let indexes = readable.touches(TableId::of(Table::Indexes));
         self.graph
-            .apply_outside(indexes, |engine| engine.apply_changes(readable))?
+            .apply_outside(indexes, older.is_some(), |engine| {
+                engine.apply_changes(readable, || {
+                    if let Some(version) = older {
+                        self.graph.wait_for_upgrade(version);
+                    }
+                })
+            })?
             .map_err(engine_error)?;
         if let Some((_, version)) = unreadable {
             return Err(Error::from(GraphError::UnsupportedFormatVersion(version)));

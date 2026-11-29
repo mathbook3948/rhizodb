@@ -314,8 +314,11 @@ impl<F: FileSystem> Wal<F> {
         let mut segments = Vec::new();
         let mut active = None;
         let count = sequences.len();
-        for (index, sequence) in sequences.into_iter().enumerate() {
+        for (index, sequence) in sequences.iter().copied().enumerate() {
             let last = index + 1 == count;
+            let bound = sequences
+                .get(index + 1)
+                .and_then(|next| next_first_lsn(&*fs, base, *next));
             let name = segment_name(base, sequence);
             let file = fs.open(&name, wal_block()?)?;
             let blocks = file.block_count()?;
@@ -380,6 +383,9 @@ impl<F: FileSystem> Wal<F> {
             let mut lsn = segment_header.first_lsn;
             let mut at = unit;
             loop {
+                if bound.is_some_and(|bound| lsn >= bound) {
+                    break;
+                }
                 let rest = bytes.get(at..).unwrap_or_default();
                 match decode_record(seed, rest) {
                     Ok((record, length)) if record.lsn == lsn => {
@@ -538,16 +544,18 @@ impl<F: FileSystem> Wal<F> {
     /// the segments it started, and removes any segment past that end, which a writer that died
     /// started and never published. It removes the segment after the tail even when this log
     /// already ends there, since a writer that took the tail over may have died once it started
-    /// that segment and before it published a record.
+    /// that segment and before it published a record. Either way it clears a record a writer
+    /// that died left past the end, as [`Wal::clear_past_end`] says.
     pub(crate) fn follow(&mut self, tail: (u64, u64, u64)) -> Result<(), EngineError> {
         let (segment, _, _) = tail;
         if self.tail()? == tail {
             let after = segment_name(&self.base, segment + 1);
-            return match self.fs.remove(&after) {
-                Ok(()) => Ok(self.fs.sync_names()?),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error.into()),
-            };
+            match self.fs.remove(&after) {
+                Ok(()) => self.fs.sync_names()?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            return self.clear_past_end();
         }
         let last = self.last_sequence();
         if segment < last {
@@ -571,7 +579,26 @@ impl<F: FileSystem> Wal<F> {
             self.active_header = header;
             self.segments_oldest_first.push(found);
         }
-        self.settle(tail)
+        self.settle(tail)?;
+        self.clear_past_end()
+    }
+
+    // ast-grep-ignore
+    // Zeroes and syncs the block after the end of the active segment when a writer that died left a record there, made durable and never published, so no reader of that segment and no later recovery reads it, even when this writer's next record goes to a new segment and never writes over it.
+    fn clear_past_end(&self) -> Result<(), EngineError> {
+        let end = self.active_segment()?.blocks;
+        if end >= self.active.block_count()? {
+            return Ok(());
+        }
+        let mut block = vec![0; WAL_BLOCK];
+        self.active.read(end, &mut block)?;
+        if block.iter().all(|byte| *byte == 0) {
+            return Ok(());
+        }
+        block.fill(0);
+        self.active.write(end, &block)?;
+        self.active.sync()?;
+        Ok(())
     }
 
     fn settle(
@@ -793,6 +820,19 @@ impl<F: FileSystem> Wal<F> {
             .last()
             .map_or(0, |segment| segment.sequence)
     }
+}
+
+// ast-grep-ignore
+// The first LSN of segment `sequence` when its header reads whole, so a recovery reads no record of the segment before it at or past that LSN, which only a writer of a session that died after it made the record durable and before it published it leaves behind.
+fn next_first_lsn<F: FileSystem>(fs: &F, base: &str, sequence: u64) -> Option<u64> {
+    let file = fs
+        .open(&segment_name(base, sequence), wal_block().ok()?)
+        .ok()?;
+    let mut first = vec![0; WAL_BLOCK];
+    file.read(0, &mut first).ok()?;
+    SegmentHeader::decode(&first)
+        .ok()
+        .map(|header| header.first_lsn)
 }
 
 fn sealed_record_after(

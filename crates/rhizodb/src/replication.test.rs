@@ -1051,6 +1051,62 @@ mod crash {
             assert_eq!(count(&writer).unwrap(), [vec![Value::Integer(2)]]);
         }
 
+        fn gapped_older_changes() -> (Database, Database, crate::replication::Changes) {
+            let writer = open_on(&SimFs::new(), false);
+            writer.promote(1, b"w").unwrap();
+            insert(&writer, 1);
+            let replica = open_on(&SimFs::new(), true);
+            sync(&writer, &replica).unwrap();
+            insert(&writer, 2);
+            let skipped = writer.position();
+            store(&writer, b"format_version", &OLDER.to_be_bytes());
+            let changes = writer.changes_since(&skipped, 1 << 20).unwrap();
+            (writer, replica, changes)
+        }
+
+        #[test]
+        fn a_replica_that_refuses_older_changes_with_a_gap_keeps_serving_reads() {
+            let (_writer, replica, changes) = gapped_older_changes();
+            let waited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let hooked = Arc::clone(&waited);
+            replica.graph.hook_reads(Arc::new(move |point| {
+                if point == 2 {
+                    hooked.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }));
+            let error = replica.apply(&changes).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Gap);
+            assert!(
+                !waited.load(std::sync::atomic::Ordering::SeqCst),
+                "a refused apply made reads wait for an upgrade"
+            );
+            assert!(!replica.graph.upgrade_pending());
+            assert_eq!(count(&replica).unwrap(), [vec![Value::Integer(1)]]);
+        }
+
+        #[test]
+        fn a_replica_whose_apply_panics_before_it_publishes_an_older_format_keeps_serving_reads() {
+            let writer = open_on(&SimFs::new(), false);
+            writer.promote(1, b"w").unwrap();
+            insert(&writer, 1);
+            let replica = open_on(&SimFs::new(), true);
+            sync(&writer, &replica).unwrap();
+            let before = replica.position();
+            store(&writer, b"format_version", &OLDER.to_be_bytes());
+            let changes = writer.changes_since(&before, 1 << 20).unwrap();
+            replica.graph.hook_reads(Arc::new(|point| {
+                assert_ne!(
+                    point, 2,
+                    "the apply panics after it marks the graph pending"
+                );
+            }));
+            let panicked =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| replica.apply(&changes)));
+            assert!(panicked.is_err());
+            assert!(!replica.graph.upgrade_pending());
+            assert_eq!(count(&replica).unwrap(), [vec![Value::Integer(1)]]);
+        }
+
         fn large_older_file() -> (SimFs, Vec<Vec<Value>>, Vec<u8>) {
             large_older_file_followed_by(None)
         }
@@ -1854,4 +1910,53 @@ fn a_refusal_raised_under_the_graph_layer_keeps_its_facts() {
         error.replication_failure(),
         Some(ReplicationFailure::Gap { expected_lsn: 7 })
     );
+}
+
+mod shared {
+    use std::sync::Arc;
+
+    use crate::database::Database;
+    use crate::engine::any_fs::AnyFs;
+    use crate::engine::sim_fs::SimFs;
+    use crate::engine::store::CheckpointMode;
+    use crate::engine::store::Engine;
+    use crate::engine::store::EngineOptions;
+    use crate::query::Statements;
+
+    fn open_shared(fs: &SimFs) -> Database {
+        let options = EngineOptions {
+            checkpoint: CheckpointMode::Inline,
+            ..EngineOptions::default()
+        };
+        let engine =
+            Engine::open_shared(Arc::new(AnyFs::Sim(fs.clone())), "graph.rhizodb", options)
+                .unwrap();
+        Database::from_parts(
+            crate::database::graph_on(engine, false).unwrap(),
+            Statements::default(),
+        )
+    }
+
+    fn terms(db: &Database) -> Vec<u64> {
+        db.history()
+            .entries()
+            .iter()
+            .map(|entry| entry.term())
+            .collect()
+    }
+
+    #[test]
+    fn the_history_of_an_idle_process_holds_a_term_another_process_began() {
+        let fs = SimFs::new();
+        let first = open_shared(&fs);
+        let second = open_shared(&fs);
+        let term = terms(&first).last().copied().unwrap_or(0) + 1;
+        second.promote(term, b"second").unwrap();
+        assert!(first.graph.storage().is_behind());
+        assert!(
+            terms(&first).contains(&term),
+            "the history {:?} lacks the term {term} another process began",
+            terms(&first)
+        );
+    }
 }

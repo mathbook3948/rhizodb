@@ -866,6 +866,9 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     fn check_closed(&self, closed: &[Expr]) -> Result<(), Error> {
+        if closed.is_empty() {
+            return Ok(());
+        }
         let check = Check::default();
         let checker = Env {
             check: Some(&check),

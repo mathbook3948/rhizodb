@@ -3,7 +3,9 @@ use std::thread;
 use std::time::Duration;
 
 use super::*;
+use crate::engine::block_file::BlockSize;
 use crate::engine::layout::BLOCK;
+use crate::engine::layout::WAL_BLOCK;
 use crate::engine::sim_fs::Failure;
 use crate::engine::sim_fs::SimFs;
 use crate::engine::store::Engine;
@@ -2740,6 +2742,234 @@ fn long_seeded_runs_of_a_session_with_deaths_read_as_one_process_does() {
         let deaths = compare_one_process_with_a_session(seed.wrapping_add(case), 200, true);
         assert_deaths_landed(&deaths);
     }
+}
+
+// ast-grep-ignore
+// A writer with large segments makes a commit durable past the published end of its segment and dies before it publishes it, and a writer with small segments takes the tail over and rolls into a new segment for its next commit, so the dead record stays where a follower of the old segment reads next.
+fn a_survivor_rolls_past_a_dead_writers_record(fs: &SimFs) -> Rolled {
+    let roomy = |target: u64| EngineOptions {
+        segment_target: target,
+        wal_limit: 64 << 20,
+        memtable_limit: 64 << 20,
+        ..churning()
+    };
+    let victim = writer(fs, roomy(4 << 20)).unwrap();
+    let survivor = writer(fs, roomy(4096)).unwrap();
+    let follower = writer(fs, roomy(4096)).unwrap();
+    let big: Changes = (0..8).map(|key| (key, Some(vec![1; 300]))).collect();
+    let mut before = (0, 0);
+    for number in 1..=8 {
+        try_commit(&victim, number, &big).unwrap();
+        if number == 7 {
+            let (_, lsn, chain) = victim.position();
+            before = (lsn, chain);
+        }
+    }
+    drop(read_as_the_graph_does(&follower));
+    crate::engine::crash_point::die_at(Some((
+        "commit-durable",
+        1,
+        Box::new(|| panic!("a simulated process died at commit-durable")),
+    )));
+    let dead: Changes = (0..8).map(|key| (key, Some(vec![0xDE; 300]))).collect();
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        try_commit(&victim, 9, &dead)
+    }));
+    crate::engine::crash_point::die_at(None);
+    assert!(died.is_err());
+    let segment = victim.log_segment();
+    fs.fail_after(0, Failure::FromThenOn);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(victim)));
+    fs.heal();
+    let left = segment_bytes(fs, segment);
+    let live: Changes = (0..8).map(|key| (key, Some(vec![0x5A; 300]))).collect();
+    try_commit(&survivor, 9, &live).unwrap();
+    assert!(
+        survivor.log_segment() > segment,
+        "the survivor's commit must roll into a new segment, past the dead record"
+    );
+    Rolled {
+        survivor,
+        follower,
+        segment,
+        left,
+        before,
+    }
+}
+
+// ast-grep-ignore
+// What a_survivor_rolls_past_a_dead_writers_record leaves: the two live processes, the segment the dead writer left its record in with that segment's bytes as it left them, and the LSN and chain hash of a commit before the last one ahead of its death, so changes served after it start in that segment.
+struct Rolled {
+    survivor: Engine<SimFs>,
+    follower: Engine<SimFs>,
+    segment: u64,
+    left: Vec<u8>,
+    before: (u64, u64),
+}
+
+// ast-grep-ignore
+// The chain hash that the changes a process serves after `before` end at, so it matches that process's own only when it served its own records.
+fn served_chain(process: &Engine<SimFs>, (lsn, chain): (u64, u64)) -> u64 {
+    process
+        .read_changes(lsn, chain, usize::MAX)
+        .unwrap()
+        .iter()
+        .fold(chain, |chain, record| {
+            crate::engine::wal_format::chain_after(chain, record)
+        })
+}
+
+fn every_live_process_dies(fs: &SimFs, processes: Vec<Engine<SimFs>>) {
+    fs.fail_after(0, Failure::FromThenOn);
+    for process in processes {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(process)));
+    }
+    fs.heal();
+}
+
+fn sequence_of(read: &impl ReadTransaction) -> Option<u64> {
+    read.get(Table::Nodes, SEQUENCE_KEY)
+        .unwrap()
+        .map(|value| u64::from_be_bytes(value.as_slice().try_into().unwrap()))
+}
+
+fn segment_bytes(fs: &SimFs, segment: u64) -> Vec<u8> {
+    let file = fs
+        .open(
+            &crate::engine::wal::segment_name(NAME, segment),
+            BlockSize::new(WAL_BLOCK).unwrap(),
+        )
+        .unwrap();
+    let mut bytes = vec![0; usize::try_from(file.block_count().unwrap()).unwrap() * WAL_BLOCK];
+    file.read(0, &mut bytes).unwrap();
+    bytes
+}
+
+fn first_of_node(read: &impl ReadTransaction) -> Option<u8> {
+    read.get(Table::Nodes, &0u64.to_be_bytes())
+        .unwrap()
+        .map(|value| value[0])
+}
+
+#[test]
+fn a_follower_reads_the_survivors_commit_and_not_a_dead_writers_record_in_an_older_segment() {
+    let fs = SimFs::new();
+    let rolled = a_survivor_rolls_past_a_dead_writers_record(&fs);
+    rolled.follower.catch_up().unwrap();
+    assert_eq!(
+        first_of_node(&read_as_the_graph_does(&rolled.follower)),
+        Some(0x5A),
+        "the follower read the dead writer's unreported commit in place of the reported one"
+    );
+    let joiner = reader(&fs, 0).unwrap();
+    assert_eq!(
+        first_of_node(&joiner.begin_read().unwrap()),
+        Some(0x5A),
+        "a joiner read the dead writer's unreported commit in place of the reported one"
+    );
+    assert_eq!(
+        served_chain(&rolled.survivor, rolled.before),
+        rolled.survivor.position().2,
+        "the survivor served the dead writer's record as a change in place of its own"
+    );
+}
+
+#[test]
+fn a_writer_that_takes_the_tail_over_leaves_no_record_past_it_for_the_next_recovery() {
+    let fs = SimFs::new();
+    let rolled = a_survivor_rolls_past_a_dead_writers_record(&fs);
+    for number in 10..=11 {
+        let changes: Changes = vec![(0, Some(vec![number as u8; 300]))];
+        try_commit(&rolled.survivor, number, &changes).unwrap();
+    }
+    every_live_process_dies(&fs, vec![rolled.survivor, rolled.follower]);
+    let recovered = writer(&fs, churning()).unwrap();
+    assert_eq!(
+        sequence_of(&recovered.begin_read().unwrap()),
+        Some(11),
+        "a recovery after every process died read the dead writer's record past the tail it \
+         left"
+    );
+    recovered.check().unwrap();
+}
+
+// ast-grep-ignore
+// No segment follows the dead record here, so no bound on a segment keeps a recovery from reading it: only the write that began after the death and cleared it does.
+#[test]
+fn a_write_begun_after_a_death_clears_the_dead_record_even_when_it_commits_nothing() {
+    let fs = SimFs::new();
+    let roomy = EngineOptions {
+        segment_target: 4 << 20,
+        wal_limit: 64 << 20,
+        memtable_limit: 64 << 20,
+        ..churning()
+    };
+    let victim = writer(&fs, roomy).unwrap();
+    let survivor = writer(&fs, roomy).unwrap();
+    let big: Changes = (0..8).map(|key| (key, Some(vec![1; 300]))).collect();
+    for number in 1..=8 {
+        try_commit(&victim, number, &big).unwrap();
+    }
+    crate::engine::crash_point::die_at(Some((
+        "commit-durable",
+        1,
+        Box::new(|| panic!("a simulated process died at commit-durable")),
+    )));
+    let dead: Changes = (0..8).map(|key| (key, Some(vec![0xDE; 300]))).collect();
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        try_commit(&victim, 9, &dead)
+    }));
+    crate::engine::crash_point::die_at(None);
+    assert!(died.is_err());
+    every_live_process_dies(&fs, vec![victim]);
+    drop(survivor.begin_write().unwrap());
+    every_live_process_dies(&fs, vec![survivor]);
+    let recovered = writer(&fs, churning()).unwrap();
+    assert_eq!(
+        sequence_of(&recovered.begin_read().unwrap()),
+        Some(8),
+        "a recovery brought back a commit that a writer that died left past the tail, after a \
+         write of the session began"
+    );
+    recovered.check().unwrap();
+}
+
+#[test]
+fn every_reader_of_the_log_reads_no_record_of_a_segment_past_where_the_next_segment_starts() {
+    let fs = SimFs::new();
+    let rolled = a_survivor_rolls_past_a_dead_writers_record(&fs);
+    let file = fs
+        .open(
+            &crate::engine::wal::segment_name(NAME, rolled.segment),
+            BlockSize::new(WAL_BLOCK).unwrap(),
+        )
+        .unwrap();
+    file.write(0, &rolled.left).unwrap();
+    rolled.follower.catch_up().unwrap();
+    assert_eq!(
+        first_of_node(&read_as_the_graph_does(&rolled.follower)),
+        Some(0x5A),
+        "the follower read a record of an older segment at an LSN the next segment holds"
+    );
+    let joiner = reader(&fs, 0).unwrap();
+    assert_eq!(
+        first_of_node(&joiner.begin_read().unwrap()),
+        Some(0x5A),
+        "a joiner read a record of an older segment at an LSN the next segment holds"
+    );
+    assert_eq!(
+        served_chain(&rolled.survivor, rolled.before),
+        rolled.survivor.position().2,
+        "the survivor served a record of an older segment at an LSN the next segment holds"
+    );
+    every_live_process_dies(&fs, vec![rolled.survivor, rolled.follower, joiner]);
+    let recovered = writer(&fs, churning()).unwrap();
+    assert_eq!(
+        first_of_node(&recovered.begin_read().unwrap()),
+        Some(0x5A),
+        "a recovery read a record of an older segment at an LSN the next segment holds"
+    );
+    recovered.check().unwrap();
 }
 
 // ast-grep-ignore
