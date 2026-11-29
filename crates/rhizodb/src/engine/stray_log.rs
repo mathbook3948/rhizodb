@@ -54,12 +54,43 @@ impl Place {
     /// it, which is the name its creation stores.
     pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
         match std::fs::canonicalize(path) {
-            Ok(canonical) => Self::of(&canonical),
+            Ok(canonical) => Self::of(&canonical)?.listed(),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::of(&std::path::absolute(path)?)
             }
             Err(error) => Err(error),
         }
+    }
+
+    // ast-grep-ignore
+    // Under the name its directory lists for it, which every lookup of the files beside it by listing matches exactly: realpath on macOS can return the letter case it was given instead of the stored one. Only a listed name of the same file that differs from this one in letter case alone replaces it, and a name the listing lacks or a file that is gone keeps the name as it is.
+    #[cfg(unix)]
+    fn listed(self) -> io::Result<Self> {
+        use std::os::unix::fs::DirEntryExt;
+        use std::os::unix::fs::MetadataExt;
+        let inode = match std::fs::metadata(self.path()) {
+            Ok(metadata) => metadata.ino(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(self),
+            Err(error) => return Err(error),
+        };
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(&self.directory)? {
+            let entry = entry?;
+            if let Ok(name) = entry.file_name().into_string() {
+                entries.push((name, entry.ino()));
+            }
+        }
+        Ok(match listed_name(&self.name, inode, entries) {
+            Some(name) => Self { name, ..self },
+            None => self,
+        })
+    }
+
+    // ast-grep-ignore
+    // Windows resolves a path to the name the file system stores, so the name is already the listed one.
+    #[cfg(not(unix))]
+    fn listed(self) -> io::Result<Self> {
+        Ok(self)
     }
 
     pub(crate) fn path(&self) -> PathBuf {
@@ -73,6 +104,27 @@ impl Place {
     fn segment(&self, sequence: u64) -> PathBuf {
         self.directory.join(segment_name(&self.name, sequence))
     }
+}
+
+// ast-grep-ignore
+// The name among `entries`, a directory's names with their inode numbers, that lists the file `name` spells with inode `inode`, when the listing lacks `name` itself and has one name of that inode that differs from it in letter case alone.
+#[cfg(unix)]
+fn listed_name(
+    name: &str,
+    inode: u64,
+    entries: impl IntoIterator<Item = (String, u64)>,
+) -> Option<String> {
+    let folded = name.to_lowercase();
+    let mut listed = None;
+    for (entry, entry_inode) in entries {
+        if entry == name {
+            return None;
+        }
+        if entry_inode == inode && entry.to_lowercase() == folded {
+            listed.get_or_insert(entry);
+        }
+    }
+    listed
 }
 
 /// Moves the log segments beside `stray`, under its name, to `real`, the database file `stray`
@@ -305,3 +357,7 @@ impl BlockFile for ViewFile {
         self.file.sync()
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "stray_log.test.rs"]
+mod tests;
