@@ -656,6 +656,25 @@ fn a_caught_up_writer_fenced_by_a_failover_rejoins_as_a_replica_without_a_snapsh
     assert_eq!(Database::open(&path).unwrap().role(), Role::Fenced);
 }
 
+// ast-grep-ignore
+// The old writer's newest term is the one it offers again, but it heard of a newer term, so the promotion is fenced rather than a divergence that would send the host to a snapshot.
+#[test]
+fn a_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_own_older_term_again() {
+    let old = Database::in_memory().unwrap();
+    old.promote(1, b"old").unwrap();
+    for k in 0..3 {
+        insert(&old, k);
+    }
+    let next = in_memory_replica();
+    sync(&old, &next);
+    next.promote(2, b"next").unwrap();
+    insert(&next, 3);
+    old.acknowledge(b"next", &next.position()).unwrap();
+    assert_eq!(old.role(), Role::Fenced);
+    let error = old.promote(1, b"old").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Fenced, "{error}");
+}
+
 #[test]
 fn a_writer_fenced_by_a_failover_with_changes_the_new_writer_lacks_still_diverges() {
     let old = Database::in_memory().unwrap();
