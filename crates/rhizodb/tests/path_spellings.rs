@@ -601,3 +601,41 @@ fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts
     );
     assert_eq!(count(&Database::open(&quiet).unwrap()), 151);
 }
+
+// ast-grep-ignore
+// An install over a file beside which a damaged set lies under another letter case of its name starts the new file's log at a number that set may hold, which the volume reaches through the file's own name, so the install takes that number rather than fail once it has replaced the file.
+#[test]
+fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.rhizodb");
+    let db = Database::open(&source).unwrap();
+    run(&db, "UNWIND range(1, 10) AS i INSERT (:Item {i: i})");
+    let snapshot = db.snapshot().unwrap();
+    let mut stream = vec![0; usize::try_from(snapshot.len()).unwrap()];
+    let mut offset = 0;
+    while offset < stream.len() {
+        offset += snapshot
+            .read_at(offset as u64, &mut stream[offset..])
+            .unwrap();
+    }
+    drop(snapshot);
+    drop(db);
+    let quiet = directory.path().join("graph.rhizodb");
+    drop(Database::open(&quiet).unwrap());
+    let mut block = vec![0_u8; 4096];
+    block[..37].fill(0xab);
+    for number in 1..=8_u64 {
+        std::fs::write(
+            directory
+                .path()
+                .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+            &block,
+        )
+        .unwrap();
+    }
+    let installed = Database::install_snapshot(&quiet, stream.as_slice()).unwrap();
+    assert_eq!(count(&installed), 10);
+    run(&installed, "INSERT (:Item {i: 11})");
+    drop(installed);
+    assert_eq!(count(&Database::open(&quiet).unwrap()), 11);
+}
