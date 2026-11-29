@@ -1,0 +1,82 @@
+diff --git a/crates/rhizodb/src/engine/any_fs.rs b/crates/rhizodb/src/engine/any_fs.rs
+index d4763d6..aee478f 100644
+--- a/crates/rhizodb/src/engine/any_fs.rs
++++ b/crates/rhizodb/src/engine/any_fs.rs
+@@ -310,6 +310,15 @@ impl Resolved {
+         Arc::new(AnyFs::Os(OsFs::new(&self.real.directory)))
+     }
+ 
++    // ast-grep-ignore
++    // The files of the file's directory for an open that holds the file alone, claimed in the process first, since closing any descriptor of the file drops every classic `fcntl` lock that a session or read-only open of it in this process holds.
++    fn exclusive_fs(&self) -> io::Result<Arc<AnyFs>> {
++        Ok(Arc::new(AnyFs::Os(OsFs::exclusive(
++            &self.real.directory,
++            &self.real.name,
++        )?)))
++    }
++
+     // ast-grep-ignore
+     // Every place whose name a log beside the file carries other than the file's stored name: the symlink the path gave, and every other name beside the file or that symlink that reaches the very file, as another letter case or short name does on a volume that ignores letter case. Another spelling reaches only the file it names, so a case-sensitive volume's other file of that spelling never counts.
+     fn strays(&self) -> io::Result<Vec<Place>> {
+@@ -507,7 +516,7 @@ pub(crate) fn open_path_deferred(
+         resolved.real = Place::of_file(&resolved.real.path())?;
+     }
+     reconcile(&resolved, options)?;
+-    let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
++    let open = || Engine::open_deferred(resolved.exclusive_fs()?, &resolved.real.name, options);
+     match open() {
+         Err(EngineError::WalMissing) => {
+             for stray in resolved.strays()? {
+@@ -609,7 +618,13 @@ pub(crate) fn install_path(
+ ) -> Result<Engine<AnyFs>, EngineError> {
+     let resolved = Resolved::of(path)?;
+     reconcile(&resolved, options)?;
+-    install(resolved.fs(), &resolved.real.name, input, options, force)
++    install(
++        resolved.exclusive_fs()?,
++        &resolved.real.name,
++        input,
++        options,
++        force,
++    )
+ }
+ 
+ /// A database of the engine that lives in memory and is gone when dropped.
+diff --git a/crates/rhizodb/src/engine/os_fs.rs b/crates/rhizodb/src/engine/os_fs.rs
+index 84d5658..1fdb68e 100644
+--- a/crates/rhizodb/src/engine/os_fs.rs
++++ b/crates/rhizodb/src/engine/os_fs.rs
+@@ -49,7 +49,7 @@ impl Claim {
+         if !held.insert(id) {
+             return Err(io::Error::new(
+                 io::ErrorKind::WouldBlock,
+-                "the database file is already open read-only in this process",
++                "the database file is already open in this process",
+             ));
+         }
+         Ok(Self(id))
+@@ -106,6 +106,24 @@ impl OsFs {
+         })
+     }
+ 
++    /// The files of `directory`, for the one open of the database file `name` that this process
++    /// may hold at a time, which holds the file alone, so an open refused because another open of
++    /// this process holds the file never opens, and so never closes, a descriptor of it. A file
++    /// that is not there yet is claimed by no one.
++    pub(crate) fn exclusive(directory: impl Into<PathBuf>, name: &str) -> io::Result<Self> {
++        let directory = directory.into();
++        let claim = match Claim::take(directory.join(name)) {
++            Ok(claim) => Some(claim),
++            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
++            Err(error) => return Err(error),
++        };
++        Ok(Self {
++            directory,
++            _claim: claim,
++            read_only: false,
++        })
++    }
++
+     /// The files of `directory`, for the one open of the database file `name` that this
+     /// process may hold at a time, which takes part in a multi-process session.
+     pub(crate) fn shared(directory: impl Into<PathBuf>, name: &str) -> io::Result<Self> {

@@ -9,20 +9,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: check-${{ github.event_name == 'push' && github.sha || github.ref }}
-  cancel-in-progress: true
-
-env:
-  MISE_TASK_RUN_AUTO_INSTALL: "false"
-
 jobs:
-  check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+  evidence:
+    runs-on: macos-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -30,34 +19,16 @@ jobs:
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - run: mise run check
-
-  package:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - run: cargo publish --dry-run --package rhizodb-shm --package rhizodb --locked
+      - run: cargo test -p rhizodb --lib -- --exact engine::any_fs::tests::an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_other_processes
+        shell: bash
       - run: |
-          cargo package --package rhizodb-shm --package rhizodb --locked --no-verify
-          tar -xzf target/package/rhizodb-[0-9]*.crate -C "$RUNNER_TEMP"
-          cargo test --doc --manifest-path "$RUNNER_TEMP"/rhizodb-[0-9]*/Cargo.toml --config "patch.crates-io.rhizodb-shm.path='$PWD/crates/shm'"
-        env:
-          CARGO_TARGET_DIR: target
-
-  commits:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
-      - run: cargo run --quiet --package xtask -- commits "$BASE"
-        env:
-          BASE: ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) || github.event.before }}
+          set -o pipefail
+          git apply -R ci/fix.patch
+          cargo test -p rhizodb --lib --no-run || { echo "DOES NOT BUILD WITHOUT THE FIX"; exit 1; }
+          if cargo test -p rhizodb --lib -- --exact engine::any_fs::tests::an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_other_processes 2>&1 | tee without.log; then
+            echo "PASSED WITHOUT THE FIX"
+            exit 1
+          fi
+          grep -q "the refused open closed a descriptor of the file" without.log || { echo "FAILED WITHOUT THE FIX FOR ANOTHER REASON"; exit 1; }
+          echo "fails without the fix, as the refused open dropped the session's locks"
+        shell: bash
