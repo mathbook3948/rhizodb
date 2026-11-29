@@ -1,5 +1,5 @@
 diff --git a/crates/rhizodb/src/engine/any_fs.rs b/crates/rhizodb/src/engine/any_fs.rs
-index 05afd5a..8005725 100644
+index 05afd5a..ab469e4 100644
 --- a/crates/rhizodb/src/engine/any_fs.rs
 +++ b/crates/rhizodb/src/engine/any_fs.rs
 @@ -20,6 +20,7 @@ use super::snapshot::install;
@@ -10,7 +10,7 @@ index 05afd5a..8005725 100644
  use super::stray_log::Place;
  use super::stray_log::adopt;
  use super::wal::segment_files;
-@@ -291,31 +292,122 @@ impl Resolved {
+@@ -291,12 +292,112 @@ impl Resolved {
          Arc::new(AnyFs::Os(OsFs::new(&self.real.directory)))
      }
  
@@ -127,57 +127,7 @@ index 05afd5a..8005725 100644
  }
  
  fn refuse_hard_links(real: &Path) -> io::Result<()> {
-     let links = link_count(real)?;
-     if links > 1 {
--        let staged = backup_staging_names(real);
--        let hint = if staged.is_empty() {
--            String::new()
--        } else {
--            format!(
--                ", or, if a backup made this file, remove its staging name {} beside it",
--                staged.join(", ")
--            )
--        };
-         return Err(io::Error::new(
-             io::ErrorKind::InvalidInput,
-             format!(
-                 "the database file {} has {links} hard links, and the log segments beside it \
--                 are named after one of them, so copy the file instead of linking it{hint}",
-+                 are named after one of them, so copy the file instead of linking it",
-                 real.display()
-             ),
-         ));
-@@ -323,29 +415,6 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
-     Ok(())
- }
- 
--// ast-grep-ignore
--// The names a backup stages its copy under beside `real`, which a backup that linked its copy into place and could not remove leaves as the file's second link.
--fn backup_staging_names(real: &Path) -> Vec<String> {
--    let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
--        return Vec::new();
--    };
--    let prefix = format!(".{}.backup-", name.to_string_lossy());
--    let Ok(entries) = std::fs::read_dir(directory) else {
--        return Vec::new();
--    };
--    let mut names: Vec<String> = entries
--        .filter_map(Result::ok)
--        .map(|entry| entry.file_name().to_string_lossy().into_owned())
--        .filter(|entry| {
--            entry
--                .strip_prefix(&prefix)
--                .is_some_and(|rest| !rest.contains("-wal-") && !rest.ends_with(".creating"))
--        })
--        .collect();
--    names.sort();
--    names
--}
--
- // ast-grep-ignore
- // Read without opening the file on Unix, since closing any descriptor of a file drops every classic `fcntl` lock the process holds on it.
- #[cfg(unix)]
-@@ -376,18 +445,24 @@ pub(crate) fn open_path_deferred(
+@@ -376,18 +477,24 @@ pub(crate) fn open_path_deferred(
      path: &Path,
      options: EngineOptions,
  ) -> Result<Engine<AnyFs>, EngineError> {
@@ -211,7 +161,7 @@ index 05afd5a..8005725 100644
              open()
          }
          opened => opened,
-@@ -405,10 +480,11 @@ pub(crate) fn open_path_shared(
+@@ -405,10 +512,11 @@ pub(crate) fn open_path_shared(
      let real = &resolved.real;
      let creating = !real.directory.join(&real.name).exists();
      super::crash_point::reached("shared-open-resolved");
@@ -225,7 +175,7 @@ index 05afd5a..8005725 100644
              Err(error) => return Err(error),
          }
      } else if creating {
-@@ -458,10 +534,11 @@ pub(crate) fn open_path_read_only(
+@@ -458,10 +566,11 @@ pub(crate) fn open_path_read_only(
  ) -> Result<Engine<AnyFs>, EngineError> {
      let resolved = Resolved::of(path)?;
      const STRAY: EngineError = EngineError::ReadOnly(
@@ -240,7 +190,7 @@ index 05afd5a..8005725 100644
      if stray && !resolved.real.segments()?.is_empty() {
          return Err(STRAY);
      }
-@@ -481,6 +558,7 @@ pub(crate) fn install_path(
+@@ -481,6 +590,7 @@ pub(crate) fn install_path(
      force: bool,
  ) -> Result<Engine<AnyFs>, EngineError> {
      let resolved = Resolved::of(path)?;

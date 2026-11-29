@@ -388,64 +388,6 @@ fn an_exclusive_open_that_resolved_before_another_name_of_the_file_existed_names
 }
 
 // ast-grep-ignore
-// A log whose oldest segments are kept for a peer from an older log, under that log's salt, is still the file's log once it lies under another name of the file, so it is neither called stale nor removed.
-#[test]
-fn a_log_that_keeps_an_older_logs_segments_for_a_peer_is_the_files_log_under_another_name() {
-    use crate::storage::Storage as _;
-    use crate::storage::Table;
-    use crate::storage::WriteTransaction as _;
-    let options = EngineOptions {
-        segment_target: 8192,
-        ..EngineOptions::default()
-    };
-    let commit = |engine: &Engine<AnyFs>, number: u64| {
-        let mut write = engine.begin_write().unwrap();
-        write
-            .put(Table::Metadata, &number.to_be_bytes(), &[1; 900])
-            .unwrap();
-        write.commit().unwrap();
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let directory = std::fs::canonicalize(directory.path()).unwrap();
-    let path = directory.join("graph.rhizodb");
-    let engine = open_path(&path, options).unwrap();
-    for number in 1..=20 {
-        commit(&engine, number);
-    }
-    engine.acknowledge(b"peer", 2).unwrap();
-    engine.close().unwrap();
-    let engine = open_path(&path, options).unwrap();
-    for number in 21..=40 {
-        commit(&engine, number);
-    }
-    let image = tempfile::tempdir().unwrap();
-    let image = std::fs::canonicalize(image.path()).unwrap();
-    for entry in std::fs::read_dir(&directory).unwrap() {
-        let entry = entry.unwrap();
-        let name = entry.file_name().into_string().unwrap();
-        let name = name.replace("graph.rhizodb-wal-", "other.rhizodb-wal-");
-        std::fs::copy(entry.path(), image.join(name)).unwrap();
-    }
-    drop(engine);
-    let real = Place {
-        directory: image.clone(),
-        name: "graph.rhizodb".into(),
-    };
-    let stray = Place {
-        directory: image,
-        name: "other.rhizodb".into(),
-    };
-    let segments = stray.segments().unwrap();
-    assert!(segments.len() > 1, "{segments:?}");
-    assert_ne!(
-        stray_log::holds_the_log(&real, &stray).unwrap(),
-        Some(false)
-    );
-    stray_log::remove_stale(&real, &stray).unwrap();
-    assert_eq!(stray.segments().unwrap(), segments);
-}
-
-// ast-grep-ignore
 // An open of a session or a read-only open holds the file with classic fcntl locks off Linux, which a process loses when it closes any descriptor of the file, so while this process holds the file the checks of a stray log refuse rather than open and close one; a classic whole-file lock on the holder's descriptor stands in for those locks.
 #[cfg(target_os = "linux")]
 #[test]

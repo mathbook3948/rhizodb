@@ -29,6 +29,8 @@ jobs:
         shell: bash
       - run: |
           git apply -R ci/fix.patch
+          cargo test -p rhizodb --lib --no-run || { echo "DOES NOT BUILD WITHOUT THE FIX: lib"; exit 1; }
+          cargo test -p rhizodb --test path_spellings --no-run || { echo "DOES NOT BUILD WITHOUT THE FIX: path_spellings"; exit 1; }
           failed=0
           for test in a_log_left_under_another_letter_case_by_a_crash_replays_through_the_stored_name a_log_an_older_release_named_in_another_letter_case_replays_on_any_open_that_writes a_log_named_in_another_letter_case_is_found_by_every_open a_stale_log_under_another_letter_case_beside_a_clean_file_is_removed_before_the_log_starts a_log_under_a_non_ascii_case_or_normalization_variant_replays_through_the_stored_name a_log_kept_for_a_peer_under_another_letter_case_is_recovered_whole; do
             if cargo test -p rhizodb --test path_spellings -- "$test" --exact; then

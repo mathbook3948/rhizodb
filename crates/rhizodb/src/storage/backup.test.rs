@@ -12,6 +12,21 @@ fn no_links(_: &Path, _: &Path) -> io::Result<()> {
     ))
 }
 
+fn link(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+fn remove(staging: &Path) -> io::Result<()> {
+    fs::remove_file(staging)
+}
+
+fn sharing_violation() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "another process holds the staging file open",
+    )
+}
+
 fn no_renames(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -31,6 +46,7 @@ fn a_file_system_with_a_rename_that_never_replaces_gets_the_backup_moved_and_nev
         &target,
         super::rename_without_replacing,
         |_, _| panic!("a link leaves the target with two names until its staging name goes"),
+        remove,
     )
     .unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"copy");
@@ -52,6 +68,7 @@ fn a_move_into_place_keeps_a_file_created_at_the_target_first() {
             super::rename_without_replacing(from, to)
         },
         |_, _| panic!("a move that found the target taken is not retried as a link"),
+        remove,
     )
     .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BackupTargetExists);
@@ -64,10 +81,7 @@ fn a_file_system_without_that_rename_gets_the_backup_linked_into_place() {
     let staging = directory.path().join(".backup.staging");
     let target = directory.path().join("backup.rhizodb");
     fs::write(&staging, b"copy").unwrap();
-    publish(&staging, &target, no_renames, |from, to| {
-        fs::hard_link(from, to)
-    })
-    .unwrap();
+    publish(&staging, &target, no_renames, link, remove).unwrap();
     assert_eq!(fs::read(&target).unwrap(), b"copy");
     assert!(!staging.exists());
 }
@@ -78,7 +92,7 @@ fn a_file_system_that_can_neither_move_nor_link_fails_the_backup_and_leaves_the_
     let staging = directory.path().join(".backup.staging");
     let target = directory.path().join("backup.rhizodb");
     fs::write(&staging, b"copy").unwrap();
-    let error = publish(&staging, &target, no_renames, no_links).unwrap_err();
+    let error = publish(&staging, &target, no_renames, no_links, remove).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Storage);
     let (context, io) = error.io_cause().unwrap();
     assert!(context.contains("no renames here"), "{context}");
@@ -97,11 +111,83 @@ fn a_file_created_at_the_target_before_the_link_is_kept() {
     let staging = directory.path().join(".backup.staging");
     let target = directory.path().join("backup.rhizodb");
     fs::write(&staging, b"copy").unwrap();
-    let error = publish(&staging, &target, no_renames, |from, to| {
-        fs::write(to, b"theirs")?;
-        fs::hard_link(from, to)
-    })
+    let error = publish(
+        &staging,
+        &target,
+        no_renames,
+        |from, to| {
+            fs::write(to, b"theirs")?;
+            fs::hard_link(from, to)
+        },
+        remove,
+    )
     .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BackupTargetExists);
     assert_eq!(fs::read(&target).unwrap(), b"theirs");
+}
+
+// ast-grep-ignore
+// A scanner that holds the staging file for a moment, as on Windows, fails its removal a few times, which the backup retries until the link is the file's only name.
+#[test]
+fn a_staging_name_that_a_link_left_is_removed_again_until_it_goes() {
+    let directory = tempfile::tempdir().unwrap();
+    let staging = directory.path().join(".backup.rhizodb.backup-1-2-3");
+    let target = directory.path().join("backup.rhizodb");
+    fs::write(&staging, b"copy").unwrap();
+    let mut tries = 0;
+    publish(&staging, &target, no_renames, link, |staging| {
+        tries += 1;
+        if tries < 3 {
+            return Err(sharing_violation());
+        }
+        fs::remove_file(staging)
+    })
+    .unwrap();
+    assert_eq!(tries, 3);
+    assert_eq!(fs::read(&target).unwrap(), b"copy");
+    assert!(!staging.exists());
+}
+
+#[test]
+fn a_backup_whose_staging_name_stays_succeeds_and_its_open_names_that_staging_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = crate::Database::in_memory().unwrap();
+    source
+        .execute("INSERT (:Person {name: 'Ada'})", &crate::Parameters::new())
+        .unwrap();
+    let staging = directory.path().join(".backup.rhizodb.backup-1-2-3");
+    let target = directory.path().join("backup.rhizodb");
+    let copy = directory.path().join("copy.rhizodb");
+    source.backup_to(&copy).unwrap();
+    fs::rename(&copy, &staging).unwrap();
+    let mut tries = 0;
+    publish(&staging, &target, no_renames, link, |_| {
+        tries += 1;
+        Err(sharing_violation())
+    })
+    .unwrap();
+    assert_eq!(tries, super::REMOVALS);
+    assert!(staging.exists());
+    let segment = directory
+        .path()
+        .join(".backup.rhizodb.backup-1-2-3-wal-0000000000000001");
+    fs::write(&segment, b"").unwrap();
+    let error = crate::Database::open(&target).map(drop).unwrap_err();
+    let mut chain = error.to_string();
+    let mut cause = std::error::Error::source(&error);
+    while let Some(next) = cause {
+        chain.push_str(&format!(": {next}"));
+        cause = next.source();
+    }
+    assert!(chain.contains(".backup.rhizodb.backup-1-2-3"), "{chain}");
+    assert!(!chain.contains("-wal-"), "{chain}");
+    fs::remove_file(&staging).unwrap();
+    let reopened = crate::Database::open(&target).unwrap();
+    assert_eq!(
+        reopened
+            .execute("MATCH (p:Person) RETURN p.name", &crate::Parameters::new())
+            .unwrap()
+            .rows(),
+        [vec![crate::Value::String("Ada".to_owned())]]
+    );
 }

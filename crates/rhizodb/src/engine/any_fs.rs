@@ -403,16 +403,48 @@ fn other_names_with_a_log(
 fn refuse_hard_links(real: &Path) -> io::Result<()> {
     let links = link_count(real)?;
     if links > 1 {
+        let staged = backup_staging_names(real);
+        let hint = if staged.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", or, if a backup made this file, remove its staging name {} beside it",
+                staged.join(", ")
+            )
+        };
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!(
                 "the database file {} has {links} hard links, and the log segments beside it \
-                 are named after one of them, so copy the file instead of linking it",
+                 are named after one of them, so copy the file instead of linking it{hint}",
                 real.display()
             ),
         ));
     }
     Ok(())
+}
+
+// ast-grep-ignore
+// The names a backup stages its copy under beside `real`, which a backup that linked its copy into place and could not remove leaves as the file's second link.
+fn backup_staging_names(real: &Path) -> Vec<String> {
+    let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!(".{}.backup-", name.to_string_lossy());
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|entry| {
+            entry
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| !rest.contains("-wal-") && !rest.ends_with(".creating"))
+        })
+        .collect();
+    names.sort();
+    names
 }
 
 // ast-grep-ignore
