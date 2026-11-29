@@ -1,0 +1,10 @@
+id: doc-attributes-on-public-api-only
+valid:
+  - "#[doc = \"A contract.\"]\npub fn f() {}"
+  - "#[doc = \"A crate-wide contract.\"]\npub(crate) fn f() {}"
+  - "#[doc(hidden)]\nfn f() {}"
+  - "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\npub struct Readme;"
+invalid:
+  - "#[doc = \"Explains internals.\"]\nfn f() {}"
+  - "pub struct S {\n    #[doc = \"A note.\"]\n    x: u8,\n}"
+  - "fn f() {\n    #[doc = \"A note.\"]\n    let x = 1;\n}"
