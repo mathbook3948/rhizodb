@@ -955,7 +955,8 @@ impl Database {
     /// other processes of a multi-process session, wait until the import ends, so none lands
     /// between two batches, while
     /// reads go on and see the batches committed so far. A failed import therefore leaves the
-    /// batches before the failure committed. Import into a new file and delete it when the
+    /// batches before the failure committed. A reader that panics fails the import the same way, and the panic goes on
+    /// unwinding out of this method. Import into a new file and delete it when the
     /// import fails, rather than into a database other code uses.
     ///
     /// The first batch marks the file as holding an unfinished import, and the last batch clears

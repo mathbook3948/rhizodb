@@ -146,6 +146,20 @@ pub(crate) struct Signature {
 /// and gets one row per row the body returns. The `db` namespace is reserved for the procedures
 /// the engine provides, such as `db.index.keyword.queryNodes`.
 ///
+/// The body runs on the thread that runs the query, since a query that calls a host procedure
+/// never splits across threads. A body that uses the database it runs in acts on that thread,
+/// so while the calling query or its transaction writes, a write from the body fails with
+/// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread),
+/// as any method that names that kind does, and a body that waits for another thread's write
+/// waits forever. To reach the database, a body holds a [`Weak`](std::sync::Weak) of the
+/// [`Arc`] that holds it. A body that holds the `Arc` itself keeps the database alive through
+/// its own registration, so it never closes, and every later open of its file in the process
+/// fails with [`ErrorKind::DatabaseAlreadyOpen`](crate::ErrorKind::DatabaseAlreadyOpen).
+///
+/// A body that panics unwinds out of the method that ran the query. The query, and the whole
+/// write transaction it ran in, roll back, every lock it held is given back, and the database
+/// stays usable.
+///
 /// ```
 /// use rhizodb::Database;
 /// use rhizodb::Parameters;
