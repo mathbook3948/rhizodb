@@ -249,7 +249,6 @@ struct Resolved {
 
 impl Resolved {
     fn of(path: &Path) -> io::Result<Self> {
-        let given = Place::of(path)?;
         let mut at = path.to_path_buf();
         for _ in 0..MOST_SYMLINKS {
             match std::fs::symlink_metadata(&at) {
@@ -259,16 +258,10 @@ impl Resolved {
                 }
                 Ok(_) => {
                     refuse_hard_links(&at)?;
-                    return Ok(Self {
-                        real: Place::of(&at)?,
-                        given,
-                    });
+                    return Self::reaching(path, &at);
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    return Ok(Self {
-                        real: Place::of(&at)?,
-                        given,
-                    });
+                    return Self::reaching(path, &at);
                 }
                 Err(error) => return Err(error),
             }
@@ -280,6 +273,18 @@ impl Resolved {
                 path.display()
             ),
         ))
+    }
+
+    // ast-grep-ignore
+    // Only a symlink had a log of its own, so a path that is no symlink counts as the file it names, under the file's stored name.
+    fn reaching(path: &Path, file: &Path) -> io::Result<Self> {
+        let real = Place::of_file(file)?;
+        let given = if file == path {
+            real.clone()
+        } else {
+            Place::of(path)?
+        };
+        Ok(Self { real, given })
     }
 
     fn fs(&self) -> Arc<AnyFs> {
@@ -294,10 +299,8 @@ impl Resolved {
     }
 }
 
-#[cfg(unix)]
 fn refuse_hard_links(real: &Path) -> io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
-    let links = std::fs::metadata(real)?.nlink();
+    let links = link_count(real)?;
     if links > 1 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -311,9 +314,19 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(unix))]
-fn refuse_hard_links(_real: &Path) -> io::Result<()> {
-    Ok(())
+// ast-grep-ignore
+// Read without opening the file on Unix, since closing any descriptor of a file drops every classic `fcntl` lock the process holds on it.
+#[cfg(unix)]
+fn link_count(path: &Path) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(std::fs::metadata(path)?.nlink())
+}
+
+// ast-grep-ignore
+// On Windows a lock belongs to the handle that took it, so opening the file to count its links drops no lock.
+#[cfg(windows)]
+fn link_count(path: &Path) -> io::Result<u64> {
+    rhizodb_shm::link_count(&std::fs::File::open(path)?)
 }
 
 /// Opens the database file at `path` with the engine, creating it when there is none. Log
