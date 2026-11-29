@@ -167,14 +167,14 @@ enum Listed {
 }
 
 // ast-grep-ignore
-// What `entries`, a directory's names with their inode numbers, say of the file `name` spells with inode `inode`: it is listed as it is, as a volume that keeps letter case and Unicode forms apart always lists it, or under the one other listed name of that inode, however that differs in case or Unicode form, since an open refuses a file with a second hard link before it gets here. A listing with no name or two names of that inode was taken while another process renamed a file of that inode into the directory, so it settles nothing.
+// What `entries`, a directory's names with their inode numbers, say of the file `name` spells with inode `inode`: it is listed as it is, as a volume that keeps letter case and Unicode forms apart always lists it, or under the one other listed name of that inode, however that differs in case or Unicode form, since an open refuses a file with a second hard link before it gets here. A staging name of a new database counts for nothing, since a listing taken while another process renames its new database into place can still hold it beside the new name. A listing with no name or two names of that inode settles nothing.
 fn listed_name(name: &str, inode: u64, entries: impl IntoIterator<Item = (String, u64)>) -> Listed {
     let mut listed = Vec::new();
     for (entry, entry_inode) in entries {
         if entry == name {
             return Listed::AsIs;
         }
-        if entry_inode == inode {
+        if entry_inode == inode && !is_staging_name(&entry) {
             listed.push(entry);
         }
     }
@@ -182,6 +182,15 @@ fn listed_name(name: &str, inode: u64, entries: impl IntoIterator<Item = (String
         Ok([only]) => Listed::As(only),
         Err(_) => Listed::Unsettled,
     }
+}
+
+// ast-grep-ignore
+// Whether `entry` is the name a new database is written under before it is renamed into place.
+fn is_staging_name(entry: &str) -> bool {
+    entry
+        .strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".creating"))
+        .is_some_and(|name| super::store::staging_name(name) == entry)
 }
 
 /// Moves the log segments beside `stray`, under its name, to `real`, the database file `stray`

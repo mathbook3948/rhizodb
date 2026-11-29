@@ -40,12 +40,25 @@ fn a_name_the_directory_lists_as_it_is_stays() {
 }
 
 // ast-grep-ignore
-// A listing taken while another process renames its new database into place can hold the file under no name of its inode, or under its staging name and its own.
+// A listing taken while another process renames its new database into place can hold the file under no name of its inode, and one that holds it under two names other than a staging name cannot tell which one is the file's.
 #[test]
 fn a_listing_with_no_name_or_two_names_of_the_file_settles_nothing() {
     let listed = entries(&[("Graph.rhizodb", 9)]);
     assert_eq!(listed_name("graph.rhizodb", 7, listed), Listed::Unsettled);
+    let listed = entries(&[("Graph.rhizodb", 7), ("GRAPH.rhizodb", 7)]);
+    assert_eq!(listed_name("graph.rhizodb", 7, listed), Listed::Unsettled);
+}
+
+// ast-grep-ignore
+// The staging name another process renames its new database from can still be listed beside the new name, and counts for nothing.
+#[test]
+fn a_staging_name_listed_beside_the_file_counts_for_nothing() {
     let listed = entries(&[(".Graph.rhizodb.creating", 7), ("Graph.rhizodb", 7)]);
+    assert_eq!(
+        listed_name("graph.rhizodb", 7, listed),
+        Listed::As("Graph.rhizodb".to_owned())
+    );
+    let listed = entries(&[(".Graph.rhizodb.creating", 7)]);
     assert_eq!(listed_name("graph.rhizodb", 7, listed), Listed::Unsettled);
 }
 
@@ -123,7 +136,7 @@ fn a_path_in_another_letter_case_resolves_to_the_name_its_directory_lists() {
 }
 
 // ast-grep-ignore
-// A listing taken while another process renames a file into the directory holds the file under its staging name and its own, and the next one settles it.
+// A listing taken while another process renames its new database into place can hold it under its staging name alone, and the next one settles it.
 #[cfg(unix)]
 #[test]
 fn a_resolved_name_waits_for_a_listing_that_settles() {
@@ -139,10 +152,7 @@ fn a_resolved_name_waits_for_a_listing_that_settles() {
         |_| {
             lists += 1;
             Ok(if lists == 1 {
-                vec![
-                    (".Graph.rhizodb.creating".to_owned(), inode),
-                    ("Graph.rhizodb".to_owned(), inode),
-                ]
+                vec![(".Graph.rhizodb.creating".to_owned(), inode)]
             } else {
                 vec![("Graph.rhizodb".to_owned(), inode)]
             })
@@ -164,4 +174,6 @@ fn a_listing_that_never_settles_fails_rather_than_keep_a_name_it_cannot_find() {
     )
     .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::Other);
+    let error = crate::storage::StorageError::from(EngineError::from(error));
+    assert_eq!(error.kind(), crate::ErrorKind::Storage);
 }
