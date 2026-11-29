@@ -138,6 +138,7 @@ struct Sim {
     in_flight: Vec<Delayed>,
     steps: Vec<String>,
     counts: std::collections::BTreeMap<&'static str, u32>,
+    committed: Position,
 }
 
 impl Sim {
@@ -167,6 +168,7 @@ impl Sim {
             in_flight: Vec::new(),
             steps: Vec::new(),
             counts: std::collections::BTreeMap::new(),
+            committed: Position::start(),
         };
         sim.seen.insert(
             Position::start(),
@@ -288,6 +290,25 @@ impl Sim {
             db.execute(query, &parameters).map(drop)
         };
         self.steps.push(format!("write on {node}"));
+        let role = self.nodes[node].db.role();
+        match &result {
+            Ok(()) => assert_eq!(
+                role,
+                Role::Writer,
+                "{}: node {node} took a write as {role:?}",
+                self.context()
+            ),
+            Err(error) if error.kind() == ErrorKind::NotWriter => assert_ne!(
+                role,
+                Role::Writer,
+                "{}: node {node} refused a write as NotWriter while role() is Writer",
+                self.context()
+            ),
+            Err(_) => {}
+        }
+        if result.is_ok() && node == self.holder {
+            self.committed = self.nodes[node].db.position();
+        }
         match result {
             Ok(()) => {
                 self.count(if Some(node) == self.stale {
@@ -324,6 +345,80 @@ impl Sim {
         let asked = self.nodes[to].db.position();
         let size = 256 << self.rng.below(6);
         self.steps.push(format!("pull {from} -> {to}"));
+        if self.rng.chance(6) {
+            let source_before = self.nodes[from].db.position();
+            let source_role = self.nodes[from].db.role();
+            self.nodes[from]
+                .fs
+                .fail_after(self.rng.below(20), Failure::FromThenOn);
+            let shipped = self.nodes[from].db.changes_since(&asked, size);
+            self.nodes[from].fs.stop_failing();
+            self.count("faulty ship");
+            if let Err(error) = &shipped {
+                assert!(
+                    matches!(
+                        error.kind(),
+                        ErrorKind::Storage
+                            | ErrorKind::CorruptData
+                            | ErrorKind::Fenced
+                            | ErrorKind::Diverged
+                            | ErrorKind::TooFarBehind
+                            | ErrorKind::DifferentDatabase
+                    ),
+                    "{}: a faulty changes_since failed with {error}",
+                    self.context()
+                );
+            }
+            let after = self.nodes[from].db.position();
+            assert!(
+                after.lsn() >= source_before.lsn() && after.term() >= source_before.term(),
+                "{}: a faulty changes_since moved node {from} back from {source_before:?} to {after:?}",
+                self.context()
+            );
+            if source_role == Role::Writer && self.nodes[from].db.role() == Role::Writer {
+                self.note(from);
+            }
+            if shipped.is_err() {
+                self.crash(from);
+                return;
+            }
+        }
+        if self.rng.chance(4)
+            && let Ok(changes) = self.nodes[from].db.changes_since(&asked, size)
+        {
+            {
+                let mut bytes = changes.as_bytes().to_vec();
+                if !bytes.is_empty() {
+                    let at = self.rng.below(bytes.len() as u64) as usize;
+                    bytes[at] ^= 1 << self.rng.below(8);
+                    self.count("damaged batch");
+                    let before = self.nodes[to].db.position();
+                    match Changes::from_bytes(&bytes) {
+                        Ok(damaged) => match self.nodes[to].db.apply(&damaged) {
+                            Ok(_) => self.check_replica(to, &before),
+                            Err(error) => {
+                                assert!(
+                                    !matches!(error.kind(), ErrorKind::Storage),
+                                    "{}: a damaged batch failed the replica's storage: {error}",
+                                    self.context()
+                                );
+                                let now = self.nodes[to].db.position();
+                                assert!(now.lsn() >= before.lsn(), "{}", self.context());
+                                if self.seen.contains_key(&now) {
+                                    self.check_replica(to, &before);
+                                }
+                            }
+                        },
+                        Err(error) => assert_eq!(
+                            error.kind(),
+                            ErrorKind::CorruptData,
+                            "{}: {error}",
+                            self.context()
+                        ),
+                    }
+                }
+            }
+        }
         let changes = match self.nodes[from].db.changes_since(&asked, size) {
             Ok(changes) => changes,
             Err(error)
@@ -458,6 +553,13 @@ impl Sim {
             before.term()
         );
         if node == self.holder {
+            assert!(
+                after.lsn() >= self.committed.lsn() || self.committed.term() != before.term(),
+                "{}: the writer lost a commit that returned: {:?} after the crash, {:?} committed",
+                self.context(),
+                after,
+                self.committed
+            );
             let term = before.term();
             self.nodes[node].db.promote(term, &writer_id(node)).unwrap();
             self.note(node);
