@@ -370,9 +370,23 @@ pub(crate) fn open_path_shared(
     let started = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(1);
     loop {
-        let fs = OsFs::shared(&real.directory, &real.name)?;
-        match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &real.name, options) {
-            Err(error) if creating && is_held(&error) && started.elapsed() < CREATION_RACE => {
+        let racing = creating && started.elapsed() < CREATION_RACE;
+        let created = if creating {
+            match Place::of_file(&real.path()) {
+                Ok(created) => created,
+                Err(_) if racing => {
+                    std::thread::sleep(pause);
+                    pause = (pause * 2).min(std::time::Duration::from_millis(50));
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        } else {
+            real.clone()
+        };
+        let fs = OsFs::shared(&created.directory, &created.name)?;
+        match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &created.name, options) {
+            Err(error) if racing && is_held(&error) => {
                 std::thread::sleep(pause);
                 pause = (pause * 2).min(std::time::Duration::from_millis(50));
             }
