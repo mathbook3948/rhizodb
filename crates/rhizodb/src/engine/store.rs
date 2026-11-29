@@ -912,7 +912,7 @@ fn remove_segments_before<F: FileSystem>(
 }
 
 // ast-grep-ignore
-// Starts a new log after `header`, keeping `retained` for peers, removing every segment of the file's name at or past its first number and any file still at that first name, which on a volume that ignores letter case may be a segment of a damaged stray set under another letter case of the name that no listing of the file's own name finds.
+// Starts a new log after `header`, keeping `retained` for peers, removing every segment of the file's name at or past its first number and then any file that a probe of that first name alone still finds there, which on a volume that ignores letter case may be a segment of a damaged stray set under another letter case of the name that no listing of the file's own name finds.
 #[expect(
     clippy::too_many_arguments,
     reason = "a new log takes the header, the log kept for peers, and where it starts at once"
