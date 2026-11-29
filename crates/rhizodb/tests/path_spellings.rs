@@ -153,8 +153,8 @@ fn result_of(child: &mut std::process::Child) -> String {
 #[test]
 fn processes_that_create_one_file_at_once_through_different_letter_cases_join_one_session() {
     let spellings = ["Graph.rhizodb", "GRAPH.RHIZODB", "graph.rhizodb"];
-    let mut failures = Vec::new();
     for round in 0..5 {
+        let mut failures = Vec::new();
         let directory = tempfile::tempdir().unwrap();
         let start = directory.path().join("start");
         let children: Vec<_> = (0..6)
@@ -181,6 +181,7 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
                 failures.push(format!("round {round}: {line}"));
             }
         }
+        assert!(failures.is_empty(), "{failures:#?}");
         let names: Vec<String> = std::fs::read_dir(directory.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
@@ -201,5 +202,4 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
         assert_eq!(count(&db), 6, "round {round}: {failures:#?}");
         db.check().unwrap();
     }
-    assert!(failures.is_empty(), "{failures:#?}");
 }

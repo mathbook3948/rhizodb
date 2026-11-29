@@ -500,6 +500,61 @@ fn open_or_create_whole_or_not_at_all<F: FileSystem>(
     }
 }
 
+/// Creates the new database file `name` on `fs`, as an open that finds none does, unless a
+/// database already lies there, which it neither opens for longer than a look nor locks, so an
+/// open that creates the file at the same moment as others never holds an existing one
+/// exclusively.
+pub(crate) fn create_database_if_missing<F: FileSystem>(
+    fs: &F,
+    name: &str,
+) -> Result<(), EngineError> {
+    let staging = staging_name(name);
+    let deadline = Instant::now() + CREATION_WAIT;
+    loop {
+        match try_create(fs, name, &staging) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(EngineError::Io(error)) if is_being_removed(&error) => {}
+            Err(error) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "another open kept creating the database file",
+            )
+            .into());
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// ast-grep-ignore
+// Whether a database now lies at `name`, either one this call created or one it found, without locking a database it found.
+fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, EngineError> {
+    if let Existing::Database(_) = existing_database(fs, name)? {
+        return Ok(true);
+    }
+    let Some(file) = open_or_create_staging(fs, staging)? else {
+        return Ok(false);
+    };
+    match file.lock() {
+        Ok(()) => {
+            if let Existing::Database(_) = existing_database(fs, name)? {
+                drop(file);
+                ignore_missing(fs.remove(staging))?;
+                return Ok(true);
+            }
+            write_new_database(&file)?;
+            fs.rename(staging, name)?;
+            crash_point::reached("new-database-named");
+            fs.sync_names()?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn try_open_or_create<F: FileSystem>(
     fs: &F,
     name: &str,
@@ -522,6 +577,7 @@ fn try_open_or_create<F: FileSystem>(
             }
             write_new_database(&file)?;
             fs.rename(staging, name)?;
+            crash_point::reached("new-database-named");
             fs.sync_names()?;
             Ok(Some(file))
         }
