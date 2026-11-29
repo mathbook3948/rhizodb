@@ -312,9 +312,17 @@ fn spawn_writer(path: &Path, tag: i64, extra: &[(&str, String)]) -> (Peer, i64) 
     Peer::spawn(path, "write", &envs)
 }
 
-/// Checks that the file, reopened alone, holds every commit each writer reported.
+/// Checks that the file, reopened alone, holds every commit each writer reported. When the
+/// open or the check fails, it keeps a copy of the files and names it and `what` in the panic,
+/// so a failure on CI shows the step it came from and leaves the files behind.
 fn holds_every_reported_commit(path: &Path, reported: &BTreeMap<i64, i64>, what: &str) {
-    let alone = Database::open(path).unwrap();
+    let kept = || keep_failed_files(path, what);
+    let alone = Database::open(path).unwrap_or_else(|error| {
+        panic!(
+            "{what}: the file reopened alone fails with {error:?}; its files are kept in {}",
+            kept()
+        )
+    });
     let held = commits(&alone);
     for (writer, count) in reported {
         let found = held.get(writer).copied().unwrap_or(0);
@@ -323,7 +331,35 @@ fn holds_every_reported_commit(path: &Path, reported: &BTreeMap<i64, i64>, what:
             "{what}: writer {writer} reported {count} commits but the file holds {found}"
         );
     }
-    alone.check().unwrap();
+    if let Err(error) = alone.check() {
+        panic!(
+            "{what}: the file fails its check with {error:?}; its files are kept in {}",
+            kept()
+        );
+    }
+}
+
+// ast-grep-ignore
+// Copies every file beside `path` to a directory of its own under the temporary directory that outlives the test, and returns that directory's path.
+fn keep_failed_files(path: &Path, what: &str) -> String {
+    let name: String = what
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let kept = std::env::temp_dir().join(format!("rhizodb-failed-{}-{name}", std::process::id()));
+    let copied = std::fs::create_dir_all(&kept).and_then(|()| {
+        for entry in std::fs::read_dir(path.parent().unwrap())? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                std::fs::copy(entry.path(), kept.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    });
+    match copied {
+        Ok(()) => kept.display().to_string(),
+        Err(error) => format!("nowhere, since copying them failed with {error}"),
+    }
 }
 
 // ast-grep-ignore
