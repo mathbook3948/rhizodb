@@ -951,8 +951,9 @@ impl Database {
     ///
     /// The import commits a batch of lines at a time, so its memory stays bounded by the batch
     /// and the longest line, however large the dump. [`OpenOptions::max_dump_line_bytes`]
-    /// bounds that line. Write transactions and writing queries on
-    /// other threads wait until the import ends, so none lands between two batches, while
+    /// bounds that line. Write transactions and writing queries on other threads, and in the
+    /// other processes of a multi-process session, wait until the import ends, so none lands
+    /// between two batches, while
     /// reads go on and see the batches committed so far. A failed import therefore leaves the
     /// batches before the failure committed. Import into a new file and delete it when the
     /// import fails, rather than into a database other code uses.
@@ -979,7 +980,9 @@ impl Database {
     /// written in a newer format version, with [`ErrorKind::Io`](crate::ErrorKind::Io) when
     /// reading `input` fails, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     ///
     /// ```
     /// use std::io::BufReader;

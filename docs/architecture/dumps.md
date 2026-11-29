@@ -38,7 +38,8 @@ A backup file only opens in a build that reads its storage format, and a host th
 - An import commits a batch of lines at a time, so its memory is bounded by the batch and the longest line.
 - A host can cap the bytes of one dump line, and a longer line fails as an invalid dump before it is read whole.
 - No line cap is set by default, so every export imports.
-- Write transactions on other threads wait until an import ends, so no other write lands between its batches.
+- Write transactions on other threads, and in other processes of a multi-process session, wait until an import ends, so no other write lands between its batches.
+- A process of a session that takes the write lock gives it back and waits while another live process holds the import lock, since the importing process gives the write lock up between its batches.
 - A failed import leaves its committed batches behind, so a host imports into a new file and deletes it on failure.
 - The first batch of an import writes a mark into the file's metadata and the last batch clears it, so a file whose import failed or whose process died fails every open and every later import with `ImportIncomplete` instead of passing for a whole database.
 - The mark is a metadata key within the current file format, so it needs no format version.
@@ -50,6 +51,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - An export and a promotion refuse a database with the mark, on a replica too, so a partial import neither becomes a dump that passes for whole nor a writer.
 - Export reads one snapshot and takes no write lock.
 - A malformed or cut dump fails as an invalid dump, a newer version as an unsupported dump version, a used database as not empty, a database with an unfinished import as an incomplete import, and a failing reader or writer as an I/O error.
+- An import into a database that takes no write fails as any write there does, read-only or not the writer, before it reads the dump.
 - The version is a positive integer that counts up from one whenever the format changes.
 - A build reads every dump version up to its own and refuses a newer one.
 - A new version only adds, such as a value tag or a line type, so every older dump keeps its meaning.
