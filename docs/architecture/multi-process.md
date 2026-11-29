@@ -143,11 +143,12 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
 - A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
-- Catching up with any record another process wrote drops the graph's cached counts of column deltas.
+- Catching up with any record another process wrote drops the graph's cached counts of column deltas before a reader begins a snapshot that holds the record, and a reader whose snapshot is older trusts none of the counts kept after that.
 - Tokens and label sets need no refresh, since a committed one never changes and a miss reads it from the table.
 - A read-only process runs the same catch-up from a thread of its own every 100 milliseconds, so an idle process adopts each new checkpoint within a bounded time and does not hold an old tree.
 - That thread first checks, without the follow gate, whether the session published a commit or a checkpoint this process lacks, so an idle poll stalls no reader, and a catch-up that fails there makes the next read of the process run it again and fail with its error.
 - Every catch-up, on any thread, changes what a new reader reads only under the follow gate held exclusively, and then raises a follow epoch.
+- A catch-up raises the follow epoch whenever it applied a record or adopted a header, and whenever it fails, so a failure after part of the log was applied still makes readers reload the index definitions and drop their cached counts.
 - A graph read holds the follow gate shared from its check of the follow epoch to the start of its storage read, and reloads the index definitions and drops its cached counts first when the epoch moved, so no reader pairs a snapshot with definitions of another commit.
 - A graph read that finds its process behind runs the catch-up before it takes the follow gate and outside the lock that publishes the index definitions, so the follow gate always comes before that lock and two reader threads of one process never wait for each other.
 - Each slot records the oldest checkpoint generation that any tree of its process reaches, which includes the trees of its readers, snapshots, pins, and published view.

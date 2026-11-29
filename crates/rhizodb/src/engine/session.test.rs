@@ -2746,6 +2746,46 @@ fn long_seeded_runs_of_a_session_with_deaths_read_as_one_process_does() {
     }
 }
 
+fn segmented() -> EngineOptions {
+    EngineOptions {
+        segment_target: 4096,
+        checkpoint: crate::engine::store::CheckpointMode::Inline,
+        ..EngineOptions::default()
+    }
+}
+
+#[test]
+fn a_catch_up_that_fails_after_it_applied_records_still_moves_the_follow_epoch() {
+    let mut failed_after_applying = 0;
+    for operations in 0..400 {
+        let fs = SimFs::new();
+        let writer = writer(&fs, segmented()).unwrap();
+        put_round(&writer, 1, 64);
+        let follower = reader(&fs, 0).unwrap();
+        for round in 2..6 {
+            put_round(&writer, round, 64);
+        }
+        let (epoch, position) = (follower.follow_epoch(), follower.position());
+        fs.fail_after(operations, Failure::Once);
+        let caught = follower.catch_up();
+        fs.heal();
+        if follower.position() != position {
+            assert_ne!(
+                follower.follow_epoch(),
+                epoch,
+                "a catch-up failing after {operations} operations applied records unannounced"
+            );
+            failed_after_applying += usize::from(caught.is_err());
+        }
+        drop(follower);
+        drop(writer);
+    }
+    assert!(
+        failed_after_applying > 0,
+        "no catch-up failed after it applied records"
+    );
+}
+
 // ast-grep-ignore
 // A writer with large segments makes a commit durable past the published end of its segment and dies before it publishes it, and a writer with small segments takes the tail over and rolls into a new segment for its next commit, so the dead record stays where a follower of the old segment reads next.
 fn a_survivor_rolls_past_a_dead_writers_record(fs: &SimFs) -> Rolled {
