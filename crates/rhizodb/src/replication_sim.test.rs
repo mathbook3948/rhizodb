@@ -16,6 +16,7 @@ use crate::graph::IndexTarget;
 use crate::query::Statements;
 use crate::replication::Changes;
 use crate::replication::Position;
+use crate::replication::Role;
 use crate::result::Parameters;
 use crate::result::Value;
 use crate::test_scale;
@@ -731,5 +732,137 @@ fn replicas_converge_through_a_rolling_upgrade_under_random_faults() {
                 std::panic::resume_unwind(panic);
             }
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TermChange {
+    PromoteAfterDemotion,
+    PromoteOverOwnTerm,
+    Demote,
+    ObserveNewerTerm,
+}
+
+fn nodes_counted(db: &Database) -> i64 {
+    let result = db
+        .execute("MATCH (n:N) RETURN count(n)", &Parameters::new())
+        .unwrap();
+    match result.rows() {
+        [row] => match row.as_slice() {
+            [Value::Integer(count)] => *count,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+fn in_memory_replica_of(writer: &Database) -> Database {
+    let replica = crate::database::OpenOptions::new()
+        .replica(true)
+        .in_memory()
+        .unwrap();
+    pulled(&replica, writer);
+    replica
+}
+
+fn pulled(to: &Database, from: &Database) {
+    let changes = from.changes_since(&to.position(), 1 << 20).unwrap();
+    to.apply(&changes).unwrap();
+}
+
+// ast-grep-ignore
+// Every I/O step of a term change can fail, and a crash can follow either way: the file reopens with every commit, a change that returned keeps its effect, and the host finishes the change by calling it again, so a promoted file takes writes and a demoted one follows.
+#[test]
+fn a_term_change_that_fails_at_any_step_and_then_crashes_reopens_and_finishes() {
+    let wait = std::time::Duration::from_secs(1);
+    let base = SimFs::new();
+    let newer = {
+        let db = open(&base, false).unwrap();
+        db.promote(1, b"a").unwrap();
+        db.execute(
+            "UNWIND range(1, 30) AS k INSERT (:N {k: k})",
+            &Parameters::new(),
+        )
+        .unwrap();
+        let peer = in_memory_replica_of(&db);
+        db.demote(wait).unwrap();
+        pulled(&peer, &db);
+        peer.promote(3, b"b").unwrap();
+        peer.position()
+    };
+    for change in [
+        TermChange::PromoteAfterDemotion,
+        TermChange::PromoteOverOwnTerm,
+        TermChange::Demote,
+        TermChange::ObserveNewerTerm,
+    ] {
+        let mut first_returned = None;
+        for fail_at in 0..200 {
+            let fs = base.crash(Crash::KeepUnsynced);
+            let db = open(&fs, false).unwrap();
+            if !matches!(change, TermChange::PromoteAfterDemotion) {
+                db.promote(2, b"a").unwrap();
+            }
+            let rows = nodes_counted(&db);
+            let run = |db: &Database| match change {
+                TermChange::PromoteAfterDemotion => db.promote(2, b"a").map(drop),
+                TermChange::PromoteOverOwnTerm => db.promote(4, b"a").map(drop),
+                TermChange::Demote => db.demote(wait).map(drop),
+                TermChange::ObserveNewerTerm => db.acknowledge(b"b", &newer),
+            };
+            fs.fail_after(fail_at, Failure::FromThenOn);
+            let returned = run(&db).is_ok();
+            fs.stop_failing();
+            if returned && first_returned.is_none() {
+                first_returned = Some(fail_at);
+            }
+            drop(db);
+            for crash in [Crash::KeepUnsynced, Crash::DropUnsynced] {
+                let context = format!("{change:?} failing from step {fail_at}, {crash:?}");
+                let reopened = open(&fs.crash(crash), false)
+                    .unwrap_or_else(|error| panic!("{context}: reopen failed: {error}"));
+                assert_eq!(nodes_counted(&reopened), rows, "{context}");
+                let role = reopened.role();
+                if returned {
+                    match change {
+                        TermChange::Demote => assert_eq!(role, Role::Replica, "{context}"),
+                        TermChange::ObserveNewerTerm => {
+                            assert_ne!(role, Role::Writer, "{context}");
+                            assert_eq!(
+                                reopened.promote(3, b"a").map(drop).unwrap_err().kind(),
+                                ErrorKind::Fenced,
+                                "{context}"
+                            );
+                        }
+                        _ => {
+                            assert_ne!(role, Role::Replica, "{context}");
+                            let below = match change {
+                                TermChange::PromoteOverOwnTerm => 3,
+                                _ => 1,
+                            };
+                            assert_eq!(
+                                reopened.promote(below, b"a").map(drop).unwrap_err().kind(),
+                                ErrorKind::Fenced,
+                                "{context}"
+                            );
+                        }
+                    }
+                }
+                let finished = match change {
+                    TermChange::ObserveNewerTerm => reopened.promote(5, b"a").map(drop),
+                    _ => run(&reopened),
+                };
+                finished.unwrap_or_else(|error| panic!("{context}: finishing failed: {error}"));
+                if !matches!(change, TermChange::Demote) {
+                    reopened
+                        .execute("INSERT (:N {k: 1000})", &Parameters::new())
+                        .unwrap_or_else(|error| panic!("{context}: a write failed: {error}"));
+                }
+            }
+            if first_returned.is_some_and(|first| fail_at >= first + 4) {
+                break;
+            }
+        }
+        assert!(first_returned.is_some(), "{change:?} never returned");
     }
 }
