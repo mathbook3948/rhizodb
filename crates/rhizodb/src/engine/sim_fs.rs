@@ -8,7 +8,6 @@ use std::sync::Condvar;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
 use std::sync::PoisonError;
-use std::sync::atomic::AtomicU64;
 
 use rhizodb_shm::Lock;
 
@@ -841,7 +840,7 @@ mod tests;
 // Lost at a power loss, as the side file is never synced; locks belong to handles, as OFD locks.
 #[derive(Debug)]
 struct SimSide {
-    words: Box<[AtomicU64]>,
+    words: Box<[super::session::Word]>,
     locks: Mutex<BTreeMap<SideLock, SideHeld>>,
     changed: Condvar,
 }
@@ -849,7 +848,7 @@ struct SimSide {
 impl Default for SimSide {
     fn default() -> Self {
         Self {
-            words: (0..WORDS).map(|_| AtomicU64::new(0)).collect(),
+            words: (0..WORDS).map(|_| super::session::Word::new(0)).collect(),
             locks: Mutex::new(BTreeMap::new()),
             changed: Condvar::new(),
         }
@@ -882,7 +881,7 @@ fn unshared() -> io::Error {
 struct SimWords(Arc<SimSide>);
 
 impl SideWords for SimWords {
-    fn word(&self, index: usize) -> &AtomicU64 {
+    fn word(&self, index: usize) -> &super::session::Word {
         &self.0.words[index]
     }
 }

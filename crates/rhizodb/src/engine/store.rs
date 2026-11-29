@@ -620,11 +620,19 @@ fn identity(
 
 // ast-grep-ignore
 // Holding the generation before checking it is still published pairs with a checkpoint's fence.
-fn held_header(session: &Session) -> Result<Header, EngineError> {
+pub(crate) fn held_header(session: &Session) -> Result<Header, EngineError> {
     loop {
         let header = session
             .published_header()?
             .ok_or_else(|| EngineError::corrupt("a multi-process session published no header"))?;
+        crash_point::reached("header-loaded");
+        debug_assert!(
+            (1..=header.generation).contains(&session.held_generation()),
+            "a joiner's slot holds generation {} as it loads header {}, so a checkpoint may \
+             reuse that header's blocks before the joiner holds it",
+            session.held_generation(),
+            header.generation
+        );
         session.hold_generation(header.generation);
         let still = session.published_header()?.map(|newest| newest.generation);
         if still == Some(header.generation) {
@@ -1107,6 +1115,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         for _ in 0..JOIN_TRIES {
             let header = held_header(session)?;
             let until = session.log_end();
+            crash_point::reached("bound-read");
             let last_segment = session
                 .published_tail()
                 .map_or(u64::MAX, |tail| tail.segment);
@@ -1635,7 +1644,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         }
     }
 
-    fn commit(&self, writer: &mut Writer<F>, staged: Staged) -> Result<(), EngineError> {
+    fn commit(&self, writer: &mut Writer<F>, staged: Staged) -> Result<u64, EngineError> {
         let shared = &*self.shared;
         if shared.is_poisoned() {
             return Err(shared.refusal());
@@ -1644,7 +1653,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(replica::not_writer());
         }
         if staged.ops.is_empty() {
-            return Ok(());
+            return Ok(lock(&shared.published).view.snapshot);
         }
         self.drop_segments_aside(writer);
         let lsn = writer.last_lsn + 1;
@@ -1660,7 +1669,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.append(writer, record, lsn, hlc)?;
         crash_point::reached("commit-durable");
         self.publish(writer, lsn, staged);
-        Ok(())
+        Ok(lsn)
     }
 
     fn append(
@@ -2295,9 +2304,25 @@ impl<F: FileSystem + 'static> Shared<F> {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let mut changed = false;
+        let followed = self.follow_holding(session, &mut cursor, checkpointing, &mut changed);
+        if changed || followed.is_err() {
+            shared.follow_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        followed
+    }
+
+    fn follow_holding(
+        &self,
+        session: &Session,
+        cursor: &mut MutexGuard<'_, replica::Cursor>,
+        checkpointing: bool,
+        changed: &mut bool,
+    ) -> Result<(), EngineError> {
+        let shared = self;
         let mut applied = false;
         for _ in 0..JOIN_TRIES {
             let until = session.log_end();
+            crash_point::reached("bound-read");
             let last_segment = session
                 .published_tail()
                 .map_or(u64::MAX, |tail| tail.segment);
@@ -2307,20 +2332,18 @@ impl<F: FileSystem + 'static> Shared<F> {
                 &*shared.fs,
                 &shared.name,
                 &header,
-                &mut cursor,
+                cursor,
                 next,
                 (until, last_segment),
                 &mut |record| {
                     applied = true;
+                    *changed = true;
                     self.follow_record(record)
                 },
             )?;
             let adopted = self.adopt(session, !complete, checkpointing)?;
-            changed |= applied || adopted;
+            *changed |= adopted;
             if complete {
-                if changed {
-                    shared.follow_epoch.fetch_add(1, Ordering::SeqCst);
-                }
                 if applied {
                     *lock(&shared.epochs) =
                         replica::load_epochs(&lock(&shared.published).view.layers)?;
@@ -3310,6 +3333,18 @@ pub(crate) struct EngineRead<'a, F: FileSystem + 'static> {
     view: View,
 }
 
+impl<F: FileSystem + 'static> EngineRead<'_, F> {
+    fn read_position(&self) -> Option<u64> {
+        Some(self.view.snapshot)
+    }
+}
+
+impl<F: FileSystem + 'static> EngineWrite<'_, F> {
+    fn read_position(&self) -> Option<u64> {
+        None
+    }
+}
+
 impl<F: FileSystem + 'static> Drop for EngineRead<'_, F> {
     fn drop(&mut self) {
         self.engine.deregister(self.view.snapshot);
@@ -3380,6 +3415,10 @@ impl<F: FileSystem + 'static> Storage for Engine<F> {
 
     fn catch_up(&self) -> Result<(), StorageError> {
         Ok(Engine::catch_up(self)?)
+    }
+
+    fn position(&self) -> Option<u64> {
+        Some(lock(&self.shared.published).view.snapshot)
     }
 
     fn follow_epoch(&self) -> u64 {
@@ -3591,6 +3630,10 @@ macro_rules! read_transaction {
                 get(self, table, key)
             }
 
+            fn position(&self) -> Option<u64> {
+                self.read_position()
+            }
+
             fn scan_prefix(&self, table: Table, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
                 let (start, end) = prefix_bounds(prefix);
                 collect(self, table, (start, end_bound(&end)))
@@ -3687,12 +3730,16 @@ impl<F: FileSystem + 'static> WriteTransaction for EngineWrite<'_, F> {
     }
 
     fn commit(self) -> Result<(), StorageError> {
+        self.commit_at().map(|_| ())
+    }
+
+    fn commit_at(self) -> Result<Option<u64>, StorageError> {
         let Self {
             engine,
             mut writer,
             staged,
         } = self;
-        Ok(engine.commit(&mut writer, staged)?)
+        Ok(Some(engine.commit(&mut writer, staged)?))
     }
 
     fn rollback(self) -> Result<(), StorageError> {

@@ -1162,12 +1162,12 @@ fn the_side_file_layout_is_pinned_to_its_version() {
     assert_eq!(LOCKS_FROM, 1 << 40);
 }
 
-type WriterStep = dyn FnMut(usize, &[AtomicU64]) + Send;
+type WriterStep = dyn FnMut(usize, &[Word]) + Send;
 
 // ast-grep-ignore
 // Words that run `writer` before each access a reader makes, so a test places a writer's steps between a reader's loads.
 struct Interleaved {
-    words: Vec<AtomicU64>,
+    words: Vec<Word>,
     writer: std::sync::Mutex<Box<WriterStep>>,
 }
 
@@ -1178,7 +1178,7 @@ impl fmt::Debug for Interleaved {
 }
 
 impl SideWords for Interleaved {
-    fn word(&self, index: usize) -> &AtomicU64 {
+    fn word(&self, index: usize) -> &Word {
         let mut writer = self
             .writer
             .lock()
@@ -1188,8 +1188,8 @@ impl SideWords for Interleaved {
     }
 }
 
-fn interleaved(writer: impl FnMut(usize, &[AtomicU64]) + Send + 'static) -> Interleaved {
-    let words = (0..WORDS).map(|_| AtomicU64::new(0)).collect();
+fn interleaved(writer: impl FnMut(usize, &[Word]) + Send + 'static) -> Interleaved {
+    let words = (0..WORDS).map(|_| Word::new(0)).collect();
     Interleaved {
         words,
         writer: std::sync::Mutex::new(Box::new(writer)),
@@ -1198,7 +1198,7 @@ fn interleaved(writer: impl FnMut(usize, &[AtomicU64]) + Send + 'static) -> Inte
 
 // ast-grep-ignore
 // Fills the copy the next version names with `value`, and publishes that version only when `publish` says so.
-fn write_copy(words: &[AtomicU64], value: u64, publish: bool) {
+fn write_copy(words: &[Word], value: u64, publish: bool) {
     let version = words[Field::TailVersion.index()].load(Ordering::SeqCst) + 1;
     let at = TAIL.copy(version);
     let sequence = words[at].load(Ordering::SeqCst);
@@ -1211,7 +1211,7 @@ fn write_copy(words: &[AtomicU64], value: u64, publish: bool) {
     }
 }
 
-fn publish(words: &[AtomicU64], value: u64) {
+fn publish(words: &[Word], value: u64) {
     write_copy(words, value, true);
 }
 
@@ -2748,6 +2748,46 @@ fn long_seeded_runs_of_a_session_with_deaths_read_as_one_process_does() {
     }
 }
 
+fn segmented() -> EngineOptions {
+    EngineOptions {
+        segment_target: 4096,
+        checkpoint: crate::engine::store::CheckpointMode::Inline,
+        ..EngineOptions::default()
+    }
+}
+
+#[test]
+fn a_catch_up_that_fails_after_it_applied_records_still_moves_the_follow_epoch() {
+    let mut failed_after_applying = 0;
+    for operations in 0..400 {
+        let fs = SimFs::new();
+        let writer = writer(&fs, segmented()).unwrap();
+        put_round(&writer, 1, 64);
+        let follower = reader(&fs, 0).unwrap();
+        for round in 2..6 {
+            put_round(&writer, round, 64);
+        }
+        let (epoch, position) = (follower.follow_epoch(), follower.position());
+        fs.fail_after(operations, Failure::Once);
+        let caught = follower.catch_up();
+        fs.heal();
+        if follower.position() != position {
+            assert_ne!(
+                follower.follow_epoch(),
+                epoch,
+                "a catch-up failing after {operations} operations applied records unannounced"
+            );
+            failed_after_applying += usize::from(caught.is_err());
+        }
+        drop(follower);
+        drop(writer);
+    }
+    assert!(
+        failed_after_applying > 0,
+        "no catch-up failed after it applied records"
+    );
+}
+
 // ast-grep-ignore
 // A writer with large segments makes a commit durable past the published end of its segment and dies before it publishes it, and a writer with small segments takes the tail over and rolls into a new segment for its next commit, so the dead record stays where a follower of the old segment reads next.
 fn a_survivor_rolls_past_a_dead_writers_record(fs: &SimFs) -> Rolled {
@@ -3015,9 +3055,11 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
             .map(|_| session_process(&fs, &mut rng))
             .collect();
         let mut number = 0;
+        let reported = std::cell::Cell::new(0);
         for _ in 0..60 {
             number += 1;
             try_commit(&processes[0], number, &wide_changes(&mut rng)).unwrap();
+            reported.set(number);
         }
         processes[0].checkpoint().unwrap();
         let victim = processes.remove(0);
@@ -3030,6 +3072,7 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
             let changes = wide_changes(&mut rng);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if try_commit(&victim, number, &changes).is_ok() {
+                    reported.set(number);
                     let _ = victim.checkpoint();
                 }
             }));
@@ -3046,6 +3089,7 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         let trimmed = arm_failing_death(&fs, "checkpoint-trimmed");
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if try_commit(next, number + 1, &[(1, Some(vec![1]))]).is_ok() {
+                reported.set(number + 1);
                 let _ = next.checkpoint();
             }
         }));
@@ -3060,6 +3104,10 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         }
         let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
         reopened.check().unwrap();
+        assert!(
+            commit_seen(&reopened.begin_read().unwrap()) >= reported.get(),
+            "seed {seed}: the file opened without a commit reported before every process died"
+        );
     }
 }
 
@@ -3211,4 +3259,124 @@ fn a_read_only_open_during_the_last_writers_closing_checkpoint_never_hangs_both(
         opened.is_ok(),
         "the read-only open never finished: {opened:?}"
     );
+}
+
+// ast-grep-ignore
+// A joiner that loaded the published header and has not stored its generation yet sees another process publish newer checkpoints and compact, and still reads every commit whole, since the generation it claimed with its slot keeps every tree from it on.
+#[test]
+fn a_joiner_reads_every_commit_whole_when_checkpoints_land_between_loading_a_header_and_holding_it()
+{
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    for round in 1..5 {
+        put_round(&writer_engine, round, 64);
+    }
+    writer_engine.checkpoint().unwrap();
+    let churner = Arc::clone(&writer_engine);
+    crate::engine::crash_point::die_at(Some((
+        "header-loaded",
+        1,
+        Box::new(move || {
+            for round in 5..9 {
+                put_round(&churner, round, 64);
+                churner.checkpoint().unwrap();
+                churner.compact().unwrap();
+            }
+        }),
+    )));
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    let joiner = joined.unwrap();
+    joiner.catch_up().unwrap();
+    assert_eq!(round_seen(&joiner, 64), 8);
+    joiner.check().unwrap();
+}
+
+// ast-grep-ignore
+// Rolls the log of `writer` over once more every time this thread reads the log's bounds, `left` more times, and counts the reads.
+fn roll_at_every_bound_read(writer: Arc<Engine<SimFs>>, reads: Arc<AtomicU64>, left: u64) {
+    if left == 0 {
+        return;
+    }
+    crate::engine::crash_point::die_at(Some((
+        "bound-read",
+        1,
+        Box::new(move || {
+            let round = 100 + reads.fetch_add(1, Ordering::SeqCst);
+            put_round(&writer, round, 64);
+            roll_at_every_bound_read(writer, reads, left - 1);
+        }),
+    )));
+}
+
+// ast-grep-ignore
+// A process reads the log's end before the published tail, so a tail that moves into a new segment between the two reads still bounds a scan that reaches that end.
+#[test]
+fn a_catch_up_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    let follower = reader(&fs, 0).unwrap();
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let caught = follower.catch_up();
+    crate::engine::crash_point::die_at(None);
+    caught.unwrap();
+    assert!(
+        reads.load(Ordering::SeqCst) <= 2,
+        "a catch-up read the log's bounds {} times while the tail moved between its reads",
+        reads.load(Ordering::SeqCst)
+    );
+    assert!(round_seen(&follower, 64) >= 2);
+}
+
+// ast-grep-ignore
+// A join reads the log's end before the published tail too, so a tail that moves into a new segment between the two reads still bounds the replay of a process that joins.
+#[test]
+fn a_join_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    assert!(
+        joined.is_ok() && reads.load(Ordering::SeqCst) <= 2,
+        "a join read the log's bounds {} times while the tail moved between its reads: {:?}",
+        reads.load(Ordering::SeqCst),
+        joined.err()
+    );
+}
+
+// ast-grep-ignore
+// A writer stores the tail's words before the log's end, so a process that reads between the two stores finds a tail at least as far as the end it reads.
+#[test]
+fn a_catch_up_between_the_two_stores_of_a_published_tail_completes() {
+    let fs = SimFs::new();
+    let writer_engine = writer(&fs, churning()).unwrap();
+    put_round(&writer_engine, 1, 64);
+    let follower = Arc::new(reader(&fs, 0).unwrap());
+    let between = Arc::clone(&follower);
+    let caught = Arc::new(std::sync::Mutex::new(None));
+    let outcome = Arc::clone(&caught);
+    crate::engine::crash_point::die_at(Some((
+        "tail-words-written",
+        1,
+        Box::new(move || {
+            *outcome.lock().unwrap() = Some(between.catch_up().map_err(|error| error.to_string()));
+        }),
+    )));
+    put_round(&writer_engine, 2, 64);
+    crate::engine::crash_point::die_at(None);
+    let caught = caught.lock().unwrap().take();
+    assert_eq!(
+        caught,
+        Some(Ok(())),
+        "a catch-up between the tail's two stores failed"
+    );
+    follower.catch_up().unwrap();
+    assert_eq!(round_seen(&follower, 64), 2);
 }

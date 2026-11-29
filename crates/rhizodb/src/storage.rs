@@ -211,6 +211,12 @@ pub(crate) trait Storage {
         Ok(())
     }
 
+    /// The position in the log a read snapshot begun now reads from, or `None` when the store
+    /// has no positions.
+    fn position(&self) -> Option<u64> {
+        None
+    }
+
     /// A count that grows each time this store caught up with other processes, on any thread,
     /// so a reader knows what it caches about the newest commit may be stale.
     fn follow_epoch(&self) -> u64 {
@@ -276,6 +282,13 @@ pub(crate) trait ReadTransaction {
     const SEES_ONLY_COMMITTED: bool;
 
     fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError>;
+
+    /// The position in the log of the committed state a read snapshot reads, which grows with
+    /// each commit this process makes or catches up with, or `None` when the transaction has no
+    /// such position, as a write transaction does.
+    fn position(&self) -> Option<u64> {
+        None
+    }
 
     /// Every entry whose key starts with `prefix`, in ascending key order. An empty prefix scans the table.
     fn scan_prefix(&self, table: Table, prefix: &[u8]) -> Result<Vec<Entry>, StorageError>;
@@ -379,6 +392,15 @@ pub(crate) trait WriteTransaction: ReadTransaction {
     fn delete_range(&mut self, table: Table, start: &[u8], end: &[u8]) -> Result<(), StorageError>;
 
     fn commit(self) -> Result<(), StorageError>;
+
+    /// [`WriteTransaction::commit`], giving the position in the log a read snapshot begun after
+    /// it reads from, or `None` when the store has no positions.
+    fn commit_at(self) -> Result<Option<u64>, StorageError>
+    where
+        Self: Sized,
+    {
+        self.commit().map(|()| None)
+    }
 
     fn rollback(self) -> Result<(), StorageError>;
 }
