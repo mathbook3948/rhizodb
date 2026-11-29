@@ -44,13 +44,15 @@ pub(crate) fn write<S: Storage>(storage: &S, path: &Path) -> Result<(), StorageE
             error.in_context(|| format!("cannot write the backup to {}", path.display()))
         });
     let published = copied.and_then(|()| {
+        let copy = identity(&staging).ok();
         publish(
             &staging,
             path,
             rename_without_replacing,
             |from, to| fs::hard_link(from, to),
             |staging| fs::remove_file(staging),
-        )
+        )?;
+        settle(path, copy, sync_directory)
     });
     if published.is_err() {
         let _ = fs::remove_file(&staging);
@@ -158,7 +160,62 @@ fn publish(
             }
         },
     }
-    sync_directory(path).map_err(|error| failed("sync the directory of", error))
+    Ok(())
+}
+
+// ast-grep-ignore
+// Makes the name of the backup at `path` durable, and when that fails removes the backup again if `path` still names the copy, the file whose identity is `copy`, so a later backup to it is not refused as one that exists; a file that is not the copy stays.
+fn settle(
+    path: &Path,
+    copy: Option<(u64, u128)>,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), StorageError> {
+    let Err(error) = sync(path) else {
+        return Ok(());
+    };
+    let ours = copy.is_some() && identity(path).ok() == copy;
+    let removed = ours && fs::remove_file(path).is_ok();
+    let what = if removed {
+        format!(
+            "cannot sync the directory of {}, so the backup there is not durable and was removed \
+             again, and a later backup to it can be made",
+            path.display()
+        )
+    } else {
+        format!(
+            "cannot sync the directory of {}, so the backup there may not be durable: remove it \
+             before backing up to it again",
+            path.display()
+        )
+    };
+    Err(StorageError::io(ErrorKind::Storage, what, error))
+}
+
+// ast-grep-ignore
+// The volume and the file number of the file `path` names, which a rename keeps, read without opening it on Unix.
+#[cfg(unix)]
+fn identity(path: &Path) -> io::Result<(u64, u128)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    Ok((metadata.dev(), u128::from(metadata.ino())))
+}
+
+// ast-grep-ignore
+// The volume and the file number of the file `path` names, which a rename keeps.
+#[cfg(windows)]
+fn identity(path: &Path) -> io::Result<(u64, u128)> {
+    let id = rhizodb_shm::file_id(&fs::File::open(path)?)?;
+    Ok((id.volume, id.file))
+}
+
+// ast-grep-ignore
+// No identity where none can be read, so a backup that fails to settle is never removed.
+#[cfg(not(any(unix, windows)))]
+fn identity(_path: &Path) -> io::Result<(u64, u128)> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this platform cannot read a file's identity",
+    ))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]

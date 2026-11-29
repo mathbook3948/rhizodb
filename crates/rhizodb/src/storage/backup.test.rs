@@ -225,3 +225,47 @@ fn a_backup_whose_staging_name_stays_succeeds_and_its_open_names_that_staging_na
         [vec![crate::Value::String("Ada".to_owned())]]
     );
 }
+
+// ast-grep-ignore
+// A backup whose name cannot be made durable once it lies at the target is removed again while the target still names the copy, so a retry is not refused as a backup that exists, and the failure says so.
+#[test]
+fn a_backup_whose_directory_cannot_be_synced_is_removed_so_a_retry_can_make_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("backup.rhizodb");
+    fs::write(&target, b"copy").unwrap();
+    let copy = super::identity(&target).ok();
+    let error =
+        super::settle(&target, copy, |_| Err(io::Error::other("no sync here"))).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Storage);
+    let (context, io) = error.io_cause().unwrap();
+    assert!(context.contains("was removed again"), "{context}");
+    assert_eq!(io.to_string(), "no sync here");
+    assert!(!target.exists());
+}
+
+// ast-grep-ignore
+// A file that took the target's name after the copy, which is not the copy, stays when the sync fails, and the failure says the target may need removing.
+#[test]
+fn a_failed_sync_never_removes_a_file_that_is_not_the_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("backup.rhizodb");
+    let other = directory.path().join("other.rhizodb");
+    fs::write(&other, b"copy").unwrap();
+    let copy = super::identity(&other).ok();
+    fs::write(&target, b"theirs").unwrap();
+    let error =
+        super::settle(&target, copy, |_| Err(io::Error::other("no sync here"))).unwrap_err();
+    let (context, _) = error.io_cause().unwrap();
+    assert!(context.contains("remove it before backing up"), "{context}");
+    assert_eq!(fs::read(&target).unwrap(), b"theirs");
+}
+
+#[test]
+fn a_backup_whose_directory_syncs_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let target = directory.path().join("backup.rhizodb");
+    fs::write(&target, b"copy").unwrap();
+    let copy = super::identity(&target).ok();
+    super::settle(&target, copy, |_| Ok(())).unwrap();
+    assert_eq!(fs::read(&target).unwrap(), b"copy");
+}
