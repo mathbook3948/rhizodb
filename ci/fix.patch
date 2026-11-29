@@ -1,0 +1,409 @@
+diff --git a/crates/rhizodb/src/engine/any_fs.rs b/crates/rhizodb/src/engine/any_fs.rs
+index 05afd5a..8005725 100644
+--- a/crates/rhizodb/src/engine/any_fs.rs
++++ b/crates/rhizodb/src/engine/any_fs.rs
+@@ -20,6 +20,7 @@ use super::snapshot::install;
+ use super::store::Engine;
+ use super::store::EngineOptions;
+ use super::store::staging_name;
++use super::stray_log;
+ use super::stray_log::Place;
+ use super::stray_log::adopt;
+ use super::wal::segment_files;
+@@ -291,31 +292,122 @@ impl Resolved {
+         Arc::new(AnyFs::Os(OsFs::new(&self.real.directory)))
+     }
+ 
+-    fn stray_segments(&self) -> io::Result<Vec<u64>> {
+-        if self.given == self.real {
+-            return Ok(Vec::new());
++    // ast-grep-ignore
++    // Every place whose name a log beside the file carries other than the file's stored name: the symlink the path gave, and every other name beside the file or that symlink that reaches the very file, as another letter case or short name does on a volume that ignores letter case. Another spelling reaches only the file it names, so a case-sensitive volume's other file of that spelling never counts.
++    fn strays(&self) -> io::Result<Vec<Place>> {
++        let mut strays = Vec::new();
++        if self.given != self.real && !self.given.segments()?.is_empty() {
++            strays.push(self.given.clone());
++        }
++        let Ok(file) = std::fs::canonicalize(self.real.path()) else {
++            return Ok(strays);
++        };
++        let mut directories = vec![&self.real.directory];
++        if self.given.directory != self.real.directory {
++            directories.push(&self.given.directory);
++        }
++        for directory in directories {
++            let own = (directory == &self.real.directory).then_some(self.real.name.as_str());
++            for name in other_names_with_a_log(directory, own, &file)? {
++                let place = Place {
++                    directory: directory.clone(),
++                    name,
++                };
++                if !strays.contains(&place) {
++                    strays.push(place);
++                }
++            }
++        }
++        Ok(strays)
++    }
++
++    // ast-grep-ignore
++    // The strays whose segments may hold the file's log, which every open that writes moves under the file's name and a read-only open refuses for; a set that names another database or log is stale.
++    fn logs_elsewhere(&self) -> Result<Vec<Place>, EngineError> {
++        let mut logs = Vec::new();
++        for stray in self.strays()? {
++            if stray_log::holds_the_log(&self.real, &stray)? != Some(false) {
++                logs.push(stray);
++            }
++        }
++        Ok(logs)
++    }
++
++    // ast-grep-ignore
++    // Whether a stray set lies beside the file under another name of the file itself rather than of a symlink, the one kind whose numbers the file's own new log can take on a volume that ignores letter case.
++    fn is_another_name_of_the_file(&self, stray: &Place) -> bool {
++        stray.directory == self.real.directory
++            && !std::fs::symlink_metadata(stray.path()).is_ok_and(|m| m.file_type().is_symlink())
++    }
++
++    // ast-grep-ignore
++    // Whether an open that writes has strays to move or remove before it opens the file.
++    fn needs_reconciling(&self) -> Result<bool, EngineError> {
++        for stray in self.strays()? {
++            if stray_log::holds_the_log(&self.real, &stray)? != Some(false)
++                || self.is_another_name_of_the_file(&stray)
++            {
++                return Ok(true);
++            }
++        }
++        Ok(false)
++    }
++}
++
++// ast-grep-ignore
++// Moves every stray set that may hold the file's log under the file's name, as `adopt` checks and does, and removes a stale set that lies under another name of the file itself, whose numbers the file's own new log could otherwise take; a stale set beside a symlink stays, as it never collides.
++fn reconcile(resolved: &Resolved, options: EngineOptions) -> Result<(), EngineError> {
++    for stray in resolved.strays()? {
++        match stray_log::holds_the_log(&resolved.real, &stray)? {
++            Some(false) if resolved.is_another_name_of_the_file(&stray) => {
++                stray_log::remove_stale(&resolved.real, &stray)?;
++            }
++            Some(false) => {}
++            _ => adopt(&resolved.real, &stray, options)?,
+         }
+-        self.given.segments()
+     }
++    Ok(())
++}
++
++// ast-grep-ignore
++// Every name in `directory` other than `own` that reaches `file`, a canonical path, and has log segments named after it.
++fn other_names_with_a_log(
++    directory: &Path,
++    own: Option<&str>,
++    file: &Path,
++) -> io::Result<Vec<String>> {
++    let mut checked: Vec<String> = Vec::new();
++    let mut found = Vec::new();
++    for entry in std::fs::read_dir(directory)? {
++        let Ok(name) = entry?.file_name().into_string() else {
++            continue;
++        };
++        let Some((base, _)) = name.rsplit_once("-wal-") else {
++            continue;
++        };
++        if Some(base) == own
++            || checked.iter().any(|known| known == base)
++            || super::wal::segment_sequence(base, &name).is_none()
++        {
++            continue;
++        }
++        checked.push(base.to_owned());
++        if std::fs::canonicalize(directory.join(base)).ok().as_deref() == Some(file) {
++            found.push(base.to_owned());
++        }
++    }
++    found.sort();
++    Ok(found)
+ }
+ 
+ fn refuse_hard_links(real: &Path) -> io::Result<()> {
+     let links = link_count(real)?;
+     if links > 1 {
+-        let staged = backup_staging_names(real);
+-        let hint = if staged.is_empty() {
+-            String::new()
+-        } else {
+-            format!(
+-                ", or, if a backup made this file, remove its staging name {} beside it",
+-                staged.join(", ")
+-            )
+-        };
+         return Err(io::Error::new(
+             io::ErrorKind::InvalidInput,
+             format!(
+                 "the database file {} has {links} hard links, and the log segments beside it \
+-                 are named after one of them, so copy the file instead of linking it{hint}",
++                 are named after one of them, so copy the file instead of linking it",
+                 real.display()
+             ),
+         ));
+@@ -323,29 +415,6 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
+     Ok(())
+ }
+ 
+-// ast-grep-ignore
+-// The names a backup stages its copy under beside `real`, which a backup that linked its copy into place and could not remove leaves as the file's second link.
+-fn backup_staging_names(real: &Path) -> Vec<String> {
+-    let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
+-        return Vec::new();
+-    };
+-    let prefix = format!(".{}.backup-", name.to_string_lossy());
+-    let Ok(entries) = std::fs::read_dir(directory) else {
+-        return Vec::new();
+-    };
+-    let mut names: Vec<String> = entries
+-        .filter_map(Result::ok)
+-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+-        .filter(|entry| {
+-            entry
+-                .strip_prefix(&prefix)
+-                .is_some_and(|rest| !rest.contains("-wal-") && !rest.ends_with(".creating"))
+-        })
+-        .collect();
+-    names.sort();
+-    names
+-}
+-
+ // ast-grep-ignore
+ // Read without opening the file on Unix, since closing any descriptor of a file drops every classic `fcntl` lock the process holds on it.
+ #[cfg(unix)]
+@@ -376,18 +445,24 @@ pub(crate) fn open_path_deferred(
+     path: &Path,
+     options: EngineOptions,
+ ) -> Result<Engine<AnyFs>, EngineError> {
+-    let resolved = Resolved::of(path)?;
+-    let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
+-    if resolved.stray_segments()?.is_empty() {
+-        return open();
+-    }
+-    if !resolved.real.segments()?.is_empty() {
+-        adopt(&resolved.real, &resolved.given, options)?;
+-        return open();
++    let mut resolved = Resolved::of(path)?;
++    super::crash_point::reached("exclusive-open-named");
++    if resolved.strays()?.is_empty() {
++        if !resolved.real.path().exists() {
++            super::store::create_database_if_missing(
++                &OsFs::new(&resolved.real.directory),
++                &resolved.real.name,
++            )?;
++        }
++        resolved.real = Place::of_file(&resolved.real.path())?;
+     }
++    reconcile(&resolved, options)?;
++    let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
+     match open() {
+         Err(EngineError::WalMissing) => {
+-            adopt(&resolved.real, &resolved.given, options)?;
++            for stray in resolved.strays()? {
++                adopt(&resolved.real, &stray, options)?;
++            }
+             open()
+         }
+         opened => opened,
+@@ -405,10 +480,11 @@ pub(crate) fn open_path_shared(
+     let real = &resolved.real;
+     let creating = !real.directory.join(&real.name).exists();
+     super::crash_point::reached("shared-open-resolved");
+-    if !resolved.stray_segments()?.is_empty() {
++    if resolved.needs_reconciling()? {
+         match open_path(path, options) {
+             Ok(engine) => engine.close()?,
+-            Err(error) if creating && is_held(&error) => {}
++            Err(error)
++                if is_held(&error) && (creating || resolved.logs_elsewhere()?.is_empty()) => {}
+             Err(error) => return Err(error),
+         }
+     } else if creating {
+@@ -458,10 +534,11 @@ pub(crate) fn open_path_read_only(
+ ) -> Result<Engine<AnyFs>, EngineError> {
+     let resolved = Resolved::of(path)?;
+     const STRAY: EngineError = EngineError::ReadOnly(
+-        "move the log that an older release left beside a symlink to the file, under the \
+-         symlink's name, to the file, which one open that writes does",
++        "move the log that an older release or a crash left under another name of the file, \
++         beside it or beside the symlink the path gave, under the file's name, which one open \
++         that writes does",
+     );
+-    let stray = !resolved.stray_segments()?.is_empty();
++    let stray = !resolved.logs_elsewhere()?.is_empty();
+     if stray && !resolved.real.segments()?.is_empty() {
+         return Err(STRAY);
+     }
+@@ -481,6 +558,7 @@ pub(crate) fn install_path(
+     force: bool,
+ ) -> Result<Engine<AnyFs>, EngineError> {
+     let resolved = Resolved::of(path)?;
++    reconcile(&resolved, options)?;
+     install(resolved.fs(), &resolved.real.name, input, options, force)
+ }
+ 
+diff --git a/crates/rhizodb/src/engine/os_fs.rs b/crates/rhizodb/src/engine/os_fs.rs
+index bb8c402..12e2972 100644
+--- a/crates/rhizodb/src/engine/os_fs.rs
++++ b/crates/rhizodb/src/engine/os_fs.rs
+@@ -34,13 +34,16 @@ pub(crate) struct OsFs {
+ 
+ static OPEN_FILES: Mutex<BTreeSet<FileId>> = Mutex::new(BTreeSet::new());
+ 
+-// ast-grep-ignore
+-// Locks of one process need not conflict, so a claim keeps it to one open of a file by identity.
++/// Keeps this process to one open of a file by identity, since locks of one process need not
++/// conflict, and keeps a check that opens and closes a descriptor of the file away from it while
++/// an open of the file holds classic `fcntl` locks, which closing any descriptor drops.
+ #[derive(Debug)]
+-struct Claim(FileId);
++pub(crate) struct Claim(FileId);
+ 
+ impl Claim {
+-    fn take(path: PathBuf) -> io::Result<Self> {
++    /// Claims the file `path` names, or fails with [`io::ErrorKind::WouldBlock`] while this
++    /// process already holds it.
++    pub(crate) fn take(path: PathBuf) -> io::Result<Self> {
+         let id = path_id(&path)?;
+         let mut held = OPEN_FILES.lock().unwrap_or_else(PoisonError::into_inner);
+         if !held.insert(id) {
+diff --git a/crates/rhizodb/src/engine/stray_log.rs b/crates/rhizodb/src/engine/stray_log.rs
+index 4a1dfae..8ee45f7 100644
+--- a/crates/rhizodb/src/engine/stray_log.rs
++++ b/crates/rhizodb/src/engine/stray_log.rs
+@@ -8,13 +8,17 @@ use super::block_file::BlockSize;
+ use super::block_file::FileSystem;
+ use super::block_file::SECTOR_SIZE;
+ use super::error::EngineError;
++use super::layout::WAL_BLOCK;
++use super::os_fs::Claim;
+ use super::os_fs::OsFile;
+ use super::os_fs::OsFs;
+ use super::store::Engine;
+ use super::store::EngineOptions;
++use super::store::read_header;
+ use super::wal::segment_files;
+ use super::wal::segment_name;
+ use super::wal::segment_sequence;
++use super::wal_format::SegmentHeader;
+ 
+ /// Where a database file, or a symlink to it, lies: a directory and a file name in it.
+ #[derive(Clone, Debug, PartialEq)]
+@@ -75,6 +79,103 @@ impl Place {
+     }
+ }
+ 
++// ast-grep-ignore
++// Whether the segments named after `stray` hold the log of the file at `real`: true when the segment the file's header starts its log at is among them and names this database and that log, false only when every one of them that holds anything names another database, a segment a crash left before its header was written holding nothing, and None otherwise, which only a replay can settle, since a segment kept for a peer carries the salt of the older log that wrote it and a segment may not read whole.
++pub(crate) fn holds_the_log(real: &Place, stray: &Place) -> Result<Option<bool>, EngineError> {
++    let _claim = Claim::take(real.path())?;
++    let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
++    let database = OsFs::new(&real.directory).open(&real.name, sector)?;
++    holds_the_log_read_through(&database, stray)
++}
++
++// ast-grep-ignore
++// What `holds_the_log` answers, with the database header read through `database`, which lets the lock holder re-check through its own handle, since a Windows lock refuses a read through any other handle, even one of the same process.
++fn holds_the_log_read_through(
++    database: &OsFile,
++    stray: &Place,
++) -> Result<Option<bool>, EngineError> {
++    let (header, _) = read_header(database)?;
++    let sequences = stray.segments()?;
++    if sequences.is_empty() {
++        return Ok(Some(false));
++    }
++    let mut all_foreign = true;
++    for sequence in sequences {
++        let segment = match segment_header(stray, sequence)? {
++            Header::Empty => continue,
++            Header::Unreadable => return Ok(None),
++            Header::Read(segment) => segment,
++        };
++        if segment.database_id != header.database_id {
++            continue;
++        }
++        all_foreign = false;
++        if sequence == header.wal.first_segment && segment.salt == header.wal.salt {
++            return Ok(Some(true));
++        }
++    }
++    Ok(all_foreign.then_some(false))
++}
++
++// ast-grep-ignore
++// What the first block of a segment holds: nothing yet, as a crash between the segment's creation and its header's write leaves it, a header, or bytes that read as neither.
++enum Header {
++    Empty,
++    Read(SegmentHeader),
++    Unreadable,
++}
++
++fn segment_header(stray: &Place, sequence: u64) -> Result<Header, EngineError> {
++    let unit = BlockSize::new(WAL_BLOCK).ok_or(EngineError::TooLarge)?;
++    let Ok(file) = OsFs::new(&stray.directory).open(&segment_name(&stray.name, sequence), unit)
++    else {
++        return Ok(Header::Unreadable);
++    };
++    if file.block_count()? == 0 {
++        return Ok(Header::Empty);
++    }
++    let mut block = vec![0; WAL_BLOCK];
++    if file.read(0, &mut block).is_err() {
++        return Ok(Header::Unreadable);
++    }
++    if block.iter().all(|&byte| byte == 0) {
++        return Ok(Header::Empty);
++    }
++    Ok(SegmentHeader::decode(&block).map_or(Header::Unreadable, Header::Read))
++}
++
++/// Removes the segments named after `stray`, another name of the file at `real`, while it holds
++/// the file's lock and every one of them names another database than the file's header, so the
++/// file's own new log never meets a segment of the same number on a volume that ignores letter
++/// case.
++pub(crate) fn remove_stale(real: &Place, stray: &Place) -> Result<(), EngineError> {
++    let _claim = Claim::take(real.path())?;
++    let directory = OsFs::new(&real.directory);
++    let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
++    let database = directory.open(&real.name, sector)?;
++    database
++        .lock_or_refuse_where_unsupported()
++        .map_err(|error| match error.kind() {
++            io::ErrorKind::Unsupported => refusal(
++                real,
++                stray,
++                "the file system has no file locks, so another process could be using the log",
++            ),
++            _ => error.into(),
++        })?;
++    if holds_the_log_read_through(&database, stray)? != Some(false) {
++        return Ok(());
++    }
++    for sequence in stray.segments()? {
++        match std::fs::remove_file(stray.segment(sequence)) {
++            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
++            _ => {}
++        }
++    }
++    directory.sync_names()?;
++    Ok(())
++}
++
+ /// Moves the log segments beside `stray`, under its name, to `real`, the database file `stray`
+ /// is a symlink to, as a release that named the log after the path it was given left them.
+ /// Holds the file's lock throughout, and moves nothing unless the segments, after any beside
+@@ -86,6 +187,7 @@ pub(crate) fn adopt(
+     stray: &Place,
+     options: EngineOptions,
+ ) -> Result<(), EngineError> {
++    let _claim = Claim::take(real.path())?;
+     let directory = OsFs::new(&real.directory);
+     let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
+     let database = directory.open(&real.name, sector)?;
