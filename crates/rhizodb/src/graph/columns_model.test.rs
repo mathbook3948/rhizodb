@@ -1201,3 +1201,41 @@ fn a_scan_of_part_of_a_group_reads_only_the_segments_and_deltas_of_its_slots() {
         "the part reads the whole segment of its last node"
     );
 }
+
+#[test]
+fn a_read_snapshot_reads_one_node_of_a_group_with_deltas_through_its_own_delta() {
+    let (_fs, graph, mut model) = graph_of(300, |id| {
+        Values::from([("b", PropertyValue::Integer(id as i64))])
+    });
+    let mut write = graph.write().unwrap();
+    for id in [3, 70, 200] {
+        set(
+            &mut write,
+            &mut model,
+            id,
+            "b",
+            Some(PropertyValue::Integer(-1)),
+        );
+    }
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    let b = read.lookup_token::<PropertyKey>("b").unwrap().unwrap();
+    let mut columns = ColumnReader::default();
+    let value = |columns: &mut ColumnReader, id: u64| {
+        read.node_property(&mut LabelReader::default(), columns, NodeId(id), Some(b))
+            .unwrap()
+            .flatten()
+    };
+    assert_eq!(value(&mut columns, 70), Some(PropertyValue::Integer(-1)));
+    assert!(
+        matches!(columns.deltas.get(&0), Some(columns::Cached::Probed(_))),
+        "the first read of the group gets only its node's delta"
+    );
+    assert_eq!(value(&mut columns, 5), Some(PropertyValue::Integer(5)));
+    assert!(
+        matches!(columns.deltas.get(&0), Some(columns::Cached::Loaded(_))),
+        "a second node of the group loads the group's deltas"
+    );
+    assert_eq!(value(&mut columns, 200), Some(PropertyValue::Integer(-1)));
+    assert_eq!(value(&mut columns, 3), Some(PropertyValue::Integer(-1)));
+}
