@@ -785,6 +785,9 @@ impl<F: FileSystem + 'static> Engine<F> {
                 }
                 return self.take_writer_role(read, term);
             }
+            if term < seen {
+                return Err(fenced(term, seen));
+            }
             return Err(self.conflict(&epochs, &writer, 0, (offered, writer.last_lsn + 1, 0)));
         }
         if term < seen || (term == seen && term > top(&epochs).term) {
