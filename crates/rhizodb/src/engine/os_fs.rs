@@ -49,7 +49,7 @@ impl Claim {
         if !held.insert(id) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
-                "the database file is already open read-only in this process",
+                "the database file is already open in this process",
             ));
         }
         Ok(Self(id))
@@ -103,6 +103,24 @@ impl OsFs {
             directory,
             _claim: Some(claim),
             read_only: true,
+        })
+    }
+
+    /// The files of `directory`, for the one open of the database file `name` that this process
+    /// may hold at a time, which holds the file alone, so an open refused because another open of
+    /// this process holds the file never opens, and so never closes, a descriptor of it. A file
+    /// that is not there yet is claimed by no one.
+    pub(crate) fn exclusive(directory: impl Into<PathBuf>, name: &str) -> io::Result<Self> {
+        let directory = directory.into();
+        let claim = match Claim::take(directory.join(name)) {
+            Ok(claim) => Some(claim),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            directory,
+            _claim: claim,
+            read_only: false,
         })
     }
 

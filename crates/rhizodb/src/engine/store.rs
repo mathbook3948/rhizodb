@@ -566,6 +566,7 @@ fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, 
                 fs.sync_names()
             });
             drop(file);
+            crash_point::reached("new-database-closed");
             drop(alone);
             named?;
             Ok(true)
