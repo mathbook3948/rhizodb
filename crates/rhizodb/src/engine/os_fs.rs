@@ -598,6 +598,6 @@ fn write_all_at_once(file: &File, mut buffer: &[u8], mut offset: u64) -> io::Res
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 #[path = "os_fs.test.rs"]
 mod tests;
