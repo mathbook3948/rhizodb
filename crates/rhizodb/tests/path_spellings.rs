@@ -603,7 +603,7 @@ fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts
 }
 
 // ast-grep-ignore
-// An install to a name beside which a damaged set lies under another letter case of it starts the new file's log at a number that set may hold, which the volume reaches through the file's own name, so the install takes that number rather than fail once it has put the file in place.
+// An install to a name beside which a damaged set lies under another letter case of it starts the new file's log at a number that set may hold, which the volume reaches through the file's own name, so the install takes that number rather than fail once it has put the file in place, and the next open, which finds the file there, judges the rest of the set damaged and removes it.
 #[test]
 fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
     let directory = tempfile::tempdir().unwrap();
@@ -636,22 +636,26 @@ fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {
     }
     let installed = Database::install_snapshot(&quiet, stream.as_slice()).unwrap();
     assert_eq!(count(&installed), 10);
-    let names: Vec<String> = std::fs::read_dir(directory.path())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
+    let names = || -> Vec<String> {
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    let installed_names = names();
     assert!(
-        names
-            .iter()
-            .filter(|name| name.contains("-wal-"))
-            .all(|name| name.starts_with("graph.rhizodb-wal-")),
-        "a segment of the torn set outlived the install: {names:?}"
-    );
-    assert!(
-        names
+        installed_names
             .iter()
             .any(|name| name.starts_with("graph.rhizodb-wal-")),
-        "the install started no log: {names:?}"
+        "the install started no log: {installed_names:?}"
     );
     drop(installed);
+    let reopened = OpenOptions::new().replica(true).open(&quiet).unwrap();
+    assert_eq!(count(&reopened), 10);
+    drop(reopened);
+    let left = names();
+    assert!(
+        left.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+        "a segment of the torn set outlived the next open: {left:?}"
+    );
 }
