@@ -172,16 +172,50 @@ fn a_backup_whose_staging_name_stays_succeeds_and_its_open_names_that_staging_na
         .path()
         .join(".backup.rhizodb.backup-1-2-3-wal-0000000000000001");
     fs::write(&segment, b"").unwrap();
-    let error = crate::Database::open(&target).map(drop).unwrap_err();
-    let mut chain = error.to_string();
-    let mut cause = std::error::Error::source(&error);
-    while let Some(next) = cause {
-        chain.push_str(&format!(": {next}"));
-        cause = next.source();
-    }
+    let live = directory.path().join(".backup.rhizodb.backup-4-5-6");
+    fs::copy(&target, &live).unwrap();
+    let refusal = || {
+        let error = crate::Database::open(&target).map(drop).unwrap_err();
+        let mut chain = error.to_string();
+        let mut cause = std::error::Error::source(&error);
+        while let Some(next) = cause {
+            chain.push_str(&format!(": {next}"));
+            cause = next.source();
+        }
+        chain
+    };
+    let chain = refusal();
     assert!(chain.contains(".backup.rhizodb.backup-1-2-3"), "{chain}");
     assert!(!chain.contains("-wal-"), "{chain}");
+    assert!(
+        !chain.contains("backup-4-5-6"),
+        "a copy of the same size under a staging name is not the second link: {chain}"
+    );
     fs::remove_file(&staging).unwrap();
+    let linked = directory.path().join("linked by hand.rhizodb");
+    fs::hard_link(&target, &linked).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, directory.path().join("a symlink.rhizodb")).unwrap();
+    let chain = refusal();
+    assert!(
+        !chain.contains("a symlink.rhizodb"),
+        "a symlink is no second link: {chain}"
+    );
+    assert!(
+        chain.contains("remove its other name linked by hand.rhizodb beside it"),
+        "{chain}"
+    );
+    let also = directory.path().join("also linked.rhizodb");
+    fs::hard_link(&target, &also).unwrap();
+    let chain = refusal();
+    assert!(
+        chain.contains(
+            "remove its other names also linked.rhizodb, linked by hand.rhizodb beside it"
+        ),
+        "{chain}"
+    );
+    fs::remove_file(&also).unwrap();
+    fs::remove_file(&linked).unwrap();
     let reopened = crate::Database::open(&target).unwrap();
     assert_eq!(
         reopened

@@ -1,10 +1,10 @@
 use std::io;
 use std::path::Path;
 
-/// Moves the file at `from` to `to` in one step that never replaces a file: when something
-/// already exists at `to`, it fails with [`io::ErrorKind::AlreadyExists`] and leaves both paths
-/// as they were. The move is durable once this returns. It fails with
-/// [`io::ErrorKind::Unsupported`] where this platform has no such move.
+/// Moves the file at `from` to `to` in one atomic step that never replaces a file: when
+/// something already exists at `to`, it fails with [`io::ErrorKind::AlreadyExists`] and leaves
+/// both paths as they were. Paths longer than `MAX_PATH` work as they do in `std::fs`. It fails
+/// with [`io::ErrorKind::Unsupported`] where this platform has no such move.
 pub fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
     sys::rename_without_replacing(from, to)
 }
@@ -18,8 +18,33 @@ mod sys {
     use windows_sys::Win32::Storage::FileSystem::MOVEFILE_WRITE_THROUGH;
     use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
 
+    const VERBATIM: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'?' as u16, b'\\' as u16];
+    const DEVICE: [u16; 4] = [b'\\' as u16, b'\\' as u16, b'.' as u16, b'\\' as u16];
+    const UNC: [u16; 2] = [b'\\' as u16, b'\\' as u16];
+
+    // ast-grep-ignore
+    // The absolute path in the verbatim form std::fs gives a long path, so a path past MAX_PATH moves without a long-path-aware manifest: `\\?\` before a drive path, and `\\?\UNC\` in place of the leading `\\` of a share.
+    pub(super) fn verbatim(path: &Path) -> io::Result<Vec<u16>> {
+        let absolute: Vec<u16> = std::path::absolute(path)?
+            .as_os_str()
+            .encode_wide()
+            .collect();
+        if absolute.starts_with(&VERBATIM) || absolute.starts_with(&DEVICE) {
+            return Ok(absolute);
+        }
+        let mut wide: Vec<u16> = VERBATIM.to_vec();
+        match absolute.strip_prefix(&UNC[..]) {
+            Some(share) => {
+                wide.extend("UNC\\".encode_utf16());
+                wide.extend_from_slice(share);
+            }
+            None => wide.extend_from_slice(&absolute),
+        }
+        Ok(wide)
+    }
+
     fn wide(path: &Path) -> io::Result<Vec<u16>> {
-        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let mut wide = verbatim(path)?;
         if wide.contains(&0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -34,7 +59,7 @@ mod sys {
         let from = wide(from)?;
         let to = wide(to)?;
         // ast-grep-ignore
-        // Without MOVEFILE_REPLACE_EXISTING the move fails with ERROR_ALREADY_EXISTS or ERROR_FILE_EXISTS, which std reads as AlreadyExists, and MOVEFILE_WRITE_THROUGH returns only once the move is on disk.
+        // Without MOVEFILE_REPLACE_EXISTING the move fails with ERROR_ALREADY_EXISTS or ERROR_FILE_EXISTS, which std reads as AlreadyExists, and MOVEFILE_WRITE_THROUGH flushes a move that a volume change turns into a copy and a delete before it returns.
         // SAFETY: both arguments are NUL-terminated UTF-16 strings that live across the call,
         // which reads them only during the call.
         let moved = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
