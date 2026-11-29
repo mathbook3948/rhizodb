@@ -923,13 +923,10 @@ impl Session {
         Ok(self.side.unlock(SideLock::Import)?)
     }
 
-    /// Whether another live process of the session is importing a dump.
-    pub(crate) fn import_running(&self) -> Result<bool, EngineError> {
-        if self.side.try_lock(SideLock::Import, Lock::Shared)? {
-            self.side.unlock(SideLock::Import)?;
-            return Ok(false);
-        }
-        Ok(true)
+    /// Takes [`SideLock::Import`] shared unless another live process of the session holds it
+    /// to import a dump, and returns whether it took it.
+    pub(crate) fn try_hold_no_import(&self) -> Result<bool, EngineError> {
+        Ok(self.side.try_lock(SideLock::Import, Lock::Shared)?)
     }
 
     /// Whether this process got the session ready and has not let others join yet.

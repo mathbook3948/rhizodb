@@ -478,15 +478,20 @@ pub(crate) fn graph_on(backend: Backend, replica: bool) -> Result<Graph<Backend>
             .map_err(StorageError::from)?;
     }
     Graph::check_readable(&backend)?;
-    if !replica
-        && backend.role() != Role::Replica
-        && !backend
-            .import_running_elsewhere()
-            .map_err(StorageError::from)?
-    {
+    let refuses_import = !replica && backend.role() != Role::Replica;
+    let joined = backend.joined_session();
+    if refuses_import && !joined {
         Graph::refuse_incomplete_import(&backend)?;
     }
     backend.finish_open().map_err(StorageError::from)?;
+    if refuses_import
+        && joined
+        && let Some(refused) = backend
+            .without_import(|| Graph::refuse_incomplete_import(&backend))
+            .map_err(StorageError::from)?
+    {
+        refused?;
+    }
     if replica {
         backend.declare_replica().map_err(StorageError::from)?;
     }
