@@ -262,6 +262,126 @@ fn a_long_chain_of_next_statements_runs_on_a_small_stack() {
 }
 
 #[test]
+fn long_runs_of_streamed_clauses_run_on_a_small_stack() {
+    let test = "long_runs_of_streamed_clauses_run_on_a_small_stack";
+    if !isolated(test, CHILD_LIMIT) {
+        return;
+    }
+    let db = db();
+    run(
+        &db,
+        "UNWIND range(0, 9) AS i INSERT (:A {i: i})-[:R]->(:B {i: -i})",
+    );
+    let texts = [
+        (
+            format!("{}RETURN count(*)", "MATCH (a) ".repeat(1000)),
+            int(20),
+        ),
+        (
+            format!("UNWIND [1] AS x {}RETURN x LIMIT 1", "WITH x ".repeat(3000)),
+            int(1),
+        ),
+        (
+            format!("RETURN exists {{ {}}}", "MATCH (a) ".repeat(1000)),
+            Value::Boolean(true),
+        ),
+        (
+            format!("{}RETURN count(*)", "OPTIONAL MATCH (a:A) ".repeat(1000)),
+            int(10),
+        ),
+        (
+            format!(
+                "MATCH (a:A) {}RETURN count(*)",
+                "MATCH (a) WHERE a.i >= 0 ".repeat(1000)
+            ),
+            int(10),
+        ),
+        (
+            format!(
+                "MATCH (a:A) {}RETURN count(*)",
+                "FILTER a.i < 5 ".repeat(1000)
+            ),
+            int(5),
+        ),
+        (
+            format!(
+                "UNWIND [1, 2] AS x {}RETURN sum(x)",
+                "UNWIND [x] AS y WITH y AS x ".repeat(500)
+            ),
+            int(3),
+        ),
+        (
+            format!("RETURN COUNT {{ {}}}", "MATCH (a:A) ".repeat(1000)),
+            int(10),
+        ),
+        (
+            format!(
+                "RETURN size(COLLECT {{ {}RETURN a.i }})",
+                "MATCH (a:A) ".repeat(1000)
+            ),
+            int(10),
+        ),
+        (
+            format!(
+                "RETURN VALUE {{ {}RETURN max(a.i) }}",
+                "MATCH (a:A) ".repeat(1000)
+            ),
+            int(9),
+        ),
+        (
+            format!(
+                "CALL {{ {}RETURN count(*) AS c }} RETURN c",
+                "MATCH (a) ".repeat(1000)
+            ),
+            int(20),
+        ),
+        (
+            format!(
+                "MATCH (a:A) RETURN sum(COUNT {{ {}}})",
+                "OPTIONAL MATCH (a)-[:R]->(b) ".repeat(1000)
+            ),
+            int(10),
+        ),
+        (
+            format!(
+                "MATCH (a:A) WHERE {}true{} RETURN count(*)",
+                format!("exists {{ {}WHERE ", "MATCH (a) ".repeat(30)).repeat(20),
+                " }".repeat(20)
+            ),
+            int(10),
+        ),
+        (
+            format!("{}RETURN count(*)", "MATCH (a) ".repeat(10_000)),
+            int(20),
+        ),
+    ];
+    on_small_stack(|| {
+        for (text, expected) in &texts {
+            assert_eq!(single(&db, text), *expected, "{}", &text[..40]);
+        }
+    });
+}
+
+#[test]
+fn a_run_of_clauses_too_long_to_stream_gives_the_rows_a_streamed_run_gives() {
+    let db = db();
+    run(&db, "UNWIND range(0, 99) AS i INSERT (:A {i: i, g: i % 7})");
+    for tail in [
+        "RETURN a.i ORDER BY a.i DESC LIMIT 5",
+        "RETURN a.g, count(*) AS c, collect(a.i)[0..3] AS some ORDER BY a.g",
+        "RETURN a.i LIMIT 7",
+        "WITH a ORDER BY a.g, a.i DESC SKIP 3 LIMIT 10 RETURN a.i",
+        "RETURN DISTINCT a.g ORDER BY a.g",
+        "RETURN a.i, COUNT { MATCH (b:A) WHERE b.g = a.g } AS c ORDER BY a.i LIMIT 4",
+    ] {
+        let streamed = run(&db, &format!("MATCH (a:A) {}{tail}", "WITH a ".repeat(2)));
+        let in_turn = run(&db, &format!("MATCH (a:A) {}{tail}", "WITH a ".repeat(40)));
+        assert!(!streamed.is_empty(), "{tail}");
+        assert_eq!(in_turn, streamed, "{tail}");
+    }
+}
+
+#[test]
 fn a_node_pattern_with_thousands_of_properties_runs_on_a_small_stack() {
     let test = "a_node_pattern_with_thousands_of_properties_runs_on_a_small_stack";
     if !isolated(test, CHILD_LIMIT) {

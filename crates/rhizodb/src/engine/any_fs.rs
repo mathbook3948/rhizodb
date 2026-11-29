@@ -346,11 +346,34 @@ pub(crate) fn open_path_shared(
 ) -> Result<Engine<AnyFs>, EngineError> {
     let resolved = Resolved::of(path)?;
     let real = &resolved.real;
-    if !real.directory.join(&real.name).exists() || !resolved.stray_segments()?.is_empty() {
-        open_path(path, options)?.close()?;
+    let creating = !real.directory.join(&real.name).exists();
+    if creating || !resolved.stray_segments()?.is_empty() {
+        match open_path(path, options) {
+            Ok(engine) => engine.close()?,
+            Err(error) if creating && is_held(&error) => {}
+            Err(error) => return Err(error),
+        }
     }
-    let fs = OsFs::shared(&real.directory, &real.name)?;
-    Engine::open_shared(Arc::new(AnyFs::Os(fs)), &real.name, options)
+    let started = std::time::Instant::now();
+    let mut pause = std::time::Duration::from_millis(1);
+    loop {
+        let fs = OsFs::shared(&real.directory, &real.name)?;
+        match Engine::open_shared(Arc::new(AnyFs::Os(fs)), &real.name, options) {
+            Err(error) if creating && is_held(&error) && started.elapsed() < CREATION_RACE => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(std::time::Duration::from_millis(50));
+            }
+            outcome => return outcome,
+        }
+    }
+}
+
+// ast-grep-ignore
+// How long an open that found no file waits for another process that creates the file at once, which holds it exclusively only while it writes the new database, so the two join one session instead of one refusing.
+const CREATION_RACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+fn is_held(error: &EngineError) -> bool {
+    matches!(error, EngineError::Io(io) if io.kind() == io::ErrorKind::WouldBlock)
 }
 
 /// Opens the existing database file at `path` with the engine read-only, as

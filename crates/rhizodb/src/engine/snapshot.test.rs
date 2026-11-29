@@ -51,6 +51,7 @@ fn options() -> EngineOptions {
         max_retained_bytes: u64::MAX,
         pin_limit: EngineOptions::default().pin_limit,
         build: 0,
+        admit_after_open: false,
     }
 }
 
