@@ -16,6 +16,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Phase 4 moves the replication role and the acknowledged peers into the side file.
 - Any number of processes on one machine read a database file at once, and one write transaction at a time, in any of them, writes it.
 - A read-write open takes part in multi-process access only when its `OpenOptions` ask for it.
+- The setting is `OpenOptions::multi_process`, and it stays off by default.
 - An open that does not ask keeps the exclusive lock, creates no side file, and runs none of the code below but the role rules it keeps in its own memory.
 - The processes that have a file open with multi-process access form a session, which begins with the first of them and ends when the last one closes.
 - From phase 3 on, every read-only open joins a session, so a read-write process that joins later finds it.
@@ -94,6 +95,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The first process keeps the gate and its exclusive session lock until it is ready, which includes a recovery or a format upgrade it runs at open, however many commits that upgrade takes.
 - The write lock is held exclusively from the start of a write transaction to its commit or rollback.
 - A write that finds the write lock held waits, as a write waits for another in one process today.
+- Writers waiting on the write lock are served in whatever order `fcntl` or `LockFileEx` grants it, with no queue of the session's own.
+- A test on each CI platform races writers in several processes for the write lock and fails when one of them waits past a bound, so a platform that starves a waiter shows up there.
 - The checkpoint lock is held exclusively by a process while it writes a checkpoint, a compaction, or any other header.
 - A process holds the checkpoint lock only while it also holds its in-process checkpoint mutex, since a byte-range lock does not keep out another thread of its own process.
 - A process holds its slot's liveness lock exclusively while it is open.
@@ -123,6 +126,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Every process of a session, a writer included, catches up from a thread of its own while idle, and records its oldest tree and its oldest pin in its slot, since a checkpoint in any other process reads both.
 - A writer that adopts a header records the space it freed as a checkpoint of its own does, so space that a tree of the generation before still reaches stays held.
 - A checkpoint gives its header a generation above every header in the file, a stage's header that a dead process left included, so no later open chooses that stage's header over it.
+- A checkpoint that finds such a stage's header writes its process's last header again above it before it trims the file or reuses a block.
 - Before a read or write transaction begins, a process compares the log end the side file publishes with the last LSN it holds, and begins at once when they match.
 - When records are new, the process reads them from the log segments up to the published end, checks each record's checksum and chain hash, and applies it to its memtable, as an open replays the log.
 - A process never reads a record past the published end, so it never sees a record that is still being appended or that a dead writer tore.
@@ -288,10 +292,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 
 - How a read-only open joins a session whose side file it may only read, as another user's, or whether it reads a private copy of the shared state, as SQLite falls back to on read-only media.
 - Whether CI runs the refusal paths on an SMB loopback share on Windows and a FUSE mount on Linux.
-- What `OpenOptions` calls the setting, and whether multi-process access becomes the default once its cost on one process is measured to be nothing, which the phase 4 benchmarks decide.
 - Whether adopting a whole checkpoint copies the memtable's versions after its LSN or replays the log after it, which a benchmark of adoption under write load decides.
 - How many slots the side file holds, how many generations its journal covers, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
 - Whether a checkpoint may ignore a slot older than a time limit, as a snapshot pin expires, so a stopped process cannot keep the file from reusing space forever, at the cost of that process failing its reads as expired, which phase 3's tests with a stopped reader process decide by showing how far the file grows.
 - How the block cache budget is shared among the processes of a session, since each takes the default for itself, which a benchmark of a session of several processes against the machine's memory decides.
-- Whether writers waiting on the write lock are served in order, since neither `fcntl` nor `LockFileEx` promises it, which a phase 4 test of writers in several processes racing for the lock on each CI platform decides by measuring the longest wait.
 - Whether a copy-on-write file system such as ZFS or btrfs is refused for multi-process access, since it may allocate a new block for each store into a mapped page whatever the growth reserved, so a full disk can still raise `SIGBUS`; a full-disk test on each decides.

@@ -6,3 +6,4 @@
 # everyone who runs the test benefits from these saved cases.
 cc 95c3ea4cd415f38307c611b308835657124b15fa011107aded899842454f7f3b # shrinks to edits = [(0, Some([0, 0, 0, 1, 0, 1, 128, 0, 0, 0, 0, 0, 0, 0]))], cut = Index(6997040855545002338), flip = Index(0)
 cc 8665725e1fd6667f3e014b6eac6ebb461b02a66e4bd09afa5bfde985ebeaa85a # shrinks to edits = [(0, Some([0, 0, 0, 1, 0, 5, 1, 5, 1, 2, 127, 240, 0, 0, 0, 0, 0, 1]))]
+cc a4e618123e38b64b1f4113a95a31e0c9eb3733d8a5ca855eb0f9c3f52648c197 # shrinks to (base, distances) = (13284909329892897622, [0, 0, 0, 250, 11762654877, 116574213401, 95291082184])

@@ -24,7 +24,9 @@ A host often needs several queries to read one state of the graph or to take eff
 - Owned transactions, if they come, are types of their own beside the borrowing ones.
 - The `transaction` clock reads the instant the transaction began, for every query in it.
 - The `statement` clock reads the instant each query began.
+- Under multi-process access, beginning a write transaction waits without a bound while a write in another process is open, as it waits for one on another thread, so a stopped process that holds the write lock holds back every writer of the session.
+- No time limit on that wait is part of the API yet, and one that fails with its own error kind may come once a host asks for it.
 
 ## Open
 
-- Whether a write transaction that waits for a write in another process gives up after a time, since a wait in one process has no bound and a stopped process could hold the write lock forever, which the owner decides before phase 4 of `multi-process.md`, between a wait without bound and a time limit that fails with its own error kind.
+None

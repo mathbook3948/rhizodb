@@ -274,6 +274,38 @@ fn put_signed(out: &mut Vec<u8>, values: impl Iterator<Item = i64> + Clone) {
 }
 
 fn put_packed(out: &mut Vec<u8>, base: u64, distances: impl Iterator<Item = u64> + Clone) {
+    let mut held = [0u64; CHUNK_SLOTS];
+    let mut count = 0;
+    let mut spread = 0;
+    for distance in distances.clone() {
+        if count == CHUNK_SLOTS {
+            return put_packed_bitwise(out, base, distances);
+        }
+        held[count] = distance;
+        spread |= distance;
+        count += 1;
+    }
+    let width = (u64::BITS - spread.leading_zeros()) as u8;
+    if width > 57 {
+        return put_packed_bitwise(out, base, distances);
+    }
+    put_varint_u64(out, base);
+    out.push(width);
+    if width == 0 {
+        return;
+    }
+    let mut bytes = [0u8; PADDED_BITS];
+    for (index, distance) in held[..count].iter().enumerate() {
+        let start = index * usize::from(width);
+        let mut word = [0u8; 8];
+        word.copy_from_slice(&bytes[start / 8..start / 8 + 8]);
+        let word = u64::from_le_bytes(word) | distance << (start % 8);
+        bytes[start / 8..start / 8 + 8].copy_from_slice(&word.to_le_bytes());
+    }
+    out.extend_from_slice(&bytes[..packed_bytes(count, width)]);
+}
+
+fn put_packed_bitwise(out: &mut Vec<u8>, base: u64, distances: impl Iterator<Item = u64> + Clone) {
     let spread = distances.clone().fold(0, u64::max);
     let width = (u64::BITS - spread.leading_zeros()) as u8;
     put_varint_u64(out, base);

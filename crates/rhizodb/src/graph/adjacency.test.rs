@@ -442,7 +442,19 @@ fn fetch_from(
     }
 }
 
+fn lays_out_as_slot_by_slot(edit: &SegmentEdit, stored: &BTreeMap<Vec<u8>, Vec<u8>>) {
+    let fetch = fetch_from(stored);
+    for kept in [edit.kept_deltas(), BTreeSet::new()] {
+        assert_eq!(
+            edit.lay_out_again(&ID, &kept, &fetch).ok(),
+            edit.laid_out_slot_by_slot(&ID, &kept, &fetch).ok(),
+            "a segment laid out through one buffer differs from one laid out slot by slot"
+        );
+    }
+}
+
 fn apply(stored: &mut BTreeMap<Vec<u8>, Vec<u8>>, edit: SegmentEdit) -> bool {
+    lays_out_as_slot_by_slot(&edit, stored);
     let flush = edit.flush(&ID, &fetch_from(stored)).unwrap();
     let is_part = |key: &[u8]| matches!(parse_key(key).unwrap().1, Entry::Part { .. });
     let rewrote = flush.delete.iter().any(|key| is_part(key))
@@ -674,6 +686,15 @@ fn check_against_model(
     let slots = decode(&parts);
     prop_assert_eq!(encode(&slots), parts);
     Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::test_scale::cases(8)))]
+
+    #[test]
+    fn a_few_segment_edits_read_and_store_what_a_model_holds(ops in prop::collection::vec(op(), 0..120)) {
+        check_against_model(&ops, (0, 3), true)?;
+    }
 }
 
 proptest! {

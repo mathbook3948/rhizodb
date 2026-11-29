@@ -18,6 +18,7 @@ fn no_arguments_give_the_defaults() {
             servers: Servers::default(),
             load: Load::default(),
             replication: false,
+            multi_process: false,
         })
     );
 }
@@ -40,6 +41,7 @@ fn every_flag_is_read() {
             servers: Servers::default(),
             load: Load::default(),
             replication: false,
+            multi_process: false,
         })
     );
 }
