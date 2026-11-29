@@ -406,8 +406,8 @@ pub(crate) fn open_path_deferred(
                 &OsFs::new(&resolved.real.directory),
                 &resolved.real.name,
             )?;
-            resolved.real = Place::of_file(&resolved.real.path())?;
         }
+        resolved.real = Place::of_file(&resolved.real.path())?;
         return Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
     };
     let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);

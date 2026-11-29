@@ -344,3 +344,45 @@ fn an_exclusive_open_that_resolved_before_another_spelling_created_the_file_name
         "{names:?}"
     );
 }
+
+// ast-grep-ignore
+// An exclusive open that resolved the path before another name of the file came to exist names its log after the file as it is stored, whoever created the file. A symlink stands in on Linux for another letter case on a volume that ignores case.
+#[cfg(unix)]
+#[test]
+fn an_exclusive_open_that_resolved_before_another_name_of_the_file_existed_names_its_log_as_stored()
+{
+    use crate::engine::crash_point;
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let creator = directory.clone();
+    crash_point::die_at(Some((
+        "exclusive-open-named",
+        1,
+        Box::new(move || {
+            crate::engine::store::create_database_if_missing(&OsFs::new(&creator), "Graph.rhizodb")
+                .unwrap();
+            std::os::unix::fs::symlink("Graph.rhizodb", creator.join("graph.rhizodb")).unwrap();
+        }),
+    )));
+    let opened = open_path(&directory.join("graph.rhizodb"), EngineOptions::default());
+    crash_point::die_at(None);
+    let engine = opened.unwrap();
+    let names: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    drop(engine);
+    assert!(
+        names
+            .iter()
+            .filter(|name| name.contains("-wal-"))
+            .all(|name| name.starts_with("Graph.rhizodb-wal-")),
+        "{names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with("Graph.rhizodb-wal-")),
+        "{names:?}"
+    );
+}
