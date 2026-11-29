@@ -3,10 +3,13 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+#[cfg(not(loom))]
 use std::sync::atomic::fence;
 use std::thread;
 use std::time::Duration;
 
+#[cfg(loom)]
+use loom::sync::atomic::fence;
 use rhizodb_shm::Lock;
 
 use super::block_file::BlockFile;
@@ -168,10 +171,20 @@ pub(crate) trait SideFile: Send + Sync + fmt::Debug {
     fn unlink(&self) -> io::Result<()>;
 }
 
+/// A word of the side file, which a build made with `--cfg loom` models with loom's atomics
+/// so its models explore the orders the session's stores and fences may take.
+#[cfg(not(loom))]
+pub(crate) type Word = AtomicU64;
+
+/// A word of the side file, which a build made with `--cfg loom` models with loom's atomics
+/// so its models explore the orders the session's stores and fences may take.
+#[cfg(loom)]
+pub(crate) type Word = loom::sync::atomic::AtomicU64;
+
 /// The mapped words of a side file.
 pub(crate) trait SideWords: Send + Sync + fmt::Debug {
     /// The word at `index`, below [`WORDS`].
-    fn word(&self, index: usize) -> &AtomicU64;
+    fn word(&self, index: usize) -> &Word;
 }
 
 /// What a session's processes must agree on: the side file's layout, this build's engine and
@@ -1168,6 +1181,11 @@ impl Drop for Session {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg(loom)]
+#[path = "session_loom.test.rs"]
+mod loom_models;
 
 #[cfg(test)]
 #[path = "session.test.rs"]
