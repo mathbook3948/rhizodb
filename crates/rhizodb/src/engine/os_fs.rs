@@ -193,10 +193,10 @@ fn lock_or_skip_where_unsupported(
 /// any block, so it never refuses a write on Windows; on Unix an fcntl lock converts atomically.
 pub(crate) const SESSION_BYTE: u64 = 1 << 62;
 
-// ast-grep-ignore
-// Off Linux a phase 1 reader locks this byte, since a whole-file lock would hide sessions from its test.
+/// The byte a read-only open of the database file locks off Linux, with a classic `fcntl` range
+/// lock, since a whole-file lock would hide sessions from its test.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
-const READER_BYTE: u64 = SESSION_BYTE + 1;
+pub(crate) const READER_BYTE: u64 = SESSION_BYTE + 1;
 
 fn try_range(file: &File, at: u64, kind: Lock) -> Result<(), TryLockError> {
     match rhizodb_shm::try_lock(file, at, 1, kind) {

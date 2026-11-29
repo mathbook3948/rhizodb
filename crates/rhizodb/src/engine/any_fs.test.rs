@@ -559,8 +559,10 @@ fn an_exclusive_open_refused_by_an_open_of_this_process_keeps_its_classic_locks(
     }
 }
 
+#[cfg(target_os = "macos")]
 const HOLDER_PATH: &str = "RHIZODB_HOLDER_PATH";
 
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "child process of the held-locks test, selected by RHIZODB_HOLDER_PATH"]
 fn held_locks_child() {
@@ -570,7 +572,7 @@ fn held_locks_child() {
     let file = std::fs::File::open(&path).unwrap();
     let held = rhizodb_shm::held_elsewhere(
         &file,
-        crate::engine::os_fs::SESSION_BYTE,
+        crate::engine::os_fs::READER_BYTE,
         1,
         rhizodb_shm::Lock::Exclusive,
     )
@@ -579,7 +581,7 @@ fn held_locks_child() {
 }
 
 // ast-grep-ignore
-// Whether another process sees this process's session holding the file, as the child prints it.
+// Whether another process sees this process's read-only open holding the file, as the child prints it.
 #[cfg(target_os = "macos")]
 fn seen_held_by_another_process(path: &Path) -> bool {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -601,21 +603,28 @@ fn seen_held_by_another_process(path: &Path) -> bool {
 }
 
 // ast-grep-ignore
-// On macOS a session holds the file with classic fcntl range locks, which this process loses when it closes any descriptor of the file, so an open that holds the file alone and that this session refuses must leave those locks for another process to see.
+// On macOS a read-only open holds the file with a classic fcntl range lock alone, which this process loses when it closes any descriptor of the file, so an open that holds the file alone must be refused without one and leave that lock for another process to see. A session also holds a whole-file lock, which macOS keeps in the same list and which outlives the close, so only a read-only holder shows the loss there.
 #[cfg(target_os = "macos")]
 #[test]
-fn an_exclusive_open_refused_by_a_session_of_this_process_leaves_its_locks_to_other_processes() {
+fn an_exclusive_open_refused_by_a_read_only_open_of_this_process_leaves_its_lock_to_other_processes()
+ {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
-    let session = open_path_shared(&path, EngineOptions::default()).unwrap();
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    let reader = open_path_read_only(&path, EngineOptions::default()).unwrap();
     assert!(seen_held_by_another_process(&path));
-    let refused = open_path(&path, EngineOptions::default()).err().unwrap();
-    assert!(is_held(&refused), "{refused}");
+    let refused = open_path(&path, EngineOptions::default())
+        .err()
+        .is_some_and(|error| is_held(&error));
     assert!(
         seen_held_by_another_process(&path),
-        "the refused open closed a descriptor of the file"
+        "the exclusive open closed a descriptor of the file"
     );
-    drop(session);
+    assert!(refused, "the exclusive open was not refused as held");
+    drop(reader);
 }
 
 // ast-grep-ignore
