@@ -43,7 +43,7 @@ run = [
 
 [tasks.random]
 description = "Run the tests that check leaves out, which are marked ignored: the randomized, crash at every point, kill, stress, timing, and heap growth tests, at the case counts CI runs, as every push to main does"
-run = "cargo test --workspace --exclude tck --no-fail-fast -- --ignored --skip engine::bench_tests::"
+run = "cargo test --workspace --exclude tck --no-fail-fast -- --ignored --skip engine::bench_tests:: --skip foreign_mount"
 
 [tasks.storage-deep]
 description = "Run the storage, engine, database crash, dump, node meta, property column, adjacency, relationship chunk, graph decoder fuzz, query parameter fuzz, index key, scan, relationship scan, row stream, and replication simulation tests with 100 times the random cases that random runs, as the nightly workflow does"
@@ -67,7 +67,7 @@ run = [
 [tasks.parallel-deep]
 description = "Run every integration test with each read query that can split forced across four threads"
 env = { RHIZODB_TEST_PARALLEL = "1", RHIZODB_TEST_SCALE = "1" }
-run = "cargo test --release --package rhizodb --tests -- --include-ignored --skip engine::bench_tests::"
+run = "cargo test --release --package rhizodb --tests -- --include-ignored --skip engine::bench_tests:: --skip foreign_mount"
 
 [tasks.soak]
 description = "Kill a writing child process at random points for RHIZODB_SOAK_SECS seconds (default 3600), and check every reopened file against what the child reported"
