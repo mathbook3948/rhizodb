@@ -53,18 +53,19 @@ impl Place {
     /// that does not exist yet keeps the name `path` gives, as the operating system normalizes
     /// it, which is the name its creation stores.
     pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
-        Self::of_file_resolved_by(path, |path| std::fs::canonicalize(path), inode_of)
+        Self::of_file_resolved_by(path, |path| std::fs::canonicalize(path), inode_of, listing)
     }
 
     // ast-grep-ignore
-    // The place of_file returns, with `resolve` standing for realpath and `inode` for reading a path's inode number.
+    // The place of_file returns, with `resolve` standing for realpath, `inode` for reading a path's inode number, and `list` for listing a directory.
     fn of_file_resolved_by(
         path: &Path,
         resolve: impl Fn(&Path) -> io::Result<PathBuf>,
         inode: impl Fn(&Path) -> io::Result<Option<u64>>,
+        list: impl FnMut(&Path) -> io::Result<Vec<(String, u64)>>,
     ) -> io::Result<Self> {
         match resolve(path) {
-            Ok(canonical) => Self::of_resolved(&canonical, inode),
+            Ok(canonical) => Self::of_resolved(&canonical, inode, list),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::of(&std::path::absolute(path)?)
             }
@@ -73,21 +74,29 @@ impl Place {
     }
 
     // ast-grep-ignore
-    // The place of `resolved`, a path realpath returned for an existing file, under the name its directory lists for that file, which every lookup of the files beside it by listing matches exactly: realpath on macOS can keep the letter case it was given instead of the stored one. `inode` reads a path's inode number, None for a file that is gone.
+    // The place of `resolved`, a path realpath returned for an existing file, under the name its directory lists for that file, which every lookup of the files beside it by listing matches exactly: realpath on macOS can keep the letter case it was given instead of the stored one. `inode` reads a path's inode number, None for a file that is gone, and `list` lists a directory, again while a listing settles nothing.
     fn of_resolved(
         resolved: &Path,
         inode: impl Fn(&Path) -> io::Result<Option<u64>>,
+        mut list: impl FnMut(&Path) -> io::Result<Vec<(String, u64)>>,
     ) -> io::Result<Self> {
         let place = Self::of(resolved)?;
         let Some(inode) = inode(&place.path())? else {
             return Ok(place);
         };
-        Ok(
-            match listed_name(&place.name, inode, listing(&place.directory)?) {
-                Some(name) => Self { name, ..place },
-                None => place,
-            },
-        )
+        for _ in 0..LISTING_TRIES {
+            match listed_name(&place.name, inode, list(&place.directory)?) {
+                Listed::AsIs => return Ok(place),
+                Listed::As(name) => return Ok(Self { name, ..place }),
+                Listed::Unsettled => std::thread::sleep(std::time::Duration::from_millis(1)),
+            }
+        }
+        Err(io::Error::other(format!(
+            "the directory {} kept listing the database file {} under no single name, as while \
+             other processes rename files into it",
+            place.directory.display(),
+            place.name
+        )))
     }
 
     pub(crate) fn path(&self) -> PathBuf {
@@ -145,24 +154,33 @@ fn entry_inode(_: &std::fs::DirEntry) -> u64 {
 }
 
 // ast-grep-ignore
-// The name among `entries`, a directory's names with their inode numbers, that lists the file `name` spells with inode `inode`: none while the listing has `name` itself, as a volume that keeps letter case and Unicode forms apart always does, else the one listed name of that inode, however it differs in case or Unicode form, since an open refuses a file with a second hard link before it gets here.
-fn listed_name(
-    name: &str,
-    inode: u64,
-    entries: impl IntoIterator<Item = (String, u64)>,
-) -> Option<String> {
+// How many times an open lists the directory for the name of the file it resolved before it gives up: another process that renames its new database or a staging file into the directory can leave a listing that holds the file under two names or none for a moment.
+const LISTING_TRIES: usize = 1000;
+
+// ast-grep-ignore
+// What a directory listing says of the name of a file it should list.
+#[derive(Debug, PartialEq)]
+enum Listed {
+    AsIs,
+    As(String),
+    Unsettled,
+}
+
+// ast-grep-ignore
+// What `entries`, a directory's names with their inode numbers, say of the file `name` spells with inode `inode`: it is listed as it is, as a volume that keeps letter case and Unicode forms apart always lists it, or under the one other listed name of that inode, however that differs in case or Unicode form, since an open refuses a file with a second hard link before it gets here. A listing with no name or two names of that inode was taken while another process renamed a file of that inode into the directory, so it settles nothing.
+fn listed_name(name: &str, inode: u64, entries: impl IntoIterator<Item = (String, u64)>) -> Listed {
     let mut listed = Vec::new();
     for (entry, entry_inode) in entries {
         if entry == name {
-            return None;
+            return Listed::AsIs;
         }
         if entry_inode == inode {
             listed.push(entry);
         }
     }
     match <[String; 1]>::try_from(listed) {
-        Ok([only]) => Some(only),
-        Err(_) => None,
+        Ok([only]) => Listed::As(only),
+        Err(_) => Listed::Unsettled,
     }
 }
 
