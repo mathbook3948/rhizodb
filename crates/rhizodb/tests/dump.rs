@@ -394,6 +394,118 @@ fn only_a_new_database_takes_an_import() {
     );
 }
 
+const KILLED_DUMP_ENV: &str = "RHIZODB_KILLED_IMPORT_DUMP";
+const KILLED_DATABASE_ENV: &str = "RHIZODB_KILLED_IMPORT_DATABASE";
+const KILLED_EXIT: i32 = 9;
+
+struct ExitingReader {
+    file: std::fs::File,
+    reads: usize,
+}
+
+impl io::Read for ExitingReader {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.reads += 1;
+        if self.reads == 400 {
+            std::process::exit(KILLED_EXIT);
+        }
+        self.file.read(buffer)
+    }
+}
+
+#[test]
+#[ignore = "child process of the killed import test, selected by RHIZODB_KILLED_IMPORT_DATABASE"]
+fn killed_import_child() {
+    let (Ok(dump), Ok(path)) = (
+        std::env::var(KILLED_DUMP_ENV),
+        std::env::var(KILLED_DATABASE_ENV),
+    ) else {
+        return;
+    };
+    let reader = ExitingReader {
+        file: std::fs::File::open(dump).unwrap(),
+        reads: 0,
+    };
+    Database::open(path)
+        .unwrap()
+        .import(io::BufReader::new(reader))
+        .unwrap();
+}
+
+#[test]
+fn a_file_whose_import_died_midway_refuses_every_open_and_a_second_import() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = directory.path().join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 50000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    let path = directory.path().join("new.rhizodb");
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["killed_import_child", "--exact", "--ignored", "--nocapture"])
+        .env(KILLED_DUMP_ENV, &dump)
+        .env(KILLED_DATABASE_ENV, &path)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(KILLED_EXIT));
+    for options in [
+        rhizodb::OpenOptions::new(),
+        rhizodb::OpenOptions::new().read_only(true),
+        rhizodb::OpenOptions::new().multi_process(true),
+    ] {
+        let error = options.open(&path).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}");
+        assert!(error.to_string().contains("import the dump"), "{error}");
+    }
+    let fresh = directory.path().join("fresh.rhizodb");
+    Database::open(&fresh)
+        .unwrap()
+        .import(io::BufReader::new(std::fs::File::open(&dump).unwrap()))
+        .unwrap();
+    let reopened = Database::open(&fresh).unwrap();
+    reopened.check().unwrap();
+    assert_eq!(single(&reopened, "MATCH (n:N) RETURN count(n)"), int(50000));
+}
+
+#[test]
+fn a_failed_import_leaves_a_database_that_a_second_import_refuses_as_incomplete() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let source = db();
+    run(&source, "UNWIND range(1, 25000) AS i INSERT (:N {i: i})");
+    let mut dump = Vec::new();
+    source.export(&mut dump).unwrap();
+    let cut = &dump[..dump.len() - 40];
+    let db = Database::open(&path).unwrap();
+    assert_eq!(db.import(cut).unwrap_err().kind(), ErrorKind::InvalidDump);
+    assert_eq!(
+        db.import(dump.as_slice()).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+    drop(db);
+    assert_eq!(
+        Database::open(&path).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
+}
+
+#[test]
+fn a_dump_that_fails_in_its_first_batch_leaves_a_new_database() {
+    let db = db();
+    assert_eq!(
+        db.import(&FIXTURE.as_bytes()[..FIXTURE.len() - 10])
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidDump
+    );
+    db.import(FIXTURE.as_bytes()).unwrap();
+}
+
 struct Failing {
     left: usize,
 }

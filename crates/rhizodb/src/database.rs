@@ -907,8 +907,17 @@ impl Database {
     /// batches before the failure committed. Import into a new file and delete it when the
     /// import fails, rather than into a database other code uses.
     ///
+    /// The first batch marks the file as holding an unfinished import, and the last batch clears
+    /// the mark. So a file whose import failed, or whose process died during the import, fails
+    /// every later open and every later import with
+    /// [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete), and is never taken
+    /// for a whole database. A process that opens the file while another process of its
+    /// multi-process session imports into it fails the same way.
+    ///
     /// Fails with [`ErrorKind::DatabaseNotEmpty`](crate::ErrorKind::DatabaseNotEmpty) when the
-    /// database is not new, with [`ErrorKind::InvalidDump`](crate::ErrorKind::InvalidDump) for a
+    /// database is not new, with
+    /// [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete) when an earlier import
+    /// into it did not finish, with [`ErrorKind::InvalidDump`](crate::ErrorKind::InvalidDump) for a
     /// malformed or truncated dump, with
     /// [`ErrorKind::UnsupportedDumpVersion`](crate::ErrorKind::UnsupportedDumpVersion) for one
     /// written in a newer format version, with [`ErrorKind::Io`](crate::ErrorKind::Io) when

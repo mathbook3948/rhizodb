@@ -15,7 +15,7 @@ Writes from several processes of one machine to one database file, relationships
 - A read-only open now creates and maps a side file named after the database file with `-shm`, as the entry under Changed describes. A read-only open of 0.2.0 or 0.2.1 refuses a file while processes of this release have it open read-only, so upgrade every process that reads one file together.
 - An open with `OpenOptions::multi_process` of a file that a read-only open of 0.2.0 or 0.2.1 holds, and that has no log beside it, as after a clean close, keeps retrying for 10 s and then fails with `ErrorKind::DatabaseAlreadyOpen` if that reader still holds the file, since it cannot tell that reader from a process of this release that is still creating the file. Where 0.2.x readers share files with processes of this release, expect that delay on the refused open.
 - `Database::changes_since` and `Database::acknowledge` with a position of a newer term now fail with `ErrorKind::WriteTransactionOnThisThread` on the thread that holds a write transaction, as the entry under Changed describes.
-- No public item is removed or changed. `ErrorKind::TooManyProcesses` needs no change to a host's `match`, since `ErrorKind` is `#[non_exhaustive]`.
+- No public item is removed or changed. `ErrorKind::TooManyProcesses` and `ErrorKind::ImportIncomplete` need no change to a host's `match`, since `ErrorKind` is `#[non_exhaustive]`.
 
 ### Added
 
@@ -26,6 +26,7 @@ Writes from several processes of one machine to one database file, relationships
   - The processes of a session share the replication role and the acknowledged peers. `Database::promote`, `Database::demote`, and a newer term from `Database::changes_since` or `Database::acknowledge` in any process take or refuse local writes in every process from its next commit on, and a peer acknowledged in any process keeps the log from the checkpoints of every process.
   - It needs a local file system with byte-range locks and shared mappings, and a directory that can hold the side file, or the open fails with `ErrorKind::Storage`.
 - `ErrorKind::TooManyProcesses`: an open found every slot of the file's multi-process session taken.
+- `ErrorKind::ImportIncomplete`: an import into the file began and never finished, as the entry under Fixed describes.
 
 ### Changed
 
@@ -49,6 +50,7 @@ Writes from several processes of one machine to one database file, relationships
 
 ### Fixed
 
+- A database whose `Database::import` died midway, from a kill, a crash, or a power loss, no longer opens and passes `Database::check` as if whole while it holds only the batches committed before the crash. The first batch of an import now marks the file and the last batch clears the mark, so every open of a file whose import did not finish, plain, read-only, or multi-process, fails with `ErrorKind::ImportIncomplete`, and so does a later import into it, instead of `ErrorKind::DatabaseNotEmpty`. A host deletes such a file and imports into a new one. The mark is a metadata key, and the file format does not change.
 - An open with `OpenOptions::multi_process` on macOS or Windows through a path that spells the file in another letter case than the one it is stored under no longer fails with `ErrorKind::CorruptData` "the log that a multi-process session published kept being released while it was read". An open that resolved the path while another process was still creating the file kept the spelling the path gave, so it looked for the session's log under a name the directory did not list. Such an open now resolves the name again once the file exists.
 - `OpenOptions::replica` refuses a file that holds a writer's changes with `ErrorKind::NotReplica` before it writes to the file. Before, it first wrote both header slots, and after an unclean shutdown it also checkpointed the replayed log into the file and removed the log.
 - An open of a file that an unclean shutdown left, and that fails as `ErrorKind::CorruptData` on a damaged page, leaves the file and its log as it found them. Before, it could write the replayed commits into the file and remove the log first, or grow the file by a checkpoint that then failed.

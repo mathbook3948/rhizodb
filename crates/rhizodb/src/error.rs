@@ -199,6 +199,10 @@ pub enum ErrorKind {
     /// A dump was imported into a database that holds an index or has ever held a node or a
     /// relationship.
     DatabaseNotEmpty,
+    /// An import into the database began and never finished, as when its process died, so the
+    /// database holds only part of the dump. Opening the file fails with it, and so does a later
+    /// import into it. Delete the file and import the dump into a new one.
+    ImportIncomplete,
     /// A database that is not the writer was asked to write: a query that updates the graph, a
     /// write transaction or its commit, an index change, or an import. A
     /// [replica](crate::Role::Replica) changes only through its writer's changes, and a
@@ -443,6 +447,7 @@ impl From<GraphError> for Error {
             GraphError::InvalidQueryVector(_) => ErrorKind::InvalidArgumentValue,
             GraphError::NotWriter(_) => ErrorKind::NotWriter,
             GraphError::ReadOnly(_) => ErrorKind::ReadOnly,
+            GraphError::ImportIncomplete => ErrorKind::ImportIncomplete,
         };
         Self::new(kind, error.to_string())
     }
