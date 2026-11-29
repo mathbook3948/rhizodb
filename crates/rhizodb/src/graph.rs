@@ -323,6 +323,7 @@ pub(crate) type ColumnDeltas = Mutex<DeltaCounts>;
 pub(crate) struct DeltaCounts {
     floor: Option<u64>,
     groups: BTreeMap<u64, Counted>,
+    outside: usize,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -336,14 +337,29 @@ impl DeltaCounts {
         Self {
             floor,
             groups: BTreeMap::new(),
+            outside: 0,
         }
     }
 
     /// Forgets every count and records changes from `floor` on, or records nothing for a
-    /// reader to trust when it is `None`.
+    /// reader to trust when it is `None` or while work outside graph transactions runs.
     pub(crate) fn reset(&mut self, floor: Option<u64>) {
-        self.floor = floor;
+        self.floor = floor.filter(|_| self.outside == 0);
         self.groups.clear();
+    }
+
+    /// Forgets every count and leaves none for a reader to trust until each work outside graph
+    /// transactions begun so far has ended.
+    pub(crate) fn begin_outside(&mut self) {
+        self.outside += 1;
+        self.reset(None);
+    }
+
+    /// Ends one work outside graph transactions, and records changes from `floor` on once none
+    /// is left running.
+    pub(crate) fn end_outside(&mut self, floor: Option<u64>) {
+        self.outside = self.outside.saturating_sub(1);
+        self.reset(floor);
     }
 
     /// The deltas of `group` as the newest state holds them, for the writer, which reads it.
@@ -849,7 +865,7 @@ impl<S: Storage> Graph<S> {
     /// meanwhile read the definitions from their own snapshot, so none sees data and
     /// definitions of different commits. No reader trusts a column delta count while `work`
     /// runs, since it publishes changes the counts do not record, and the counts start over
-    /// from the position the store reads once it returns.
+    /// from the position the store reads once it and every such work beside it has returned.
     pub(crate) fn apply_outside<R>(
         &self,
         indexes: bool,
@@ -858,9 +874,12 @@ impl<S: Storage> Graph<S> {
         if lock(&self.writers.slot).writer == Some(thread::current().id()) {
             return Err(GraphError::WriterOnThisThread);
         }
-        lock(&self.committed_column_deltas).reset(None);
+        lock(&self.committed_column_deltas).begin_outside();
         let applied = self.apply_untracked(indexes, work);
-        self.start_column_deltas_over();
+        let mut counts = lock(&self.committed_column_deltas);
+        let floor = self.storage.position();
+        counts.end_outside(floor);
+        drop(counts);
         applied
     }
 

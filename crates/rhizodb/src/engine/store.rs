@@ -2285,6 +2285,21 @@ impl<F: FileSystem + 'static> Shared<F> {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         let mut changed = false;
+        let followed = self.follow_holding(session, &mut cursor, checkpointing, &mut changed);
+        if changed || followed.is_err() {
+            shared.follow_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        followed
+    }
+
+    fn follow_holding(
+        &self,
+        session: &Session,
+        cursor: &mut MutexGuard<'_, replica::Cursor>,
+        checkpointing: bool,
+        changed: &mut bool,
+    ) -> Result<(), EngineError> {
+        let shared = self;
         let mut applied = false;
         for _ in 0..JOIN_TRIES {
             let until = session.log_end();
@@ -2297,20 +2312,18 @@ impl<F: FileSystem + 'static> Shared<F> {
                 &*shared.fs,
                 &shared.name,
                 &header,
-                &mut cursor,
+                cursor,
                 next,
                 (until, last_segment),
                 &mut |record| {
                     applied = true;
+                    *changed = true;
                     self.follow_record(record)
                 },
             )?;
             let adopted = self.adopt(session, !complete, checkpointing)?;
-            changed |= applied || adopted;
+            *changed |= adopted;
             if complete {
-                if changed {
-                    shared.follow_epoch.fetch_add(1, Ordering::SeqCst);
-                }
                 if applied {
                     *lock(&shared.epochs) =
                         replica::load_epochs(&lock(&shared.published).view.layers)?;

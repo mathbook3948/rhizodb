@@ -161,3 +161,40 @@ fn a_replica_reads_an_applied_change_to_a_group_an_older_snapshot_learned_meanwh
     let held = old.execute(READ, &Parameters::from([("id", 7)])).unwrap();
     assert_eq!(held.rows(), [vec![Value::Integer(7)]]);
 }
+
+#[test]
+fn a_snapshot_just_before_a_commit_learns_nothing_a_newer_one_trusts() {
+    let db = graph();
+    learn(&db);
+    let before = db.begin_read().unwrap();
+    db.execute("MATCH (n) WHERE id(n) = 7 SET n.p = -7", &Parameters::new())
+        .unwrap();
+    let old = before
+        .execute(READ, &Parameters::from([("id", 8)]))
+        .unwrap();
+    assert_eq!(old.rows(), [vec![Value::Integer(8)]]);
+    assert_eq!(value(read(&db, 7)), Some(Value::Integer(-7)));
+}
+
+#[test]
+fn every_snapshot_one_commit_before_a_fold_reads_the_delta_it_held() {
+    let db = graph();
+    db.execute("MATCH (n) WHERE id(n) = 3 SET n.p = -3", &Parameters::new())
+        .unwrap();
+    let mut snapshots = Vec::new();
+    for id in 0..super::columns::MAX_DELTAS as i64 + 2 {
+        snapshots.push(db.begin_read().unwrap());
+        db.execute(
+            "MATCH (n) WHERE id(n) = $id SET n.p = $id * 10",
+            &Parameters::from([("id", 10 + id)]),
+        )
+        .unwrap();
+        learn(&db);
+        let rows = snapshots
+            .last()
+            .unwrap()
+            .execute(READ, &Parameters::from([("id", 3)]))
+            .unwrap();
+        assert_eq!(rows.rows(), [vec![Value::Integer(-3)]], "snapshot {id}");
+    }
+}

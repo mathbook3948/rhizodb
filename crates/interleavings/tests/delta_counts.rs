@@ -7,7 +7,9 @@
 //! while it holds them, as `lock(&counts).reset(storage.position())` does, since a writer of
 //! this process publishes its commit while it holds them. A replica that applies another
 //! writer's changes, in `Graph::apply_outside`, trusts no count while it publishes them and
-//! starts the counts over once they are published.
+//! starts the counts over once they are published, and while several such works overlap, as a
+//! reader following a catch-up beside an apply does, only the last of them to end starts them
+//! over.
 
 use shuttle::sync::Arc;
 use shuttle::sync::Mutex;
@@ -39,6 +41,16 @@ enum Apply {
     TrustsNothingMeanwhile,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Outside {
+    /// Each work outside graph transactions forgets the counts as it begins and starts them
+    /// over as it ends, whatever other such work still runs.
+    Uncounted,
+    /// What `DeltaCounts::begin_outside` and `end_outside` do: the counts start over only once
+    /// every such work begun has ended.
+    Counted,
+}
+
 #[derive(Clone, Copy)]
 struct Counted {
     changed: Option<u64>,
@@ -49,12 +61,31 @@ struct Counted {
 struct DeltaCounts {
     floor: Option<u64>,
     counted: Option<Counted>,
+    outside: usize,
 }
 
 impl DeltaCounts {
+    fn starting_at(floor: u64) -> Self {
+        Self {
+            floor: Some(floor),
+            counted: None,
+            outside: 0,
+        }
+    }
+
     fn reset(&mut self, floor: Option<u64>) {
-        self.floor = floor;
+        self.floor = floor.filter(|_| self.outside == 0);
         self.counted = None;
+    }
+
+    fn begin_outside(&mut self) {
+        self.outside += 1;
+        self.reset(None);
+    }
+
+    fn end_outside(&mut self, floor: Option<u64>) {
+        self.outside = self.outside.saturating_sub(1);
+        self.reset(floor);
     }
 
     fn committed(&mut self, at: Option<u64>, deltas: usize) {
@@ -174,10 +205,7 @@ fn trusts(follow: Follow) {
     let shared = Arc::new(Shared {
         position: AtomicU64::new(0),
         truth: Mutex::new(BTreeMap::from([(0, 0)])),
-        counts: Mutex::new(DeltaCounts {
-            floor: Some(0),
-            counted: None,
-        }),
+        counts: Mutex::new(DeltaCounts::starting_at(0)),
         gate: RwLock::new(()),
         epoch: AtomicU64::new(0),
         followed: AtomicU64::new(0),
@@ -234,11 +262,11 @@ fn apply(shared: &Shared, apply: Apply, deltas: usize) {
             start_over(shared);
         }
         Apply::TrustsNothingMeanwhile => {
-            shared.counts.lock().unwrap().reset(None);
+            begin_outside(shared, Outside::Counted);
             thread::yield_now();
             publish(shared, deltas);
             thread::yield_now();
-            start_over(shared);
+            end_outside(shared, Outside::Counted);
         }
     }
 }
@@ -250,10 +278,7 @@ fn applies(variant: Apply) {
     let shared = Arc::new(Shared {
         position: AtomicU64::new(0),
         truth: Mutex::new(BTreeMap::from([(0, 0)])),
-        counts: Mutex::new(DeltaCounts {
-            floor: Some(0),
-            counted: None,
-        }),
+        counts: Mutex::new(DeltaCounts::starting_at(0)),
         gate: RwLock::new(()),
         epoch: AtomicU64::new(0),
         followed: AtomicU64::new(0),
@@ -280,6 +305,97 @@ fn applies(variant: Apply) {
     for thread in threads {
         thread.join().unwrap();
     }
+}
+
+fn begin_outside(shared: &Shared, outside: Outside) {
+    let mut counts = shared.counts.lock().unwrap();
+    match outside {
+        Outside::Uncounted => counts.reset(None),
+        Outside::Counted => counts.begin_outside(),
+    }
+}
+
+fn end_outside(shared: &Shared, outside: Outside) {
+    let mut counts = shared.counts.lock().unwrap();
+    let floor = Some(shared.position.load(Ordering::SeqCst));
+    match outside {
+        Outside::Uncounted => counts.reset(floor),
+        Outside::Counted => counts.end_outside(floor),
+    }
+}
+
+/// A replica applies two changes, publishing each, while another thread of the process runs
+/// work outside graph transactions between them, as a reader that follows a catch-up does in
+/// `Graph::read`, and two readers read an older snapshot and then a newer one.
+fn applies_beside_other_outside_work(outside: Outside) {
+    let shared = Arc::new(Shared {
+        position: AtomicU64::new(0),
+        truth: Mutex::new(BTreeMap::from([(0, 0)])),
+        counts: Mutex::new(DeltaCounts::starting_at(0)),
+        gate: RwLock::new(()),
+        epoch: AtomicU64::new(0),
+        followed: AtomicU64::new(0),
+        writers: Mutex::new(()),
+    });
+    let mut threads = Vec::new();
+    {
+        let shared = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            begin_outside(&shared, outside);
+            thread::yield_now();
+            publish(&shared, 0);
+            thread::yield_now();
+            publish(&shared, 1);
+            thread::yield_now();
+            end_outside(&shared, outside);
+        }));
+    }
+    {
+        let shared = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            begin_outside(&shared, outside);
+            thread::yield_now();
+            end_outside(&shared, outside);
+        }));
+    }
+    for _ in 0..2 {
+        let shared = Arc::clone(&shared);
+        threads.push(thread::spawn(move || {
+            let old = shared.position.load(Ordering::SeqCst);
+            thread::yield_now();
+            trust(&shared, old);
+            let new = shared.position.load(Ordering::SeqCst);
+            trust(&shared, new);
+        }));
+    }
+    for thread in threads {
+        thread.join().unwrap();
+    }
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+#[should_panic(expected = "trusted a count")]
+fn other_outside_work_that_starts_the_counts_over_in_the_middle_of_an_apply_trusts_a_count_it_changed()
+ {
+    shuttle::check_random(
+        || applies_beside_other_outside_work(Outside::Uncounted),
+        schedules(),
+    );
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn counted_outside_work_starts_the_counts_over_only_once_the_last_of_it_ends() {
+    shuttle::check_random(
+        || applies_beside_other_outside_work(Outside::Counted),
+        schedules(),
+    );
+    shuttle::check_pct(
+        || applies_beside_other_outside_work(Outside::Counted),
+        schedules(),
+        3,
+    );
 }
 
 #[test]
