@@ -834,7 +834,18 @@ fn a_term_change_that_fails_at_any_step_and_then_crashes_reopens_and_finishes() 
                                 "{context}"
                             );
                         }
-                        _ => assert_ne!(role, Role::Replica, "{context}"),
+                        _ => {
+                            assert_ne!(role, Role::Replica, "{context}");
+                            let below = match change {
+                                TermChange::PromoteOverOwnTerm => 3,
+                                _ => 1,
+                            };
+                            assert_eq!(
+                                reopened.promote(below, b"a").map(drop).unwrap_err().kind(),
+                                ErrorKind::Fenced,
+                                "{context}"
+                            );
+                        }
                     }
                 }
                 let finished = match change {
