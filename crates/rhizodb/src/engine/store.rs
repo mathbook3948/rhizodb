@@ -533,9 +533,20 @@ pub(crate) fn create_database_if_missing<F: FileSystem>(
 }
 
 // ast-grep-ignore
-// Whether a database now lies at `name`, either one this call created or one it found, without locking a database it found.
+// Whether a database lies at `name`, read without a descriptor of it, since another thread of this process may hold a session on it whose classic `fcntl` locks closing one drops: one holding any byte, or an empty one beside its log.
+fn database_lies_at<F: FileSystem>(fs: &F, name: &str) -> Result<bool, EngineError> {
+    match fs.holds_bytes(name) {
+        Ok(true) => Ok(true),
+        Ok(false) => Ok(!segment_files(fs, name)?.is_empty()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// ast-grep-ignore
+// Whether a database now lies at `name`, either one this call created or one it found, without locking or opening a database it found. Once the new file carries the name, its staging descriptor is a descriptor of the database, so the call keeps every other open of the file in this process out until it has closed it.
 fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, EngineError> {
-    if let Existing::Database(_) = existing_database(fs, name)? {
+    if database_lies_at(fs, name)? {
         return Ok(true);
     }
     let Some(file) = open_or_create_staging(fs, staging)? else {
@@ -543,15 +554,20 @@ fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, 
     };
     match file.lock() {
         Ok(()) => {
-            if let Existing::Database(_) = existing_database(fs, name)? {
+            if database_lies_at(fs, name)? {
                 drop(file);
                 ignore_missing(fs.remove(staging))?;
                 return Ok(true);
             }
             write_new_database(&file)?;
-            fs.rename(staging, name)?;
-            crash_point::reached("new-database-named");
-            fs.sync_names()?;
+            let alone = fs.hold_alone(staging)?;
+            let named = fs.rename(staging, name).and_then(|()| {
+                crash_point::reached("new-database-named");
+                fs.sync_names()
+            });
+            drop(file);
+            drop(alone);
+            named?;
             Ok(true)
         }
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),

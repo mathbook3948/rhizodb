@@ -123,6 +123,21 @@ pub(crate) trait FileSystem: Send + Sync {
     /// Returns once every create, rename, and remove so far survives a power loss.
     fn sync_names(&self) -> io::Result<()>;
 
+    /// Whether the file `name` holds any byte, and [`io::ErrorKind::NotFound`] when there is
+    /// none, read without a descriptor of it where closing one drops every classic `fcntl` lock
+    /// the process holds on the file.
+    fn holds_bytes(&self, name: &str) -> io::Result<bool> {
+        let size = BlockSize::new(SECTOR_SIZE).ok_or_else(|| invalid("no sector size"))?;
+        Ok(!self.open(name, size)?.is_empty()?)
+    }
+
+    /// Keeps every other open of the file `name` in this process out while the returned guard
+    /// lives, where closing a descriptor of the file drops every classic `fcntl` lock such an
+    /// open holds on it, and fails with [`io::ErrorKind::WouldBlock`] while one holds it.
+    fn hold_alone(&self, _name: &str) -> io::Result<Box<dyn Send>> {
+        Ok(Box::new(()))
+    }
+
     /// Opens the existing side file `name` of a multi-process session for reading and writing,
     /// and fails with [`io::ErrorKind::NotFound`] when there is none, or with
     /// [`io::ErrorKind::Unsupported`] where processes cannot share it.

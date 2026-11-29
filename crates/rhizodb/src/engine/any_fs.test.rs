@@ -503,3 +503,35 @@ fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
     assert_eq!(stray.segments().unwrap(), vec![1]);
     drop(held);
 }
+
+// ast-grep-ignore
+// Once the creation step names the new file, its staging descriptor is a descriptor of the database, whose close would drop the classic fcntl locks of any open of the file in this process off Linux, so until it closes it every other open of the file in this process is refused.
+#[test]
+fn a_new_database_admits_no_other_open_of_this_process_until_its_creator_closed_it() {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let claimed: Rc<RefCell<Option<io::Result<()>>>> = Rc::new(RefCell::new(None));
+    let attempt = Rc::clone(&claimed);
+    let target = path.clone();
+    crate::engine::crash_point::die_at(Some((
+        "new-database-named",
+        1,
+        Box::new(move || {
+            *attempt.borrow_mut() = Some(crate::engine::os_fs::Claim::take(target).map(drop));
+        }),
+    )));
+    crate::engine::store::create_database_if_missing(&OsFs::new(directory.path()), "graph.rhizodb")
+        .unwrap();
+    crate::engine::crash_point::die_at(None);
+    let claimed = claimed
+        .borrow_mut()
+        .take()
+        .expect("the creation named a new file");
+    assert_eq!(
+        claimed.map_err(|error| error.kind()).unwrap_err(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(crate::engine::os_fs::Claim::take(path).unwrap());
+}
