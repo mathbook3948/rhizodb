@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -9,6 +11,7 @@ use proptest::test_runner::TestCaseError;
 use super::*;
 use crate::engine::sim_fs::Crash;
 use crate::engine::sim_fs::SimFs;
+use crate::storage::Peek;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
 use crate::test_scale;
@@ -1202,13 +1205,175 @@ fn a_scan_of_part_of_a_group_reads_only_the_segments_and_deltas_of_its_slots() {
     );
 }
 
+struct DeltaCounting {
+    inner: TestStorage,
+    loaded: Rc<Cell<usize>>,
+}
+
+struct DeltaCountingRead<'a> {
+    inner: <TestStorage as Storage>::Read<'a>,
+    loaded: Rc<Cell<usize>>,
+}
+
+impl DeltaCountingRead<'_> {
+    fn count(&self, table: Table, key: &[u8]) {
+        let delta = columns::delta_key(0, 0);
+        if table == Table::NodeColumns && key.len() == delta.len() && key.first() == delta.first() {
+            self.loaded.set(self.loaded.get() + 1);
+        }
+    }
+}
+
+impl Storage for DeltaCounting {
+    type Read<'a> = DeltaCountingRead<'a>;
+    type Write<'a> = <TestStorage as Storage>::Write<'a>;
+
+    fn begin_read(&self) -> Result<DeltaCountingRead<'_>, StorageError> {
+        Ok(DeltaCountingRead {
+            inner: self.inner.begin_read()?,
+            loaded: Rc::clone(&self.loaded),
+        })
+    }
+
+    fn begin_write(&self) -> Result<Self::Write<'_>, StorageError> {
+        self.inner.begin_write()
+    }
+
+    fn write_copy(
+        snapshot: &DeltaCountingRead<'_>,
+        path: &std::path::Path,
+    ) -> Result<(), StorageError> {
+        TestStorage::write_copy(&snapshot.inner, path)
+    }
+
+    fn position(&self) -> Option<u64> {
+        Storage::position(&self.inner)
+    }
+}
+
+impl ReadTransaction for DeltaCountingRead<'_> {
+    const SEES_ONLY_COMMITTED: bool =
+        <<TestStorage as Storage>::Read<'static> as ReadTransaction>::SEES_ONLY_COMMITTED;
+
+    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.count(table, key);
+        self.inner.get(table, key)
+    }
+
+    fn position(&self) -> Option<u64> {
+        self.inner.position()
+    }
+
+    fn scan_prefix(
+        &self,
+        table: Table,
+        prefix: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        let entries = self.inner.scan_prefix(table, prefix)?;
+        for (key, _) in &entries {
+            self.count(table, key);
+        }
+        Ok(entries)
+    }
+
+    fn scan_range(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        let entries = self.inner.scan_range(table, start, end)?;
+        for (key, _) in &entries {
+            self.count(table, key);
+        }
+        Ok(entries)
+    }
+
+    fn get_with<R, E: From<StorageError>>(
+        &self,
+        table: Table,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> Result<R, E>,
+    ) -> Result<Option<R>, E> {
+        self.count(table, key);
+        self.inner.get_with(table, key, read)
+    }
+
+    fn visit_prefix<E: From<StorageError>>(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner.visit_prefix(table, prefix, |key, value| {
+            self.count(table, key);
+            visit(key, value)
+        })
+    }
+
+    fn visit_range<E: From<StorageError>>(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner.visit_range(table, start, end, |key, value| {
+            self.count(table, key);
+            visit(key, value)
+        })
+    }
+
+    fn visit_prefix_peek<E: From<StorageError>>(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        mut visit: impl FnMut(&[u8], Peek<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner.visit_prefix_peek(table, prefix, |key, value| {
+            self.count(table, key);
+            visit(key, value)
+        })
+    }
+
+    fn visit_range_peek<E: From<StorageError>>(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+        mut visit: impl FnMut(&[u8], Peek<'_>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner
+            .visit_range_peek(table, start, end, |key, value| {
+                self.count(table, key);
+                visit(key, value)
+            })
+    }
+}
+
 #[test]
-fn a_read_snapshot_reads_one_node_of_a_group_with_deltas_through_its_own_delta() {
-    let (_fs, graph, mut model) = graph_of(300, |id| {
-        Values::from([("b", PropertyValue::Integer(id as i64))])
-    });
+fn a_point_read_of_a_snapshot_beside_scattered_updates_reads_one_delta_of_the_group() {
+    let loaded = Rc::new(Cell::new(0));
+    let fs = SimFs::new();
+    let graph = Graph::open(DeltaCounting {
+        inner: test_engine::on_sim(&fs).unwrap(),
+        loaded: Rc::clone(&loaded),
+    })
+    .unwrap();
+    let mut model = Model::default();
     let mut write = graph.write().unwrap();
-    for id in [3, 70, 200] {
+    for id in 0..300 {
+        create(
+            &mut write,
+            &mut model,
+            false,
+            Values::from([("b", PropertyValue::Integer(id as i64))]),
+        );
+    }
+    write.commit().unwrap();
+    let changed = [3, 70, 120, 200, 250];
+    let mut write = graph.write().unwrap();
+    for id in changed {
         set(
             &mut write,
             &mut model,
@@ -1221,21 +1386,38 @@ fn a_read_snapshot_reads_one_node_of_a_group_with_deltas_through_its_own_delta()
     let read = graph.read().unwrap();
     let b = read.lookup_token::<PropertyKey>("b").unwrap().unwrap();
     let mut columns = ColumnReader::default();
-    let value = |columns: &mut ColumnReader, id: u64| {
-        read.node_property(&mut LabelReader::default(), columns, NodeId(id), Some(b))
-            .unwrap()
-            .flatten()
+    let mut value = |id: u64| {
+        read.node_property(
+            &mut LabelReader::default(),
+            &mut columns,
+            NodeId(id),
+            Some(b),
+        )
+        .unwrap()
+        .flatten()
     };
-    assert_eq!(value(&mut columns, 70), Some(PropertyValue::Integer(-1)));
-    assert!(
-        matches!(columns.deltas.get(&0), Some(columns::Cached::Probed(_))),
+    loaded.set(0);
+    assert_eq!(value(70), Some(PropertyValue::Integer(-1)));
+    assert_eq!(
+        loaded.get(),
+        1,
         "the first read of the group gets only its node's delta"
     );
-    assert_eq!(value(&mut columns, 5), Some(PropertyValue::Integer(5)));
-    assert!(
-        matches!(columns.deltas.get(&0), Some(columns::Cached::Loaded(_))),
-        "a second node of the group loads the group's deltas"
+    loaded.set(0);
+    assert_eq!(value(5), Some(PropertyValue::Integer(5)));
+    assert_eq!(
+        loaded.get(),
+        changed.len(),
+        "a second node of the group loads its deltas once"
     );
-    assert_eq!(value(&mut columns, 200), Some(PropertyValue::Integer(-1)));
-    assert_eq!(value(&mut columns, 3), Some(PropertyValue::Integer(-1)));
+    loaded.set(0);
+    for id in changed {
+        assert_eq!(value(id), Some(PropertyValue::Integer(-1)));
+    }
+    assert_eq!(
+        loaded.get(),
+        0,
+        "the loaded deltas serve every later read of the group"
+    );
+    check(&read, &model).unwrap();
 }
