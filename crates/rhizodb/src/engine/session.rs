@@ -467,11 +467,16 @@ impl Elected {
             let magic = words.word(Field::Magic.index()).load(Ordering::SeqCst);
             let theirs =
                 Field::IDENTITY.map(|field| words.word(field.index()).load(Ordering::SeqCst));
-            if magic != MAGIC || theirs != identity.words() {
+            let ours = identity.words();
+            if magic != MAGIC || theirs != ours {
                 unlock_write(&*side);
                 side.unlock(SideLock::Session)?;
                 return Err(already_open(
-                    "a multi-process session of another build or layout holds the database file",
+                    if magic != MAGIC || theirs[..3] != ours[..3] {
+                        "a multi-process session of another build or layout holds the database file"
+                    } else {
+                        "the -shm file of the database file belongs to a session of another file, such as one this path named before the file was replaced"
+                    },
                 ));
             }
         }

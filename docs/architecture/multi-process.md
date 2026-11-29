@@ -249,6 +249,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A write transaction that begins on a graph whose format is marked as upgrading, as a promoter that died left it, resumes the upgrade under the write lock before it begins, as a writer's open resumes it.
 - An index definition is created or dropped in a write transaction like any other, so it takes the write lock, and the other processes reload definitions when they catch up with it.
 - `backup_to`, `export`, `check`, and snapshot exports run in any process, on that process's read snapshot or durable header.
+- A snapshot export in any process of a session, a writer included, first catches up with and pins the newest checkpoint the session published, since another process may already have released the log after the older one of its own.
 - A read transaction in a session costs one atomic load from the side file when nothing was committed since the last one began, and otherwise the replay of the new records.
 - A write transaction in a session adds the write lock, a catch-up, a read of the block after the published end, the lock's release, and a few atomic stores after the sync.
 - Each process of a session holds its own memtable and block cache, so a session's memory grows with its processes.

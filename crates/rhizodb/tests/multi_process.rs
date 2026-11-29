@@ -312,6 +312,36 @@ fn opens_by_a_new_name_are_refused_while_a_writer_s_session_holds_the_file_by_it
     assert!(rounds(&db) >= committed.len() as i64);
 }
 
+// ast-grep-ignore
+// A copy of the database renamed over the file a live session holds keeps that session's side file beside it, which belongs to the replaced file and not to another build, and the refusal says so.
+#[cfg(unix)]
+#[test]
+fn an_open_of_a_copy_renamed_over_a_file_a_session_holds_is_refused_as_another_file() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let copy = directory.path().join("copy.rhizodb");
+    Database::open(&path).unwrap().backup_to(&copy).unwrap();
+    let (mut writer, _) = Peer::spawn(&path, "write");
+    writer.wait_for_commits(3);
+    std::fs::rename(&copy, &path).unwrap();
+    for (what, options) in [
+        ("a writer", writer_options()),
+        ("a reader", reader_options()),
+    ] {
+        let error = options.open(&path).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ErrorKind::DatabaseAlreadyOpen,
+            "{what}: {error}"
+        );
+        assert!(
+            error.to_string().contains("session of another file"),
+            "{what}: {error}"
+        );
+    }
+    writer.kill();
+}
+
 #[test]
 fn reader_threads_of_one_process_keep_reading_beside_a_committing_writer() {
     let directory = tempfile::tempdir().unwrap();
