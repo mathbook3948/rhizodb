@@ -609,3 +609,20 @@ proptest! {
         packs_as_bitwise(base, &distances)?;
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(crate::test_scale::cases(32)))]
+
+    #[test]
+    fn a_record_decoded_from_the_columns_encodes_as_the_record_put(edits in edits()) {
+        let (edit, model) = edited(edits);
+        let Some(stored) = edit.encode(&KEY).unwrap() else {
+            return Ok(());
+        };
+        let chunk = ChunkRef::parse(&KEY, &stored).unwrap();
+        for slot in 0..CHUNK_SLOTS {
+            let read = chunk.record(slot).unwrap().map(|record| record.encode());
+            prop_assert_eq!(read, model.get(&slot).cloned());
+        }
+    }
+}
