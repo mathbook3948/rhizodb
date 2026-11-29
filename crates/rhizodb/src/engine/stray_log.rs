@@ -85,14 +85,14 @@ impl Place {
             return Ok(place);
         };
         for _ in 0..LISTING_TRIES {
-            match listed_name(&place.name, inode, list(&place.directory)?) {
+            let entries = list(&place.directory)?;
+            match listed_name(&place.name, inode, entries.clone()) {
                 Listed::AsIs => return Ok(place),
                 Listed::As(name) => return Ok(Self { name, ..place }),
                 Listed::Unsettled => {
                     eprintln!(
-                        "DIAG unsettled listing for {} inode {inode}: {:?}",
-                        place.name,
-                        list(&place.directory)?
+                        "DIAG unsettled listing for {} inode {inode}: {entries:?}",
+                        place.name
                     );
                     std::thread::sleep(std::time::Duration::from_millis(1))
                 }
