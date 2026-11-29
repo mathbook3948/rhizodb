@@ -549,6 +549,19 @@ impl<S: Storage> Graph<S> {
         })
     }
 
+    /// Reads what an open of the graph reads before it writes: the stored format, and for a
+    /// graph of the current format and tokenizer its index definitions, so an open fails on a
+    /// damaged file before its storage writes to it.
+    pub(crate) fn check_readable(storage: &S) -> Result<(), GraphError> {
+        let tx = GraphTx::bare(storage.begin_read()?);
+        let current = Self::stored_format(&tx)?
+            .is_some_and(|(found, upgrading)| !upgrading && found == FORMAT_VERSION);
+        if current && tx.tokenizer_is_current()? {
+            tx.index_definitions()?;
+        }
+        Ok(())
+    }
+
     fn stored_format(
         tx: &GraphTx<impl ReadTransaction>,
     ) -> Result<Option<(u32, bool)>, GraphError> {

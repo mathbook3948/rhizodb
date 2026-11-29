@@ -168,6 +168,14 @@ impl<F: FileSystem> Detached<F> {
     }
 }
 
+/// What a read of the log that repairs nothing found past its last record: an unfinished last
+/// segment, or the blocks of the active segment after its last record.
+#[derive(Debug, Default)]
+pub(crate) struct TornTail {
+    unfinished: Option<u64>,
+    used: Option<u64>,
+}
+
 #[derive(Debug)]
 pub(crate) struct Wal<F: FileSystem> {
     fs: Arc<F>,
@@ -239,6 +247,37 @@ impl<F: FileSystem> Wal<F> {
         replay: impl FnMut(Record) -> Result<(), EngineError>,
     ) -> Result<Self, EngineError> {
         Self::read_log(fs, base, header, retain_from, segment_target, true, replay)
+            .map(|(wal, _)| wal)
+    }
+
+    /// Reads the log as [`Wal::recover`] does, but changes no file, and returns what the
+    /// recovery would cut off its end, which [`Wal::repair`] cuts off later.
+    pub(crate) fn recover_later(
+        fs: Arc<F>,
+        base: &str,
+        header: &Header,
+        retain_from: u64,
+        segment_target: u64,
+        replay: impl FnMut(Record) -> Result<(), EngineError>,
+    ) -> Result<(Self, TornTail), EngineError> {
+        Self::read_log(fs, base, header, retain_from, segment_target, false, replay)
+    }
+
+    /// Cuts off what [`Wal::recover_later`] found past the log's last record: an unfinished
+    /// last segment, or the blocks of the active segment after its last record.
+    pub(crate) fn repair(&mut self, torn: TornTail) -> Result<(), EngineError> {
+        if let Some(sequence) = torn.unfinished {
+            self.fs.remove(&segment_name(&self.base, sequence))?;
+            self.fs.sync_names()?;
+        }
+        if let Some(used) = torn.used {
+            self.active.set_block_count(used)?;
+            self.active.sync()?;
+            if let Some(last) = self.segments_oldest_first.last_mut() {
+                last.allocated = used;
+            }
+        }
+        Ok(())
     }
 
     /// Reads the log `header` names after a crash and calls `replay` with every record after
@@ -251,7 +290,7 @@ impl<F: FileSystem> Wal<F> {
         segment_target: u64,
         replay: impl FnMut(Record) -> Result<(), EngineError>,
     ) -> Result<Self, EngineError> {
-        Self::read_log(fs, base, header, 0, segment_target, false, replay)
+        Self::read_log(fs, base, header, 0, segment_target, false, replay).map(|(wal, _)| wal)
     }
 
     /// Syncs every segment of the log, which writes nothing to them.
@@ -287,7 +326,8 @@ impl<F: FileSystem> Wal<F> {
         segment_target: u64,
         repair: bool,
         mut replay: impl FnMut(Record) -> Result<(), EngineError>,
-    ) -> Result<Self, EngineError> {
+    ) -> Result<(Self, TornTail), EngineError> {
+        let mut torn = TornTail::default();
         let identity = LogIdentity {
             database_id: header.database_id,
             shard_id: header.shard_id,
@@ -352,6 +392,8 @@ impl<F: FileSystem> Wal<F> {
                     if repair {
                         fs.remove(&name)?;
                         fs.sync_names()?;
+                    } else {
+                        torn.unfinished = Some(sequence);
                     }
                     break;
                 }
@@ -423,10 +465,14 @@ impl<F: FileSystem> Wal<F> {
             }
             let used = (at / WAL_BLOCK) as u64;
             let mut allocated = blocks;
-            if repair && last && used != blocks {
-                file.set_block_count(used)?;
-                file.sync()?;
-                allocated = used;
+            if last && used != blocks {
+                if repair {
+                    file.set_block_count(used)?;
+                    file.sync()?;
+                    allocated = used;
+                } else {
+                    torn.used = Some(used);
+                }
             }
             expected_lsn = Some(lsn);
             segments.push(Segment {
@@ -461,7 +507,7 @@ impl<F: FileSystem> Wal<F> {
             retained.append(&mut segments);
             segments = retained;
         }
-        Ok(Self {
+        let wal = Self {
             fs,
             base: base.to_owned(),
             identity,
@@ -471,7 +517,8 @@ impl<F: FileSystem> Wal<F> {
             active_header,
             next_lsn,
             shared: false,
-        })
+        };
+        Ok((wal, torn))
     }
 
     /// Opens the log of a session's writer that joins after another writer appended to it, at
