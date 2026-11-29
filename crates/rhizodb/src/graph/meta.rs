@@ -352,7 +352,6 @@ impl MetaEdit {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.alive.iter().all(|word| *word == 0)
     }
