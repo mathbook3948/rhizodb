@@ -79,9 +79,26 @@ impl Place {
     }
 }
 
-// ast-grep-ignore
-// Whether the segments named after `stray` hold the log of the file at `real`: true when the segment the file's header starts its log at is among them and names this database and that log, false only when every one of them that holds anything names another database, a segment a crash left before its header was written holding nothing, and None otherwise, which only a replay can settle, since a segment kept for a peer carries the salt of the older log that wrote it and a segment may not read whole.
-pub(crate) fn holds_the_log(real: &Place, stray: &Place) -> Result<Option<bool>, EngineError> {
+/// What the segments named after a stray hold, judged against the database file's header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// The file's log: the segment the header starts the log at is among them, with this
+    /// database and the log the header names.
+    Log,
+    /// Segments of this database that only a replay can place, as one kept for a peer carries the
+    /// salt of the older log that wrote it.
+    Unsure,
+    /// No segment of this database, whose id it carries, but one that cannot be opened or that
+    /// holds bytes that are no segment header, as a torn header write leaves, which the file needs
+    /// only when its own log is missing, so only an open of the file without them can tell.
+    Damaged(u128),
+    /// Every segment that holds anything names another database, a segment a crash left before
+    /// its header was written holding nothing.
+    Stale,
+}
+
+/// What the segments named after `stray` hold, as [`Verdict`] tells, for the file at `real`.
+pub(crate) fn holds_the_log(real: &Place, stray: &Place) -> Result<Verdict, EngineError> {
     let _claim = Claim::take(real.path())?;
     let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
     let database = OsFs::new(&real.directory).open(&real.name, sector)?;
@@ -90,31 +107,34 @@ pub(crate) fn holds_the_log(real: &Place, stray: &Place) -> Result<Option<bool>,
 
 // ast-grep-ignore
 // What `holds_the_log` answers, with the database header read through `database`, which lets the lock holder re-check through its own handle, since a Windows lock refuses a read through any other handle, even one of the same process.
-fn holds_the_log_read_through(
-    database: &OsFile,
-    stray: &Place,
-) -> Result<Option<bool>, EngineError> {
+fn holds_the_log_read_through(database: &OsFile, stray: &Place) -> Result<Verdict, EngineError> {
     let (header, _) = read_header(database)?;
-    let sequences = stray.segments()?;
-    if sequences.is_empty() {
-        return Ok(Some(false));
-    }
-    let mut all_foreign = true;
-    for sequence in sequences {
+    let mut ours = false;
+    let mut damaged = false;
+    for sequence in stray.segments()? {
         let segment = match segment_header(stray, sequence)? {
             Header::Empty => continue,
-            Header::Unreadable => return Ok(None),
+            Header::Unreadable => {
+                damaged = true;
+                continue;
+            }
             Header::Read(segment) => segment,
         };
         if segment.database_id != header.database_id {
             continue;
         }
-        all_foreign = false;
         if sequence == header.wal.first_segment && segment.salt == header.wal.salt {
-            return Ok(Some(true));
+            return Ok(Verdict::Log);
         }
+        ours = true;
     }
-    Ok(all_foreign.then_some(false))
+    Ok(if ours {
+        Verdict::Unsure
+    } else if damaged {
+        Verdict::Damaged(header.database_id)
+    } else {
+        Verdict::Stale
+    })
 }
 
 // ast-grep-ignore
@@ -163,16 +183,53 @@ pub(crate) fn remove_stale(real: &Place, stray: &Place) -> Result<(), EngineErro
             ),
             _ => error.into(),
         })?;
-    if holds_the_log_read_through(&database, stray)? != Some(false) {
+    if holds_the_log_read_through(&database, stray)? != Verdict::Stale {
         return Ok(());
     }
+    remove_segments(stray)
+}
+
+/// Removes the segments named after `stray`, another name of the file whose verdict was
+/// [`Verdict::Damaged`] with `database`, once an open of the file holds its lock and found its
+/// own log whole without them, so the file's new log never meets a segment of the same number on
+/// a volume that ignores letter case. Judges the set again first and leaves it whole when a
+/// segment of it now names `database`. Each removal is a best effort, since the open stands
+/// without it and a later one tries again: a segment a scanner holds open stays.
+pub(crate) fn remove_damaged(stray: &Place, database: u128) {
+    let Ok(sequences) = stray.segments() else {
+        return;
+    };
+    for &sequence in &sequences {
+        if let Ok(Header::Read(segment)) = segment_header(stray, sequence)
+            && segment.database_id == database
+        {
+            return;
+        }
+    }
+    for sequence in sequences {
+        let _ = std::fs::remove_file(stray.segment(sequence));
+    }
+    let _ = OsFs::new(&stray.directory).sync_names();
+}
+
+fn remove_segments(stray: &Place) -> Result<(), EngineError> {
     for sequence in stray.segments()? {
         match std::fs::remove_file(stray.segment(sequence)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!(
+                        "cannot remove the log segment {} that names another database ({error}), \
+                         so remove it by hand before opening the database again",
+                        stray.segment(sequence).display()
+                    ),
+                )
+                .into());
+            }
             _ => {}
         }
     }
-    directory.sync_names()?;
+    OsFs::new(&stray.directory).sync_names()?;
     Ok(())
 }
 
