@@ -569,7 +569,7 @@ fn a_stale_log_under_another_letter_case_never_stops_a_process_joining_a_live_se
 }
 
 // ast-grep-ignore
-// A lone segment under another letter case of a crashed file's name, whose header write tore, names no database, and the file's own log starts beside it under the stored name, so every open opens the file, and the one that writes removes the segment, whose number the file's log could take.
+// A lone segment under another letter case of a crashed file's name, whose header write tore, names no database, and the file's own log starts beside it under the stored name, so every open opens the file, and the one that writes removes the segment, whose number the file's log could take. A read-only open of a crashed file opens on macOS only, since Windows refuses it until an open that writes made the log durable, whatever lies beside it.
 #[test]
 fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts_beside_it() {
     let directory = tempfile::tempdir().unwrap();
@@ -582,9 +582,11 @@ fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts
         block,
     )
     .unwrap();
-    let db = OpenOptions::new().read_only(true).open(&quiet).unwrap();
-    assert_eq!(count(&db), 150);
-    drop(db);
+    if cfg!(target_os = "macos") {
+        let db = OpenOptions::new().read_only(true).open(&quiet).unwrap();
+        assert_eq!(count(&db), 150);
+        drop(db);
+    }
     let db = Database::open(&quiet).unwrap();
     assert_eq!(count(&db), 150);
     run(&db, "INSERT (:Item {i: 151})");
