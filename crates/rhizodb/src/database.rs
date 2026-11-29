@@ -695,12 +695,13 @@ impl Database {
     /// snapshot as a [`ReadTransaction`] reads it. Readers and writers carry on while it runs,
     /// and commits made meanwhile stay out of the copy. The copy is written under a staging name
     /// that starts with `.` and the file name of `path`, in the same directory, synced, and then
-    /// renamed to `path` by a rename that fails when `path` exists, on Linux, Android, and Apple
-    /// platforms, so after a crash or a failure `path` holds either nothing or the whole copy.
-    /// Where there is no such rename, on other platforms and on file systems that lack it, the
-    /// staging file is linked to `path` and its staging name then removed, and a crash between
-    /// the two leaves `path` with a second hard link, which [`Database::open`] refuses until the
-    /// staging file is removed. A crash can leave the staging file behind, together with its log
+    /// renamed to `path` by a rename that fails when `path` exists, on Linux, Android, Apple
+    /// platforms, and Windows, so after a crash or a failure `path` holds either nothing or the
+    /// whole copy. Where there is no such rename, on other platforms and on file systems that
+    /// lack it, the staging file is linked to `path` and its staging name then removed. Once the
+    /// link exists the backup succeeds, and a removal that keeps failing, or a crash between the
+    /// two, leaves `path` with a second hard link, which [`Database::open`] refuses, naming the
+    /// staging file, until that file is removed. A crash can leave the staging file behind, together with its log
     /// segments, named after it with `-wal-` and a sequence number, and the file that creates
     /// it, named `.` and the staging name and `.creating`. The staging name holds the process
     /// id, and once that process stopped, removing all of them is safe. An in-memory database
