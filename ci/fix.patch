@@ -1,8 +1,8 @@
 diff --git a/crates/rhizodb/src/engine/any_fs.rs b/crates/rhizodb/src/engine/any_fs.rs
-index d4763d6..aee478f 100644
+index 5f08738..6844423 100644
 --- a/crates/rhizodb/src/engine/any_fs.rs
 +++ b/crates/rhizodb/src/engine/any_fs.rs
-@@ -310,6 +310,15 @@ impl Resolved {
+@@ -311,6 +311,15 @@ impl Resolved {
          Arc::new(AnyFs::Os(OsFs::new(&self.real.directory)))
      }
  
@@ -18,30 +18,30 @@ index d4763d6..aee478f 100644
      // ast-grep-ignore
      // Every place whose name a log beside the file carries other than the file's stored name: the symlink the path gave, and every other name beside the file or that symlink that reaches the very file, as another letter case or short name does on a volume that ignores letter case. Another spelling reaches only the file it names, so a case-sensitive volume's other file of that spelling never counts.
      fn strays(&self) -> io::Result<Vec<Place>> {
-@@ -507,7 +516,7 @@ pub(crate) fn open_path_deferred(
+@@ -567,7 +576,7 @@ pub(crate) fn open_path_deferred(
          resolved.real = Place::of_file(&resolved.real.path())?;
      }
-     reconcile(&resolved, options)?;
+     let damaged = reconcile(&resolved, options)?;
 -    let open = || Engine::open_deferred(resolved.fs(), &resolved.real.name, options);
 +    let open = || Engine::open_deferred(resolved.exclusive_fs()?, &resolved.real.name, options);
-     match open() {
+     let engine = match open() {
          Err(EngineError::WalMissing) => {
              for stray in resolved.strays()? {
-@@ -609,7 +618,13 @@ pub(crate) fn install_path(
+@@ -672,7 +681,13 @@ pub(crate) fn install_path(
  ) -> Result<Engine<AnyFs>, EngineError> {
      let resolved = Resolved::of(path)?;
-     reconcile(&resolved, options)?;
--    install(resolved.fs(), &resolved.real.name, input, options, force)
-+    install(
+     let damaged = reconcile(&resolved, options)?;
+-    let engine = install(resolved.fs(), &resolved.real.name, input, options, force)?;
++    let engine = install(
 +        resolved.exclusive_fs()?,
 +        &resolved.real.name,
 +        input,
 +        options,
 +        force,
-+    )
++    )?;
+     resolved.remove_damaged(&damaged);
+     Ok(engine)
  }
- 
- /// A database of the engine that lives in memory and is gone when dropped.
 diff --git a/crates/rhizodb/src/engine/os_fs.rs b/crates/rhizodb/src/engine/os_fs.rs
 index 84d5658..1fdb68e 100644
 --- a/crates/rhizodb/src/engine/os_fs.rs
