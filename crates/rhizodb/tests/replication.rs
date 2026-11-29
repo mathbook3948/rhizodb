@@ -675,6 +675,26 @@ fn a_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_own_older_
     assert_eq!(error.kind(), ErrorKind::Fenced, "{error}");
 }
 
+// ast-grep-ignore
+// A demotion alone makes a promotion of the old term diverge, but a writer that heard of a newer term before it was demoted is fenced instead, so the host learns that term is over.
+#[test]
+fn a_demoted_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_old_term() {
+    let old = Database::in_memory().unwrap();
+    old.promote(1, b"old").unwrap();
+    for k in 0..3 {
+        insert(&old, k);
+    }
+    let next = in_memory_replica();
+    sync(&old, &next);
+    next.promote(2, b"next").unwrap();
+    insert(&next, 3);
+    old.acknowledge(b"next", &next.position()).unwrap();
+    old.demote(WAIT).unwrap();
+    assert_eq!(old.role(), Role::Replica);
+    let error = old.promote(1, b"old").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Fenced, "{error}");
+}
+
 #[test]
 fn a_writer_fenced_by_a_failover_with_changes_the_new_writer_lacks_still_diverges() {
     let old = Database::in_memory().unwrap();
