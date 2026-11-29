@@ -127,10 +127,10 @@ fn join_beside_a_checkpoint() {
 }
 
 // ast-grep-ignore
-// A model thread with the stack an unoptimized build needs, since loom gives its threads less.
+// A model thread with the stack an unoptimized build needs, since loom gives its threads less: loom counts it in words, so this is a mebibyte on a 64-bit target, well under the most macOS lets a stack take.
 fn spawn<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> thread::JoinHandle<T> {
     thread::Builder::new()
-        .stack_size(8 << 20)
+        .stack_size(1 << 17)
         .spawn(body)
         .unwrap()
 }
