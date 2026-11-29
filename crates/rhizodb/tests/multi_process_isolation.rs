@@ -15,6 +15,9 @@ use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
@@ -34,6 +37,16 @@ const THREADS_PER_PROCESS: u64 = 2;
 const FAST_TRANSACTIONS_PER_THREAD: u64 = 80;
 const PATIENCE: Duration = Duration::from_secs(120);
 const CLOCK_DRIFT: Duration = Duration::from_millis(250);
+const PROGRESS_EVERY: Duration = Duration::from_secs(1);
+
+static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
+
+// ast-grep-ignore
+// Every transaction reads the clock as it starts and as it ends, so the count of reads moves exactly while a transaction of the child moves.
+fn counted_wall() -> Moment {
+    CLOCK_READS.fetch_add(1, Ordering::Relaxed);
+    wall()
+}
 
 fn writer_options() -> OpenOptions {
     OpenOptions::new().multi_process(true)
@@ -130,14 +143,31 @@ fn multi_process_isolation_child() {
     println!("ready");
     let mut go = String::new();
     std::io::stdin().read_line(&mut go).unwrap();
+    let finished = Arc::new(AtomicBool::new(false));
+    let progress = {
+        let finished = Arc::clone(&finished);
+        std::thread::spawn(move || {
+            let mut last = CLOCK_READS.load(Ordering::Relaxed);
+            while !finished.load(Ordering::Relaxed) {
+                std::thread::sleep(PROGRESS_EVERY);
+                let reads = CLOCK_READS.load(Ordering::Relaxed);
+                if reads != last {
+                    println!("progress");
+                    last = reads;
+                }
+            }
+        })
+    };
     let history = run_threads(
         &db,
         number(SEED_ENV),
         number(PER_THREAD_ENV),
         THREADS_PER_PROCESS,
         number(FIRST_ENV),
-        wall,
+        counted_wall,
     );
+    finished.store(true, Ordering::Relaxed);
+    progress.join().unwrap();
     let mut out = String::new();
     for txn in &history {
         out.push_str(&encode(txn));
@@ -200,7 +230,8 @@ impl Running {
         stdin.flush().unwrap();
     }
 
-    /// Every transaction the child reported, once it printed that it is done, within the bound.
+    /// Every transaction the child reported, once it printed that it is done, as long as no
+    /// bound passes without a transaction of the child moving.
     fn history(mut self, process: u64) -> Vec<String> {
         let mut found = Vec::new();
         loop {
@@ -209,7 +240,7 @@ impl Running {
                 Ok(line) if line.starts_with("txn ") => found.push(line),
                 Ok(_) => {}
                 Err(mpsc::RecvTimeoutError::Timeout) => panic!(
-                    "process {process} finished no history within {PATIENCE:?}, as a lock that \
+                    "process {process} moved no transaction within {PATIENCE:?}, as a lock that \
                      another process kept would leave it"
                 ),
                 Err(mpsc::RecvTimeoutError::Disconnected) => {

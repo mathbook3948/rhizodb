@@ -2,7 +2,9 @@
 //! kills writers at random points and, in a build made with `--cfg crash_points`, at every
 //! named step of a commit, a hand-over of the log's tail, and a checkpoint, and checks that no
 //! commit a writer reported is lost, that every process reads each writer's commits as a whole
-//! prefix, and that the file reopened alone passes `check`. Every wait on a child is bounded, so
+//! prefix, and that the file reopened alone passes `check`. In a build made with `--cfg
+//! crash_points` it also kills an open, exclusive or the first of a session, at every step of
+//! the recovery it makes for a killed writer. Every wait on a child is bounded, so
 //! a hang fails and names what it waited for.
 
 mod support;
@@ -32,6 +34,7 @@ const COMPACT_ENV: &str = "RHIZODB_MULTI_WRITER_COMPACT";
 const PAD_ENV: &str = "RHIZODB_MULTI_WRITER_PAD";
 const CHURN_ENV: &str = "RHIZODB_MULTI_WRITER_CHURN";
 const STATEMENT_ENV: &str = "RHIZODB_MULTI_WRITER_STATEMENT";
+const SHARED_ENV: &str = "RHIZODB_MULTI_WRITER_SHARED";
 
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -113,6 +116,21 @@ fn multi_writer_child() {
                     db.compact().unwrap();
                 }
             }
+        }
+        Ok("open") => {
+            let shared = std::env::var(SHARED_ENV).is_ok();
+            let options = if shared {
+                writer_options()
+            } else {
+                OpenOptions::new()
+            };
+            let db = options.open(&path).unwrap();
+            let seen: i64 = commits(&db).values().sum();
+            writeln!(stdout, "ready {seen}").unwrap();
+            stdout.flush().unwrap();
+            run(&db, "INSERT (:Commit {w: 1, n: 0, pad: ''})");
+            writeln!(stdout, "committed 0").unwrap();
+            stdout.flush().unwrap();
         }
         Ok("set") => {
             let db = writer_options().open(&path).unwrap();
@@ -275,6 +293,16 @@ impl Peer {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Waits, within the bound, for a child that ends by itself, and returns whether it exited
+    /// cleanly, whether it printed that it was ready, and every commit it reported.
+    #[cfg(crash_points)]
+    fn finish(mut self) -> (bool, bool, Vec<i64>) {
+        let ready = self.line_starting("ready ").is_some();
+        while self.line_starting("committed ").is_some() {}
+        let clean = self.child.wait().unwrap().success();
+        (clean, ready, std::mem::take(&mut self.committed))
     }
 
     fn close_reader(mut self) -> i64 {
@@ -553,6 +581,54 @@ fn a_checkpoint_after_a_writer_died_between_its_stages_keeps_the_file_opening_al
         }
         reader.close_reader();
         holds_every_reported_commit(&path, &reported, &what);
+    }
+}
+
+// ast-grep-ignore
+// An open of a file a killed writer left dies at each step of the recovery it makes, before it returns, exclusive and as the first process of a session, and the file reopened alone still holds every reported commit, the one the next open makes included.
+#[cfg(crash_points)]
+#[test]
+fn an_open_killed_at_each_step_of_its_recovery_loses_no_reported_commit() {
+    const ALIKE: [&str; 3] = ["checkpoint-trimmed", "header-written", "header-published"];
+    const SHARED: [&str; 3] = [
+        "checkpoint-lock-taken",
+        "write-lock-taken-at-open",
+        "tail-words-written",
+    ];
+    let tuning = ("RHIZODB_CRASH_TUNING", "1".to_owned());
+    let cases = ALIKE
+        .iter()
+        .map(|point| (false, *point))
+        .chain(ALIKE.iter().chain(&SHARED).map(|point| (true, *point)));
+    for (shared, point) in cases {
+        let what = format!("an open (shared {shared}) killed at {point}");
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.rhizodb");
+        let (mut killed, _) = spawn_writer(&path, 0, std::slice::from_ref(&tuning));
+        killed.wait_for_commits(40);
+        let mut reported = BTreeMap::new();
+        if let Some(last) = killed.kill().last() {
+            reported.insert(0, last + 1);
+        }
+        let mut envs = vec![
+            tuning.clone(),
+            ("RHIZODB_CRASH_POINT", format!("{point}:1")),
+        ];
+        if shared {
+            envs.push((SHARED_ENV, "1".to_owned()));
+        }
+        let (clean, ready, committed) = Peer::start(&path, "open", &envs).finish();
+        assert!(
+            !clean && !ready,
+            "{what}: the open never reached the point, exiting cleanly {clean}, ready {ready}"
+        );
+        assert!(committed.is_empty(), "{what}: committed {committed:?}");
+        holds_every_reported_commit(&path, &reported, &what);
+        let (clean, _, committed) =
+            Peer::start(&path, "open", std::slice::from_ref(&tuning)).finish();
+        assert!(clean, "{what}: the next open failed");
+        reported.insert(1, committed.len() as i64);
+        holds_every_reported_commit(&path, &reported, &format!("{what}, then reopened"));
     }
 }
 
