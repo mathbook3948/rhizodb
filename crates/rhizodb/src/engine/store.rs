@@ -500,6 +500,61 @@ fn open_or_create_whole_or_not_at_all<F: FileSystem>(
     }
 }
 
+/// Creates the new database file `name` on `fs`, as an open that finds none does, unless a
+/// database already lies there, which it neither opens for longer than a look nor locks, so an
+/// open that creates the file at the same moment as others never holds an existing one
+/// exclusively.
+pub(crate) fn create_database_if_missing<F: FileSystem>(
+    fs: &F,
+    name: &str,
+) -> Result<(), EngineError> {
+    let staging = staging_name(name);
+    let deadline = Instant::now() + CREATION_WAIT;
+    loop {
+        match try_create(fs, name, &staging) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(EngineError::Io(error)) if is_being_removed(&error) => {}
+            Err(error) => return Err(error),
+        }
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "another open kept creating the database file",
+            )
+            .into());
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+// ast-grep-ignore
+// Whether a database now lies at `name`, either one this call created or one it found, without locking a database it found.
+fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, EngineError> {
+    if let Existing::Database(_) = existing_database(fs, name)? {
+        return Ok(true);
+    }
+    let Some(file) = open_or_create_staging(fs, staging)? else {
+        return Ok(false);
+    };
+    match file.lock() {
+        Ok(()) => {
+            if let Existing::Database(_) = existing_database(fs, name)? {
+                drop(file);
+                ignore_missing(fs.remove(staging))?;
+                return Ok(true);
+            }
+            write_new_database(&file)?;
+            fs.rename(staging, name)?;
+            crash_point::reached("new-database-named");
+            fs.sync_names()?;
+            Ok(true)
+        }
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 fn try_open_or_create<F: FileSystem>(
     fs: &F,
     name: &str,
@@ -522,6 +577,7 @@ fn try_open_or_create<F: FileSystem>(
             }
             write_new_database(&file)?;
             fs.rename(staging, name)?;
+            crash_point::reached("new-database-named");
             fs.sync_names()?;
             Ok(Some(file))
         }
@@ -899,6 +955,15 @@ fn start_log<F: FileSystem>(
 }
 
 // ast-grep-ignore
+// The first process of a session publishes the header it loads, which later writers take as durable, and a process that died between a header's write and its sync can leave one that only the kernel's cache holds. Windows syncs a file only through a handle with write access, so a read-only first process there publishes the header as it found it.
+fn sync_where_supported(file: &impl BlockFile) -> Result<(), EngineError> {
+    match file.sync() {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
+        synced => Ok(synced?),
+    }
+}
+
+// ast-grep-ignore
 // Windows cannot sync a file opened without write access, so recovery there fails instead.
 fn make_replayed_log_durable<F: FileSystem>(fs: &F, wal: &Wal<F>) -> Result<(), EngineError> {
     let synced = wal.sync_segments().and_then(|()| Ok(fs.sync_names()?));
@@ -1033,6 +1098,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         options: EngineOptions,
     ) -> Result<Self, EngineError> {
         let file = open_or_create_whole_or_not_at_all(&*fs, name)?;
+        session::remove_left_side(&*fs, name);
         Self::open_loaded(fs, name, load(file, &options)?, options)
     }
 
@@ -1078,6 +1144,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             Joined::Session(elected) => elected,
         };
         if elected.is_first() {
+            sync_where_supported(&file)?;
             let (header, _) = read_header(&file)?;
             let session = elected.finish(
                 &file,
@@ -1215,6 +1282,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 options.cache_bytes,
             ));
             session.repair_log_end();
+            pages.sync()?;
             let (loaded, layers, replayed) = Self::replay_published(&fs, name, &session, &pages)?;
             if replayed.lsn + 1 != tail.next_lsn || replayed.chain != tail.chain {
                 return Err(EngineError::corrupt(format!(

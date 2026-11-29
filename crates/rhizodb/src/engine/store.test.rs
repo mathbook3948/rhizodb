@@ -1717,6 +1717,65 @@ fn a_read_only_open_shows_no_commit_that_a_power_loss_after_it_would_lose() {
 }
 
 // ast-grep-ignore
+// Writes a header one generation past the file's newest into its slot without syncing it, as a process that died between a header's write and its sync leaves the file, and returns that generation.
+fn write_an_unsynced_newer_header(fs: &SimFs) -> u64 {
+    let file = fs.open(NAME, block_size().unwrap()).unwrap();
+    let (header, retained) = read_header(&file).unwrap();
+    let newer = Header {
+        generation: header.generation + 1,
+        ..header
+    };
+    file.write(newer.slot(), &newer.encode_with(&retained))
+        .unwrap();
+    newer.generation
+}
+
+fn newest_generation(fs: &SimFs) -> u64 {
+    read_header(&fs.open(NAME, block_size().unwrap()).unwrap())
+        .unwrap()
+        .0
+        .generation
+}
+
+#[test]
+fn the_first_process_of_a_session_makes_the_header_it_loaded_durable_even_read_only() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    fill(&engine, 3);
+    drop(engine);
+    let loaded = write_an_unsynced_newer_header(&fs);
+    let reader =
+        Engine::open_read_only(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    assert!(
+        reader.shared.session.is_some(),
+        "the reader opened no session"
+    );
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(reader);
+    assert_eq!(
+        newest_generation(&crashed),
+        loaded,
+        "a power loss after the reader published the header it loaded lost that header"
+    );
+}
+
+#[test]
+fn a_writer_that_opens_alone_makes_the_header_it_loaded_durable() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    fill(&engine, 3);
+    drop(engine);
+    let loaded = write_an_unsynced_newer_header(&fs);
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(engine);
+    assert!(
+        newest_generation(&crashed) >= loaded,
+        "a power loss after a writer opened lost the header it loaded"
+    );
+}
+
+// ast-grep-ignore
 // A checkpoint in the background writes its header and syncs it a moment later; a release in that moment must hold the log for the peers of the header before it, which is all a crash then keeps.
 #[test]
 fn a_release_between_a_header_write_and_its_sync_keeps_the_log_the_synced_header_needs() {
@@ -1830,5 +1889,31 @@ fn a_commit_that_releases_the_log_does_not_wait_for_a_running_checkpoint() {
     assert!(
         waited.is_ok(),
         "a commit that released the log waited for the checkpoint's durable state"
+    );
+}
+
+// ast-grep-ignore
+// On Windows a read-only first process cannot sync, so it publishes the header it loaded as it found it; a writer that joins takes the published generation as durable, so it must make it so before it relies on it, which the header it writes and syncs at open does when it finds no tail.
+#[test]
+fn a_writer_that_joins_makes_the_header_a_read_only_first_process_published_durable() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    fill(&engine, 3);
+    drop(engine);
+    let reader =
+        Engine::open_read_only(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let published = write_an_unsynced_newer_header(&fs);
+    let (header, _) = read_header(&fs.open(NAME, block_size().unwrap()).unwrap()).unwrap();
+    assert_eq!(header.generation, published);
+    let session = reader.shared.session.as_ref().unwrap();
+    session.lock_checkpoint(true).unwrap();
+    reader.shared.publish_header(&header);
+    session.unlock_checkpoint().unwrap();
+    let writer = Engine::open_shared(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop((writer, reader));
+    assert!(
+        newest_generation(&crashed) >= published,
+        "a power loss after a writer joined lost the header the session published"
     );
 }
