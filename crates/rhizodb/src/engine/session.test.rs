@@ -2229,7 +2229,7 @@ fn try_commit(
 
 // ast-grep-ignore
 // The named steps of a commit, a hand-over of the tail, and a checkpoint where a simulated writer dies, as the kill tests of real processes name them.
-const DEATH_POINTS: [&str; 10] = [
+const DEATH_POINTS: [&str; 11] = [
     "commit-durable",
     "tail-published",
     "tail-taken-over",
@@ -2240,17 +2240,19 @@ const DEATH_POINTS: [&str; 10] = [
     "header-published",
     "segments-removed",
     "compacted",
+    "checkpoint-trimmed",
 ];
 
 // ast-grep-ignore
 // The steps of a checkpoint or a compaction, so a death at one of them counts as a death in checkpoint work, even in the checkpoint a commit runs inline.
-const CHECKPOINT_WORK: [&str; 6] = [
+const CHECKPOINT_WORK: [&str; 7] = [
     "checkpoint-lock-taken",
     "stage-written",
     "header-written",
     "header-published",
     "segments-removed",
     "compacted",
+    "checkpoint-trimmed",
 ];
 
 // ast-grep-ignore
@@ -2970,4 +2972,91 @@ fn every_reader_of_the_log_reads_no_record_of_a_segment_past_where_the_next_segm
         "a recovery read a record of an older segment at an LSN the next segment holds"
     );
     recovered.check().unwrap();
+}
+
+// ast-grep-ignore
+// Commits of 64 values of 300 bytes, so the tree outgrows a stage and a checkpoint writes it in stages.
+fn wide_changes(rng: &mut Rng) -> Vec<(u64, Option<Vec<u8>>)> {
+    (0..64)
+        .map(|_| {
+            let key = rng.below(DIFFERENTIAL_KEYS);
+            (key, Some(vec![rng.below(256) as u8; 300]))
+        })
+        .collect()
+}
+
+// ast-grep-ignore
+// Arms a death at `point` that fails every later operation of the file system, as a death mid-checkpoint does, and says whether it came.
+fn arm_failing_death(fs: &SimFs, point: &'static str) -> Arc<AtomicBool> {
+    let failing = fs.clone();
+    let fired = Arc::new(AtomicBool::new(false));
+    let firing = Arc::clone(&fired);
+    crate::engine::crash_point::die_at(Some((
+        point,
+        1,
+        Box::new(move || {
+            firing.store(true, Ordering::SeqCst);
+            failing.fail_after(0, Failure::FromThenOn);
+        }),
+    )));
+    fired
+}
+
+// ast-grep-ignore
+// A writer dies after a stage of its checkpoint wrote a header that no other process adopts, the next process to checkpoint dies right after its trim, and then every process dies, so the file reopens from whichever header outranks the rest.
+#[test]
+fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens() {
+    for seed in 0..u64::from(crate::test_scale::cases(20)) {
+        let fs = SimFs::new();
+        let mut rng = Rng(seed + 1);
+        let mut processes: Vec<Engine<SimFs>> = (0..DIFFERENTIAL_PROCESSES)
+            .map(|_| session_process(&fs, &mut rng))
+            .collect();
+        let mut number = 0;
+        for _ in 0..60 {
+            number += 1;
+            try_commit(&processes[0], number, &wide_changes(&mut rng)).unwrap();
+        }
+        processes[0].checkpoint().unwrap();
+        let victim = processes.remove(0);
+        let staged = arm_failing_death(&fs, "stage-written");
+        for _ in 0..40 {
+            if staged.load(Ordering::SeqCst) {
+                break;
+            }
+            number += 1;
+            let changes = wide_changes(&mut rng);
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if try_commit(&victim, number, &changes).is_ok() {
+                    let _ = victim.checkpoint();
+                }
+            }));
+        }
+        crate::engine::crash_point::die_at(None);
+        fs.fail_after(0, Failure::FromThenOn);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(victim)));
+        fs.heal();
+        assert!(
+            staged.load(Ordering::SeqCst),
+            "seed {seed}: no checkpoint of the writer ran in stages"
+        );
+        let next = &processes[0];
+        let trimmed = arm_failing_death(&fs, "checkpoint-trimmed");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if try_commit(next, number + 1, &[(1, Some(vec![1]))]).is_ok() {
+                let _ = next.checkpoint();
+            }
+        }));
+        crate::engine::crash_point::die_at(None);
+        assert!(
+            trimmed.load(Ordering::SeqCst),
+            "seed {seed}: the next checkpoint never reached its trim"
+        );
+        every_process_dies(&fs, &mut processes, &mut rng);
+        for process in processes.drain(..) {
+            process.close().unwrap();
+        }
+        let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
+        reopened.check().unwrap();
+    }
 }
