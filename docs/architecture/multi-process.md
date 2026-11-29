@@ -101,7 +101,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process holds the checkpoint lock only while it also holds its in-process checkpoint mutex, since a byte-range lock does not keep out another thread of its own process.
 - A process holds its slot's liveness lock exclusively while it is open.
 - A process that gets another slot's liveness lock knows that slot's owner is dead.
-- Locks are taken in the order session lock, write lock, checkpoint lock, and no process that holds the checkpoint lock waits for the write lock, so no two processes wait for each other.
+- Locks are taken in the order gate, session lock, write lock, checkpoint lock, no process waits for the gate while it holds the session lock, and no process that holds the checkpoint lock waits for the write lock, so no two processes wait for each other.
 - On Linux every lock of a session is an open-file-description lock, so closing another descriptor of the file drops none of them.
 - macOS uses classic `fcntl` locks, since its public API offers no open-file-description locks.
 - Where only classic `fcntl` locks exist, as on macOS, a process opens the side file once and never closes a descriptor of it while it is open, since closing any descriptor of a file drops every `fcntl` lock the process holds on it.
@@ -184,7 +184,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process that closes while others have the file open finishes a checkpoint it is running and then writes nothing to the file or the log.
 - A closing process tries once, without waiting, to turn its shared session lock into an exclusive one, since two closers that each waited for the other's shared lock would deadlock.
 - On Windows, which has no atomic upgrade, the closer makes that try while it holds the gate lock, and takes the shared session lock again when the try fails, so no open finds the session lock free in between.
-- A closer whose try succeeds is the last process of the session, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
+- A closer whose try succeeds is the last process of the session, keeps the gate until it has closed, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
+- The last closer keeps the gate rather than taking it again to remove the side file, since an open that holds the gate waits for the session lock, which the closer holds exclusively.
 - A closer whose try fails writes nothing and closes, so when the last processes close together the next session's first process recovers the log.
 - An automatic compaction that finds a slot below the durable generation marks itself due and runs once the checkpoint thread's poll finds every slot at the durable generation, as it defers for older trees in one process today.
 - `compact` shrinks the file only as far as the trees of other processes allow.

@@ -486,6 +486,7 @@ impl Elected {
             writing: AtomicBool::new(writing),
             checkpointing: AtomicBool::new(false),
             peering: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
         })
     }
 }
@@ -747,6 +748,7 @@ pub(crate) struct Session {
     writing: AtomicBool,
     checkpointing: AtomicBool,
     peering: AtomicBool,
+    leaving: AtomicBool,
 }
 
 impl Session {
@@ -761,16 +763,27 @@ impl Session {
     }
 
     /// Whether this process is the last of its session, in which case it holds the session lock
-    /// exclusively from here on, so that it closes as a process alone does. A process that is
-    /// not the last holds its shared lock as before.
+    /// exclusively and the gate from here on, until it drops, so that it closes as a process
+    /// alone does. A process that is not the last holds its shared lock as before.
+    ///
+    /// The last process keeps the gate rather than taking it again once it closed, since an
+    /// open waits for the session lock while it holds the gate, so a closer that held the session
+    /// lock exclusively and then waited for the gate would wait for that open forever.
     pub(crate) fn leave_last(&self) -> Result<bool, EngineError> {
         if self.getting_ready.load(Ordering::SeqCst) {
             return Ok(true);
         }
         self.side.lock(SideLock::Gate, Lock::Exclusive)?;
-        let last = self.side.try_upgrade(SideLock::Session);
-        self.side.unlock(SideLock::Gate)?;
-        Ok(last?)
+        match self.side.try_upgrade(SideLock::Session) {
+            Ok(true) => {
+                self.leaving.store(true, Ordering::SeqCst);
+                Ok(true)
+            }
+            last => {
+                self.side.unlock(SideLock::Gate)?;
+                Ok(last?)
+            }
+        }
     }
 
     /// Takes the session's write lock, waiting while another process holds it. The caller holds
@@ -1145,7 +1158,7 @@ impl Drop for Session {
             .word(SLOT_BASE + self.slot * SLOT_WORDS)
             .store(0, Ordering::SeqCst);
         let _ = self.side.unlock(SideLock::Slot(self.slot));
-        if self.getting_ready.load(Ordering::SeqCst) {
+        if self.getting_ready.load(Ordering::SeqCst) || self.leaving.load(Ordering::SeqCst) {
             let _ = self.side.unlink();
             let _ = self.side.unlock(SideLock::Session);
             let _ = self.side.unlock(SideLock::Gate);
