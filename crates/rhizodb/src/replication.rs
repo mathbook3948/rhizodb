@@ -745,8 +745,9 @@ impl Database {
     /// newer term. A lower term fails with `Fenced`, and the newest
     /// term under another writer id fails with `Diverged`. A replica that never applied a
     /// change also records the graph's format, as opening a new database as a writer does. A
-    /// database that holds an import its writer never finished fails with
-    /// [`ErrorKind::ImportIncomplete`], so it never becomes the writer of a partial graph.
+    /// database that holds an import its writer never finished, or one whose import is still
+    /// running, fails with [`ErrorKind::ImportIncomplete`], so it never becomes the writer of a
+    /// partial graph.
     pub fn promote(&self, term: u64, writer_id: &[u8]) -> Result<Position, Error> {
         check_epoch(term, writer_id)?;
         if term == 0 {

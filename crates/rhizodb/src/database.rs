@@ -877,8 +877,9 @@ impl Database {
     /// Fails with [`ErrorKind::Io`](crate::ErrorKind::Io) when writing to `out` fails, and `out`
     /// may then hold part of a dump, which [`Database::import`] refuses because its end line is
     /// missing. Fails with [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete)
-    /// on a database other than a replica that holds an unfinished import, so a partial import
-    /// never becomes a dump that passes for whole.
+    /// on a database that holds an unfinished import, a replica that has not applied its
+    /// writer's last batch of it included, so a partial import never becomes a dump that passes
+    /// for whole.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -901,9 +902,7 @@ impl Database {
     /// ```
     pub fn export(&self, out: impl std::io::Write) -> Result<(), Error> {
         let tx = self.graph.read()?;
-        if self.role() != crate::Role::Replica {
-            tx.refuse_incomplete_import()?;
-        }
+        tx.refuse_incomplete_import()?;
         crate::dump::export(&tx, out)
     }
 

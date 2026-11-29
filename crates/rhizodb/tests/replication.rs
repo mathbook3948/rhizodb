@@ -145,6 +145,10 @@ fn a_replica_restarted_during_its_writers_import_reopens_and_applies_the_rest() 
         replica.promote(2, b"b").unwrap_err().kind(),
         ErrorKind::ImportIncomplete
     );
+    assert_eq!(
+        replica.export(Vec::new()).unwrap_err().kind(),
+        ErrorKind::ImportIncomplete
+    );
     assert_eq!(sync(&writer, &replica), writer.position());
     assert_eq!(dump(&replica), dump(&writer));
     replica.promote(2, b"b").unwrap();
