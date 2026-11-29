@@ -70,7 +70,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A commit writes a set's count only when a group starts or stops naming the set, so a commit that changes nodes of groups that already name their sets writes no count.
 - A label set ID is never reused, so an ID in a cache or an older snapshot keeps naming the same labels, and a write transaction looks a set up by its labels in its own reads rather than in the shared cache, since another process, or the writer a replica followed, may have deleted it.
 - The integrity check compares each label set's count with the groups that name it, so a set no group names is a violation.
-- The upgrade to graph format 16 counts the groups that name each label set and deletes the sets no group names, so a file earlier releases wrote passes that check.
+- The upgrade to graph format 17 counts the groups that name each label set and deletes the sets no group names, so a file that earlier versions wrote passes that check.
 - Tokens are never deleted, since index definitions, keyword postings, column, adjacency, and property index keys, and relationship chunks store token IDs, and counting their uses would cost every commit that writes them.
 - A write transaction stores only the label sets its live nodes have at commit, so a set a node passes through between clauses or statements never reaches the file.
 - A node meta chunk lists the label sets its group uses and stores each slot's position in that list, with no positions when the group uses one label set.
@@ -101,7 +101,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A segment with no value is not stored.
 - A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.
 - The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen.
-- The upgrade to graph format 16 deletes the column entries that earlier releases left for groups that hold no node, so an upgraded file passes that check, and the upgrade sweeps no file already of format 16, since no release wrote format 16 without the fix.
+- The upgrade to graph format 17 deletes the column entries that earlier versions left for groups that hold no node, so an upgraded file passes that check.
+- Both steps of the upgrade to graph format 17 run on every older file, a file of format 16 included, since builds between releases wrote format 16 without them, and the two steps touch disjoint tables, so their order does not matter.
 - Each node with properties that differ from its group's segments keeps one delta, keyed by the group and the slot, that holds each such property's value now or that it holds none.
 - Deltas sort before every segment, so a load that fills groups in order writes each segment past the end of the column table, where the storage engine packs entries into full pages, and a scan of one column's segments reads no delta.
 - A commit writes the column entries of all its groups in key order.

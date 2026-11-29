@@ -109,7 +109,7 @@ use upgrade::UPGRADE_BATCH_BYTES;
 use upgrade::UpgradeBudget;
 use upgrade::UpgradeStep;
 
-pub(crate) const FORMAT_VERSION: u32 = 16;
+pub(crate) const FORMAT_VERSION: u32 = 17;
 
 /// The graph format and keyword tokenizer of this build in one word, which every process of a
 /// multi-process session must share.
@@ -157,6 +157,7 @@ const RELATIONSHIP_CHUNKS_FORMAT_VERSION: u32 = 12;
 const POSTING_BLOCKS_FORMAT_VERSION: u32 = 14;
 const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
+const LABEL_SET_USES_FORMAT_VERSION: u32 = 17;
 const UPGRADE_STEPS: [(u32, UpgradeStep); 6] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
@@ -171,14 +172,8 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 6] = [
         RELATIONSHIP_COLUMNS_FORMAT_VERSION,
         UpgradeStep::RelationshipColumns,
     ),
-    (
-        RELATIONSHIP_COLUMNS_FORMAT_VERSION,
-        UpgradeStep::OrphanColumns,
-    ),
-    (
-        RELATIONSHIP_COLUMNS_FORMAT_VERSION,
-        UpgradeStep::LabelSetUses,
-    ),
+    (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::OrphanColumns),
+    (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LabelSetUses),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
 const LABEL_SET_MISSING: GraphError =

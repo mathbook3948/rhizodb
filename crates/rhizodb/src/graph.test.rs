@@ -758,6 +758,7 @@ pub(crate) fn store_as_format(older: u32, write: &mut impl WriteTransaction) {
     match older {
         14 => store_as_format_fourteen(write),
         15 => store_as_format_fifteen(write),
+        16 => store_as_format_sixteen(write),
         _ => unreachable!("no test stores format {older}"),
     }
 }
@@ -903,6 +904,15 @@ fn a_label_set_that_a_chunk_still_names_through_its_deltas_is_kept() {
 
 #[test]
 fn an_upgrade_from_format_fifteen_deletes_the_label_sets_no_group_names() {
+    assert_an_upgrade_deletes_the_label_sets_no_group_names(15);
+}
+
+#[test]
+fn an_upgrade_from_format_sixteen_deletes_the_label_sets_no_group_names() {
+    assert_an_upgrade_deletes_the_label_sets_no_group_names(16);
+}
+
+fn assert_an_upgrade_deletes_the_label_sets_no_group_names(older: u32) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
     let graph = Graph::open(test_engine::open(&path)).unwrap();
@@ -935,7 +945,7 @@ fn an_upgrade_from_format_fifteen_deletes_the_label_sets_no_group_names() {
             &3000u64.to_be_bytes(),
         )
         .unwrap();
-    store_as_format(15, &mut previous);
+    store_as_format(older, &mut previous);
     previous.commit().unwrap();
     drop(graph);
     let graph = Graph::open(test_engine::open(&path)).unwrap();
@@ -966,10 +976,25 @@ fn an_upgrade_from_format_fifteen_deletes_the_label_sets_no_group_names() {
         2
     );
     assert_eq!(read.check_integrity().unwrap(), vec![]);
+    drop(read);
+    let mut write = graph.write().unwrap();
+    write.create_node(node_with(&[a, b])).unwrap();
+    write.create_node(node_with(&[a])).unwrap();
+    write.commit().unwrap();
+    assert_eq!(graph.read().unwrap().check_integrity().unwrap(), vec![]);
 }
 
 #[test]
 fn an_upgrade_from_format_fifteen_drops_the_columns_of_groups_without_nodes() {
+    assert_an_upgrade_drops_the_columns_of_groups_without_nodes(15);
+}
+
+#[test]
+fn an_upgrade_from_format_sixteen_drops_the_columns_of_groups_without_nodes() {
+    assert_an_upgrade_drops_the_columns_of_groups_without_nodes(16);
+}
+
+fn assert_an_upgrade_drops_the_columns_of_groups_without_nodes(older: u32) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
     let graph = Graph::open(test_engine::open(&path)).unwrap();
@@ -1002,7 +1027,7 @@ fn an_upgrade_from_format_fifteen_drops_the_columns_of_groups_without_nodes() {
             previous.put(Table::NodeColumns, &segment, &bytes).unwrap();
         }
     }
-    store_as_format(15, &mut previous);
+    store_as_format(older, &mut previous);
     previous.commit().unwrap();
     drop(graph);
     let graph = Graph::open(test_engine::open(&path)).unwrap();
@@ -1132,6 +1157,19 @@ fn an_upgrade_from_format_fourteen_refuses_to_seal_a_damaged_chunk() {
             Err(GraphError::Decode(_) | GraphError::Corrupt(_))
         ));
     }
+}
+
+/// Rewrites a database of the current format in the layout of format 16, whose label sets held
+/// no count of the row groups that name them, so a test can open it as an older version.
+pub(crate) fn store_as_format_sixteen(write: &mut impl WriteTransaction) {
+    store_label_sets_without_uses(write);
+    write
+        .put(
+            Table::Metadata,
+            keys::FORMAT_VERSION_KEY,
+            &16u32.to_be_bytes(),
+        )
+        .unwrap();
 }
 
 /// Rewrites a database of the current format in the layout of format 15, whose relationship
