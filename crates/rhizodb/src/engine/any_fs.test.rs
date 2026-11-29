@@ -209,3 +209,35 @@ fn an_open_that_found_no_file_waits_for_a_slow_creator_and_joins() {
     let child = creator.lock().unwrap().take().unwrap();
     assert!(child.wait_with_output().unwrap().status.success());
 }
+
+// ast-grep-ignore
+// An open that finds the file already named but still held by the process that creates it, before any log lies beside it, must wait for that creator and join as well, since it never computed that it was creating.
+#[test]
+fn an_open_that_finds_a_new_file_its_creator_still_holds_waits_and_joins() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    let held = path.with_extension("held");
+    let creator = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "engine::any_fs::tests::slow_creator_child",
+            "--exact",
+            "--ignored",
+            "--quiet",
+        ])
+        .env(SLOW_CREATOR_PATH, &path)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !held.exists() {
+        assert!(
+            std::time::Instant::now() < until,
+            "the creator never held the file"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(path.exists(), "the creator held the file before naming it");
+    let joined = open_path_shared(&path, EngineOptions::default());
+    joined.map(drop).map_err(|error| error.to_string()).unwrap();
+    assert!(creator.wait_with_output().unwrap().status.success());
+}
