@@ -3013,9 +3013,11 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
             .map(|_| session_process(&fs, &mut rng))
             .collect();
         let mut number = 0;
+        let reported = std::cell::Cell::new(0);
         for _ in 0..60 {
             number += 1;
             try_commit(&processes[0], number, &wide_changes(&mut rng)).unwrap();
+            reported.set(number);
         }
         processes[0].checkpoint().unwrap();
         let victim = processes.remove(0);
@@ -3028,6 +3030,7 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
             let changes = wide_changes(&mut rng);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if try_commit(&victim, number, &changes).is_ok() {
+                    reported.set(number);
                     let _ = victim.checkpoint();
                 }
             }));
@@ -3044,6 +3047,7 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         let trimmed = arm_failing_death(&fs, "checkpoint-trimmed");
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if try_commit(next, number + 1, &[(1, Some(vec![1]))]).is_ok() {
+                reported.set(number + 1);
                 let _ = next.checkpoint();
             }
         }));
@@ -3058,5 +3062,9 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         }
         let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
         reopened.check().unwrap();
+        assert!(
+            commit_seen(&reopened.begin_read().unwrap()) >= reported.get(),
+            "seed {seed}: the file opened without a commit reported before every process died"
+        );
     }
 }
