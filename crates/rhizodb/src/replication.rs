@@ -739,7 +739,8 @@ impl Database {
     /// Promoting a [fenced](Role::Fenced) writer again with its own newest term and writer id
     /// records nothing and makes it the writer again, as a writer that restarted needs. That
     /// works only on the file that began the term, never on a copy of it or after a demotion,
-    /// which fail with [`ErrorKind::Diverged`]. A lower term fails with `Fenced`, and the newest
+    /// which fail with [`ErrorKind::Diverged`] unless the database has seen a newer term, which
+    /// fails with `Fenced`. A lower term fails with `Fenced`, and the newest
     /// term under another writer id fails with `Diverged`. A replica that never applied a
     /// change also records the graph's format, as opening a new database as a writer does.
     pub fn promote(&self, term: u64, writer_id: &[u8]) -> Result<Position, Error> {
