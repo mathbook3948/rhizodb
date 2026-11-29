@@ -3,6 +3,7 @@ use std::fs;
 use std::fs::File;
 use std::fs::TryLockError;
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -40,7 +41,7 @@ struct Claim(FileId);
 
 impl Claim {
     fn take(path: PathBuf) -> io::Result<Self> {
-        let id = rhizodb_shm::file_id(&File::open(path)?)?;
+        let id = path_id(&path)?;
         let mut held = OPEN_FILES.lock().unwrap_or_else(PoisonError::into_inner);
         if !held.insert(id) {
             return Err(io::Error::new(
@@ -50,6 +51,25 @@ impl Claim {
         }
         Ok(Self(id))
     }
+}
+
+// ast-grep-ignore
+// The identity of the file `path` names, read without opening it on Unix, since closing any descriptor of a file drops every classic `fcntl` lock the process holds on it.
+#[cfg(unix)]
+fn path_id(path: &Path) -> io::Result<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::metadata(path)?;
+    Ok(FileId {
+        volume: metadata.dev(),
+        file: u128::from(metadata.ino()),
+    })
+}
+
+// ast-grep-ignore
+// On Windows a lock belongs to the handle that took it, so opening the file to read its identity drops no lock.
+#[cfg(windows)]
+fn path_id(path: &Path) -> io::Result<FileId> {
+    rhizodb_shm::file_id(&File::open(path)?)
 }
 
 impl Drop for Claim {
@@ -255,7 +275,7 @@ impl SideFile for OsSide {
     }
 
     fn is_named(&self) -> io::Result<bool> {
-        let named = match File::open(&self.path) {
+        let named = match path_id(&self.path) {
             Ok(named) => named,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(error) if cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied => {
@@ -263,7 +283,7 @@ impl SideFile for OsSide {
             }
             Err(error) => return Err(error),
         };
-        Ok(rhizodb_shm::file_id(&named)? == rhizodb_shm::file_id(&self.file)?)
+        Ok(named == rhizodb_shm::file_id(&self.file)?)
     }
 
     fn unlink(&self) -> io::Result<()> {
@@ -590,3 +610,7 @@ fn write_all_at_once(file: &File, mut buffer: &[u8], mut offset: u64) -> io::Res
     }
     Ok(())
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "os_fs.test.rs"]
+mod tests;

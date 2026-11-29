@@ -101,7 +101,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process holds the checkpoint lock only while it also holds its in-process checkpoint mutex, since a byte-range lock does not keep out another thread of its own process.
 - A process holds its slot's liveness lock exclusively while it is open.
 - A process that gets another slot's liveness lock knows that slot's owner is dead.
-- Locks are taken in the order session lock, write lock, checkpoint lock, and no process that holds the checkpoint lock waits for the write lock, so no two processes wait for each other.
+- Locks are taken in the order gate, session lock, write lock, checkpoint lock, no process waits for the gate while it holds the session lock, and no process that holds the checkpoint lock waits for the write lock, so no two processes wait for each other.
 - On Linux every lock of a session is an open-file-description lock, so closing another descriptor of the file drops none of them.
 - macOS uses classic `fcntl` locks, since its public API offers no open-file-description locks.
 - Where only classic `fcntl` locks exist, as on macOS, a process opens the side file once and never closes a descriptor of it while it is open, since closing any descriptor of a file drops every `fcntl` lock the process holds on it.
@@ -141,6 +141,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process adopts only whole checkpoints' headers, which are the only ones the session publishes, so it never loads a stage's tree.
 - A log segment that is gone when a process opens it was released by a checkpoint, so the process adopts the newest header and goes on from its LSN.
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
+- A writer treats that refusal the same way, so on Windows a segment whose permissions deny this process reads as gone to followers and writers alike, rather than failing the open or the catch-up.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
 - A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
 - Catching up with any record another process wrote drops the graph's cached counts of column deltas before a reader begins a snapshot that holds the record, and a reader whose snapshot is older trusts none of the counts kept after that.
@@ -186,7 +187,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process that closes while others have the file open finishes a checkpoint it is running and then writes nothing to the file or the log.
 - A closing process tries once, without waiting, to turn its shared session lock into an exclusive one, since two closers that each waited for the other's shared lock would deadlock.
 - On Windows, which has no atomic upgrade, the closer makes that try while it holds the gate lock, and takes the shared session lock again when the try fails, so no open finds the session lock free in between.
-- A closer whose try succeeds is the last process of the session, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
+- A closer whose try succeeds is the last process of the session, keeps the gate until it has closed, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
+- The last closer keeps the gate rather than taking it again to remove the side file, since an open that holds the gate waits for the session lock, which the closer holds exclusively.
 - A closer whose try fails writes nothing and closes, so when the last processes close together the next session's first process recovers the log.
 - An automatic compaction that finds a slot below the durable generation marks itself due and runs once the checkpoint thread's poll finds every slot at the durable generation, as it defers for older trees in one process today.
 - `compact` shrinks the file only as far as the trees of other processes allow.
