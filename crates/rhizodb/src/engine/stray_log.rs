@@ -54,7 +54,7 @@ impl Place {
     /// it, which is the name its creation stores.
     pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
         match std::fs::canonicalize(path) {
-            Ok(canonical) => Self::of(&canonical)?.listed(),
+            Ok(canonical) => Self::of_resolved(&canonical, inode_of),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 Self::of(&std::path::absolute(path)?)
             }
@@ -63,34 +63,21 @@ impl Place {
     }
 
     // ast-grep-ignore
-    // Under the name its directory lists for it, which every lookup of the files beside it by listing matches exactly: realpath on macOS can return the letter case it was given instead of the stored one. Only a listed name of the same file that differs from this one in letter case alone replaces it, and a name the listing lacks or a file that is gone keeps the name as it is.
-    #[cfg(unix)]
-    fn listed(self) -> io::Result<Self> {
-        use std::os::unix::fs::DirEntryExt;
-        use std::os::unix::fs::MetadataExt;
-        let inode = match std::fs::metadata(self.path()) {
-            Ok(metadata) => metadata.ino(),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(self),
-            Err(error) => return Err(error),
+    // The place of `resolved`, a path realpath returned for an existing file, under the name its directory lists for that file, which every lookup of the files beside it by listing matches exactly: realpath on macOS can keep the letter case it was given instead of the stored one. `inode` reads a path's inode number, None for a file that is gone.
+    fn of_resolved(
+        resolved: &Path,
+        inode: impl Fn(&Path) -> io::Result<Option<u64>>,
+    ) -> io::Result<Self> {
+        let place = Self::of(resolved)?;
+        let Some(inode) = inode(&place.path())? else {
+            return Ok(place);
         };
-        let mut entries = Vec::new();
-        for entry in std::fs::read_dir(&self.directory)? {
-            let entry = entry?;
-            if let Ok(name) = entry.file_name().into_string() {
-                entries.push((name, entry.ino()));
-            }
-        }
-        Ok(match listed_name(&self.name, inode, entries) {
-            Some(name) => Self { name, ..self },
-            None => self,
-        })
-    }
-
-    // ast-grep-ignore
-    // Windows resolves a path to the name the file system stores, so the name is already the listed one.
-    #[cfg(not(unix))]
-    fn listed(self) -> io::Result<Self> {
-        Ok(self)
+        Ok(
+            match listed_name(&place.name, inode, listing(&place.directory)?) {
+                Some(name) => Self { name, ..place },
+                None => place,
+            },
+        )
     }
 
     pub(crate) fn path(&self) -> PathBuf {
@@ -107,24 +94,66 @@ impl Place {
 }
 
 // ast-grep-ignore
-// The name among `entries`, a directory's names with their inode numbers, that lists the file `name` spells with inode `inode`, when the listing lacks `name` itself and has one name of that inode that differs from it in letter case alone.
+// The inode number of the file at `path`, None for a file that is gone. Windows resolves a path to the name the file system stores, so it reads none and keeps the name it resolved.
 #[cfg(unix)]
+fn inode_of(path: &Path) -> io::Result<Option<u64>> {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.ino())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn inode_of(_: &Path) -> io::Result<Option<u64>> {
+    Ok(None)
+}
+
+// ast-grep-ignore
+// The names `directory` lists that are UTF-8, each with its inode number, which is 0 where the platform reports none.
+fn listing(directory: &Path) -> io::Result<Vec<(String, u64)>> {
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string() {
+            entries.push((name, entry_inode(&entry)));
+        }
+    }
+    Ok(entries)
+}
+
+#[cfg(unix)]
+fn entry_inode(entry: &std::fs::DirEntry) -> u64 {
+    use std::os::unix::fs::DirEntryExt;
+    entry.ino()
+}
+
+#[cfg(not(unix))]
+fn entry_inode(_: &std::fs::DirEntry) -> u64 {
+    0
+}
+
+// ast-grep-ignore
+// The name among `entries`, a directory's names with their inode numbers, that lists the file `name` spells with inode `inode`: none while the listing has `name` itself, as a volume that keeps letter case and Unicode forms apart always does, else the one listed name of that inode, however it differs in case or Unicode form, since an open refuses a file with a second hard link before it gets here.
 fn listed_name(
     name: &str,
     inode: u64,
     entries: impl IntoIterator<Item = (String, u64)>,
 ) -> Option<String> {
-    let folded = name.to_lowercase();
-    let mut listed = None;
+    let mut listed = Vec::new();
     for (entry, entry_inode) in entries {
         if entry == name {
             return None;
         }
-        if entry_inode == inode && entry.to_lowercase() == folded {
-            listed.get_or_insert(entry);
+        if entry_inode == inode {
+            listed.push(entry);
         }
     }
-    listed
+    match <[String; 1]>::try_from(listed) {
+        Ok([only]) => Some(only),
+        Err(_) => None,
+    }
 }
 
 /// Moves the log segments beside `stray`, under its name, to `real`, the database file `stray`
@@ -358,6 +387,6 @@ impl BlockFile for ViewFile {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 #[path = "stray_log.test.rs"]
 mod tests;
