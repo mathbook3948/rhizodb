@@ -155,6 +155,10 @@ pub(crate) struct EngineOptions {
     /// The graph format and tokenizer of this build, hashed, which every process of a
     /// multi-process session must share.
     pub(crate) build: u64,
+    /// Whether the first process of a multi-process session keeps every other open out until
+    /// [`Engine::admit_others`], so that what its open still does above the engine, such as a
+    /// graph format upgrade, ends before another process joins.
+    pub(crate) admit_after_open: bool,
 }
 
 impl Default for EngineOptions {
@@ -170,6 +174,7 @@ impl Default for EngineOptions {
             max_retained_bytes: 1 << 30,
             pin_limit: Duration::from_secs(3600),
             build: 0,
+            admit_after_open: false,
         }
     }
 }
@@ -620,11 +625,19 @@ fn identity(
 
 // ast-grep-ignore
 // Holding the generation before checking it is still published pairs with a checkpoint's fence.
-fn held_header(session: &Session) -> Result<Header, EngineError> {
+pub(crate) fn held_header(session: &Session) -> Result<Header, EngineError> {
     loop {
         let header = session
             .published_header()?
             .ok_or_else(|| EngineError::corrupt("a multi-process session published no header"))?;
+        crash_point::reached("header-loaded");
+        debug_assert!(
+            (1..=header.generation).contains(&session.held_generation()),
+            "a joiner's slot holds generation {} as it loads header {}, so a checkpoint may \
+             reuse that header's blocks before the joiner holds it",
+            session.held_generation(),
+            header.generation
+        );
         session.hold_generation(header.generation);
         let still = session.published_header()?.map(|newest| newest.generation);
         if still == Some(header.generation) {
@@ -1107,6 +1120,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         for _ in 0..JOIN_TRIES {
             let header = held_header(session)?;
             let until = session.log_end();
+            crash_point::reached("bound-read");
             let last_segment = session
                 .published_tail()
                 .map_or(u64::MAX, |tail| tail.segment);
@@ -1200,6 +1214,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 page_seed(header.database_id),
                 options.cache_bytes,
             ));
+            session.repair_log_end();
             let (loaded, layers, replayed) = Self::replay_published(&fs, name, &session, &pages)?;
             if replayed.lsn + 1 != tail.next_lsn || replayed.chain != tail.chain {
                 return Err(EngineError::corrupt(format!(
@@ -1476,7 +1491,9 @@ impl<F: FileSystem + 'static> Engine<F> {
                     }
                 }
             }
-            session.ready()?;
+            if !options.admit_after_open {
+                session.ready()?;
+            }
         }
         let (jobs, worker) = match options.checkpoint {
             _ if read_only => (None, None),
@@ -1603,6 +1620,16 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     /// The slot of the multi-process session this engine holds, if it takes part in one.
+    /// Lets other processes join this process's session, once its open ended, when the first
+    /// process of the session held them out with [`EngineOptions::admit_after_open`]. It does
+    /// nothing in a process that joined, in one alone, or once called.
+    pub(crate) fn admit_others(&self) -> Result<(), EngineError> {
+        match &self.shared.session {
+            Some(session) => session.ready(),
+            None => Ok(()),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn session_slot(&self) -> Option<usize> {
         self.shared.session.as_ref().map(Session::slot)
@@ -2234,6 +2261,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         let Some(session) = self.session.as_ref() else {
             return Ok(());
         };
+        session.repair_log_end();
         let cursor = lock(&self.follow);
         if self.needs_follow() {
             let outcome = self.catch_up_holding(cursor, false);
@@ -2313,6 +2341,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         let mut applied = false;
         for _ in 0..JOIN_TRIES {
             let until = session.log_end();
+            crash_point::reached("bound-read");
             let last_segment = session
                 .published_tail()
                 .map_or(u64::MAX, |tail| tail.segment);

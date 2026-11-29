@@ -14,6 +14,8 @@ use crate::storage::ReadTransaction;
 use crate::storage::Storage;
 use crate::storage::Table;
 use crate::storage::WriteTransaction;
+use std::sync::mpsc;
+use std::time::Instant;
 
 const NAME: &str = "graph.rhizo";
 
@@ -1160,12 +1162,12 @@ fn the_side_file_layout_is_pinned_to_its_version() {
     assert_eq!(LOCKS_FROM, 1 << 40);
 }
 
-type WriterStep = dyn FnMut(usize, &[AtomicU64]) + Send;
+type WriterStep = dyn FnMut(usize, &[Word]) + Send;
 
 // ast-grep-ignore
 // Words that run `writer` before each access a reader makes, so a test places a writer's steps between a reader's loads.
 struct Interleaved {
-    words: Vec<AtomicU64>,
+    words: Vec<Word>,
     writer: std::sync::Mutex<Box<WriterStep>>,
 }
 
@@ -1176,7 +1178,7 @@ impl fmt::Debug for Interleaved {
 }
 
 impl SideWords for Interleaved {
-    fn word(&self, index: usize) -> &AtomicU64 {
+    fn word(&self, index: usize) -> &Word {
         let mut writer = self
             .writer
             .lock()
@@ -1186,8 +1188,8 @@ impl SideWords for Interleaved {
     }
 }
 
-fn interleaved(writer: impl FnMut(usize, &[AtomicU64]) + Send + 'static) -> Interleaved {
-    let words = (0..WORDS).map(|_| AtomicU64::new(0)).collect();
+fn interleaved(writer: impl FnMut(usize, &[Word]) + Send + 'static) -> Interleaved {
+    let words = (0..WORDS).map(|_| Word::new(0)).collect();
     Interleaved {
         words,
         writer: std::sync::Mutex::new(Box::new(writer)),
@@ -1196,7 +1198,7 @@ fn interleaved(writer: impl FnMut(usize, &[AtomicU64]) + Send + 'static) -> Inte
 
 // ast-grep-ignore
 // Fills the copy the next version names with `value`, and publishes that version only when `publish` says so.
-fn write_copy(words: &[AtomicU64], value: u64, publish: bool) {
+fn write_copy(words: &[Word], value: u64, publish: bool) {
     let version = words[Field::TailVersion.index()].load(Ordering::SeqCst) + 1;
     let at = TAIL.copy(version);
     let sequence = words[at].load(Ordering::SeqCst);
@@ -1209,7 +1211,7 @@ fn write_copy(words: &[AtomicU64], value: u64, publish: bool) {
     }
 }
 
-fn publish(words: &[AtomicU64], value: u64) {
+fn publish(words: &[Word], value: u64) {
     write_copy(words, value, true);
 }
 
@@ -3053,9 +3055,11 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
             .map(|_| session_process(&fs, &mut rng))
             .collect();
         let mut number = 0;
+        let reported = std::cell::Cell::new(0);
         for _ in 0..60 {
             number += 1;
             try_commit(&processes[0], number, &wide_changes(&mut rng)).unwrap();
+            reported.set(number);
         }
         processes[0].checkpoint().unwrap();
         let victim = processes.remove(0);
@@ -3068,6 +3072,7 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
             let changes = wide_changes(&mut rng);
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 if try_commit(&victim, number, &changes).is_ok() {
+                    reported.set(number);
                     let _ = victim.checkpoint();
                 }
             }));
@@ -3084,6 +3089,7 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         let trimmed = arm_failing_death(&fs, "checkpoint-trimmed");
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             if try_commit(next, number + 1, &[(1, Some(vec![1]))]).is_ok() {
+                reported.set(number + 1);
                 let _ = next.checkpoint();
             }
         }));
@@ -3098,5 +3104,309 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         }
         let reopened = Engine::open(Arc::new(fs), NAME, churning()).unwrap();
         reopened.check().unwrap();
+        assert!(
+            commit_seen(&reopened.begin_read().unwrap()) >= reported.get(),
+            "seed {seed}: the file opened without a commit reported before every process died"
+        );
     }
+}
+
+fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(5), "never: {what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn gate_held(side: &dyn SideFile) -> bool {
+    let free = side.try_lock(SideLock::Gate, Lock::Exclusive).unwrap();
+    if free {
+        side.unlock(SideLock::Gate).unwrap();
+    }
+    !free
+}
+
+// ast-grep-ignore
+// The last process holds the session lock exclusively from leave_last until it drops, while an open that holds the gate waits for that lock shared, so a closer that then waited for the gate would wait for that open forever.
+#[test]
+fn an_open_arriving_while_the_last_process_closes_never_deadlocks_with_it() {
+    let fs = written(1);
+    let (last, _file) = first_session(&fs);
+    assert!(last.leave_last().unwrap(), "the only process is the last");
+    let opener_fs = fs.clone();
+    let (opened_tx, opened_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let opened = Engine::open_read_only(Arc::new(opener_fs), NAME, EngineOptions::default())
+            .map(|engine| engine.session_slot());
+        let _ = opened_tx.send(opened.map_err(|error| error.to_string()));
+    });
+    let probe = fs.open_side(&side_name(NAME)).unwrap();
+    wait_until("the gate is held", || gate_held(&*probe));
+    let (closed_tx, closed_rx) = mpsc::channel();
+    thread::spawn(move || {
+        drop(last);
+        let _ = closed_tx.send(());
+    });
+    assert!(
+        closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the last process never finished closing: it waits for the gate the opener holds"
+    );
+    let opened = opened_rx.recv_timeout(Duration::from_secs(5));
+    assert!(opened.is_ok(), "the opener never finished: {opened:?}");
+}
+
+// ast-grep-ignore
+// The same over the operating system's open-file-description locks, where two OsFs of one directory in one test process stand for two processes, since such locks of two descriptions conflict.
+#[cfg(target_os = "linux")]
+#[test]
+fn over_os_locks_an_open_arriving_while_the_last_process_closes_never_deadlocks_with_it() {
+    use crate::engine::os_fs::OsFs;
+    let directory = tempfile::tempdir().unwrap();
+    let engine = Engine::open(
+        Arc::new(OsFs::new(directory.path())),
+        NAME,
+        EngineOptions::default(),
+    )
+    .unwrap();
+    engine.close().unwrap();
+    let fs = OsFs::new(directory.path());
+    let file = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    let Joined::Session(elected) = join(&fs, NAME, &file).unwrap() else {
+        panic!("a local directory takes side files");
+    };
+    let header = crate::engine::store::read_header(&file).unwrap().0;
+    let identity = Identity {
+        build: 0,
+        database_id: header.database_id,
+        file: file.identity().unwrap(),
+    };
+    let last = elected.finish(&file, identity, header.generation).unwrap();
+    last.publish_header(&header);
+    last.ready().unwrap();
+    assert!(last.leave_last().unwrap(), "the only process is the last");
+    let path = directory.path().to_owned();
+    let (opened_tx, opened_rx) = mpsc::channel();
+    thread::spawn(move || {
+        let fs = OsFs::new(&path);
+        let file = fs
+            .open(NAME, crate::engine::store::block_size().unwrap())
+            .unwrap();
+        let joined = join(&fs, NAME, &file).map(|joined| matches!(joined, Joined::Session(_)));
+        let _ = opened_tx.send(joined.map_err(|error| error.to_string()));
+    });
+    let probe = OsFs::new(directory.path())
+        .open_side(&side_name(NAME))
+        .unwrap();
+    wait_until("the gate is held", || gate_held(&*probe));
+    let (closed_tx, closed_rx) = mpsc::channel();
+    thread::spawn(move || {
+        drop(last);
+        let _ = closed_tx.send(());
+    });
+    assert!(
+        closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the last process never finished closing: it waits for the gate the opener holds"
+    );
+    let opened = opened_rx.recv_timeout(Duration::from_secs(5));
+    assert!(opened.is_ok(), "the opener never finished: {opened:?}");
+}
+
+// ast-grep-ignore
+// The same through the engine: a read-only open arrives while the last writer of a session runs the checkpoint of its close.
+#[test]
+fn a_read_only_open_during_the_last_writers_closing_checkpoint_never_hangs_both() {
+    let fs = written(1);
+    let options = EngineOptions {
+        checkpoint: crate::engine::store::CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let last = Engine::open_shared(Arc::new(fs.clone()), NAME, options).unwrap();
+    let mut write = last.begin_write().unwrap();
+    write.put(Table::Nodes, &[9], &[9]).unwrap();
+    write.commit().unwrap();
+    let (opened_tx, opened_rx) = mpsc::channel();
+    let (closed_tx, closed_rx) = mpsc::channel();
+    let closer_fs = fs.clone();
+    thread::spawn(move || {
+        let hook_fs = closer_fs.clone();
+        crate::engine::crash_point::die_at(Some((
+            "checkpoint-lock-taken",
+            1,
+            Box::new(move || {
+                let opener_fs = hook_fs.clone();
+                thread::spawn(move || {
+                    let opened =
+                        Engine::open_read_only(Arc::new(opener_fs), NAME, EngineOptions::default())
+                            .map(|engine| engine.session_slot());
+                    let _ = opened_tx.send(opened.map_err(|error| error.to_string()));
+                });
+                let probe = hook_fs.open_side(&side_name(NAME)).unwrap();
+                wait_until("the gate is held", || gate_held(&*probe));
+            }),
+        )));
+        drop(last);
+        let _ = closed_tx.send(());
+    });
+    assert!(
+        closed_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "the last writer never finished closing"
+    );
+    let opened = opened_rx.recv_timeout(Duration::from_secs(5));
+    assert!(
+        opened.is_ok(),
+        "the read-only open never finished: {opened:?}"
+    );
+}
+
+// ast-grep-ignore
+// A writer that dies between publishing the tail and its last LSN leaves the session's last commit one record behind the tail, which every later writer must repair under the write lock rather than refuse as corrupt.
+#[test]
+fn a_writer_that_dies_between_the_tail_and_the_log_end_leaves_a_session_the_next_writer_goes_on_with()
+ {
+    let fs = SimFs::new();
+    let roomy = EngineOptions {
+        memtable_limit: 64 << 20,
+        wal_limit: 64 << 20,
+        ..churning()
+    };
+    let dying = writer(&fs, roomy).unwrap();
+    put_round(&dying, 1, 4);
+    let keeper = reader(&fs, 0).unwrap();
+    put_round(&dying, 2, 4);
+    let words = fs.open_side(&side_name(NAME)).unwrap().map(false).unwrap();
+    let end = words.word(Field::LogEnd.index()).load(Ordering::SeqCst);
+    words
+        .word(Field::LogEnd.index())
+        .store(end - 1, Ordering::SeqCst);
+    drop(dying);
+    let survivor = writer(&fs, roomy).unwrap();
+    assert_eq!(round_in(&read_as_the_graph_does(&survivor), 4), 2);
+    put_round(&survivor, 3, 4);
+    let other = writer(&fs, roomy).unwrap();
+    put_round(&other, 4, 4);
+    assert_eq!(round_in(&read_as_the_graph_does(&survivor), 4), 4);
+    assert_eq!(round_in(&read_as_the_graph_does(&keeper), 4), 4);
+}
+
+// ast-grep-ignore
+// A joiner that loaded the published header and has not stored its generation yet sees another process publish newer checkpoints and compact, and still reads every commit whole, since the generation it claimed with its slot keeps every tree from it on.
+#[test]
+fn a_joiner_reads_every_commit_whole_when_checkpoints_land_between_loading_a_header_and_holding_it()
+{
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    for round in 1..5 {
+        put_round(&writer_engine, round, 64);
+    }
+    writer_engine.checkpoint().unwrap();
+    let churner = Arc::clone(&writer_engine);
+    crate::engine::crash_point::die_at(Some((
+        "header-loaded",
+        1,
+        Box::new(move || {
+            for round in 5..9 {
+                put_round(&churner, round, 64);
+                churner.checkpoint().unwrap();
+                churner.compact().unwrap();
+            }
+        }),
+    )));
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    let joiner = joined.unwrap();
+    joiner.catch_up().unwrap();
+    assert_eq!(round_seen(&joiner, 64), 8);
+    joiner.check().unwrap();
+}
+
+// ast-grep-ignore
+// Rolls the log of `writer` over once more every time this thread reads the log's bounds, `left` more times, and counts the reads.
+fn roll_at_every_bound_read(writer: Arc<Engine<SimFs>>, reads: Arc<AtomicU64>, left: u64) {
+    if left == 0 {
+        return;
+    }
+    crate::engine::crash_point::die_at(Some((
+        "bound-read",
+        1,
+        Box::new(move || {
+            let round = 100 + reads.fetch_add(1, Ordering::SeqCst);
+            put_round(&writer, round, 64);
+            roll_at_every_bound_read(writer, reads, left - 1);
+        }),
+    )));
+}
+
+// ast-grep-ignore
+// A process reads the log's end before the published tail, so a tail that moves into a new segment between the two reads still bounds a scan that reaches that end.
+#[test]
+fn a_catch_up_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    let follower = reader(&fs, 0).unwrap();
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let caught = follower.catch_up();
+    crate::engine::crash_point::die_at(None);
+    caught.unwrap();
+    assert!(
+        reads.load(Ordering::SeqCst) <= 2,
+        "a catch-up read the log's bounds {} times while the tail moved between its reads",
+        reads.load(Ordering::SeqCst)
+    );
+    assert!(round_seen(&follower, 64) >= 2);
+}
+
+// ast-grep-ignore
+// A join reads the log's end before the published tail too, so a tail that moves into a new segment between the two reads still bounds the replay of a process that joins.
+#[test]
+fn a_join_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    assert!(
+        joined.is_ok() && reads.load(Ordering::SeqCst) <= 2,
+        "a join read the log's bounds {} times while the tail moved between its reads: {:?}",
+        reads.load(Ordering::SeqCst),
+        joined.err()
+    );
+}
+
+// ast-grep-ignore
+// A writer stores the tail's words before the log's end, so a process that reads between the two stores finds a tail at least as far as the end it reads.
+#[test]
+fn a_catch_up_between_the_two_stores_of_a_published_tail_completes() {
+    let fs = SimFs::new();
+    let writer_engine = writer(&fs, churning()).unwrap();
+    put_round(&writer_engine, 1, 64);
+    let follower = Arc::new(reader(&fs, 0).unwrap());
+    let between = Arc::clone(&follower);
+    let caught = Arc::new(std::sync::Mutex::new(None));
+    let outcome = Arc::clone(&caught);
+    crate::engine::crash_point::die_at(Some((
+        "tail-words-written",
+        1,
+        Box::new(move || {
+            *outcome.lock().unwrap() = Some(between.catch_up().map_err(|error| error.to_string()));
+        }),
+    )));
+    put_round(&writer_engine, 2, 64);
+    crate::engine::crash_point::die_at(None);
+    let caught = caught.lock().unwrap().take();
+    assert_eq!(
+        caught,
+        Some(Ok(())),
+        "a catch-up between the tail's two stores failed"
+    );
+    follower.catch_up().unwrap();
+    assert_eq!(round_seen(&follower, 64), 2);
 }

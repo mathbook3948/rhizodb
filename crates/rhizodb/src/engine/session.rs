@@ -3,10 +3,13 @@ use std::io;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+#[cfg(not(loom))]
 use std::sync::atomic::fence;
 use std::thread;
 use std::time::Duration;
 
+#[cfg(loom)]
+use loom::sync::atomic::fence;
 use rhizodb_shm::Lock;
 
 use super::block_file::BlockFile;
@@ -168,10 +171,20 @@ pub(crate) trait SideFile: Send + Sync + fmt::Debug {
     fn unlink(&self) -> io::Result<()>;
 }
 
+/// A word of the side file, which a build made with `--cfg loom` models with loom's atomics
+/// so its models explore the orders the session's stores and fences may take.
+#[cfg(not(loom))]
+pub(crate) type Word = AtomicU64;
+
+/// A word of the side file, which a build made with `--cfg loom` models with loom's atomics
+/// so its models explore the orders the session's stores and fences may take.
+#[cfg(loom)]
+pub(crate) type Word = loom::sync::atomic::AtomicU64;
+
 /// The mapped words of a side file.
 pub(crate) trait SideWords: Send + Sync + fmt::Debug {
     /// The word at `index`, below [`WORDS`].
-    fn word(&self, index: usize) -> &AtomicU64;
+    fn word(&self, index: usize) -> &Word;
 }
 
 /// What a session's processes must agree on: the side file's layout, this build's engine and
@@ -384,6 +397,12 @@ pub(crate) fn join<F: FileSystem>(
                     side.unlock(SideLock::Gate)?;
                 }
                 side.unlock(SideLock::Session)?;
+                if !first && error.kind() == io::ErrorKind::InvalidInput {
+                    return Err(already_open(
+                        "the -shm file of the database file is shorter than this build maps, as \
+                         a session of another build leaves it",
+                    ));
+                }
                 return Err(error.into());
             }
         };
@@ -486,6 +505,7 @@ impl Elected {
             writing: AtomicBool::new(writing),
             checkpointing: AtomicBool::new(false),
             peering: AtomicBool::new(false),
+            leaving: AtomicBool::new(false),
         })
     }
 }
@@ -747,6 +767,7 @@ pub(crate) struct Session {
     writing: AtomicBool,
     checkpointing: AtomicBool,
     peering: AtomicBool,
+    leaving: AtomicBool,
 }
 
 impl Session {
@@ -761,16 +782,27 @@ impl Session {
     }
 
     /// Whether this process is the last of its session, in which case it holds the session lock
-    /// exclusively from here on, so that it closes as a process alone does. A process that is
-    /// not the last holds its shared lock as before.
+    /// exclusively and the gate from here on, until it drops, so that it closes as a process
+    /// alone does. A process that is not the last holds its shared lock as before.
+    ///
+    /// The last process keeps the gate rather than taking it again once it closed, since an
+    /// open waits for the session lock while it holds the gate, so a closer that held the session
+    /// lock exclusively and then waited for the gate would wait for that open forever.
     pub(crate) fn leave_last(&self) -> Result<bool, EngineError> {
         if self.getting_ready.load(Ordering::SeqCst) {
             return Ok(true);
         }
         self.side.lock(SideLock::Gate, Lock::Exclusive)?;
-        let last = self.side.try_upgrade(SideLock::Session);
-        self.side.unlock(SideLock::Gate)?;
-        Ok(last?)
+        match self.side.try_upgrade(SideLock::Session) {
+            Ok(true) => {
+                self.leaving.store(true, Ordering::SeqCst);
+                Ok(true)
+            }
+            last => {
+                self.side.unlock(SideLock::Gate)?;
+                Ok(last?)
+            }
+        }
     }
 
     /// Takes the session's write lock, waiting while another process holds it. The caller holds
@@ -858,9 +890,28 @@ impl Session {
             "the log's tail is published only under the session's write lock"
         );
         TAIL.write(&*self.words, &tail.words());
+        super::crash_point::reached("tail-words-written");
         self.words
             .word(Field::LogEnd.index())
             .store(tail.next_lsn - 1, Ordering::Release);
+    }
+
+    /// Raises the session's last commit to the published tail's when a writer died between
+    /// publishing the tail and its last LSN, since the tail names only records that are
+    /// durable. Only a holder of the write lock repairs it, as only one publishes it.
+    pub(crate) fn repair_log_end(&self) {
+        assert!(
+            self.writing.load(Ordering::SeqCst),
+            "the log's end is repaired only under the session's write lock"
+        );
+        if let Some(tail) = self.published_tail() {
+            let end = tail.next_lsn - 1;
+            if self.log_end() < end {
+                self.words
+                    .word(Field::LogEnd.index())
+                    .store(end, Ordering::Release);
+            }
+        }
     }
 
     /// Publishes `lsn` as the last commit of a log that no writer of the session appends to,
@@ -1026,6 +1077,13 @@ impl Session {
             .load(Ordering::Acquire)
     }
 
+    /// The generation this process's slot holds, which every tree it reaches is of or after.
+    pub(crate) fn held_generation(&self) -> u64 {
+        self.words
+            .word(SLOT_BASE + self.slot * SLOT_WORDS)
+            .load(Ordering::SeqCst)
+    }
+
     /// Records that every tree this process reaches is of `generation` or later, and orders
     /// that store before every later load of the published header.
     pub(crate) fn hold_generation(&self, generation: u64) {
@@ -1145,7 +1203,7 @@ impl Drop for Session {
             .word(SLOT_BASE + self.slot * SLOT_WORDS)
             .store(0, Ordering::SeqCst);
         let _ = self.side.unlock(SideLock::Slot(self.slot));
-        if self.getting_ready.load(Ordering::SeqCst) {
+        if self.getting_ready.load(Ordering::SeqCst) || self.leaving.load(Ordering::SeqCst) {
             let _ = self.side.unlink();
             let _ = self.side.unlock(SideLock::Session);
             let _ = self.side.unlock(SideLock::Gate);
@@ -1162,5 +1220,14 @@ impl Drop for Session {
 }
 
 #[cfg(test)]
+#[cfg(loom)]
+#[path = "session_loom.test.rs"]
+mod loom_models;
+
+#[cfg(test)]
 #[path = "session.test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "session_open.test.rs"]
+mod open_tests;

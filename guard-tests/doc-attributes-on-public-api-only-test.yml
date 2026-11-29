@@ -1,0 +1,15 @@
+id: doc-attributes-on-public-api-only
+valid:
+  - "#[doc = \"A contract.\"]\npub fn f() {}"
+  - "#[doc = \"A crate-wide contract.\"]\npub(crate) fn f() {}"
+  - "#[doc(hidden)]\nfn f() {}"
+  - "#[cfg(doctest)]\n#[doc = include_str!(\"../README.md\")]\npub struct Readme;"
+  - "#[cfg_attr(test, doc = \"A contract.\")]\npub(crate) fn f() {}"
+  - "#[cfg_attr(test, derive(Debug))]\nstruct S;"
+  - "#[cfg_attr(docsrs, doc(cfg(feature = \"x\")))]\nfn f() {}"
+invalid:
+  - "#[doc = \"Explains internals.\"]\nfn f() {}"
+  - "#[cfg_attr(test, doc = \"Explains internals.\")]\nfn f() {}"
+  - "#[cfg_attr(test, derive(Debug), doc = \"Explains internals.\")]\nstruct S;"
+  - "pub struct S {\n    #[doc = \"A note.\"]\n    x: u8,\n}"
+  - "fn f() {\n    #[doc = \"A note.\"]\n    let x = 1;\n}"

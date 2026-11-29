@@ -31,8 +31,10 @@ run = [
   "cargo clippy --workspace --all-targets --features rhizodb/test-hooks -- -D warnings",
   "cargo clippy --package rhizodb --target-dir target/fuzzing --config \"build.rustflags = ['--cfg', 'fuzzing']\" -- -D warnings",
   "cargo clippy --package rhizodb --all-targets --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- -D warnings",
+  "cargo clippy --package rhizodb --all-targets --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" -- -D warnings",
   "cargo rustdoc --package rhizodb -- -D warnings",
   "cargo test --workspace --features rhizodb/test-hooks",
+  "cargo test --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" -- engine::session::loom_models",
   "cargo test --package rhizodb --test multi_writer --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- each_step between_its_stages",
   "cargo run --quiet --package rhizodb --example social",
   "cargo run --quiet --package rhizodb --example search",
@@ -47,6 +49,11 @@ run = "cargo test --workspace --exclude tck --no-fail-fast -- --ignored --skip e
 description = "Run the storage, engine, database crash, dump, node meta, property column, adjacency, relationship chunk, graph decoder fuzz, query parameter fuzz, index key, scan, relationship scan, row stream, and replication simulation tests with 100 times the random cases that random runs, as the nightly workflow does"
 env = { RHIZODB_TEST_SCALE = "100" }
 run = "cargo test --release --package rhizodb --lib -- storage:: engine:: database:: dump:: graph::meta graph::node_meta graph::columns graph::adjacency graph::relationships graph::upgrade graph::fuzz query::fuzz query::keys query::scan query::relationship_scan query::stream replication:: --include-ignored --skip engine::bench_tests::"
+
+[tasks.loom]
+description = "Run the loom models of the multi-process session's stores and fences over the real code, in a build made with --cfg loom"
+env = { LOOM_MAX_PREEMPTIONS = "3" }
+run = "cargo test --release --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" --config profile.release.debug-assertions=true -- engine::session::loom_models"
 
 [tasks.random-deep]
 description = "Run the randomized integration tests (isolation history check, kill-and-reopen, replicas killed during apply, model of random transactions, damaged files, concurrent writers and readers, large transactions, killed backups, query reference evaluator, heap growth, snapshots held across checkpoints, threads racing to create one file, random reads on one thread and on four, writers in several processes killed at random and checked for isolation anomalies, shuttle schedules) with 100 times the cases that random runs, then every integration test with each read query that can split forced across four threads"

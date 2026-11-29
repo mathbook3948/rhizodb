@@ -39,6 +39,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Only a crash of the last process of a session leaves a side file behind, and the next open of any process removes it or resets it, so no person needs to remove it.
 - The first process of every session, not only the one that creates the side file, takes the database file's exclusive whole-file lock before it resets the side file, so two side files of one database file, reached through a hard link or another path, never hold two sessions at once.
 - An open that locks the file exclusively fails while a session is open, and a session's open fails while an exclusive open holds the file.
+- An open with multi-process access that finds no database file creates it under an exclusive lock, and when another process creates it at the same moment, it tries the session again for a bounded time instead of failing, so processes that create one new file at once join one session.
 - A database in memory cannot take part in a session.
 - A process opens a file at most once, through a process-wide registry of open files keyed by device and inode, as SQLite's `unixInodeInfo` is, so a second open in the same process fails even through a hard link or another path, since a byte-range lock never conflicts with another lock of its own process.
 - On Windows the registry is keyed by the volume serial number and the 128-bit file id of `FILE_ID_INFO`, since the 64-bit file index is not unique on ReFS.
@@ -101,7 +102,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process holds the checkpoint lock only while it also holds its in-process checkpoint mutex, since a byte-range lock does not keep out another thread of its own process.
 - A process holds its slot's liveness lock exclusively while it is open.
 - A process that gets another slot's liveness lock knows that slot's owner is dead.
-- Locks are taken in the order session lock, write lock, checkpoint lock, and no process that holds the checkpoint lock waits for the write lock, so no two processes wait for each other.
+- Locks are taken in the order gate, session lock, write lock, checkpoint lock, no process waits for the gate while it holds the session lock, and no process that holds the checkpoint lock waits for the write lock, so no two processes wait for each other.
 - On Linux every lock of a session is an open-file-description lock, so closing another descriptor of the file drops none of them.
 - macOS uses classic `fcntl` locks, since its public API offers no open-file-description locks.
 - Where only classic `fcntl` locks exist, as on macOS, a process opens the side file once and never closes a descriptor of it while it is open, since closing any descriptor of a file drops every `fcntl` lock the process holds on it.
@@ -122,6 +123,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A writer that finds a log segment after the one the side file names removes it, as recovery removes an unfinished rollover.
 - A writer that joins a session whose log another writer appended to loads the published header, replays the published log, and opens the log at the published tail, and only a writer that finds no published tail recovers the log.
 - A writer publishes the tail after each record it appends under the lock its catch-up takes, and takes the published tail over before its next append, opening any segment another writer started.
+- The tail is published before the log's last commit, so a writer that dies between the two leaves the last commit behind the tail, and the next holder of the write lock raises it to the tail's before it catches up, since the tail names only durable records.
 - A writer that starts a new segment first removes any file of that name, since only a writer that died before it published a record there could have left one.
 - Every process of a session, a writer included, catches up from a thread of its own while idle, and records its oldest tree and its oldest pin in its slot, since a checkpoint in any other process reads both.
 - A writer that adopts a header records the space it freed as a checkpoint of its own does, so space that a tree of the generation before still reaches stays held.
@@ -141,6 +143,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process adopts only whole checkpoints' headers, which are the only ones the session publishes, so it never loads a stage's tree.
 - A log segment that is gone when a process opens it was released by a checkpoint, so the process adopts the newest header and goes on from its LSN.
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
+- A writer treats that refusal the same way, so on Windows a segment whose permissions deny this process reads as gone to followers and writers alike, rather than failing the open or the catch-up.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
 - A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
 - Catching up with any record another process wrote drops the graph's cached counts of column deltas before a reader begins a snapshot that holds the record, and a reader whose snapshot is older trusts none of the counts kept after that.
@@ -186,7 +189,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A process that closes while others have the file open finishes a checkpoint it is running and then writes nothing to the file or the log.
 - A closing process tries once, without waiting, to turn its shared session lock into an exclusive one, since two closers that each waited for the other's shared lock would deadlock.
 - On Windows, which has no atomic upgrade, the closer makes that try while it holds the gate lock, and takes the shared session lock again when the try fails, so no open finds the session lock free in between.
-- A closer whose try succeeds is the last process of the session, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
+- A closer whose try succeeds is the last process of the session, keeps the gate until it has closed, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
+- The last closer keeps the gate rather than taking it again to remove the side file, since an open that holds the gate waits for the session lock, which the closer holds exclusively.
 - A closer whose try fails writes nothing and closes, so when the last processes close together the next session's first process recovers the log.
 - An automatic compaction that finds a slot below the durable generation marks itself due and runs once the checkpoint thread's poll finds every slot at the durable generation, as it defers for older trees in one process today.
 - `compact` shrinks the file only as far as the trees of other processes allow.
@@ -265,6 +269,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The simulation runs each process of a session as an engine in one test process, on the simulated file system and a simulated side file, and is deterministic for a seed.
 - A simulated kill drops a process's locks, memory, and slot owner, and keeps the files, the page cache, and the side file.
 - A simulated power loss also drops the side file and every write since the last sync.
+- Loom models run the session's own claim of a slot, hold of a generation, publish of a header, and search for the oldest generation over side-file words that a build made with `--cfg loom` takes from loom, so they explore orders that Shuttle's sequentially consistent interleavings never show.
+- Loom checks sequentially consistent accesses only as acquire-release, so a fence that a model needs guards against that weaker order, or against those accesses ever being weakened, and is not shown to be needed by the code's sequentially consistent accesses alone.
 - Shuttle models in the `interleavings` crate explore the election and the removal of the side file, the join against a checkpoint's reuse, catch-up and adoption, and the reclaim of a slot across interleavings of processes, each beside an order that would break it, which the model shows failing.
 - Kill tests spawn the test binary as child processes that write numbered commits and read snapshots, kill them at random points, and check that each snapshot every survivor read is a prefix of the reported commits, that the next writer goes on, that a dead process's slot is reclaimed, and that the file reopened alone passes `check` with every reported commit.
 - Phase 3's kill tests kill readers and the writer, and phase 4's add writers in several processes racing for the write lock, checked by the isolation history check across processes.

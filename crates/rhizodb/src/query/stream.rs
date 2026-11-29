@@ -33,8 +33,11 @@ use super::plan::Slot;
 use super::plan::UpdateClause;
 use super::seek;
 
-/// How a streamed run ended: with every row it gave passed on, or with an error that applying
-/// its clauses in turn might raise differently, so they must run that way instead.
+const MAX_STREAMED_STAGES: usize = 32;
+
+/// How a streamed run ended: with every row it gave passed on, or unfinished, so its clauses
+/// must run in turn instead. A run ends unfinished when it would hold too many stages, or with
+/// an error that applying its clauses in turn might raise differently.
 pub(crate) enum Streamed {
     Done,
     Redo,
@@ -264,6 +267,10 @@ impl<T: ReadTransaction> Env<'_, T> {
         rows: &[Row],
         sink: &mut dyn FnMut(Row, bool) -> Result<bool, Error>,
     ) -> Result<Streamed, Error> {
+        let outer = self.streaming.get();
+        if outer + clauses.len() > MAX_STREAMED_STAGES {
+            return Ok(Streamed::Redo);
+        }
         let Some((stages, exact)) = self.stages(clauses, rows.len() == 1) else {
             return Ok(Streamed::Redo);
         };
@@ -275,7 +282,10 @@ impl<T: ReadTransaction> Env<'_, T> {
             failed: None,
             sink: &mut sink,
         };
-        match stream.run(rows) {
+        self.streaming.set(outer + clauses.len());
+        let ran = stream.run(rows);
+        self.streaming.set(outer);
+        match ran {
             Ok(()) => Ok(Streamed::Done),
             Err(error) => match stream.failed {
                 Some(at) if stream.exact(at) => Err(error),
