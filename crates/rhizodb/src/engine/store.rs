@@ -625,6 +625,14 @@ fn held_header(session: &Session) -> Result<Header, EngineError> {
         let header = session
             .published_header()?
             .ok_or_else(|| EngineError::corrupt("a multi-process session published no header"))?;
+        crash_point::reached("header-loaded");
+        debug_assert!(
+            (1..=header.generation).contains(&session.held_generation()),
+            "a joiner's slot holds generation {} as it loads header {}, so a checkpoint may \
+             reuse that header's blocks before the joiner holds it",
+            session.held_generation(),
+            header.generation
+        );
         session.hold_generation(header.generation);
         let still = session.published_header()?.map(|newest| newest.generation);
         if still == Some(header.generation) {
@@ -1107,6 +1115,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         for _ in 0..JOIN_TRIES {
             let header = held_header(session)?;
             let until = session.log_end();
+            crash_point::reached("bound-read");
             let last_segment = session
                 .published_tail()
                 .map_or(u64::MAX, |tail| tail.segment);
@@ -2313,6 +2322,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         let mut applied = false;
         for _ in 0..JOIN_TRIES {
             let until = session.log_end();
+            crash_point::reached("bound-read");
             let last_segment = session
                 .published_tail()
                 .map_or(u64::MAX, |tail| tail.segment);

@@ -3100,3 +3100,123 @@ fn every_process_dying_after_a_trim_over_a_dead_stage_leaves_a_file_that_opens()
         reopened.check().unwrap();
     }
 }
+
+// ast-grep-ignore
+// A joiner that loaded the published header and has not stored its generation yet sees another process publish newer checkpoints and compact, and still reads every commit whole, since the generation it claimed with its slot keeps every tree from it on.
+#[test]
+fn a_joiner_reads_every_commit_whole_when_checkpoints_land_between_loading_a_header_and_holding_it()
+{
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    for round in 1..5 {
+        put_round(&writer_engine, round, 64);
+    }
+    writer_engine.checkpoint().unwrap();
+    let churner = Arc::clone(&writer_engine);
+    crate::engine::crash_point::die_at(Some((
+        "header-loaded",
+        1,
+        Box::new(move || {
+            for round in 5..9 {
+                put_round(&churner, round, 64);
+                churner.checkpoint().unwrap();
+                churner.compact().unwrap();
+            }
+        }),
+    )));
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    let joiner = joined.unwrap();
+    joiner.catch_up().unwrap();
+    assert_eq!(round_seen(&joiner, 64), 8);
+    joiner.check().unwrap();
+}
+
+// ast-grep-ignore
+// Rolls the log of `writer` over once more every time this thread reads the log's bounds, `left` more times, and counts the reads.
+fn roll_at_every_bound_read(writer: Arc<Engine<SimFs>>, reads: Arc<AtomicU64>, left: u64) {
+    if left == 0 {
+        return;
+    }
+    crate::engine::crash_point::die_at(Some((
+        "bound-read",
+        1,
+        Box::new(move || {
+            let round = 100 + reads.fetch_add(1, Ordering::SeqCst);
+            put_round(&writer, round, 64);
+            roll_at_every_bound_read(writer, reads, left - 1);
+        }),
+    )));
+}
+
+// ast-grep-ignore
+// A process reads the log's end before the published tail, so a tail that moves into a new segment between the two reads still bounds a scan that reaches that end.
+#[test]
+fn a_catch_up_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    let follower = reader(&fs, 0).unwrap();
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let caught = follower.catch_up();
+    crate::engine::crash_point::die_at(None);
+    caught.unwrap();
+    assert!(
+        reads.load(Ordering::SeqCst) <= 2,
+        "a catch-up read the log's bounds {} times while the tail moved between its reads",
+        reads.load(Ordering::SeqCst)
+    );
+    assert!(round_seen(&follower, 64) >= 2);
+}
+
+// ast-grep-ignore
+// A join reads the log's end before the published tail too, so a tail that moves into a new segment between the two reads still bounds the replay of a process that joins.
+#[test]
+fn a_join_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_at_once() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, churning()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    roll_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    assert!(
+        joined.is_ok() && reads.load(Ordering::SeqCst) <= 2,
+        "a join read the log's bounds {} times while the tail moved between its reads: {:?}",
+        reads.load(Ordering::SeqCst),
+        joined.err()
+    );
+}
+
+// ast-grep-ignore
+// A writer stores the tail's words before the log's end, so a process that reads between the two stores finds a tail at least as far as the end it reads.
+#[test]
+fn a_catch_up_between_the_two_stores_of_a_published_tail_completes() {
+    let fs = SimFs::new();
+    let writer_engine = writer(&fs, churning()).unwrap();
+    put_round(&writer_engine, 1, 64);
+    let follower = Arc::new(reader(&fs, 0).unwrap());
+    let between = Arc::clone(&follower);
+    let caught = Arc::new(std::sync::Mutex::new(None));
+    let outcome = Arc::clone(&caught);
+    crate::engine::crash_point::die_at(Some((
+        "tail-words-written",
+        1,
+        Box::new(move || {
+            *outcome.lock().unwrap() = Some(between.catch_up().map_err(|error| error.to_string()));
+        }),
+    )));
+    put_round(&writer_engine, 2, 64);
+    crate::engine::crash_point::die_at(None);
+    let caught = caught.lock().unwrap().take();
+    assert_eq!(
+        caught,
+        Some(Ok(())),
+        "a catch-up between the tail's two stores failed"
+    );
+    follower.catch_up().unwrap();
+    assert_eq!(round_seen(&follower, 64), 2);
+}
