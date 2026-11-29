@@ -2690,7 +2690,7 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // A whole header in the file that the session never published was written by a process that died before it published it; a staged one is never adopted, but the next header must outrank it.
+    // A whole header in the file that the session never published was written by a process that died before it published it; a staged one is never adopted, and this process's header outranks it at once.
     fn adopt_newest(&self, session: &Session) -> Result<bool, EngineError> {
         self.catch_up_holding(lock(&self.follow), true)?;
         let (found, _) = read_header(self.pages.file())?;
@@ -2707,9 +2707,23 @@ impl<F: FileSystem + 'static> Shared<F> {
             return Ok(false);
         }
         if found.generation > durable.header.generation {
-            durable.header.generation = found.generation;
+            self.outrank(&mut durable, found.generation)?;
         }
         Ok(true)
+    }
+
+    // ast-grep-ignore
+    // Writes this process's durable header again above `found`, a staged header of a process that died, before this checkpoint trims or reuses the blocks only that header reaches, so an open after every process died loads this tree; a torn write leaves that header, whose blocks are still whole.
+    fn outrank(&self, durable: &mut Durable, found: u64) -> Result<(), EngineError> {
+        let header = Header {
+            generation: found + 1,
+            ..durable.header
+        };
+        self.pages
+            .write_header(&header, &self.retained_area(&header))?;
+        durable.header = header;
+        self.publish_header(&header);
+        Ok(())
     }
 
     fn freeze(&self, writer: &mut Writer<F>, wait: bool) -> Option<Job> {
@@ -2838,6 +2852,7 @@ impl<F: FileSystem + 'static> Shared<F> {
     fn write_checkpoint(&self, job: &Job, clean: bool) -> Result<Arc<Tree>, EngineError> {
         let mut durable = lock(&self.durable);
         self.trim(&mut durable)?;
+        crash_point::reached("checkpoint-trimmed");
         let changes = job.frozen.newest();
         if changes.is_empty() && !durable.header.catalog.is_null() && !self.can_move_down(&durable)
         {
