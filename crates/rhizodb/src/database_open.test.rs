@@ -277,3 +277,91 @@ fn every_failure_of_an_open_after_a_crash_leaves_a_file_that_opens_with_every_co
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+fn docs(db: &Database) -> Result<i64, Error> {
+    let rows = db
+        .execute("MATCH (d:Doc) RETURN count(d)", &Parameters::new())?
+        .rows()
+        .to_vec();
+    match rows.as_slice() {
+        [row] => match row.as_slice() {
+            [Value::Integer(found)] => Ok(*found),
+            other => panic!("a count gave {other:?}"),
+        },
+        other => panic!("a count gave {other:?}"),
+    }
+}
+
+fn insert_more(db: &Database, from: i64, to: i64) -> Result<(), Error> {
+    for k in from..to {
+        db.execute(
+            "INSERT (:Doc {k: $k, text: 'more'})",
+            &Parameters::from([("k".to_owned(), Value::Integer(k))]),
+        )?;
+    }
+    Ok(())
+}
+
+// ast-grep-ignore
+// A failure at each operation of an open that joins a session after its first process published the log's tail leaves the first process writing and every reported commit in the file, whether the page cache survives or a power loss follows.
+#[test]
+fn every_failure_of_an_open_that_joins_a_session_keeps_every_reported_commit() {
+    use crate::engine::sim_fs::Failure;
+    let mut findings = Vec::new();
+    for (fresh, found) in [(closed as fn() -> SimFs, 15), (crashed, 40)] {
+        let mut opened = 0;
+        for fail_at in 0.. {
+            let fs = fresh();
+            let first = open_shared(&fs, false).unwrap();
+            insert(&first, found, found + 5);
+            let mut reported = found + 5;
+            fs.fail_after(fail_at, Failure::Once);
+            let joined = open_shared(&fs, false);
+            fs.heal();
+            let failed = joined.is_err();
+            let what = format!("{found} commits, fail at {fail_at}, the join failing {failed}");
+            if let Ok(joiner) = &joined {
+                let read = docs(joiner);
+                if read.as_ref().ok() != Some(&reported) {
+                    findings.push(format!("{what}: the joiner reads {read:?} of {reported}"));
+                }
+                insert(joiner, reported, reported + 3);
+                reported += 3;
+            }
+            drop(joined);
+            match insert_more(&first, reported, reported + 3) {
+                Ok(()) => reported += 3,
+                Err(error) => findings.push(format!("{what}: the first process fails {error}")),
+            }
+            let read = docs(&first);
+            if read.as_ref().ok() != Some(&reported) {
+                findings.push(format!(
+                    "{what}: the first process reads {read:?} of {reported}"
+                ));
+            }
+            for (image, crash) in [
+                (fs.crash(Crash::KeepUnsynced), "kept"),
+                (fs.crash(Crash::DropUnsynced), "lost"),
+            ] {
+                let read = open(&image, false).and_then(|db| docs(&db));
+                if read.as_ref().ok() != Some(&reported) {
+                    findings.push(format!(
+                        "{what}, unsynced writes {crash}: reopened, it reads {read:?} of {reported}"
+                    ));
+                }
+            }
+            drop(first);
+            if !failed {
+                opened += 1;
+                if opened > 3 {
+                    assert!(
+                        fail_at > 20,
+                        "{found} commits: only {fail_at} operations failed"
+                    );
+                    break;
+                }
+            }
+        }
+    }
+    assert!(findings.is_empty(), "{findings:#?}");
+}
