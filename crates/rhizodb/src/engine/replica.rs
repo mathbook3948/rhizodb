@@ -498,7 +498,11 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// Applies `changes` to a replica in order: logs each record that follows the last one held,
     /// under the writer lock, and skips each one already held in the same epoch. Stops at the
     /// first record it refuses, with the earlier ones applied.
-    pub(crate) fn apply_changes(&self, changes: &Decoded) -> Result<(), EngineError> {
+    pub(crate) fn apply_changes(
+        &self,
+        changes: &Decoded,
+        before_applying: impl FnOnce(),
+    ) -> Result<(), EngineError> {
         self.writable("apply changes")?;
         let shared = &*self.shared;
         let mut writer = self.lock_writer()?;
@@ -536,6 +540,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         let seen = lock(&shared.identity).replication.seen_term;
         let mut offered = changes.after.clone();
         let mut offered_chain = changes.after_chain;
+        let mut before_applying = Some(before_applying);
         {
             let epochs = lock(&shared.epochs);
             let held = epoch_at(&epochs, changes.after_lsn);
@@ -606,6 +611,9 @@ impl<F: FileSystem + 'static> Engine<F> {
             }
             if !begins && offered != newest {
                 return Err(self.conflict(&epochs, &writer, seen, (offered, record.lsn, chain)));
+            }
+            if let Some(before_applying) = before_applying.take() {
+                before_applying();
             }
             self.apply_record(&mut writer, change)?;
             offered_chain = chain;
