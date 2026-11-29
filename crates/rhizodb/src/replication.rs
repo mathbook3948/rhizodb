@@ -772,7 +772,10 @@ impl Database {
     /// waits up to `wait` for the open write transaction to end and records that the writer
     /// stepped down, so the file opens as a replica from then on. When the wait runs out it
     /// fails with [`ErrorKind::WriterBusy`] and the database stays [fenced](Role::Fenced), and
-    /// calling it again once the transaction ended finishes the demotion.
+    /// calling it again once the transaction ended finishes the demotion. On the thread that
+    /// holds the open write transaction it fails with
+    /// [`ErrorKind::WriteTransactionOnThisThread`] before it fences anything, so the database
+    /// takes writes as before.
     ///
     /// The next writer applies the changes up to the final position and promotes with a higher
     /// term, so a planned handover loses no write.
@@ -789,6 +792,7 @@ impl Database {
             .storage()
             .writable("step down")
             .map_err(engine_error)?;
+        self.graph.refuse_on_writer_thread()?;
         self.graph.set_replica(true);
         self.graph
             .maintain(|engine| engine.demote(wait))?
