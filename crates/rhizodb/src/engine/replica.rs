@@ -417,7 +417,8 @@ impl<F: FileSystem + 'static> Engine<F> {
     /// The records after `after` that readers see, from the log segments still on disk, sealed
     /// for a batch of changes. They stop at the first record past `max_bytes`, but hold at least
     /// one record when there is any. Fails as diverged when the first record does not follow
-    /// the chain hash `after_chain`.
+    /// the chain hash `after_chain`. It reads no record of a segment at or past the first LSN of
+    /// the segment after it, as [`follow_published`] does.
     pub(crate) fn read_changes(
         &self,
         after: u64,
@@ -453,6 +454,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         };
         let mut records = Vec::new();
         let mut bytes = 0;
+        let mut full = false;
         let mut segment = Some(segment);
         for index in first..sequences.len() {
             let (file, header) = match segment.take() {
@@ -467,7 +469,11 @@ impl<F: FileSystem + 'static> Engine<F> {
                     Err(error) => return Err(error),
                 },
             };
-            let done = read_segment(&file, &header, after, upto, &mut |record, prev| {
+            let bound = sequences
+                .get(index + 1)
+                .and_then(|next| open_segment(fs, &shared.name, *next, database_id).ok())
+                .map_or(upto, |(_, next)| upto.min(next.first_lsn.saturating_sub(1)));
+            let done = read_segment(&file, &header, after, bound, &mut |record, prev| {
                 if records.is_empty() && prev.is_some_and(|prev| prev != after_chain) {
                     let epochs = lock(&shared.epochs);
                     let held = epoch_at(&epochs, after);
@@ -479,13 +485,15 @@ impl<F: FileSystem + 'static> Engine<F> {
                     ));
                 }
                 if !records.is_empty() && bytes + record.len() > max_bytes {
+                    full = true;
                     return Ok(true);
                 }
                 bytes += record.len();
                 records.push(reseal(record)?);
-                Ok(bytes >= max_bytes)
+                full = bytes >= max_bytes;
+                Ok(full)
             })?;
-            if done {
+            if full || (done && bound >= upto) {
                 break;
             }
         }
@@ -994,6 +1002,26 @@ pub(crate) struct Cursor {
     at: Option<(u64, u64, u64, u64)>,
 }
 
+// ast-grep-ignore
+// The last LSN a published segment `sequence` may hold: one before the first LSN of the segment after it, when that one is published, so a record that a writer that died left past the end of `sequence` and that no writer since wrote over is never read in place of the record the next segment holds at its LSN. A next segment that does not open, as an empty one a crash left, bounds nothing, and the read that reaches it reports why.
+fn next_segment_start<F: FileSystem>(
+    fs: &F,
+    name: &str,
+    header: &Header,
+    sequence: u64,
+    last_segment: u64,
+) -> u64 {
+    if sequence >= last_segment {
+        return u64::MAX;
+    }
+    match open_segment(fs, name, sequence + 1, header.database_id) {
+        Ok((_, following)) if following.salt == header.wal.salt => {
+            following.first_lsn.saturating_sub(1)
+        }
+        _ => u64::MAX,
+    }
+}
+
 /// Hands each record of the log that `header` starts, from LSN `next` up to `until`, to
 /// `apply`, reading on from `cursor` when it points at `next`, and returns whether it reached
 /// `until`. It reads no segment past `last_segment`, which the session's published tail names,
@@ -1063,8 +1091,9 @@ pub(crate) fn follow_published<F: FileSystem>(
             return Ok(false);
         }
         let seed = segment.record_seed();
+        let upto = until.min(next_segment_start(fs, name, header, sequence, last_segment));
         let (_, end) =
-            read_segment_from(&file, &segment, start, next - 1, until, &mut |bytes, _| {
+            read_segment_from(&file, &segment, start, next - 1, upto, &mut |bytes, _| {
                 let (record, _) = decode_record(seed, &bytes).map_err(|refused| match refused {
                     NotRecord::Refused(error) => error,
                     NotRecord::End | NotRecord::Invalid(_) => {
@@ -1124,7 +1153,8 @@ pub(crate) fn replay_published<F: FileSystem>(
             return Ok(false);
         }
         let seed = segment.record_seed();
-        read_segment(&file, &segment, next - 1, until, &mut |bytes, _| {
+        let upto = until.min(next_segment_start(fs, name, header, sequence, last_segment));
+        read_segment(&file, &segment, next - 1, upto, &mut |bytes, _| {
             let (record, _) = decode_record(seed, &bytes).map_err(|refused| match refused {
                 NotRecord::Refused(error) => error,
                 NotRecord::End | NotRecord::Invalid(_) => {

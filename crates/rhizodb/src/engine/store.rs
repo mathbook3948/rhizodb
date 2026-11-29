@@ -2086,6 +2086,16 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     #[cfg(test)]
+    /// The segment this process's log appends to.
+    pub(crate) fn log_segment(&self) -> u64 {
+        lock(&self.shared.writer)
+            .wal
+            .as_ref()
+            .and_then(|wal| wal.tail().ok())
+            .map_or(0, |(segment, _, _)| segment)
+    }
+
+    #[cfg(test)]
     pub(crate) fn extents(&self) -> ExtentTable {
         lock(&self.shared.durable).extents.clone()
     }
