@@ -115,6 +115,13 @@ fn arithmetic_precedence_and_associativity() {
         ("-a ^ 2", "(^ (neg a) 2)"),
         ("1 - -1", "(- 1 -1)"),
         ("1--1", "(- 1 -1)"),
+        ("a + b - c || d", "(|| (- (+ a b) c) d)"),
+        ("a * b + c * d / e - f", "(- (+ (* a b) (/ (* c d) e)) f)"),
+        ("(a + b) + c + d", "(+ (+ (+ a b) c) d)"),
+        (
+            "a + b + c = d + e + f",
+            "(cmp (+ (+ a b) c) = (+ (+ d e) f))",
+        ),
     ]);
 }
 

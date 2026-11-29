@@ -47,12 +47,12 @@ use super::plan::Step;
 use super::plan::SubqueryKind;
 use super::plan::UpdateClause;
 use super::seek;
-use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
 use super::shape::binary_error;
 use super::shape::index_error;
 use super::shape::label_test_error;
+use super::shape::operated_shape;
 use super::shape::procedure_parameter;
 use super::shape::slice_bound_error;
 use super::shape::slice_error;
@@ -1396,31 +1396,21 @@ impl Binder<'_> {
                 | ast::BinaryOp::EndsWith
                 | ast::BinaryOp::Contains
                 | ast::BinaryOp::RegexMatch => Some(Shape::Boolean),
-                ast::BinaryOp::Concat => {
-                    let lhs = self.shape(lhs, scope)?;
-                    let rhs = self.shape(rhs, scope)?;
-                    (lhs == rhs && matches!(lhs, Shape::String | Shape::List)).then_some(lhs)
-                }
-                ast::BinaryOp::Add
+                ast::BinaryOp::Concat
+                | ast::BinaryOp::Add
                 | ast::BinaryOp::Subtract
                 | ast::BinaryOp::Multiply
                 | ast::BinaryOp::Divide
                 | ast::BinaryOp::Modulo
                 | ast::BinaryOp::Power => {
-                    let lhs = self.shape(lhs, scope)?;
-                    let rhs = self.shape(rhs, scope)?;
-                    (NUMBER.contains(&lhs) && NUMBER.contains(&rhs)).then_some(
-                        if lhs == Shape::Integer
-                            && rhs == Shape::Integer
-                            && *op != ast::BinaryOp::Power
-                        {
-                            Shape::Integer
-                        } else {
-                            Shape::Float
-                        },
-                    )
+                    operated_shape(*op, self.shape(lhs, scope)?, self.shape(rhs, scope)?)
                 }
             },
+            ast::Expr::Chain { first, rest } => rest
+                .iter()
+                .try_fold(self.shape(first, scope)?, |lhs, (op, rhs)| {
+                    operated_shape(*op, lhs, self.shape(rhs, scope)?)
+                }),
             _ => None,
         }
     }
@@ -1708,6 +1698,7 @@ impl Binder<'_> {
             }
             ast::Expr::Unary { op, operand } => self.unary(*op, operand, scope, mode),
             ast::Expr::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, scope, mode),
+            ast::Expr::Chain { first, rest } => self.chain(first, rest, scope, mode),
             ast::Expr::Comparison { first, rest } => self.comparison(first, rest, scope, mode),
             ast::Expr::IsNull { operand, negated } => Ok(Expr::IsNull {
                 operand: self.boxed(operand, scope, mode)?,
@@ -1980,6 +1971,48 @@ impl Binder<'_> {
             });
         }
         Ok(Expr::Binary(op, bound_lhs, bound_rhs))
+    }
+
+    fn chain(
+        &mut self,
+        first: &ast::Expr,
+        rest: &[(ast::BinaryOp, ast::Expr)],
+        scope: &Scope,
+        mode: &mut Mode<'_>,
+    ) -> Result<Expr, Error> {
+        let named = named_prefix(first, rest, mode);
+        let (head, mut left) = if named == 0 {
+            (self.expr(first, scope, mode)?, self.shape(first, scope))
+        } else {
+            let prefix = chained_ast(first, &rest[..named]);
+            (self.expr(&prefix, scope, mode)?, self.shape(&prefix, scope))
+        };
+        let mut chain = Vec::with_capacity(rest.len() - named);
+        for (op, operand) in &rest[named..] {
+            chain.push((*op, self.expr(operand, scope, mode)?));
+            let right = self.shape(operand, scope);
+            if let (Some(left), Some(right)) = (left, right) {
+                self.reject(binary_error(*op, left, right), || {
+                    format!("{op:?} cannot take a {left:?} and a {right:?}")
+                });
+            }
+            left = left
+                .zip(right)
+                .and_then(|(lhs, rhs)| operated_shape(*op, lhs, rhs));
+        }
+        let closed = if is_closed(&head) {
+            chain
+                .iter()
+                .take_while(|(_, operand)| is_closed(operand))
+                .count()
+        } else {
+            0
+        };
+        if closed == 0 || closed == chain.len() {
+            return Ok(chained(head, chain));
+        }
+        let open = chain.split_off(closed);
+        Ok(chained(chained(head, chain), open))
     }
 
     fn comparison(
@@ -2579,6 +2612,11 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
                 .chain([from, to].into_iter().flatten().map(|bound| &**bound))
                 .collect(),
         ),
+        Expr::Chain(first, rest) => Parts::always(
+            std::iter::once(&**first)
+                .chain(rest.iter().map(|(_, operand)| operand))
+                .collect(),
+        ),
         Expr::Comparison(first, rest) => Parts::always(
             std::iter::once(&**first)
                 .chain(rest.iter().map(|(_, operand)| operand))
@@ -2721,6 +2759,57 @@ fn aggregate_function(name: &str) -> Option<AggregateFunction> {
         .iter()
         .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
         .map(|(_, function)| *function)
+}
+
+fn chained(first: Expr, mut rest: Vec<(ast::BinaryOp, Expr)>) -> Expr {
+    match rest.len() {
+        0 => first,
+        1 => {
+            let (op, rhs) = rest.remove(0);
+            Expr::Binary(op, Box::new(first), Box::new(rhs))
+        }
+        _ => Expr::Chain(Box::new(first), rest),
+    }
+}
+
+fn chained_ast(first: &ast::Expr, rest: &[(ast::BinaryOp, ast::Expr)]) -> ast::Expr {
+    match rest {
+        [(op, rhs)] => ast::Expr::Binary {
+            op: *op,
+            lhs: Box::new(first.clone()),
+            rhs: Box::new(rhs.clone()),
+        },
+        _ => ast::Expr::Chain {
+            first: Box::new(first.clone()),
+            rest: rest.to_vec(),
+        },
+    }
+}
+
+fn named_prefix(first: &ast::Expr, rest: &[(ast::BinaryOp, ast::Expr)], mode: &Mode<'_>) -> usize {
+    let named: &[(ast::Expr, Slot)] = match mode {
+        Mode::Projected(projected) => projected.items,
+        Mode::Grouped(grouping) => &grouping.keys,
+        Mode::Plain | Mode::Constant => return 0,
+    };
+    named
+        .iter()
+        .filter_map(|(item, _)| match item {
+            ast::Expr::Binary { op, lhs, rhs } => {
+                (rest.len() > 1 && **lhs == *first && rest[0].0 == *op && rest[0].1 == **rhs)
+                    .then_some(1)
+            }
+            ast::Expr::Chain {
+                first: item_first,
+                rest: item_rest,
+            } => (item_rest.len() < rest.len()
+                && **item_first == *first
+                && rest.starts_with(item_rest))
+            .then_some(item_rest.len()),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn any_of(mut tests: Vec<Expr>) -> Option<Expr> {
@@ -3157,6 +3246,9 @@ fn children_outside_bodies(expr: &ast::Expr) -> Vec<&ast::Expr> {
         ast::Expr::HasLabels { operand, .. } => vec![operand],
         ast::Expr::Unary { operand, .. } => vec![operand],
         ast::Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
+        ast::Expr::Chain { first, rest } => std::iter::once(first.as_ref())
+            .chain(rest.iter().map(|(_, operand)| operand))
+            .collect(),
         ast::Expr::Comparison { first, rest } => std::iter::once(first.as_ref())
             .chain(rest.iter().map(|(_, operand)| operand))
             .collect(),
@@ -3207,6 +3299,17 @@ fn kind_of(expr: &ast::Expr, scope: &Scope) -> Kind {
             } else {
                 Kind::Unknown
             }
+        }
+        ast::Expr::Chain { first, rest } => {
+            rest.iter()
+                .fold(kind_of(first, scope), |lhs, (op, rhs)| match op {
+                    ast::BinaryOp::Add
+                        if lhs != Kind::Value || kind_of(rhs, scope) != Kind::Value =>
+                    {
+                        Kind::Unknown
+                    }
+                    _ => Kind::Value,
+                })
         }
         ast::Expr::Literal(_)
         | ast::Expr::Map(_)

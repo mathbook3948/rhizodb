@@ -38,9 +38,10 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - In such a session only the last process to close checkpoints the whole log and removes its segments, as `multi-process.md` decides.
 - Opening an empty file with no log segments creates a new database in its place.
 - The write-ahead log is a separate log made of segment files next to the database file.
-- An open resolves the database path once, following every symlink and `..`, and finds the segments and the staging file beside the file it reaches, under that file's name, so every path to one file finds the same log.
+- An open resolves the database path once, following every symlink and `..`, and finds the segments, the staging file, and the `-shm` file beside the file it reaches, under the name its directory stores for that file, so every path to one file finds the same log, whatever letter case, short name, or trailing dots the path spells the name with.
+- An open of a database file that does not exist yet names it, and its log, as the path does once the operating system normalizes it, which is the name the file is created under.
 - An open through a symlink whose target does not exist creates the database file at the target and keeps the symlink.
-- An open on Unix refuses a database file with more than one hard link, since each name would find its own log.
+- An open refuses a database file with more than one hard link, on Windows as on Unix, since each name would find its own log.
 - An open that is not read-only moves segments that a release before the fix named after the symlink it was given, beside that symlink, to the file, when the log beside the file is missing or exactly continues the moved segments.
 - The move holds the file's lock, is refused where the file system has no locks, and first replays the moved segments with the file's own log as a read-only open, moving nothing and naming the segment files when that fails.
 - The move renames the newest segment first and syncs both directories after each, so a crash mid-move leaves the file without the start of its log, which an open through any other path refuses, and the next open through the symlink finishes.

@@ -486,6 +486,21 @@ impl Changes {
     }
 }
 
+fn history_of(epochs: Vec<Epoch>) -> History {
+    History {
+        entries: epochs
+            .into_iter()
+            .map(|epoch| HistoryEntry {
+                term: epoch.term,
+                writer_id: epoch.writer_id,
+                start_lsn: epoch.start_lsn,
+                end_lsn: (epoch.ended_lsn != 0).then_some(epoch.ended_lsn),
+                incarnation: epoch.incarnation,
+            })
+            .collect(),
+    }
+}
+
 fn top(epochs: &[Epoch]) -> EpochId {
     epochs
         .last()
@@ -533,6 +548,12 @@ impl Database {
     /// it fails again.
     pub fn position(&self) -> Position {
         let _ = self.graph.catch_up();
+        self.graph
+            .storage()
+            .with_follow_held(|| self.position_followed())
+    }
+
+    fn position_followed(&self) -> Position {
         let engine = self.graph.storage();
         let (epoch, lsn, chain) = engine.position();
         Position::of(epoch, lsn, chain).in_database(engine.lineage())
@@ -550,35 +571,25 @@ impl Database {
     /// Every term this database has followed or been the writer of, oldest first.
     pub fn history(&self) -> History {
         let _ = self.graph.catch_up();
-        History {
-            entries: self
-                .graph
-                .storage()
-                .epochs()
-                .into_iter()
-                .map(|epoch| HistoryEntry {
-                    term: epoch.term,
-                    writer_id: epoch.writer_id,
-                    start_lsn: epoch.start_lsn,
-                    end_lsn: (epoch.ended_lsn != 0).then_some(epoch.ended_lsn),
-                    incarnation: epoch.incarnation,
-                })
-                .collect(),
-        }
+        let engine = self.graph.storage();
+        history_of(engine.with_follow_held(|| engine.epochs()))
     }
 
     /// How the history of a database at `remote` whose terms are `remote_history` relates to
     /// this one's, so a host can tell which side applies changes from the other and which must
     /// install a snapshot.
     pub fn compare_lineage(&self, remote_history: &History, remote: &Position) -> Lineage {
-        let local = self.position();
+        let _ = self.graph.catch_up();
+        let engine = self.graph.storage();
+        let (local, epochs) =
+            engine.with_follow_held(|| (self.position_followed(), engine.epochs()));
         if local.database_id != 0
             && remote.database_id != 0
             && local.database_id != remote.database_id
         {
             return Lineage::DifferentDatabase;
         }
-        let mine = self.history();
+        let mine = history_of(epochs);
         let common = mine
             .entries
             .iter()
@@ -632,7 +643,7 @@ impl Database {
     pub fn changes_since(&self, position: &Position, max_bytes: usize) -> Result<Changes, Error> {
         self.graph.catch_up()?;
         let engine = self.graph.storage();
-        let local = self.position();
+        let local = engine.with_follow_held(|| self.position_followed());
         if position.database_id != 0
             && local.database_id != 0
             && position.database_id != local.database_id
@@ -643,8 +654,8 @@ impl Database {
             )));
         }
         engine.observe_term(position.term).map_err(engine_error)?;
-        let local = self.position();
-        let epochs = engine.epochs();
+        let (local, epochs) =
+            engine.with_follow_held(|| (self.position_followed(), engine.epochs()));
         let asked = position.epoch();
         let records = if position.lsn <= local.lsn {
             let held = epoch_at(&epochs, position.lsn);

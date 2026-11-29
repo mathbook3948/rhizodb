@@ -214,7 +214,7 @@ fn deeply_nested_query_text_is_a_syntax_error_on_a_small_stack() {
         format!("RETURN {}1{}", "(".repeat(depth), ")".repeat(depth)),
         format!("RETURN {}1{}", "[".repeat(depth), "]".repeat(depth)),
         format!("RETURN {}true", "NOT ".repeat(depth)),
-        format!("RETURN 1{}", " + 1".repeat(depth)),
+        format!("RETURN {}1", "1 + (".repeat(depth)),
         format!("MATCH (n) WHERE {}true RETURN n", "NOT ".repeat(depth)),
         format!("RETURN {}", "exists { MATCH (a) WHERE ".repeat(depth)),
         format!("RETURN {}", "COUNT { MATCH (a) WHERE ".repeat(depth)),
@@ -424,6 +424,18 @@ fn long_flat_chains_of_logic_comparisons_and_tests_run_on_a_small_stack() {
         ),
         format!("RETURN toInteger(true{})", " AND true".repeat(20_000)),
         format!("RETURN toInteger(0 < 1{})", " <= 1".repeat(20_000)),
+        format!("RETURN 1{}", " + 1 - 1".repeat(10_000)),
+        format!("RETURN 1{}", " * 1 / 1".repeat(10_000)),
+        format!("RETURN toInteger(1.0{})", " ^ 1".repeat(20_000)),
+        format!("RETURN size(''{} || 'a')", " || ''".repeat(20_000)),
+        format!(
+            "MATCH (n:L) WHERE n.a{} = 7 RETURN count(*)",
+            " + 0".repeat(20_000)
+        ),
+        format!(
+            "MATCH (n:L) RETURN sum(n.a{}) / 20007",
+            " + 0".repeat(20_000)
+        ),
     ];
     on_small_stack(|| {
         for text in &texts {
@@ -447,6 +459,8 @@ fn nesting_just_inside_the_parser_limit_runs_on_a_small_stack() {
                 format!("RETURN size({}1{})", "[".repeat(depth), "]".repeat(depth)),
                 format!("RETURN {}true", "NOT ".repeat(depth)),
                 format!("RETURN 1{}", " + 1".repeat(depth)),
+                format!("RETURN {}1{}", "1 + (".repeat(depth), ")".repeat(depth)),
+                format!("RETURN {}1{}", "1 * 2 - (".repeat(depth), ")".repeat(depth)),
                 format!("MATCH (n) WHERE {}true RETURN n", "NOT ".repeat(depth)),
                 format!(
                     "RETURN {}1{}",

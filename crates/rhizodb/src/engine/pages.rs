@@ -3,6 +3,8 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::PoisonError;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
 use super::blob::BlobRef;
 use super::blob::RUN_PAYLOAD_LIMIT;
@@ -82,6 +84,7 @@ pub(crate) struct Pages<B: BlockFile> {
     seed: u64,
     slots: RwLock<HashMap<ExtentId, u64>>,
     cache: Cache,
+    synced: AtomicU64,
 }
 
 impl<B: BlockFile> Pages<B> {
@@ -91,7 +94,20 @@ impl<B: BlockFile> Pages<B> {
             seed,
             slots: RwLock::default(),
             cache: Cache::new(cache_bytes),
+            synced: AtomicU64::new(0),
         }
+    }
+
+    /// The newest header generation this process knows is synced to the file: one it wrote,
+    /// since [`Pages::write_header`] returns only once synced, or one recorded with
+    /// [`Pages::note_synced`]. It reads no lock, so a commit never waits on a checkpoint for it.
+    pub(crate) fn synced_generation(&self) -> u64 {
+        self.synced.load(Ordering::SeqCst)
+    }
+
+    /// Records that the header of `generation` is synced to the file.
+    pub(crate) fn note_synced(&self, generation: u64) {
+        self.synced.fetch_max(generation, Ordering::SeqCst);
     }
 
     /// The database file the pages are read from.
@@ -200,6 +216,7 @@ impl<B: BlockFile> Pages<B> {
         self.file
             .write(header.slot(), &header.encode_with(retained))?;
         self.file.sync()?;
+        self.note_synced(header.generation);
         Ok(())
     }
 }

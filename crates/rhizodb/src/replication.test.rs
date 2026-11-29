@@ -1914,14 +1914,20 @@ fn a_refusal_raised_under_the_graph_layer_keeps_its_facts() {
 
 mod shared {
     use std::sync::Arc;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
 
     use crate::database::Database;
     use crate::engine::any_fs::AnyFs;
+    use crate::engine::crash_point;
     use crate::engine::sim_fs::SimFs;
     use crate::engine::store::CheckpointMode;
     use crate::engine::store::Engine;
     use crate::engine::store::EngineOptions;
     use crate::query::Statements;
+    use crate::replication::Position;
+    use crate::result::Parameters;
 
     fn open_shared(fs: &SimFs) -> Database {
         let options = EngineOptions {
@@ -1935,6 +1941,44 @@ mod shared {
             crate::database::graph_on(engine, false).unwrap(),
             Statements::default(),
         )
+    }
+
+    fn open_rolling(fs: &SimFs, replica: bool) -> Database {
+        let options = EngineOptions {
+            segment_target: 4096,
+            memtable_limit: 1 << 30,
+            wal_limit: 64 << 10,
+            checkpoint: CheckpointMode::Inline,
+            ..EngineOptions::default()
+        };
+        let engine =
+            Engine::open_shared(Arc::new(AnyFs::Sim(fs.clone())), "graph.rhizodb", options)
+                .unwrap();
+        Database::from_parts(
+            crate::database::graph_on(engine, replica).unwrap(),
+            Statements::default(),
+        )
+    }
+
+    fn insert_rows(db: &Database, round: u64) {
+        db.execute(
+            &format!("UNWIND range(1, 20) AS j INSERT (:N {{round: {round}, j: j, s: 'padding padding padding'}})"),
+            &Parameters::new(),
+        )
+        .unwrap();
+    }
+
+    fn release_log(db: &Database) {
+        db.graph.storage().checkpoint().unwrap();
+        db.compact().unwrap();
+    }
+
+    fn catch_up_with(replica: &Database, primary: &Database) -> Result<Position, crate::Error> {
+        let mut position = replica.position();
+        while position.lsn() < primary.position().lsn() {
+            position = replica.apply(&primary.changes_since(&position, 1 << 20)?)?;
+        }
+        Ok(position)
     }
 
     fn terms(db: &Database) -> Vec<u64> {
@@ -1958,5 +2002,99 @@ mod shared {
             "the history {:?} lacks the term {term} another process began",
             terms(&first)
         );
+    }
+
+    #[test]
+    fn a_process_that_adopts_a_checkpoint_past_a_promote_commits_in_the_promoted_term() {
+        let fs = SimFs::new();
+        let early = open_rolling(&fs, false);
+        let promoter = open_rolling(&fs, false);
+        let held = early.graph.storage().hold_catch_up();
+        promoter.promote(1, b"primary").unwrap();
+        for round in 0..60 {
+            insert_rows(&promoter, round);
+        }
+        release_log(&promoter);
+        drop(held);
+        let before = promoter.position();
+        insert_rows(&early, 60);
+        assert_eq!(
+            terms(&early),
+            [1],
+            "a process that adopted a checkpoint past a promote lost the promoted term"
+        );
+        let served = promoter.changes_since(&before, 1 << 20).unwrap();
+        assert_eq!(served.len(), 1);
+        assert_eq!(served.last(), &promoter.position());
+    }
+
+    #[test]
+    fn an_idle_replica_process_that_adopts_a_checkpoint_past_a_promote_applies_the_next_changes() {
+        let primary = open_rolling(&SimFs::new(), false);
+        let replicas = SimFs::new();
+        let idle = open_rolling(&replicas, true);
+        let applier = open_rolling(&replicas, true);
+        let held = idle.graph.storage().hold_catch_up();
+        primary.promote(1, b"primary").unwrap();
+        for round in 0..60 {
+            insert_rows(&primary, round);
+            catch_up_with(&applier, &primary).unwrap();
+        }
+        release_log(&applier);
+        drop(held);
+        assert_eq!(
+            idle.position().term(),
+            1,
+            "an idle replica process that adopted a checkpoint past a promote reports an older term"
+        );
+        insert_rows(&primary, 60);
+        let reached = catch_up_with(&idle, &primary).unwrap();
+        assert_eq!(reached, primary.position());
+    }
+
+    #[test]
+    fn a_position_read_during_a_catch_up_past_a_promote_holds_the_promoted_term() {
+        for pause in 1..=3 {
+            let primary = open_rolling(&SimFs::new(), false);
+            let replicas = SimFs::new();
+            let idle = Arc::new(open_rolling(&replicas, true));
+            let applier = open_rolling(&replicas, true);
+            let held = idle.graph.storage().hold_catch_up();
+            primary.promote(1, b"primary").unwrap();
+            for round in 0..60 {
+                insert_rows(&primary, round);
+                catch_up_with(&applier, &primary).unwrap();
+            }
+            release_log(&applier);
+            let (go, went) = mpsc::channel::<()>();
+            let (seen, saw) = mpsc::channel();
+            let reader = {
+                let idle = Arc::clone(&idle);
+                thread::spawn(move || {
+                    if went.recv().is_ok() {
+                        let _ = seen.send(idle.position());
+                    }
+                })
+            };
+            crash_point::die_at(Some((
+                "bound-read",
+                pause,
+                Box::new(move || {
+                    go.send(()).unwrap();
+                    if let Ok(position) = saw.recv_timeout(Duration::from_millis(200)) {
+                        assert!(
+                            position.lsn() == 0 || position.term() == 1,
+                            "a position read during a catch-up holds LSN {} of term {}",
+                            position.lsn(),
+                            position.term()
+                        );
+                    }
+                }),
+            )));
+            idle.graph.storage().catch_up_held(held).unwrap();
+            crash_point::die_at(None);
+            reader.join().unwrap();
+            assert_eq!(idle.position(), primary.position());
+        }
     }
 }

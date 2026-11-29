@@ -559,7 +559,8 @@ fn deep_nesting_is_an_error_not_a_stack_overflow() {
         format!("RETURN {}true", "NOT ".repeat(depth)),
         format!("RETURN {}1", "f(".repeat(depth)),
         format!("RETURN {}1", "{a: ".repeat(depth)),
-        format!("RETURN 1{}", " + 1".repeat(depth)),
+        format!("RETURN {}1", "1 + (".repeat(depth)),
+        format!("RETURN {}1", "1 * 2 + (".repeat(depth)),
         format!("RETURN a{}", ".b".repeat(depth)),
         format!("RETURN a{}", "[0]".repeat(depth)),
         format!(
@@ -594,6 +595,13 @@ fn long_flat_chains_of_logic_and_comparison_parse() {
         ("true", " XOR true"),
         ("1", " < 2"),
         ("1", " = 1"),
+        ("1", " + 1"),
+        ("1", " - 1"),
+        ("1", " * 1"),
+        ("1", " / 1 % 1"),
+        ("1", " ^ 1"),
+        ("'a'", " || 'a'"),
+        ("1", " + 2 * 3"),
     ] {
         let input = format!("RETURN {first}{}", operator.repeat(100_000));
         assert!(parse(&input).is_ok(), "{operator}");
