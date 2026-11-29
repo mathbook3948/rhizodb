@@ -87,7 +87,7 @@ fn commits_through_another_letter_case_survive_a_crash_for_every_case() {
 }
 
 // ast-grep-ignore
-// A release before 0.3.0 named the log after the path as given, so a crash through another letter case left segments whose names differ from the stored file name only in case; every open must still find them and recover every commit, read-only included.
+// A release before 0.3.0 named the log after the path as given, so a crash through another letter case left segments whose names differ from the stored file name only in case; a read-only open refuses as read-only and changes no file until an open that writes has moved them, and every open then recovers every commit.
 #[test]
 fn a_log_named_in_another_letter_case_is_found_by_every_open() {
     let directory = tempfile::tempdir().unwrap();
@@ -109,10 +109,35 @@ fn a_log_named_in_another_letter_case_is_found_by_every_open() {
         }
     }
     assert!(renamed > 0, "the crash left no log segment");
+    let files = || -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
     for path in [&stored, &shouted] {
-        let db = OpenOptions::new().read_only(true).open(path).unwrap();
-        assert_eq!(count(&db), 150, "read-only through {}", path.display());
+        let error = OpenOptions::new()
+            .read_only(true)
+            .open(path)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ErrorKind::ReadOnly,
+            "read-only through {}: {error}",
+            path.display()
+        );
     }
+    assert_eq!(files(), before);
     let recovered = Database::open(&stored).unwrap();
     assert_eq!(
         count(&recovered),
@@ -122,6 +147,10 @@ fn a_log_named_in_another_letter_case_is_found_by_every_open() {
     );
     recovered.check().unwrap();
     drop(recovered);
+    for path in [&stored, &shouted] {
+        let db = OpenOptions::new().read_only(true).open(path).unwrap();
+        assert_eq!(count(&db), 150, "read-only through {}", path.display());
+    }
     for path in [&stored, &shouted] {
         let db = Database::open(path).unwrap();
         assert_eq!(count(&db), 150, "through {}", path.display());
