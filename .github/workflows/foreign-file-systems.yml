@@ -21,7 +21,7 @@ env:
 
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -42,8 +42,14 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/smb-source" "$RUNNER_TEMP/smb"
           chmod 0777 "$RUNNER_TEMP/smb-source"
+          sudo sed -i '/^\[global\]/a\   interfaces = lo\n   bind interfaces only = yes' /etc/samba/smb.conf
           printf '[rhizodb]\n  path = %s\n  read only = no\n  guest ok = yes\n  force user = %s\n  oplocks = no\n  level2 oplocks = no\n' "$RUNNER_TEMP/smb-source" "$(id -un)" | sudo tee -a /etc/samba/smb.conf
           sudo systemctl restart smbd
+          sudo ss -ltn 'sport = :445'
+          if sudo ss -ltnH 'sport = :445' | grep -vE '127\.0\.0\.1:445|\[::1\]:445'; then
+            echo "smbd listens beyond the loopback" >&2
+            exit 1
+          fi
           sudo mount -t cifs //127.0.0.1/rhizodb "$RUNNER_TEMP/smb" -o "guest,vers=3.0,uid=$(id -u),gid=$(id -g),cache=none,actimeo=0"
           stat -f -c '%T' "$RUNNER_TEMP/smb"
       - name: Run the refusal tests through the FUSE mount
@@ -60,6 +66,12 @@ jobs:
           RHIZODB_FOREIGN_MOUNTS: smb=${{ runner.temp }}/smb:${{ runner.temp }}/smb-source:refused
       - if: failure()
         run: mount | grep -E 'fuse|cifs' || true
+      - name: Unmount the FUSE and SMB views and stop smbd
+        if: always()
+        run: |
+          sudo umount "$RUNNER_TEMP/smb" || true
+          sudo umount "$RUNNER_TEMP/fuse" || true
+          sudo systemctl stop smbd || true
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
