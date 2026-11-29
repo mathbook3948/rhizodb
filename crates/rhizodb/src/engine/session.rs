@@ -434,6 +434,7 @@ pub(crate) fn remove_left_side<F: FileSystem>(fs: &F, name: &str) {
     let Ok(side) = fs.open_side(&side_name(name)) else {
         return;
     };
+    super::crash_point::reached("left-side-opened");
     if !matches!(side.try_lock(SideLock::Gate, Lock::Exclusive), Ok(true)) {
         return;
     }

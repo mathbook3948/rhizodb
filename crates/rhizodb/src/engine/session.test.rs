@@ -595,6 +595,37 @@ fn an_exclusive_open_leaves_a_side_file_whose_gate_or_session_lock_another_proce
 }
 
 #[test]
+#[cfg(unix)]
+fn removing_a_left_side_file_spares_one_made_at_the_path_after_it_was_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let fs = crate::engine::os_fs::OsFs::new(directory.path());
+    drop(fs.create_side(&side_name(NAME)).unwrap());
+    let (made, took) = mpsc::channel();
+    let replacing = crate::engine::os_fs::OsFs::new(directory.path());
+    crate::engine::crash_point::die_at(Some((
+        "left-side-opened",
+        1,
+        Box::new(move || {
+            replacing
+                .open_side(&side_name(NAME))
+                .unwrap()
+                .unlink()
+                .unwrap();
+            let fresh = replacing.create_side(&side_name(NAME)).unwrap();
+            fresh.lock(SideLock::Gate, Lock::Exclusive).unwrap();
+            made.send(fresh).unwrap();
+        }),
+    )));
+    remove_left_side(&fs, NAME);
+    crate::engine::crash_point::die_at(None);
+    let fresh = took.recv().unwrap();
+    assert!(
+        fresh.is_named().unwrap(),
+        "the side file made after the left one was opened went"
+    );
+}
+
+#[test]
 fn an_open_holding_a_side_file_the_last_process_removed_opens_the_new_one() {
     let fs = written(1);
     let early = fs.open_side(&side_name(NAME));
