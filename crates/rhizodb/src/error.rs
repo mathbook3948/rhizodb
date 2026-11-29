@@ -164,7 +164,8 @@ pub enum ErrorKind {
     /// or of the storage engine, or [`Database::apply`](crate::Database::apply) refused a change
     /// that records a graph format newer than this build reads.
     UnsupportedFormatVersion,
-    /// No node, relationship, or token identifiers are left.
+    /// No node, relationship, or token identifiers are left. Node and relationship IDs stop below
+    /// `i64::MAX`, so each one fits an [`Value::Integer`](crate::Value::Integer).
     IdSpaceExhausted,
     /// [`OpenOptions::open`](crate::OpenOptions::open) found no database file at the path, and
     /// its settings do not create one.

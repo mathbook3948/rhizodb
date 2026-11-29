@@ -9,6 +9,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 ## Decisions
 
 - Node and relationship IDs are separate `u64` counters that only grow.
+- Each counter stops at 2^63 − 1, and creating a node or relationship when it is there fails with `IdSpaceExhausted`, so every ID and next ID fits the signed 64-bit integer that GQL and a dump hold.
 - A deleted ID is never reused.
 - Labels, relationship types, and property keys are interned to `u32` tokens in a dictionary table.
 - Each kind of token has its own token space.

@@ -1145,3 +1145,71 @@ fn an_import_where_no_write_is_taken_fails_as_a_write_does() {
     fenced.import(unread()).unwrap();
     assert_eq!(exported(&fenced), dump);
 }
+
+fn header_only(next_node: &str, next_relationship: &str) -> String {
+    format!(
+        "{{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":1,\
+         \"next_node_id\":{next_node},\"next_relationship_id\":{next_relationship}}}\n\
+         {{\"type\":\"end\",\"nodes\":0,\"relationships\":0}}\n"
+    )
+}
+
+#[test]
+fn a_header_at_the_id_limit_imports_and_takes_no_new_element() {
+    let max = i64::MAX.to_string();
+    let db = imported(&header_only(&max, &max));
+    assert_eq!(
+        error_kind(&db, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+    let again = imported(&exported(&db));
+    assert_eq!(exported(&again), header_only(&max, &max));
+    assert_eq!(
+        error_kind(&again, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+}
+
+#[test]
+fn the_last_ids_below_the_limit_are_given_once_and_their_export_imports() {
+    let below = (i64::MAX - 1).to_string();
+    let db = imported(&header_only(&below, &below));
+    assert_eq!(ints(&run(&db, "INSERT (n) RETURN id(n)")), [i64::MAX - 1]);
+    assert_eq!(
+        error_kind(&db, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+    assert_eq!(
+        ints(&run(&db, "MATCH (n) INSERT (n)-[r:R]->(n) RETURN id(r)")),
+        [i64::MAX - 1]
+    );
+    assert_eq!(
+        error_kind(&db, "MATCH (n) INSERT (n)-[r:R]->(n) RETURN id(r)"),
+        ErrorKind::IdSpaceExhausted
+    );
+    assert_eq!(ints(&run(&db, "MATCH (n) RETURN count(n)")), [1]);
+    let dump = exported(&db);
+    let copy = imported(&dump);
+    assert_eq!(exported(&copy), dump);
+    assert_eq!(
+        ints(&run(&copy, "MATCH (n)-[r]->(n) RETURN id(r)")),
+        [i64::MAX - 1]
+    );
+    assert_eq!(
+        error_kind(&copy, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+}
+
+#[test]
+fn a_header_past_the_id_limit_fails_as_an_invalid_dump() {
+    let past = (i64::MAX as u64 + 1).to_string();
+    assert_eq!(
+        import_error(&header_only(&past, "0")),
+        ErrorKind::InvalidDump
+    );
+    assert_eq!(
+        import_error(&header_only("0", &past)),
+        ErrorKind::InvalidDump
+    );
+}

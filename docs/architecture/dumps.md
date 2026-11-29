@@ -34,6 +34,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - Export writes one canonical form, so exporting an imported dump gives its bytes back.
 - Import reads only that grammar, refuses an unknown or repeated field, and accepts a carriage return before each line feed and a missing final line feed.
 - An import goes only into a database that holds no index and has never held a node or relationship, so every dumped ID is still free.
+- A header's next IDs and every dumped ID are JSON integers in the signed 64-bit range, which the ID counters never pass, so a dump that names a larger one fails as invalid.
 - An import creates the indexes first and fills them as elements arrive.
 - An import commits a batch of lines at a time, so its memory is bounded by the batch and the longest line.
 - A host can cap the bytes of one dump line, and a longer line fails as an invalid dump before it is read whole.
