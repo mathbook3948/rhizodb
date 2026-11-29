@@ -36,7 +36,7 @@ jobs:
       - name: Mount a FUSE view of a local directory
         run: |
           mkdir -p "$RUNNER_TEMP/fuse-source" "$RUNNER_TEMP/fuse"
-          sudo bindfs --enable-lock-forwarding --force-user="$(id -un)" --force-group="$(id -gn)" -o allow_other "$RUNNER_TEMP/fuse-source" "$RUNNER_TEMP/fuse"
+          sudo bindfs --multithreaded --enable-lock-forwarding --force-user="$(id -un)" --force-group="$(id -gn)" -o allow_other "$RUNNER_TEMP/fuse-source" "$RUNNER_TEMP/fuse"
           stat -f -c '%T' "$RUNNER_TEMP/fuse"
       - name: Mount an SMB share of a local directory over the loopback
         run: |
