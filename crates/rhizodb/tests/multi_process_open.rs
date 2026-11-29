@@ -1,5 +1,6 @@
-//! Opens one database file that does not exist yet from several child processes at once, each
-//! with `OpenOptions::multi_process`, and requires that every one of them joins the session.
+//! Opens one database file from several child processes at once, each with
+//! `OpenOptions::multi_process` or read-only, and requires that every one of them joins the
+//! session.
 
 use std::io::BufRead;
 use std::io::BufReader;
@@ -74,13 +75,98 @@ fn race(existing: bool) {
         std::thread::sleep(Duration::from_millis(500));
         std::fs::write(&start, b"").unwrap();
         for mut child in children {
-            let stdout = BufReader::new(child.stdout.take().unwrap());
-            let line = stdout
-                .lines()
-                .map_while(Result::ok)
-                .find(|line| line.starts_with("result "))
-                .unwrap_or_else(|| "result none".to_owned());
-            child.wait().unwrap();
+            let line = result_of(&mut child);
+            if line != "result ok" {
+                failures.push(format!("round {round}: {line}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+// ast-grep-ignore
+// The child's `result` line, read with the rest of its output to the end, so the child never writes into a closed pipe.
+fn result_of(child: &mut std::process::Child) -> String {
+    let lines: Vec<String> = BufReader::new(child.stdout.take().unwrap())
+        .lines()
+        .map_while(Result::ok)
+        .collect();
+    child.wait().unwrap();
+    lines
+        .into_iter()
+        .find(|line| line.starts_with("result "))
+        .unwrap_or_else(|| "result none".to_owned())
+}
+
+#[test]
+#[ignore = "child process of the multi-process open tests"]
+fn multi_process_upgrade_child() {
+    let Ok(path) = std::env::var(DATABASE_ENV) else {
+        return;
+    };
+    let start = std::env::var(START_ENV).unwrap();
+    let until = Instant::now() + Duration::from_secs(20);
+    while !Path::new(&start).exists() {
+        assert!(Instant::now() < until, "never started");
+        std::hint::spin_loop();
+    }
+    match OpenOptions::new().read_only(true).open(&path) {
+        Ok(_) => println!("result ok"),
+        Err(error) => println!("result err {:?} {error}", error.kind()),
+    }
+}
+
+// ast-grep-ignore
+// The first process of a session keeps others out until the graph upgrade it runs at open ends, so a read-only open that arrives meanwhile waits and opens the upgraded file instead of failing with ReadOnly.
+#[test]
+fn a_read_only_open_during_the_first_writers_upgrade_at_open_waits_and_opens() {
+    let mut failures = Vec::new();
+    for round in 0..3 {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.rhizodb");
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/format-13.db"),
+            &path,
+        )
+        .unwrap();
+        let start = directory.path().join("start");
+        let children: Vec<_> = (0..4)
+            .map(|_| {
+                Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "multi_process_upgrade_child",
+                        "--exact",
+                        "--ignored",
+                        "--nocapture",
+                    ])
+                    .env(DATABASE_ENV, &path)
+                    .env(START_ENV, &start)
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap()
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(500));
+        let side = std::path::PathBuf::from(format!("{}-shm", path.display()));
+        let writer = {
+            let path = path.clone();
+            std::thread::spawn(move || OpenOptions::new().multi_process(true).open(&path))
+        };
+        let until = Instant::now() + Duration::from_secs(20);
+        while !side.exists() && !writer.is_finished() {
+            assert!(
+                Instant::now() < until,
+                "the writer never made its side file"
+            );
+            std::hint::spin_loop();
+        }
+        std::fs::write(&start, b"").unwrap();
+        let results: Vec<String> = children
+            .into_iter()
+            .map(|mut child| result_of(&mut child))
+            .collect();
+        drop(writer.join().unwrap().unwrap());
+        for line in results {
             if line != "result ok" {
                 failures.push(format!("round {round}: {line}"));
             }
