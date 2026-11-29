@@ -1,9 +1,10 @@
 //! Measures how long writers in several processes of one multi-process session wait for the
 //! session's write lock when they all race for it at once, since neither `fcntl` nor `LockFileEx`
 //! promises to serve waiters in order. Each child begins write transactions back to back and
-//! reports how long each begin waited as it goes. The parent prints the waits, seen with
-//! `--nocapture` and added to the job summary on GitHub Actions, and fails only when a writer
-//! starves past a bound, on every CI platform. Every wait on a child is bounded.
+//! reports how long each begin waited as it goes. The parent writes the waits to standard error
+//! past the test harness's capture, as a notice and into the job summary on GitHub Actions, and
+//! fails only when a writer starves past a bound, on every CI platform. Every wait on a child is
+//! bounded.
 
 use std::io::BufRead;
 use std::io::BufReader;
@@ -167,7 +168,12 @@ fn writers_in_several_processes_racing_for_the_write_lock_report_their_longest_w
         percentile(&all, 0.99),
         all.last().copied().unwrap_or_default()
     );
-    eprintln!("{summary}");
+    let mut stderr = std::io::stderr();
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        writeln!(stderr, "\n::notice title=write lock race::{summary}").unwrap();
+    } else {
+        writeln!(stderr, "{summary}").unwrap();
+    }
     if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
         let mut file = std::fs::OpenOptions::new()
             .append(true)
