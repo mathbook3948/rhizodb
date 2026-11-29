@@ -1715,3 +1715,62 @@ fn a_read_only_open_shows_no_commit_that_a_power_loss_after_it_would_lose() {
         "the read-only open replayed the unsynced commit"
     );
 }
+
+// ast-grep-ignore
+// Writes a header one generation past the file's newest into its slot without syncing it, as a process that died between a header's write and its sync leaves the file, and returns that generation.
+fn write_an_unsynced_newer_header(fs: &SimFs) -> u64 {
+    let file = fs.open(NAME, block_size().unwrap()).unwrap();
+    let (header, retained) = read_header(&file).unwrap();
+    let newer = Header {
+        generation: header.generation + 1,
+        ..header
+    };
+    file.write(newer.slot(), &newer.encode_with(&retained))
+        .unwrap();
+    newer.generation
+}
+
+fn newest_generation(fs: &SimFs) -> u64 {
+    read_header(&fs.open(NAME, block_size().unwrap()).unwrap())
+        .unwrap()
+        .0
+        .generation
+}
+
+#[test]
+fn the_first_process_of_a_session_makes_the_header_it_loaded_durable_even_read_only() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    fill(&engine, 3);
+    drop(engine);
+    let loaded = write_an_unsynced_newer_header(&fs);
+    let reader =
+        Engine::open_read_only(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    assert!(
+        reader.shared.session.is_some(),
+        "the reader opened no session"
+    );
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(reader);
+    assert_eq!(
+        newest_generation(&crashed),
+        loaded,
+        "a power loss after the reader published the header it loaded lost that header"
+    );
+}
+
+#[test]
+fn a_writer_that_opens_alone_makes_the_header_it_loaded_durable() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    fill(&engine, 3);
+    drop(engine);
+    let loaded = write_an_unsynced_newer_header(&fs);
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(engine);
+    assert!(
+        newest_generation(&crashed) >= loaded,
+        "a power loss after a writer opened lost the header it loaded"
+    );
+}

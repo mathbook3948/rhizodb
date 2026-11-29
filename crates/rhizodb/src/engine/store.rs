@@ -899,6 +899,15 @@ fn start_log<F: FileSystem>(
 }
 
 // ast-grep-ignore
+// The first process of a session publishes the header it loads, which later writers take as durable, and a process that died between a header's write and its sync can leave one that only the kernel's cache holds. Windows syncs a file only through a handle with write access, so a read-only first process there publishes the header as it found it.
+fn sync_where_supported(file: &impl BlockFile) -> Result<(), EngineError> {
+    match file.sync() {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(()),
+        synced => Ok(synced?),
+    }
+}
+
+// ast-grep-ignore
 // Windows cannot sync a file opened without write access, so recovery there fails instead.
 fn make_replayed_log_durable<F: FileSystem>(fs: &F, wal: &Wal<F>) -> Result<(), EngineError> {
     let synced = wal.sync_segments().and_then(|()| Ok(fs.sync_names()?));
@@ -1078,6 +1087,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             Joined::Session(elected) => elected,
         };
         if elected.is_first() {
+            sync_where_supported(&file)?;
             let (header, _) = read_header(&file)?;
             let session = elected.finish(
                 &file,
