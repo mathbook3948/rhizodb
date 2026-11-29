@@ -1,7 +1,8 @@
 //! Opens database files on file systems the engine does not know to be local, such as a FUSE or
 //! an SMB mount, which the `foreign-file-systems` workflow mounts over a local directory, and
-//! checks that multi-process access and, on Linux, read-only opens are refused there without
-//! leaving a side file behind.
+//! checks that multi-process access is refused there without leaving a side file behind, and
+//! that a read-only open opens alone or is refused as the mount's locks allow, but never beside a
+//! local writer.
 
 mod support;
 
@@ -22,21 +23,33 @@ struct Mount {
     name: String,
     mounted: PathBuf,
     source: PathBuf,
+    alone_opens: bool,
 }
 
 fn mounts() -> Vec<Mount> {
-    let listed = std::env::var(MOUNTS_ENV)
-        .unwrap_or_else(|_| panic!("{MOUNTS_ENV} lists no mounts as name=mounted:source;..."));
+    let listed = std::env::var(MOUNTS_ENV).unwrap_or_else(|_| {
+        panic!("{MOUNTS_ENV} lists no mounts as name=mounted:source:opens|refused;...")
+    });
     let mounts: Vec<Mount> = listed
         .split(';')
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
-            let (name, paths) = entry.split_once('=').expect("name=mounted:source");
+            let (name, paths) = entry
+                .split_once('=')
+                .expect("name=mounted:source:opens|refused");
+            let (paths, alone) = paths
+                .rsplit_once(':')
+                .expect("mounted:source:opens|refused");
             let (mounted, source) = paths.split_once(':').expect("mounted:source");
             Mount {
                 name: name.to_owned(),
                 mounted: PathBuf::from(mounted),
                 source: PathBuf::from(source),
+                alone_opens: match alone {
+                    "opens" => true,
+                    "refused" => false,
+                    other => panic!("{name}: a read-only open alone {other}, not opens or refused"),
+                },
             }
         })
         .collect();
@@ -128,7 +141,7 @@ fn a_multi_process_open_on_a_foreign_mount_is_refused_and_leaves_no_side_file() 
 
 #[test]
 #[ignore = "run by the foreign-file-systems workflow, which mounts the file systems it lists"]
-fn a_read_only_open_on_a_foreign_mount_is_refused_and_leaves_no_side_file() {
+fn a_read_only_open_alone_on_a_foreign_mount_opens_or_is_refused_as_its_locks_allow() {
     for mount in mounts() {
         let (mounted, source) = fresh(&mount, "read-only");
         written(&mounted);
@@ -136,10 +149,22 @@ fn a_read_only_open_on_a_foreign_mount_is_refused_and_leaves_no_side_file() {
             OpenOptions::new().read_only(true),
             OpenOptions::new().read_only(true).multi_process(true),
         ] {
-            refused(&options, &mounted, &mount);
+            if mount.alone_opens {
+                let reader = options.open(&mounted).unwrap();
+                assert_eq!(counted(&reader), int(50), "{}", mount.name);
+                let error = Database::open(&source).unwrap_err();
+                assert_eq!(
+                    error.kind(),
+                    ErrorKind::DatabaseAlreadyOpen,
+                    "{}: {error}",
+                    mount.name
+                );
+            } else {
+                refused(&options, &mounted, &mount);
+            }
             assert!(
                 !side_file(&source).exists(),
-                "{}: a refused read-only open left a side file",
+                "{}: a read-only open left a side file",
                 mount.name
             );
         }

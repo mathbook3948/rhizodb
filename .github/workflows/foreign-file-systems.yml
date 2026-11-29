@@ -51,13 +51,13 @@ jobs:
         shell: bash
         run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
         env:
-          RHIZODB_FOREIGN_MOUNTS: fuse=${{ runner.temp }}/fuse:${{ runner.temp }}/fuse-source
+          RHIZODB_FOREIGN_MOUNTS: fuse=${{ runner.temp }}/fuse:${{ runner.temp }}/fuse-source:opens
       - name: Run the refusal tests through the SMB mount
         if: success() || steps.fuse.conclusion == 'failure'
         shell: bash
         run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
         env:
-          RHIZODB_FOREIGN_MOUNTS: smb=${{ runner.temp }}/smb:${{ runner.temp }}/smb-source
+          RHIZODB_FOREIGN_MOUNTS: smb=${{ runner.temp }}/smb:${{ runner.temp }}/smb-source:refused
       - if: failure()
         run: mount | grep -E 'fuse|cifs' || true
       - if: failure()
