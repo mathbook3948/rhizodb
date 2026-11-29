@@ -516,3 +516,125 @@ fn a_full_disk_fails_writes_cleanly_keeps_reads_and_recovers_once_space_returns(
         );
     }
 }
+
+fn dump_of_three_import_batches() -> Vec<u8> {
+    let db = Database::in_memory().unwrap();
+    db.create_property_index("k", IndexTarget::Label("Item"), "k")
+        .unwrap();
+    db.create_keyword_index("text", IndexTarget::RelationshipType("NEXT"), &["text"])
+        .unwrap();
+    db.execute(
+        "UNWIND range(0, 14999) AS i INSERT (:Item {k: i})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    db.execute(
+        "MATCH (a:Item), (b:Item) WHERE b.k = a.k + 1 AND a.k % 2 = 0 \
+         INSERT (a)-[:NEXT {text: 'word ' + toString(a.k)}]->(b)",
+        &Parameters::new(),
+    )
+    .unwrap();
+    let mut dump = Vec::new();
+    db.export(&mut dump).unwrap();
+    dump
+}
+
+fn new_refused_or_whole(recovered: &SimFs, dump: &[u8], imported: bool) -> Result<(), String> {
+    let db = match open(recovered, FEW_PAGES) {
+        Err(error) if error.kind() == ErrorKind::ImportIncomplete && !imported => return Ok(()),
+        Err(error) => return Err(format!("reopening failed: {error} ({:?})", error.kind())),
+        Ok(db) => db,
+    };
+    consistent(&db)?;
+    let exported = |db: &Database| {
+        let mut out = Vec::new();
+        db.export(&mut out)
+            .map(|()| out)
+            .map_err(|error| format!("the export failed: {error}"))
+    };
+    let mut whole = Vec::new();
+    match db.export(&mut whole) {
+        Err(error) if error.kind() == ErrorKind::ImportIncomplete && !imported => return Ok(()),
+        Err(error) => return Err(format!("the export failed: {error}")),
+        Ok(()) if whole == dump => return Ok(()),
+        Ok(()) => {}
+    }
+    if imported {
+        return Err("an import that returned is not whole after the crash".to_owned());
+    }
+    let empty = db
+        .graph
+        .read()
+        .and_then(|read| Ok((read.next_ids()?, read.indexes()?.is_empty())))
+        .map_err(|error| error.to_string())?;
+    if empty != ((0, 0), true) {
+        return Err(format!(
+            "the file holds part of the dump without the unfinished import's mark: {empty:?}"
+        ));
+    }
+    db.import(dump)
+        .map_err(|error| format!("a second import failed: {error}"))?;
+    if exported(&db)? != dump {
+        return Err("the second import is not whole".to_owned());
+    }
+    Ok(())
+}
+
+fn crash_during_import(failure: Failure) {
+    let dump = dump_of_three_import_batches();
+    let fs = SimFs::new();
+    let db = open(&fs, FEW_PAGES).unwrap();
+    let opened = fs.operations();
+    db.import(dump.as_slice()).unwrap();
+    let total = fs.operations();
+    drop(db);
+    let budget = u64::from(test_scale::cases(24));
+    let seeds = u64::from(test_scale::cases(1)).min(16);
+    let seed = test_scale::seed();
+    let mut problems = Vec::new();
+    let mut outcomes = [0usize; 2];
+    for at in points(opened, total, budget, seed) {
+        let fs = SimFs::new();
+        let db = open(&fs, FEW_PAGES).unwrap();
+        fs.fail_after(at - opened, failure);
+        let imported = match db.import(dump.as_slice()) {
+            Ok(()) => true,
+            Err(error) => {
+                if !matches!(error.kind(), ErrorKind::Storage | ErrorKind::CorruptData) {
+                    problems.push(format!(
+                        "{failure:?} at {at}: the import failed with {:?}: {error}",
+                        error.kind()
+                    ));
+                }
+                false
+            }
+        };
+        outcomes[usize::from(imported)] += 1;
+        drop(db);
+        for mode in modes(seeds, at) {
+            if let Err(problem) = new_refused_or_whole(&fs.crash(mode), &dump, imported) {
+                problems.push(format!(
+                    "{failure:?} at operation {at} of {total}, {mode:?}: {problem}"
+                ));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "replay with RHIZODB_TEST_SEED={seed}\n{}",
+        problems.join("\n")
+    );
+    assert!(outcomes[0] > 0, "no point cut the import: {outcomes:?}");
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_power_loss_at_any_point_of_an_import_leaves_a_new_file_a_refused_one_or_the_whole_dump() {
+    crash_during_import(Failure::FromThenOn);
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn one_failed_write_or_sync_in_an_import_leaves_a_new_file_a_refused_one_or_the_whole_dump() {
+    crash_during_import(Failure::Once);
+}
