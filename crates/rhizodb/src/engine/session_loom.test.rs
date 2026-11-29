@@ -80,6 +80,7 @@ fn process(words: &Arc<ModelWords>, slot: usize, checkpointing: bool) -> Session
         writing: AtomicBool::new(false),
         checkpointing: AtomicBool::new(checkpointing),
         peering: AtomicBool::new(false),
+        leaving: AtomicBool::new(false),
     }
 }
 
