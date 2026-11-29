@@ -91,7 +91,16 @@ files:
   - crates/*/src/**/*.rs
 rule:
   kind: attribute_item
-  regex: (?s)^#\[\s*(doc\s*=|cfg_attr\s*\(.*[(,]\s*doc\s*=)
+  any:
+    - regex: ^#\[\s*doc\s*=
+    - all:
+        - regex: ^#\[\s*cfg_attr\b
+        - has:
+            kind: identifier
+            regex: ^doc$
+            stopBy: end
+            precedes:
+              regex: ^=$
   not:
     any:
       - precedes:
