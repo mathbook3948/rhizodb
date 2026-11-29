@@ -94,6 +94,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The first process keeps the gate and its exclusive session lock until it is ready, which includes a recovery or a format upgrade it runs at open, however many commits that upgrade takes.
 - The write lock is held exclusively from the start of a write transaction to its commit or rollback.
 - A write that finds the write lock held waits, as a write waits for another in one process today.
+- Writers waiting on the write lock are served in whatever order `fcntl` or `LockFileEx` grants it, with no queue of the session's own, since writers racing for it in several processes on each CI platform all get it soon.
+- A test on each CI platform races writers in several processes for the write lock and fails when one of them waits past a bound, so a platform that starves a waiter shows up there.
 - The checkpoint lock is held exclusively by a process while it writes a checkpoint, a compaction, or any other header.
 - A process holds the checkpoint lock only while it also holds its in-process checkpoint mutex, since a byte-range lock does not keep out another thread of its own process.
 - A process holds its slot's liveness lock exclusively while it is open.
@@ -289,5 +291,4 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - How many slots the side file holds, how many generations its journal covers, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
 - Whether a checkpoint may ignore a slot older than a time limit, as a snapshot pin expires, so a stopped process cannot keep the file from reusing space forever, at the cost of that process failing its reads as expired, which phase 3's tests with a stopped reader process decide by showing how far the file grows.
 - How the block cache budget is shared among the processes of a session, since each takes the default for itself, which a benchmark of a session of several processes against the machine's memory decides.
-- Whether writers waiting on the write lock are served in order, since neither `fcntl` nor `LockFileEx` promises it, which a phase 4 test of writers in several processes racing for the lock on each CI platform decides by measuring the longest wait.
 - Whether a copy-on-write file system such as ZFS or btrfs is refused for multi-process access, since it may allocate a new block for each store into a mapped page whatever the growth reserved, so a full disk can still raise `SIGBUS`; a full-disk test on each decides.
