@@ -3505,8 +3505,33 @@ impl<F: FileSystem + 'static> Shared<F> {
         Ok(())
     }
 
+    // ast-grep-ignore
+    // A copy of every table while this process holds a tree older than the durable one frees no slot until that tree goes, so it only grows the file when the slots it may reuse cannot hold the live data, and the trees other processes hold are left out, since each catches up from a thread of its own.
+    fn copy_would_only_grow(&self) -> bool {
+        let (generation, extents) = {
+            let durable = lock(&self.durable);
+            (durable.tree.generation, durable.extents.clone())
+        };
+        if self.own_oldest_tree() >= generation {
+            return false;
+        }
+        let live: u64 = extents
+            .entries
+            .values()
+            .map(|entry| u64::from(entry.live()))
+            .sum();
+        let reusable = self.extents_to_place(&extents).reusable.len() as u64;
+        reusable * u64::from(crate::engine::layout::EXTENT_BLOCKS) < live
+    }
+
     fn compact(&self) -> Result<(), EngineError> {
+        let mut copied = 0;
         for _ in 0..2 {
+            if self.copy_would_only_grow() {
+                self.compaction_due.store(true, Ordering::Release);
+                break;
+            }
+            copied += 1;
             let mut durable = lock(&self.durable);
             self.trim(&mut durable)?;
             let generation = durable.header.generation + 1;
@@ -3548,8 +3573,10 @@ impl<F: FileSystem + 'static> Shared<F> {
         let mut durable = lock(&self.durable);
         self.trim(&mut durable)?;
         drop(durable);
-        self.compacted_bytes
-            .store(self.pages.file_bytes()?, Ordering::Relaxed);
+        if copied == 2 {
+            self.compacted_bytes
+                .store(self.pages.file_bytes()?, Ordering::Relaxed);
+        }
         Ok(())
     }
 

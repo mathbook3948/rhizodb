@@ -879,6 +879,31 @@ fn a_reader_holding_an_old_snapshot_through_a_compaction_reads_it_whole() {
 }
 
 #[test]
+fn compactions_while_a_snapshot_is_pinned_copy_its_data_at_most_once() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, tiny(CheckpointMode::Inline)).unwrap();
+    churn(&engine, 60);
+    engine.compact().unwrap();
+    let expected = everything(&engine).unwrap();
+    let pinned = engine.pin().unwrap();
+    engine.compact().unwrap();
+    let once = file_bytes(&fs);
+    for _ in 0..4 {
+        engine.compact().unwrap();
+    }
+    let held = file_bytes(&fs);
+    assert_eq!(
+        held, once,
+        "compacting again while a snapshot was pinned grew the file from {once} to {held} bytes"
+    );
+    assert_eq!(everything(&engine).unwrap(), expected);
+    drop(pinned);
+    engine.compact().unwrap();
+    assert!(file_bytes(&fs) < held);
+    engine.check().unwrap();
+}
+
+#[test]
 fn overwriting_the_same_keys_keeps_the_file_bounded() {
     let fs = SimFs::new();
     let engine = Engine::open(Arc::new(fs.clone()), NAME, tiny(CheckpointMode::Inline)).unwrap();
