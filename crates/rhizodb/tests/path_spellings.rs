@@ -153,7 +153,7 @@ fn result_of(child: &mut std::process::Child) -> String {
 #[test]
 fn processes_that_create_one_file_at_once_through_different_letter_cases_join_one_session() {
     let spellings = ["Graph.rhizodb", "GRAPH.RHIZODB", "graph.rhizodb"];
-    for round in 0..5 {
+    for round in 0..40 {
         let mut failures = Vec::new();
         let directory = tempfile::tempdir().unwrap();
         let start = directory.path().join("start");
