@@ -1869,13 +1869,25 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     /// Marks this process as importing a dump for the other processes of its session until the
-    /// returned guard drops.
+    /// returned guard drops. It takes and gives up the import lock under the process's writer
+    /// mutex, so no thread of this process takes the session's write lock between the import
+    /// lock and the mark that tells it this process holds that lock. The calling thread must not
+    /// hold a write transaction, whose writer mutex it would wait for forever.
     pub(crate) fn importing(&self) -> Result<Importing<'_>, EngineError> {
-        let session = self.shared.session.as_ref();
-        if let Some(session) = session {
+        let Some(session) = self.shared.session.as_ref() else {
+            return Ok(Importing { end: None });
+        };
+        {
+            let _writer = lock(&self.shared.writer);
             session.hold_import()?;
         }
-        Ok(Importing { session })
+        let writer = &self.shared.writer;
+        Ok(Importing {
+            end: Some(Box::new(move || {
+                let _writer = lock(writer);
+                let _ = session.end_import();
+            })),
+        })
     }
 
     /// The slot of the multi-process session this engine holds, if it takes part in one.
@@ -4187,13 +4199,13 @@ mod tests;
 /// Holds [`SideLock::Import`](super::session::SideLock::Import) for the import that
 /// [`Engine::importing`] began, and releases it when dropped.
 pub(crate) struct Importing<'e> {
-    session: Option<&'e Session>,
+    end: Option<Box<dyn FnOnce() + 'e>>,
 }
 
 impl Drop for Importing<'_> {
     fn drop(&mut self) {
-        if let Some(session) = self.session {
-            let _ = session.end_import();
+        if let Some(end) = self.end.take() {
+            end();
         }
     }
 }

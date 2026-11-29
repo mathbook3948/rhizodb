@@ -380,3 +380,83 @@ proptest! {
         );
     }
 }
+
+struct ProbingReader<R> {
+    inner: R,
+    side: std::path::PathBuf,
+    import_held: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
+}
+
+impl<R: std::io::Read> std::io::Read for ProbingReader<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let mut held = self.import_held.lock().unwrap();
+        if held.is_none() {
+            let side = std::fs::File::open(&self.side)?;
+            *held = Some(rhizodb_shm::held_elsewhere(
+                &side,
+                crate::engine::session::SideLock::Import.offset(),
+                1,
+                rhizodb_shm::Lock::Shared,
+            )?);
+        }
+        drop(held);
+        self.inner.read(buffer)
+    }
+}
+
+// ast-grep-ignore
+// A write transaction that another thread of the importing process begins while the import takes its lock must not touch that lock, since a lock a thread takes on the process's own byte replaces the import's exclusive one, which lets other processes write between batches. A probe through another description sees the lock on Linux, where every lock of a session is an open-file-description lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_write_another_thread_begins_while_the_import_takes_its_lock_keeps_the_lock() {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = Arc::new(
+        crate::OpenOptions::new()
+            .multi_process(true)
+            .open(&path)
+            .unwrap(),
+    );
+    let source = Database::in_memory().unwrap();
+    source
+        .execute(
+            "UNWIND range(1, 100) AS i INSERT (:N {i: i})",
+            &crate::Parameters::new(),
+        )
+        .unwrap();
+    let mut dump = Vec::new();
+    source.export(&mut dump).unwrap();
+    let racer: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::new(Mutex::new(None));
+    let (began, raced) = std::sync::mpsc::channel();
+    let spawned = Arc::clone(&racer);
+    let racing = Arc::clone(&db);
+    crate::engine::crash_point::die_at(Some((
+        "import-locked",
+        1,
+        Box::new(move || {
+            *spawned.lock().unwrap() = Some(std::thread::spawn(move || {
+                drop(racing.begin_write().unwrap());
+                let _ = began.send(());
+            }));
+            let _ = raced.recv_timeout(std::time::Duration::from_millis(500));
+        }),
+    )));
+    let import_held = Arc::new(Mutex::new(None));
+    let mut side = path.clone().into_os_string();
+    side.push("-shm");
+    let reader = std::io::BufReader::new(ProbingReader {
+        inner: dump.as_slice(),
+        side: side.into(),
+        import_held: Arc::clone(&import_held),
+    });
+    db.import(reader).unwrap();
+    crate::engine::crash_point::die_at(None);
+    racer.lock().unwrap().take().unwrap().join().unwrap();
+    assert_eq!(
+        *import_held.lock().unwrap(),
+        Some(true),
+        "the import's lock was gone while it read the dump"
+    );
+}

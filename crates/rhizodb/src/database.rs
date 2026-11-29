@@ -1041,6 +1041,7 @@ impl Database {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn import(&self, input: impl std::io::BufRead) -> Result<(), Error> {
+        self.graph.refuse_on_writer_thread()?;
         let _importing = self
             .graph
             .storage()

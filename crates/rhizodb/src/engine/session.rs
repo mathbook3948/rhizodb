@@ -946,6 +946,7 @@ impl Session {
     /// import to end, until [`Session::end_import`].
     pub(crate) fn hold_import(&self) -> Result<(), EngineError> {
         self.side.lock(SideLock::Import, Lock::Exclusive)?;
+        super::crash_point::reached("import-locked");
         self.importing.store(true, Ordering::SeqCst);
         Ok(())
     }
