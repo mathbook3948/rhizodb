@@ -567,3 +567,35 @@ fn a_stale_log_under_another_letter_case_never_stops_a_process_joining_a_live_se
         "{names:?}"
     );
 }
+
+// ast-grep-ignore
+// A lone segment under another letter case of a crashed file's name, whose header write tore, names no database, and the file's own log starts beside it under the stored name, so every open opens the file, and the one that writes removes the segment, whose number the file's log could take.
+#[test]
+fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts_beside_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let quiet = directory.path().join("graph.rhizodb");
+    crash_through(&quiet, &quiet);
+    let mut block = vec![0_u8; 4096];
+    block[..37].fill(0xab);
+    std::fs::write(
+        directory.path().join("GRAPH.RHIZODB-wal-0000000000000009"),
+        block,
+    )
+    .unwrap();
+    let db = OpenOptions::new().read_only(true).open(&quiet).unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 150);
+    run(&db, "INSERT (:Item {i: 151})");
+    drop(db);
+    let names: Vec<String> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+        "{names:?}"
+    );
+    assert_eq!(count(&Database::open(&quiet).unwrap()), 151);
+}
