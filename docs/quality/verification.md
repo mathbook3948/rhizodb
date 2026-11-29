@@ -59,6 +59,7 @@ A database that returns wrong results or loses data after a crash is worse than 
 - Every input the fuzzer found a failure with is checked in and replayed by an integration test.
 - The fuzz run fails on any panic that escapes RhizoDB, any hang, and any run out of memory.
 - The writer slot and the index catalog are explored across thread interleavings with shuttle models that copy each protocol, in a crate of their own, since the library uses `std` primitives.
+- Every public call of a database fails, at each disk operation in turn and from it on, with a kind its docs name or one every call may fail with, never as damaged data, and the same database still reads while the file reopens whole and takes writes after a crash.
 - Every call a host can make wrongly, such as opening a file twice, forgetting or moving a transaction, a procedure that panics or calls back into its database, and invalid parameters or index definitions, must fail with an error kind, never panic out of RhizoDB, hang, or corrupt the file.
 - Inputs at and past each resource limit run on a 1 MiB stack, the most a query may use, in debug and release builds, and in a child process where a stack overflow would end the run, so it fails one test instead.
 - Isolation is checked by recording histories of concurrent list-append transactions and requiring their dependencies and real-time order to form no cycle.

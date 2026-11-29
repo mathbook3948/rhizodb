@@ -1286,3 +1286,7 @@ mod open_tests;
 #[cfg(test)]
 #[path = "database_upgrade_faults.test.rs"]
 mod upgrade_fault_tests;
+
+#[cfg(test)]
+#[path = "database_errors.test.rs"]
+mod error_tests;
