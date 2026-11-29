@@ -388,7 +388,8 @@ fn an_exclusive_open_that_resolved_before_another_name_of_the_file_existed_names
 }
 
 // ast-grep-ignore
-// A log whose oldest segments are kept for a peer from an older log, under that log's salt, is still the file's log once it lies under another name of the file, so it is neither called stale nor removed.
+// A log whose oldest segments are kept for a peer from an older log, under that log's salt, is still the file's log once it lies under another name of the file, so it is neither called stale nor removed. It copies the file while an engine holds it, which a Windows lock refuses, so there the letter-case test of a log kept for a peer covers this through a crashed process.
+#[cfg(unix)]
 #[test]
 fn a_log_that_keeps_an_older_logs_segments_for_a_peer_is_the_files_log_under_another_name() {
     use crate::storage::Storage as _;
