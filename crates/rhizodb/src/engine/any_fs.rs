@@ -302,13 +302,14 @@ impl Resolved {
 fn refuse_hard_links(real: &Path) -> io::Result<()> {
     let links = link_count(real)?;
     if links > 1 {
-        let staged = backup_staging_names(real);
-        let hint = if staged.is_empty() {
+        let others = other_names(real);
+        let hint = if others.is_empty() {
             String::new()
         } else {
             format!(
-                ", or, if a backup made this file, remove its staging name {} beside it",
-                staged.join(", ")
+                ", or remove its other name {} beside it, as a backup that could not remove its \
+                 staging name leaves",
+                others.join(", ")
             )
         };
         return Err(io::Error::new(
@@ -324,26 +325,60 @@ fn refuse_hard_links(real: &Path) -> io::Result<()> {
 }
 
 // ast-grep-ignore
-// The names a backup stages its copy under beside `real`, which a backup that linked its copy into place and could not remove leaves as the file's second link.
-fn backup_staging_names(real: &Path) -> Vec<String> {
-    let (Some(directory), Some(name)) = (real.parent(), real.file_name()) else {
+// The other names of the file at `real` in its own directory, found by the file's identity rather than by a name pattern, so a staging name of a live backup, a leftover copy, or a name in another letter case never passes for the second link.
+fn other_names(real: &Path) -> Vec<String> {
+    let (Some(directory), Some(own)) = (real.parent(), real.file_name()) else {
         return Vec::new();
     };
-    let prefix = format!(".{}.backup-", name.to_string_lossy());
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    let (Ok(size), Ok(found)) = (std::fs::metadata(real).map(|m| m.len()), identity(real)) else {
+        return Vec::new();
+    };
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
     };
     let mut names: Vec<String> = entries
         .filter_map(Result::ok)
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|entry| !same_name(&entry.file_name(), own))
         .filter(|entry| {
             entry
-                .strip_prefix(&prefix)
-                .is_some_and(|rest| !rest.contains("-wal-") && !rest.ends_with(".creating"))
+                .metadata()
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == size)
         })
+        .filter(|entry| identity(&entry.path()).is_ok_and(|other| other == found))
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .collect();
     names.sort();
     names
+}
+
+#[cfg(any(windows, target_vendor = "apple"))]
+fn same_name(entry: &std::ffi::OsStr, own: &std::ffi::OsStr) -> bool {
+    entry.to_string_lossy().to_lowercase() == own.to_string_lossy().to_lowercase()
+}
+
+#[cfg(not(any(windows, target_vendor = "apple")))]
+fn same_name(entry: &std::ffi::OsStr, own: &std::ffi::OsStr) -> bool {
+    entry == own
+}
+
+// ast-grep-ignore
+// Read without opening the file on Unix, for the same reason as link_count below.
+#[cfg(unix)]
+fn identity(path: &Path) -> io::Result<(u64, u128)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::symlink_metadata(path)?;
+    Ok((metadata.dev(), u128::from(metadata.ino())))
+}
+
+#[cfg(windows)]
+fn identity(path: &Path) -> io::Result<(u64, u128)> {
+    let id = rhizodb_shm::file_id(&std::fs::File::open(path)?)?;
+    Ok((id.volume, id.file))
 }
 
 // ast-grep-ignore
