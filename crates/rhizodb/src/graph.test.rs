@@ -758,6 +758,7 @@ pub(crate) fn store_as_format(older: u32, write: &mut impl WriteTransaction) {
     match older {
         14 => store_as_format_fourteen(write),
         15 => store_as_format_fifteen(write),
+        16 => store_as_format_sixteen(write),
         _ => unreachable!("no test stores format {older}"),
     }
 }
@@ -813,6 +814,235 @@ fn a_database_of_format_fourteen_seals_every_relationship_chunk_with_its_checksu
 #[test]
 fn a_database_of_format_fifteen_stores_every_relationship_chunk_in_columns() {
     assert_upgrades_every_relationship_chunk(15);
+}
+
+fn stored_label_sets(graph: &Graph<TestStorage>) -> Vec<Vec<u8>> {
+    graph
+        .storage
+        .begin_read()
+        .unwrap()
+        .scan_prefix(Table::LabelSetByTokens, &[])
+        .unwrap()
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+#[test]
+fn label_sets_that_nodes_leave_round_after_round_are_deleted() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    let nodes: Vec<NodeId> = (0..300)
+        .map(|_| write.create_node(node_with(&[])).unwrap())
+        .collect();
+    write.commit().unwrap();
+    let mut held: Vec<Vec<Token<Label>>> = vec![Vec::new(); nodes.len()];
+    for round in 0..10 {
+        let mut write = graph.write().unwrap();
+        let labels: Vec<Token<Label>> = (0..4)
+            .map(|at| {
+                write
+                    .intern_token::<Label>(&format!("L{round}x{at}"))
+                    .unwrap()
+            })
+            .collect();
+        for (index, node) in nodes.iter().enumerate() {
+            write.remove_labels(*node, &held[index]).unwrap();
+            let mut new = Vec::new();
+            for (bit, label) in labels.iter().enumerate() {
+                if (index * 7 + round) >> bit & 1 == 1 {
+                    new.push(*label);
+                }
+            }
+            write.add_labels(*node, &new).unwrap();
+            held[index] = new;
+        }
+        write.commit().unwrap();
+        assert_eq!(graph.read().unwrap().check_integrity().unwrap(), vec![]);
+        assert!(stored_label_sets(&graph).len() <= 15, "round {round}");
+    }
+}
+
+#[test]
+fn a_label_set_that_a_chunk_still_names_through_its_deltas_is_kept() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    let a = write.intern_token::<Label>("A").unwrap();
+    let b = write.intern_token::<Label>("B").unwrap();
+    let nodes: Vec<NodeId> = (0..50)
+        .map(|_| write.create_node(node_with(&[a])).unwrap())
+        .collect();
+    write.create_node(node_with(&[b])).unwrap();
+    write.commit().unwrap();
+    let set_of_a = meta::label_set_key(&[a]);
+    let mut write = graph.write().unwrap();
+    for node in &nodes {
+        write.remove_label(*node, a).unwrap();
+        write.add_label(*node, b).unwrap();
+    }
+    write.commit().unwrap();
+    assert!(stored_label_sets(&graph).contains(&set_of_a));
+    let read = graph.read().unwrap();
+    for node in &nodes {
+        assert_eq!(read.node_labels(*node).unwrap().unwrap().as_ref(), &[b]);
+    }
+    assert_eq!(read.check_integrity().unwrap(), vec![]);
+    drop(read);
+    let mut write = graph.write().unwrap();
+    for _ in 0..70 {
+        write.create_node(node_with(&[b])).unwrap();
+    }
+    write.commit().unwrap();
+    assert!(!stored_label_sets(&graph).contains(&set_of_a));
+    let mut write = graph.write().unwrap();
+    let again = write.create_node(node_with(&[a])).unwrap();
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    assert_eq!(read.node_labels(again).unwrap().unwrap().as_ref(), &[a]);
+    assert_eq!(read.check_integrity().unwrap(), vec![]);
+}
+
+#[test]
+fn an_upgrade_from_format_fifteen_deletes_the_label_sets_no_group_names() {
+    assert_an_upgrade_deletes_the_label_sets_no_group_names(15);
+}
+
+#[test]
+fn an_upgrade_from_format_sixteen_deletes_the_label_sets_no_group_names() {
+    assert_an_upgrade_deletes_the_label_sets_no_group_names(16);
+}
+
+fn assert_an_upgrade_deletes_the_label_sets_no_group_names(older: u32) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let mut write = graph.write().unwrap();
+    let a = write.intern_token::<Label>("A").unwrap();
+    let b = write.intern_token::<Label>("B").unwrap();
+    for _ in 0..5000 {
+        write.create_node(node_with(&[a])).unwrap();
+    }
+    write.create_node(node_with(&[a, b])).unwrap();
+    write.commit().unwrap();
+    let mut previous = graph.storage.begin_write().unwrap();
+    for id in 100..2000u32 {
+        let key = meta::label_set_key(&[Token::new(id)]);
+        previous
+            .put(Table::LabelSets, &id.to_be_bytes(), &key)
+            .unwrap();
+        previous
+            .put(
+                Table::LabelSetByTokens,
+                &key,
+                &meta::encode_set_uses(LabelSetId(id), 1),
+            )
+            .unwrap();
+    }
+    previous
+        .put(
+            Table::Metadata,
+            keys::NEXT_LABEL_SET_KEY,
+            &3000u64.to_be_bytes(),
+        )
+        .unwrap();
+    store_as_format(older, &mut previous);
+    previous.commit().unwrap();
+    drop(graph);
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let read = graph.read().unwrap();
+    let stored: Vec<(Vec<u8>, (LabelSetId, u64))> = read
+        .transaction
+        .scan_prefix(Table::LabelSetByTokens, &[])
+        .unwrap()
+        .into_iter()
+        .map(|(key, value)| (key, meta::parse_set_uses(&value).unwrap()))
+        .collect();
+    let groups: Vec<(Vec<u8>, u64)> = stored
+        .iter()
+        .map(|(key, (_, uses))| (key.clone(), *uses))
+        .collect();
+    assert_eq!(
+        groups,
+        vec![
+            (meta::label_set_key(&[a]), 2),
+            (meta::label_set_key(&[a, b]), 1)
+        ]
+    );
+    assert_eq!(
+        read.transaction
+            .scan_prefix(Table::LabelSets, &[])
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(read.check_integrity().unwrap(), vec![]);
+    drop(read);
+    let mut write = graph.write().unwrap();
+    write.create_node(node_with(&[a, b])).unwrap();
+    write.create_node(node_with(&[a])).unwrap();
+    write.commit().unwrap();
+    assert_eq!(graph.read().unwrap().check_integrity().unwrap(), vec![]);
+}
+
+#[test]
+fn an_upgrade_from_format_fifteen_drops_the_columns_of_groups_without_nodes() {
+    assert_an_upgrade_drops_the_columns_of_groups_without_nodes(15);
+}
+
+#[test]
+fn an_upgrade_from_format_sixteen_drops_the_columns_of_groups_without_nodes() {
+    assert_an_upgrade_drops_the_columns_of_groups_without_nodes(16);
+}
+
+fn assert_an_upgrade_drops_the_columns_of_groups_without_nodes(older: u32) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let mut write = graph.write().unwrap();
+    let key = write.intern_token::<PropertyKey>("k").unwrap();
+    let node = write
+        .create_node(NodeRecord {
+            labels: BTreeSet::new(),
+            properties: Properties::from([(key, PropertyValue::Integer(1))]),
+        })
+        .unwrap();
+    write.commit().unwrap();
+    let kept = graph
+        .storage
+        .begin_read()
+        .unwrap()
+        .scan_prefix(Table::NodeColumns, &[])
+        .unwrap();
+    let mut previous = graph.storage.begin_write().unwrap();
+    for group in 100..200 {
+        for slot in 0..64 {
+            let delta = columns::delta_key(group, slot);
+            let bytes = columns::encode_delta(&delta, [(key, None)]);
+            previous.put(Table::NodeColumns, &delta, &bytes).unwrap();
+        }
+        let value = PropertyValue::Integer(group as i64);
+        for (segment, bytes) in
+            columns::encode_segment(group, key, 0, &[(3, columns::Cell::of(&value))]).unwrap()
+        {
+            previous.put(Table::NodeColumns, &segment, &bytes).unwrap();
+        }
+    }
+    store_as_format(older, &mut previous);
+    previous.commit().unwrap();
+    drop(graph);
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let read = graph.read().unwrap();
+    assert_eq!(
+        read.transaction
+            .scan_prefix(Table::NodeColumns, &[])
+            .unwrap(),
+        kept
+    );
+    assert_eq!(
+        read.node(node).unwrap().unwrap().properties,
+        Properties::from([(key, PropertyValue::Integer(1))])
+    );
+    assert_eq!(read.check_integrity().unwrap(), vec![]);
 }
 
 #[test]
@@ -929,9 +1159,23 @@ fn an_upgrade_from_format_fourteen_refuses_to_seal_a_damaged_chunk() {
     }
 }
 
+/// Rewrites a database of the current format in the layout of format 16, whose label sets held
+/// no count of the row groups that name them, so a test can open it as an older version.
+pub(crate) fn store_as_format_sixteen(write: &mut impl WriteTransaction) {
+    store_label_sets_without_uses(write);
+    write
+        .put(
+            Table::Metadata,
+            keys::FORMAT_VERSION_KEY,
+            &16u32.to_be_bytes(),
+        )
+        .unwrap();
+}
+
 /// Rewrites a database of the current format in the layout of format 15, whose relationship
 /// chunks held each record after its length, so a test can open it as an older version.
 pub(crate) fn store_as_format_fifteen(write: &mut impl WriteTransaction) {
+    store_label_sets_without_uses(write);
     for (key, value) in write.scan_prefix(Table::RelationshipChunks, &[]).unwrap() {
         let records = relationships::stored_records(&key, &value);
         write
@@ -951,9 +1195,19 @@ pub(crate) fn store_as_format_fifteen(write: &mut impl WriteTransaction) {
         .unwrap();
 }
 
+fn store_label_sets_without_uses(write: &mut impl WriteTransaction) {
+    for (key, value) in write.scan_prefix(Table::LabelSetByTokens, &[]).unwrap() {
+        let (set, _) = meta::parse_set_uses(&value).unwrap();
+        write
+            .put(Table::LabelSetByTokens, &key, &set.0.to_be_bytes())
+            .unwrap();
+    }
+}
+
 /// Rewrites a database of the current format in the layout of format 14, whose relationship
 /// chunks carried no checksum, so a test can open it as an older version.
 pub(crate) fn store_as_format_fourteen(write: &mut impl WriteTransaction) {
+    store_label_sets_without_uses(write);
     for (key, value) in write.scan_prefix(Table::RelationshipChunks, &[]).unwrap() {
         let records = relationships::stored_records(&key, &value);
         write

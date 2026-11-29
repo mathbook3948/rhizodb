@@ -225,3 +225,58 @@ fn a_check_finds_a_damaged_page_that_no_query_read() {
     }
     assert!(refused > 0);
 }
+
+#[test]
+fn a_graph_whose_nodes_come_and_go_stays_the_same_size() {
+    let db = db();
+    let text = Parameters::from([("text".to_owned(), Value::String("t".repeat(200)))]);
+    let sizes: Vec<u64> = (0..12)
+        .map(|_| {
+            db.execute(
+                "UNWIND range(1, 4096) AS i CREATE (:Churn {i: i, text: $text + toString(i)})",
+                &text,
+            )
+            .unwrap();
+            run(&db, "MATCH (n:Churn) WHERE n.i <= 4032 DELETE n");
+            run(&db, "MATCH (n:Churn) DELETE n");
+            db.compact().unwrap();
+            db.stats().unwrap().live_bytes
+        })
+        .collect();
+    assert!(sizes[11] <= sizes[3] + (16 << 10), "{sizes:?}");
+    db.check().unwrap();
+}
+
+#[test]
+fn a_graph_whose_nodes_change_labels_over_and_over_stays_the_same_size() {
+    let db = db();
+    run(&db, "UNWIND range(0, 1999) AS i CREATE (:Base {i: i})");
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    let mut below = |n: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % n
+    };
+    let sizes: Vec<u64> = (0..20)
+        .map(|_| {
+            for label in 0..16 {
+                run(&db, &format!("MATCH (n:L{label}) REMOVE n:L{label}"));
+            }
+            for _ in 0..200 {
+                let label = below(16);
+                let from = below(1995);
+                run(
+                    &db,
+                    &format!(
+                        "MATCH (n:Base) WHERE n.i >= {from} AND n.i < {from} + 5 SET n:L{label}"
+                    ),
+                );
+            }
+            db.compact().unwrap();
+            db.stats().unwrap().live_bytes
+        })
+        .collect();
+    assert!(sizes[19] <= sizes[4] + (4 << 10), "{sizes:?}");
+    db.check().unwrap();
+}

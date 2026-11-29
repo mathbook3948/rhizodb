@@ -163,6 +163,12 @@ pub(crate) fn column_prefix(group: u64, token: Token<PropertyKey>) -> SegmentKey
     column_key(group, token)
 }
 
+/// The start, inclusive, of the segment keys of `group`.
+pub(crate) fn segments_start(group: u64) -> SegmentKey {
+    let key = column_key(group, Token::new(0));
+    key.cut(key.len() - 1)
+}
+
 /// The end, exclusive, of the segment keys of `group`.
 pub(crate) fn segments_end(group: u64) -> SegmentKey {
     let mut key = column_key(group, Token::new(0));

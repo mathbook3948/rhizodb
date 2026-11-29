@@ -160,7 +160,7 @@ proptest! {
                 model.set(slot, state);
             }
             prop_assert_eq!(edit.view().unwrap(), &model);
-            match edit.flush().unwrap() {
+            match edit.flush().unwrap().0 {
                 Flush::Rewrite { view, stale } => {
                     let view = *view;
                     prop_assert_eq!(&view, &model);
@@ -270,7 +270,7 @@ fn stored_edit() -> MetaEdit {
 fn a_group_without_a_chunk_is_written_as_a_chunk() {
     let mut edit = GroupEdit::load(None, Vec::new()).unwrap();
     edit.set(5, Some(LabelSetId(1))).unwrap();
-    assert!(matches!(edit.flush().unwrap(), Flush::Rewrite { stale, .. } if stale.is_empty()));
+    assert!(matches!(edit.flush().unwrap().0, Flush::Rewrite { stale, .. } if stale.is_empty()));
 }
 
 #[test]
@@ -279,7 +279,7 @@ fn a_few_changes_to_a_stored_chunk_are_written_as_deltas() {
     edit.set(5, None).unwrap();
     edit.set(200, Some(LabelSetId(2))).unwrap();
     edit.set(7, Some(LabelSetId(1))).unwrap();
-    let Flush::Deltas { put, delete } = edit.flush().unwrap() else {
+    let Flush::Deltas { put, delete } = edit.flush().unwrap().0 else {
         panic!("expected deltas");
     };
     assert_eq!(
@@ -310,7 +310,7 @@ fn a_slot_changed_back_to_its_chunk_state_drops_its_delta() {
     let mut edit = GroupEdit::load(Some(sealed(&stored_edit())), vec![stored]).unwrap();
     assert_eq!(edit.label_set(5).unwrap(), None);
     edit.set(5, Some(LabelSetId(1))).unwrap();
-    let Flush::Deltas { put, delete } = edit.flush().unwrap() else {
+    let Flush::Deltas { put, delete } = edit.flush().unwrap().0 else {
         panic!("expected deltas");
     };
     assert!(put.is_empty());
@@ -328,10 +328,10 @@ fn a_group_past_the_delta_limit_rewrites_its_chunk_and_drops_its_deltas() {
         .collect();
     let mut edit = GroupEdit::load(Some(sealed(&stored_edit())), stored.clone()).unwrap();
     edit.set(0, Some(LabelSetId(3))).unwrap();
-    assert!(matches!(edit.flush().unwrap(), Flush::Deltas { .. }));
+    assert!(matches!(edit.flush().unwrap().0, Flush::Deltas { .. }));
     let mut edit = GroupEdit::load(Some(sealed(&stored_edit())), stored).unwrap();
     edit.set(MAX_DELTAS, Some(LabelSetId(3))).unwrap();
-    let Flush::Rewrite { view, stale } = edit.flush().unwrap() else {
+    let Flush::Rewrite { view, stale } = edit.flush().unwrap().0 else {
         panic!("expected a rewrite");
     };
     assert_eq!(stale, (0..MAX_DELTAS).collect::<Vec<_>>());
@@ -348,7 +348,7 @@ fn a_group_emptied_through_deltas_deletes_its_chunk() {
     )
     .unwrap();
     edit.set(3, None).unwrap();
-    let Flush::Rewrite { view, .. } = edit.flush().unwrap() else {
+    let Flush::Rewrite { view, .. } = edit.flush().unwrap().0 else {
         panic!("expected a rewrite");
     };
     assert_eq!(view.encode(GROUP, labels_of).unwrap(), None);

@@ -109,7 +109,7 @@ use upgrade::UPGRADE_BATCH_BYTES;
 use upgrade::UpgradeBudget;
 use upgrade::UpgradeStep;
 
-pub(crate) const FORMAT_VERSION: u32 = 16;
+pub(crate) const FORMAT_VERSION: u32 = 17;
 
 /// The graph format and keyword tokenizer of this build in one word, which every process of a
 /// multi-process session must share.
@@ -157,7 +157,8 @@ const RELATIONSHIP_CHUNKS_FORMAT_VERSION: u32 = 12;
 const POSTING_BLOCKS_FORMAT_VERSION: u32 = 14;
 const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
-const UPGRADE_STEPS: [(u32, UpgradeStep); 4] = [
+const LABEL_SET_USES_FORMAT_VERSION: u32 = 17;
+const UPGRADE_STEPS: [(u32, UpgradeStep); 6] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
         UpgradeStep::RelationshipChunks,
@@ -171,8 +172,12 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 4] = [
         RELATIONSHIP_COLUMNS_FORMAT_VERSION,
         UpgradeStep::RelationshipColumns,
     ),
+    (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::OrphanColumns),
+    (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LabelSetUses),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
+const LABEL_SET_MISSING: GraphError =
+    GraphError::Corrupt("a node has a label set that is not stored by its labels");
 const ENTRIES_OUT_OF_ORDER: GraphError =
     GraphError::Corrupt("the adjacency entries of a segment are out of order");
 
@@ -1101,7 +1106,7 @@ pub(crate) struct GraphTx<T> {
     own_tokens: CommittedTokens,
     label_sets: Arc<LabelSetCache>,
     own_label_sets: LabelSetCache,
-    new_label_sets: BTreeMap<LabelSetId, (Vec<u8>, usize)>,
+    new_label_sets: BTreeMap<LabelSetId, Vec<u8>>,
     meta: BTreeMap<u64, GroupEdit>,
     columns: BTreeMap<u64, ColumnsEdit>,
     reader: ColumnReader,
@@ -2275,11 +2280,6 @@ impl<T: WriteTransaction> GraphTx<T> {
     }
 
     fn flush(&mut self) -> Result<(), GraphError> {
-        for (set, (key, users)) in std::mem::take(&mut self.new_label_sets) {
-            if users > 0 {
-                self.store_label_set(set, &key)?;
-            }
-        }
         for (key, next) in std::mem::take(&mut self.counters) {
             self.transaction
                 .put(Table::Metadata, &key, &next.to_be_bytes())?;
@@ -2289,13 +2289,24 @@ impl<T: WriteTransaction> GraphTx<T> {
         self.flush_adjacency()?;
         self.flush_relationships()?;
         self.expect_commit();
+        let mut changes: BTreeMap<LabelSetId, i64> = BTreeMap::new();
         for (group, edit) in std::mem::take(&mut self.meta) {
-            match edit.flush()? {
+            let (flush, references) = edit.flush()?;
+            for set in references.after.difference(&references.before) {
+                *changes.entry(*set).or_default() += 1;
+            }
+            for set in references.before.difference(&references.after) {
+                *changes.entry(*set).or_default() -= 1;
+            }
+            match flush {
                 Flush::Rewrite { view, stale } => {
                     let key = meta::meta_key(group);
                     match view.encode(group, |set| self.label_set(set))? {
                         Some(chunk) => self.transaction.put(Table::NodeChunks, &key, &chunk)?,
-                        None => self.transaction.delete(Table::NodeChunks, &key)?,
+                        None => {
+                            self.transaction.delete(Table::NodeChunks, &key)?;
+                            self.drop_group_columns(group)?;
+                        }
                     }
                     for slot in stale {
                         self.transaction
@@ -2317,7 +2328,7 @@ impl<T: WriteTransaction> GraphTx<T> {
                 }
             }
         }
-        Ok(())
+        self.flush_label_sets(changes)
     }
 
     /// Checks, in a debug build, that the node meta, property column, and adjacency tables are
@@ -2408,6 +2419,8 @@ impl<T: WriteTransaction> GraphTx<T> {
                 self.upgrade_relationship_chunks_from(cursor, budget)
             }
             UpgradeStep::Tokenizer => self.rebuild_keyword_indexes_from(cursor, budget),
+            UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget),
+            UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget),
         }
     }
 
@@ -2483,6 +2496,117 @@ impl<T: WriteTransaction> GraphTx<T> {
         Ok(if complete { None } else { next })
     }
 
+    fn drop_orphan_columns_from(
+        &mut self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<Option<Vec<u8>>, GraphError> {
+        let mut orphans = Vec::new();
+        let mut next = None;
+        let mut seen: Option<(u64, bool)> = None;
+        let transaction = &self.transaction;
+        let complete = upgrade::finished(transaction.visit_range_peek(
+            Table::NodeColumns,
+            cursor.unwrap_or_default(),
+            &[0xff],
+            |key, _| {
+                let group = match columns::parse_key(key)? {
+                    columns::ColumnKey::Segment { group, .. }
+                    | columns::ColumnKey::Delta { group, .. } => group,
+                };
+                let orphan = match seen {
+                    Some((known, orphan)) if known == group => orphan,
+                    _ => {
+                        let orphan = transaction
+                            .get(Table::NodeChunks, &meta::meta_key(group))?
+                            .is_none();
+                        seen = Some((group, orphan));
+                        orphan
+                    }
+                };
+                if orphan {
+                    if budget.full() {
+                        next = Some(key.to_vec());
+                        return Err(upgrade::Scan::Full);
+                    }
+                    budget.spend(key.len());
+                    orphans.push(key.to_vec());
+                }
+                Ok(())
+            },
+        ))?;
+        for key in orphans {
+            self.transaction.delete(Table::NodeColumns, &key)?;
+        }
+        Ok(if complete { None } else { next })
+    }
+
+    fn count_label_set_uses_from(
+        &mut self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<Option<Vec<u8>>, GraphError> {
+        let mut groups = Vec::new();
+        self.transaction
+            .visit_prefix(Table::NodeChunks, &[], |key, _| {
+                if let Some((group, Part::Chunk)) = meta::parse_key(key)? {
+                    groups.push(group);
+                }
+                Ok::<(), GraphError>(())
+            })?;
+        let mut uses: BTreeMap<LabelSetId, u64> = BTreeMap::new();
+        for group in groups {
+            let Some((chunk, deltas)) = self.stored_group(group)? else {
+                continue;
+            };
+            let mut named: BTreeSet<LabelSetId> =
+                MetaBytes::trusted(&chunk)?.head().dictionary().collect();
+            named.extend(deltas.iter().filter_map(|delta| delta.after));
+            named.remove(&LabelSetId::EMPTY);
+            for set in named {
+                *uses.entry(set).or_default() += 1;
+            }
+        }
+        let mut writes = Vec::new();
+        let mut next = None;
+        let complete = upgrade::finished(self.transaction.visit_range(
+            Table::LabelSetByTokens,
+            cursor.unwrap_or_default(),
+            &[0xff; 5],
+            |key, value| {
+                if budget.full() {
+                    next = Some(key.to_vec());
+                    return Err(upgrade::Scan::Full);
+                }
+                let set = value
+                    .first_chunk::<4>()
+                    .map(|id| LabelSetId(u32::from_be_bytes(*id)))
+                    .ok_or(GraphError::Corrupt("a label set entry names no ID"))?;
+                budget.spend(key.len() + 12);
+                writes.push((
+                    key.to_vec(),
+                    set,
+                    uses.get(&set).copied().unwrap_or_default(),
+                ));
+                Ok(())
+            },
+        ))?;
+        for (key, set, uses) in writes {
+            if uses == 0 {
+                self.transaction
+                    .delete(Table::LabelSets, &set.0.to_be_bytes())?;
+                self.transaction.delete(Table::LabelSetByTokens, &key)?;
+            } else {
+                self.transaction.put(
+                    Table::LabelSetByTokens,
+                    &key,
+                    &meta::encode_set_uses(set, uses),
+                )?;
+            }
+        }
+        Ok(if complete { None } else { next })
+    }
+
     fn meta_edit(&mut self, group: u64) -> Result<&mut GroupEdit, GraphError> {
         if !self.meta.contains_key(&group) {
             let edit = match self.stored_group(group)? {
@@ -2505,20 +2629,16 @@ impl<T: WriteTransaction> GraphTx<T> {
         }
         let labels: Arc<[Token<Label>]> = labels.iter().copied().collect();
         let key = meta::label_set_key(&labels);
-        if let Some(set) = self
-            .label_sets
-            .id(&key)
-            .or_else(|| self.own_label_sets.id(&key))
-        {
+        if let Some(set) = self.own_label_sets.id(&key) {
             return Ok(set);
         }
         let stored = self
             .transaction
             .get(Table::LabelSetByTokens, &key)?
-            .map(|bytes| decode_u32(&bytes))
+            .map(|bytes| meta::parse_set_uses(&bytes))
             .transpose()?;
         let set = match stored {
-            Some(id) => LabelSetId(id),
+            Some((set, _)) => set,
             None => {
                 let mut id = self.next_counter(keys::NEXT_LABEL_SET_KEY)?;
                 if id == u64::from(LabelSetId::EMPTY.0) {
@@ -2526,7 +2646,7 @@ impl<T: WriteTransaction> GraphTx<T> {
                 }
                 let id = u32::try_from(id).map_err(|_| GraphError::IdSpaceExhausted)?;
                 let set = LabelSetId(id);
-                self.new_label_sets.insert(set, (key, 0));
+                self.new_label_sets.insert(set, key);
                 set
             }
         };
@@ -2541,30 +2661,54 @@ impl<T: WriteTransaction> GraphTx<T> {
         state: Option<LabelSetId>,
     ) -> Result<(), GraphError> {
         let edit = self.meta_edit(group)?;
-        let was = edit.label_set(slot)?;
-        edit.set(slot, state)?;
-        if let Some(set) = state
-            && let Some((_, users)) = self.new_label_sets.get_mut(&set)
-        {
-            *users += 1;
-        }
-        if let Some(set) = was
-            && let Some((_, users)) = self.new_label_sets.get_mut(&set)
-        {
-            *users -= 1;
-            if *users == 0 {
-                self.new_label_sets.remove(&set);
-                self.own_label_sets.remove(set);
-            }
-        }
-        Ok(())
+        edit.set(slot, state)
     }
 
-    fn store_label_set(&mut self, set: LabelSetId, key: &[u8]) -> Result<(), GraphError> {
-        self.transaction
-            .put(Table::LabelSets, &set.0.to_be_bytes(), key)?;
-        self.transaction
-            .put(Table::LabelSetByTokens, key, &set.0.to_be_bytes())?;
+    fn flush_label_sets(&mut self, changes: BTreeMap<LabelSetId, i64>) -> Result<(), GraphError> {
+        for (set, change) in changes {
+            if change == 0 {
+                continue;
+            }
+            let (key, stored) = match self.new_label_sets.remove(&set) {
+                Some(key) => (key, 0),
+                None => {
+                    let key = meta::label_set_key(&self.label_set(set)?);
+                    let (found, uses) = self
+                        .transaction
+                        .get(Table::LabelSetByTokens, &key)?
+                        .map(|bytes| meta::parse_set_uses(&bytes))
+                        .transpose()?
+                        .ok_or(LABEL_SET_MISSING)?;
+                    if found != set {
+                        return Err(LABEL_SET_MISSING);
+                    }
+                    (key, uses)
+                }
+            };
+            let uses = i64::try_from(stored)
+                .ok()
+                .and_then(|stored| stored.checked_add(change))
+                .and_then(|uses| u64::try_from(uses).ok())
+                .ok_or(GraphError::Corrupt(
+                    "a label set is named by fewer groups than stop naming it",
+                ))?;
+            if uses == 0 {
+                self.transaction
+                    .delete(Table::LabelSets, &set.0.to_be_bytes())?;
+                self.transaction.delete(Table::LabelSetByTokens, &key)?;
+                continue;
+            }
+            if stored == 0 {
+                self.transaction
+                    .put(Table::LabelSets, &set.0.to_be_bytes(), &key)?;
+            }
+            self.transaction.put(
+                Table::LabelSetByTokens,
+                &key,
+                &meta::encode_set_uses(set, uses),
+            )?;
+        }
+        self.new_label_sets.clear();
         Ok(())
     }
 

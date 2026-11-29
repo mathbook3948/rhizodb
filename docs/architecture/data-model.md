@@ -65,7 +65,13 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A node's labels live only in node meta, and its properties live only in property columns.
 - Each distinct set of labels is interned once to a `u32` label set ID in two tables, one by ID and one by labels.
 - Label set ID 0 is the empty set and has no stored entry.
-- Label sets are never deleted.
+- A label set's entry by its labels also counts the row groups whose node meta chunk or deltas name the set, and a commit that leaves no group naming a set deletes both its entries, so a graph whose labels change keeps only the sets it names.
+- A group counts for a set while its chunk or a delta names the set, not only while a live node has it, since a read resolves every set a chunk names, and a chunk keeps naming a set its deltas moved every node off until a rewrite.
+- A commit writes a set's count only when a group starts or stops naming the set, so a commit that changes nodes of groups that already name their sets writes no count.
+- A label set ID is never reused, so an ID in a cache or an older snapshot keeps naming the same labels, and a write transaction looks a set up by its labels in its own reads rather than in the shared cache, since another process, or the writer a replica followed, may have deleted it.
+- The integrity check compares each label set's count with the groups that name it, so a set no group names is a violation.
+- The upgrade to graph format 17 counts the groups that name each label set and deletes the sets no group names, so a file that earlier versions wrote passes that check.
+- Tokens are never deleted, since index definitions, keyword postings, column, adjacency, and property index keys, and relationship chunks store token IDs, and counting their uses would cost every commit that writes them.
 - A write transaction stores only the label sets its live nodes have at commit, so a set a node passes through between clauses or statements never reaches the file.
 - A node meta chunk lists the label sets its group uses and stores each slot's position in that list, with no positions when the group uses one label set.
 - A node meta chunk keeps the live count of its group and of each label in its group.
@@ -93,6 +99,10 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A value of one of the four column types in a mixed segment reads back as that type, so a segment re-encoded from its values is the same bytes.
 - Only a live node's slot holds a property value, so deleting a node removes its value from every column of its group.
 - A segment with no value is not stored.
+- A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.
+- The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen.
+- The upgrade to graph format 17 deletes the column entries that earlier versions left for groups that hold no node, so an upgraded file passes that check.
+- Both steps of the upgrade to graph format 17 run on every older file, a file of format 16 included, since builds between releases wrote format 16 without them, and the two steps touch disjoint tables, so their order does not matter.
 - Each node with properties that differ from its group's segments keeps one delta, keyed by the group and the slot, that holds each such property's value now or that it holds none.
 - Deltas sort before every segment, so a load that fills groups in order writes each segment past the end of the column table, where the storage engine packs entries into full pages, and a scan of one column's segments reads no delta.
 - A commit writes the column entries of all its groups in key order.

@@ -551,6 +551,22 @@ fn a_segment_value_that_a_delta_overrides_is_not_a_violation() {
 }
 
 #[test]
+fn a_column_delta_of_a_group_without_nodes_is_caught() {
+    assert_caught(
+        |write| put_column_delta(write, 7, 3, None),
+        IntegrityViolation::OrphanColumns(7),
+    );
+}
+
+#[test]
+fn a_column_segment_of_a_group_without_nodes_is_caught() {
+    assert_caught(
+        |write| put_segment(write, 7, 3, &PropertyValue::Integer(1)),
+        IntegrityViolation::OrphanColumns(7),
+    );
+}
+
+#[test]
 fn more_column_deltas_than_a_group_keeps_are_caught() {
     assert_caught(
         |write| {
@@ -745,11 +761,55 @@ fn label_set_tables_that_disagree_are_caught() {
                 .put(
                     Table::LabelSetByTokens,
                     &person_set_key(),
-                    &7u32.to_be_bytes(),
+                    &meta::encode_set_uses(LabelSetId(7), 1),
                 )
                 .unwrap();
         },
         IntegrityViolation::LabelSetTablesDisagree(PERSON_SET),
+    );
+}
+
+#[test]
+fn a_label_set_whose_group_count_is_wrong_is_caught() {
+    assert_caught(
+        |write| {
+            write
+                .put(
+                    Table::LabelSetByTokens,
+                    &person_set_key(),
+                    &meta::encode_set_uses(LabelSetId(PERSON_SET), 5),
+                )
+                .unwrap();
+        },
+        IntegrityViolation::LabelSetUses {
+            set: PERSON_SET,
+            stored: 5,
+            actual: 1,
+        },
+    );
+}
+
+#[test]
+fn a_label_set_that_no_group_names_is_caught() {
+    assert_caught(
+        |write| {
+            let key = meta::label_set_key(&[Token::new(9)]);
+            write
+                .put(Table::LabelSets, &40u32.to_be_bytes(), &key)
+                .unwrap();
+            write
+                .put(
+                    Table::LabelSetByTokens,
+                    &key,
+                    &meta::encode_set_uses(LabelSetId(40), 1),
+                )
+                .unwrap();
+        },
+        IntegrityViolation::LabelSetUses {
+            set: 40,
+            stored: 1,
+            actual: 0,
+        },
     );
 }
 
