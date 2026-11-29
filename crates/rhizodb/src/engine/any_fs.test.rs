@@ -567,15 +567,15 @@ fn held_locks_child() {
     let Ok(path) = std::env::var(HOLDER_PATH) else {
         return;
     };
-    let path = Path::new(&path);
-    let fs = OsFs::new(path.parent().unwrap());
-    let file = fs
-        .open(
-            path.file_name().unwrap().to_str().unwrap(),
-            BlockSize::new(4096).unwrap(),
-        )
-        .unwrap();
-    println!("held {}", file.held_elsewhere().unwrap());
+    let file = std::fs::File::open(&path).unwrap();
+    let held = rhizodb_shm::held_elsewhere(
+        &file,
+        crate::engine::os_fs::SESSION_BYTE,
+        1,
+        rhizodb_shm::Lock::Exclusive,
+    )
+    .unwrap();
+    println!("held {held}");
 }
 
 // ast-grep-ignore

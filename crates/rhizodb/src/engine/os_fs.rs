@@ -189,9 +189,9 @@ fn lock_or_skip_where_unsupported(
     }
 }
 
-// ast-grep-ignore
-// Past any block, so it never refuses a write on Windows; on Unix an fcntl lock converts atomically.
-const SESSION_BYTE: u64 = 1 << 62;
+/// The byte of the database file every process of a session holds a shared range lock on, past
+/// any block, so it never refuses a write on Windows; on Unix an fcntl lock converts atomically.
+pub(crate) const SESSION_BYTE: u64 = 1 << 62;
 
 // ast-grep-ignore
 // Off Linux a phase 1 reader locks this byte, since a whole-file lock would hide sessions from its test.
