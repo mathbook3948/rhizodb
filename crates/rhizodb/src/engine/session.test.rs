@@ -550,6 +550,82 @@ fn the_last_process_of_a_session_removes_the_side_file() {
 }
 
 #[test]
+fn an_exclusive_open_removes_the_side_file_a_crashed_session_left_and_a_racing_open_moves_on() {
+    let fs = written(1);
+    let member = reader(&fs, 0).unwrap();
+    let crashed = fs.crash(crate::engine::sim_fs::Crash::KeepUnsynced);
+    drop(member);
+    assert!(crashed.names().unwrap().contains(&side_name(NAME)));
+    let racing = crashed.open_side(&side_name(NAME)).unwrap();
+    let alone = Engine::open(Arc::new(crashed.clone()), NAME, EngineOptions::default()).unwrap();
+    assert!(!crashed.names().unwrap().contains(&side_name(NAME)));
+    assert!(!racing.is_named().unwrap());
+    assert_eq!(
+        kind(reader(&crashed, 0).unwrap_err()),
+        ErrorKind::DatabaseAlreadyOpen
+    );
+    alone.close().unwrap();
+    let next = reader(&crashed, 0).unwrap();
+    assert_eq!((next.session_slot(), items(&next)), (Some(0), 1));
+}
+
+#[test]
+fn an_exclusive_open_leaves_a_side_file_whose_gate_or_session_lock_another_process_holds() {
+    for (at, kind) in [
+        (SideLock::Gate, Lock::Exclusive),
+        (SideLock::Session, Lock::Shared),
+    ] {
+        let fs = written(1);
+        let holder = fs.create_side(&side_name(NAME)).unwrap();
+        holder.lock(at, kind).unwrap();
+        let alone = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+        assert!(
+            fs.names().unwrap().contains(&side_name(NAME)),
+            "{at:?} held, the side file went"
+        );
+        alone.close().unwrap();
+        holder.unlock(at).unwrap();
+        drop(holder);
+        Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default())
+            .unwrap()
+            .close()
+            .unwrap();
+        assert!(!fs.names().unwrap().contains(&side_name(NAME)));
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn removing_a_left_side_file_spares_one_made_at_the_path_after_it_was_opened() {
+    let directory = tempfile::tempdir().unwrap();
+    let fs = crate::engine::os_fs::OsFs::new(directory.path());
+    drop(fs.create_side(&side_name(NAME)).unwrap());
+    let (made, took) = mpsc::channel();
+    let replacing = crate::engine::os_fs::OsFs::new(directory.path());
+    crate::engine::crash_point::die_at(Some((
+        "left-side-opened",
+        1,
+        Box::new(move || {
+            replacing
+                .open_side(&side_name(NAME))
+                .unwrap()
+                .unlink()
+                .unwrap();
+            let fresh = replacing.create_side(&side_name(NAME)).unwrap();
+            fresh.lock(SideLock::Gate, Lock::Exclusive).unwrap();
+            made.send(fresh).unwrap();
+        }),
+    )));
+    remove_left_side(&fs, NAME);
+    crate::engine::crash_point::die_at(None);
+    let fresh = took.recv().unwrap();
+    assert!(
+        fresh.is_named().unwrap(),
+        "the side file made after the left one was opened went"
+    );
+}
+
+#[test]
 fn an_open_holding_a_side_file_the_last_process_removed_opens_the_new_one() {
     let fs = written(1);
     let early = fs.open_side(&side_name(NAME));

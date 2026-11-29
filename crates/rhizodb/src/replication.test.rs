@@ -2097,4 +2097,80 @@ mod shared {
             assert_eq!(idle.position(), primary.position());
         }
     }
+
+    #[test]
+    fn replication_reads_during_a_catch_up_past_a_promote_wait_for_it() {
+        enum Read {
+            Position(Position),
+            History(crate::replication::History),
+            Lineage(crate::replication::Lineage),
+            Changes(Result<Position, crate::error::Error>),
+        }
+        for pause in 1..=3 {
+            let primary = open_rolling(&SimFs::new(), false);
+            let replicas = SimFs::new();
+            let idle = Arc::new(open_rolling(&replicas, true));
+            let applier = open_rolling(&replicas, true);
+            let held = idle.graph.storage().hold_catch_up();
+            primary.promote(1, b"primary").unwrap();
+            for round in 0..60 {
+                insert_rows(&primary, round);
+                catch_up_with(&applier, &primary).unwrap();
+            }
+            release_log(&applier);
+            let primary_history = Arc::new(primary.history());
+            let primary_position = Arc::new(primary.position());
+            let (finished, saw_finish) = mpsc::channel::<()>();
+            let mut gos = Vec::new();
+            let mut readers = Vec::new();
+            for kind in 0..4 {
+                let (go, went) = mpsc::channel::<()>();
+                gos.push(go);
+                let idle = Arc::clone(&idle);
+                let remote_history = Arc::clone(&primary_history);
+                let remote = Arc::clone(&primary_position);
+                let finished = finished.clone();
+                readers.push(thread::spawn(move || {
+                    let _ = went.recv();
+                    let read = match kind {
+                        0 => Read::Position(idle.position()),
+                        1 => Read::History(idle.history()),
+                        2 => Read::Lineage(idle.compare_lineage(&remote_history, &remote)),
+                        _ => Read::Changes(
+                            idle.changes_since(&remote, 1 << 20)
+                                .map(|changes| changes.last().clone()),
+                        ),
+                    };
+                    let _ = finished.send(());
+                    read
+                }));
+            }
+            drop(finished);
+            crash_point::die_at(Some((
+                "bound-read",
+                pause,
+                Box::new(move || {
+                    for go in gos {
+                        go.send(()).unwrap();
+                    }
+                    assert!(
+                        saw_finish.recv_timeout(Duration::from_millis(100)).is_err(),
+                        "a replication read finished while a catch-up was paused"
+                    );
+                }),
+            )));
+            idle.graph.storage().catch_up_held(held).unwrap();
+            crash_point::die_at(None);
+            for reader in readers {
+                match reader.join().unwrap() {
+                    Read::Position(position) => assert_eq!(position, *primary_position),
+                    Read::History(history) => assert_eq!(history, *primary_history),
+                    Read::Lineage(lineage) => {
+                        assert_eq!(lineage, crate::replication::Lineage::Same);
+                    }
+                    Read::Changes(last) => assert_eq!(last.unwrap(), *primary_position),
+                }
+            }
+        }
+    }
 }
