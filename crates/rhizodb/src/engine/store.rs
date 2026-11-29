@@ -1044,7 +1044,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                     )
                     .into());
                 }
-                if file.held_elsewhere()? {
+                if file.is_local()? && file.held_elsewhere()? {
                     return Err(io::Error::new(
                         io::ErrorKind::WouldBlock,
                         "a multi-process session holds the database file through another path, \

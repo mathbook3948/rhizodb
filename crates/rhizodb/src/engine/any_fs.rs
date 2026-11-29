@@ -209,6 +209,15 @@ impl BlockFile for AnyFile {
         }
     }
 
+    fn is_local(&self) -> io::Result<bool> {
+        match self {
+            AnyFile::Os(file) => file.is_local(),
+            AnyFile::Memory(file) => file.is_local(),
+            #[cfg(test)]
+            AnyFile::Sim(file) => file.is_local(),
+        }
+    }
+
     fn identity(&self) -> io::Result<(u64, u128)> {
         match self {
             AnyFile::Os(file) => file.identity(),

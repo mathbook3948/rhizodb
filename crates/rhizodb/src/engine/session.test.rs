@@ -2971,3 +2971,17 @@ fn every_reader_of_the_log_reads_no_record_of_a_segment_past_where_the_next_segm
     );
     recovered.check().unwrap();
 }
+
+#[test]
+fn a_read_only_open_where_side_files_cannot_be_shared_is_refused_beside_a_writer() {
+    let fs = written(2);
+    fs.refuse_side_sharing();
+    let writer = Engine::open(Arc::new(fs.clone()), NAME, EngineOptions::default()).unwrap();
+    assert_eq!(
+        kind(reader(&fs, 0).unwrap_err()),
+        ErrorKind::DatabaseAlreadyOpen
+    );
+    drop(writer);
+    let alone = reader(&fs, 0).unwrap();
+    assert_eq!(items(&alone), 2);
+}

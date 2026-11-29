@@ -91,6 +91,14 @@ pub(crate) trait BlockFile: Send + Sync + fmt::Debug {
     /// whole-file lock another handle holds, which such a test cannot see past.
     fn held_elsewhere(&self) -> io::Result<bool>;
 
+    /// Whether the file lies on a file system of this machine that the engine knows to be
+    /// local, where a lock test sees every other handle's lock as another's. A FUSE or network
+    /// file system may carry this handle's whole-file lock as a range lock that such a test
+    /// takes for another handle's.
+    fn is_local(&self) -> io::Result<bool> {
+        Ok(true)
+    }
+
     /// The identity of the file this handle reaches, the same through every path and link.
     fn identity(&self) -> io::Result<(u64, u128)>;
 

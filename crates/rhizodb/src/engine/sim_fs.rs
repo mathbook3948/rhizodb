@@ -406,7 +406,8 @@ impl SimFs {
     }
 
     /// Makes side files unusable as on a file system that shares no mappings: a creation
-    /// leaves the file and then fails, and an open of one fails, both as unsupported.
+    /// leaves the file and then fails, and an open of one fails, both as unsupported. Every
+    /// file then counts as not local.
     pub(crate) fn refuse_side_sharing(&self) {
         lock(&self.state).unshared_sides = true;
     }
@@ -744,6 +745,10 @@ impl BlockFile for SimFile {
 
     fn identity(&self) -> io::Result<(u64, u128)> {
         Ok((0, self.inode as u128))
+    }
+
+    fn is_local(&self) -> io::Result<bool> {
+        Ok(!lock(&self.state).unshared_sides)
     }
 
     fn held_elsewhere(&self) -> io::Result<bool> {

@@ -19,6 +19,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- On Linux, a read-only open of a database file on a FUSE or SMB mount, such as a bindfs view or a cifs share, no longer fails with `ErrorKind::DatabaseAlreadyOpen` when no other process has the file open. Such a file system carries the open's own whole-file lock as a range lock, which the open took for another process's. A read-only open of a file the engine does not know to be local now relies on the `-shm` side file alone to find a multi-process session, so it still refuses a file that a session holds.
 - `Database::apply` on a replica no longer makes reads fail with `ErrorKind::FormatUpgradePending` when it refuses changes that carry an older graph format, with `ErrorKind::Gap`, `Fenced`, `Diverged`, or `ReadOnly`. The replica now starts waiting for an upgrade only once it applies the first of the changes, and a panic during the apply no longer leaves it waiting when the file still holds the current format.
 - A backup killed between linking its copy into place and removing the copy's staging name no longer leaves a file that `Database::open` refuses for its second hard link. On Linux, Android, and Apple platforms the copy now moves into place with a rename that fails rather than replace a file, and it is linked into place only where that rename is missing.
 

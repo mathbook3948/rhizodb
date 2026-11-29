@@ -405,6 +405,10 @@ impl BlockFile for OsFile {
         held_by_others(&self.file, 1)
     }
 
+    fn is_local(&self) -> io::Result<bool> {
+        rhizodb_shm::is_local(&self.file)
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn lock_shared(&self) -> io::Result<()> {
         lock_or_skip_where_unsupported(|| self.file.try_lock_shared())
