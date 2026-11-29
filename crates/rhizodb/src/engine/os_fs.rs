@@ -34,13 +34,16 @@ pub(crate) struct OsFs {
 
 static OPEN_FILES: Mutex<BTreeSet<FileId>> = Mutex::new(BTreeSet::new());
 
-// ast-grep-ignore
-// Locks of one process need not conflict, so a claim keeps it to one open of a file by identity.
+/// Keeps this process to one open of a file by identity, since locks of one process need not
+/// conflict, and keeps a check that opens and closes a descriptor of the file away from it while
+/// an open of the file holds classic `fcntl` locks, which closing any descriptor drops.
 #[derive(Debug)]
-struct Claim(FileId);
+pub(crate) struct Claim(FileId);
 
 impl Claim {
-    fn take(path: PathBuf) -> io::Result<Self> {
+    /// Claims the file `path` names, or fails with [`io::ErrorKind::WouldBlock`] while this
+    /// process already holds it.
+    pub(crate) fn take(path: PathBuf) -> io::Result<Self> {
         let id = path_id(&path)?;
         let mut held = OPEN_FILES.lock().unwrap_or_else(PoisonError::into_inner);
         if !held.insert(id) {

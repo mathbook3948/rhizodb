@@ -86,6 +86,77 @@ fn commits_through_another_letter_case_survive_a_crash_for_every_case() {
     }
 }
 
+// ast-grep-ignore
+// A release before 0.3.0 named the log after the path as given, so a crash through another letter case left segments whose names differ from the stored file name only in case; a read-only open refuses as read-only and changes no file until an open that writes has moved them, and every open then recovers every commit.
+#[test]
+fn a_log_named_in_another_letter_case_is_found_by_every_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let stored = directory.path().join("graph.rhizodb");
+    let shouted = directory.path().join("GRAPH.RHIZODB");
+    crash_through(&stored, &stored);
+    let mut renamed = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("graph.rhizodb-wal-") {
+            std::fs::rename(
+                directory.path().join(&name),
+                directory
+                    .path()
+                    .join(format!("GRAPH.RHIZODB-wal-{sequence}")),
+            )
+            .unwrap();
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 0, "the crash left no log segment");
+    let files = || -> Vec<(String, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read(entry.path()).unwrap_or_default(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
+    for path in [&stored, &shouted] {
+        let error = OpenOptions::new()
+            .read_only(true)
+            .open(path)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ErrorKind::ReadOnly,
+            "read-only through {}: {error}",
+            path.display()
+        );
+    }
+    assert_eq!(files(), before);
+    let recovered = Database::open(&stored).unwrap();
+    assert_eq!(
+        count(&recovered),
+        150,
+        "recovered through {}",
+        stored.display()
+    );
+    recovered.check().unwrap();
+    drop(recovered);
+    for path in [&stored, &shouted] {
+        let db = OpenOptions::new().read_only(true).open(path).unwrap();
+        assert_eq!(count(&db), 150, "read-only through {}", path.display());
+    }
+    for path in [&stored, &shouted] {
+        let db = Database::open(path).unwrap();
+        assert_eq!(count(&db), 150, "through {}", path.display());
+    }
+}
+
 #[test]
 fn a_file_with_a_second_hard_link_is_refused_by_either_name_until_the_link_is_gone() {
     let directory = tempfile::tempdir().unwrap();
@@ -202,4 +273,297 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
         assert_eq!(count(&db), 6, "round {round}: {failures:#?}");
         db.check().unwrap();
     }
+}
+
+// ast-grep-ignore
+// A crash can leave the log under another letter case than the file's stored name, as an exclusive open that resolved the path while another spelling created the file named it; every spelling then reaches the stored name, so the open moves that log under it and replays it rather than refuse the file as one whose log is gone.
+#[test]
+fn a_log_left_under_another_letter_case_by_a_crash_replays_through_the_stored_name() {
+    let directory = tempfile::tempdir().unwrap();
+    let quiet = directory.path().join("graph.rhizodb");
+    let stored = directory.path().join("Graph.rhizodb");
+    crash_through(&quiet, &quiet);
+    std::fs::rename(&quiet, &stored).unwrap();
+    let names = || -> Vec<String> {
+        std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect()
+    };
+    assert!(
+        names()
+            .iter()
+            .any(|name| name.starts_with("graph.rhizodb-wal-")),
+        "{:?}",
+        names()
+    );
+    let db = Database::open(&stored).unwrap();
+    assert_eq!(count(&db), 150);
+    db.check().unwrap();
+    drop(db);
+    assert!(
+        names().iter().all(|name| name.starts_with("Graph.rhizodb")),
+        "{:?}",
+        names()
+    );
+}
+
+/// Leaves 150 commits in `graph.rhizodb`, the last 50 only in a log whose segments a crash left
+/// as `GRAPH.RHIZODB-wal-*`, as 0.2.0 named the log after the path it was given.
+fn log_left_under_another_case(directory: &Path) -> std::path::PathBuf {
+    let quiet = directory.join("graph.rhizodb");
+    crash_through(&quiet, &quiet);
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("graph.rhizodb-wal-") {
+            std::fs::rename(
+                directory.join(&name),
+                directory.join(format!("GRAPH.RHIZODB-wal-{sequence}")),
+            )
+            .unwrap();
+        }
+    }
+    quiet
+}
+
+// ast-grep-ignore
+// A log that 0.2.0 named after another letter case of the path replays through every kind of open that writes, and a read-only open refuses as read-only until one has moved it, never as corrupt.
+#[test]
+fn a_log_an_older_release_named_in_another_letter_case_replays_on_any_open_that_writes() {
+    for multi_process in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let quiet = log_left_under_another_case(directory.path());
+        let error = OpenOptions::new()
+            .read_only(true)
+            .open(&quiet)
+            .map(drop)
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::ReadOnly, "{error}");
+        let db = OpenOptions::new()
+            .multi_process(multi_process)
+            .open(&quiet)
+            .unwrap();
+        assert_eq!(count(&db), 150, "multi_process {multi_process}");
+        drop(db);
+        let names: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+            "{names:?}"
+        );
+        let db = OpenOptions::new().read_only(true).open(&quiet).unwrap();
+        assert_eq!(count(&db), 150);
+    }
+}
+
+// ast-grep-ignore
+// A stale log of another database left beside a cleanly closed file under another letter case of its name holds numbers the file's own new log takes, which a volume that ignores letter case would refuse to create, so the open that writes removes it first and starts its log.
+#[test]
+fn a_stale_log_under_another_letter_case_beside_a_clean_file_is_removed_before_the_log_starts() {
+    let directory = tempfile::tempdir().unwrap();
+    let other = directory.path().join("other.rhizodb");
+    crash_through(&other, &other);
+    let quiet = directory.path().join("graph.rhizodb");
+    let db = Database::open(&quiet).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    drop(db);
+    let mut moved = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("other.rhizodb-wal-") {
+            for number in 1..=4_u64 {
+                std::fs::copy(
+                    directory.path().join(&name),
+                    directory
+                        .path()
+                        .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+                )
+                .unwrap();
+            }
+            let _ = sequence;
+            moved += 1;
+        }
+    }
+    assert!(moved > 0);
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 100);
+    run(&db, "INSERT (:Item {i: 101})");
+    drop(db);
+    let names: Vec<String> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+        "{names:?}"
+    );
+    assert_eq!(count(&Database::open(&quiet).unwrap()), 101);
+}
+
+// ast-grep-ignore
+// Letter case beyond ASCII and, on macOS, another Unicode normalization of the name reach the same file, so a log a crash left under either spelling replays through the stored one.
+#[test]
+fn a_log_under_a_non_ascii_case_or_normalization_variant_replays_through_the_stored_name() {
+    let mut variants = vec![("gr\u{e4}ph.rhizodb", "GR\u{c4}PH.RHIZODB")];
+    if cfg!(target_os = "macos") {
+        variants.push(("gr\u{e4}ph.rhizodb", "gra\u{308}ph.rhizodb"));
+    }
+    for (stored, variant) in variants {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(stored);
+        crash_through(&path, &path);
+        let prefix = format!("{stored}-wal-");
+        for entry in std::fs::read_dir(directory.path()).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            if let Some(sequence) = name.strip_prefix(&prefix) {
+                std::fs::rename(
+                    directory.path().join(&name),
+                    directory.path().join(format!("{variant}-wal-{sequence}")),
+                )
+                .unwrap();
+            }
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(count(&db), 150, "{variant}");
+        drop(db);
+        let db = Database::open(directory.path().join(variant)).unwrap();
+        assert_eq!(count(&db), 150, "{variant}");
+    }
+}
+
+// ast-grep-ignore
+// A log whose oldest segment a peer holds back carries an older log's salt in that segment, and its later segments are the file's live log; left under another letter case by a crash, it is moved and replayed whole, never removed as stale.
+#[test]
+fn a_log_kept_for_a_peer_under_another_letter_case_is_recovered_whole() {
+    let directory = tempfile::tempdir().unwrap();
+    let quiet = directory.path().join("graph.rhizodb");
+    let db = Database::open(&quiet).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    let early = db.position();
+    run(
+        &db,
+        "UNWIND range(1, 2000) AS i INSERT (:Item {i: i, payload: '0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'})",
+    );
+    db.acknowledge(b"peer", &early).unwrap();
+    drop(db);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["path_spelling_child", "--exact", "--ignored", "--nocapture"])
+        .env(DATABASE_ENV, &quiet)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let mut renamed = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if let Some(sequence) = name.strip_prefix("graph.rhizodb-wal-") {
+            std::fs::rename(
+                directory.path().join(&name),
+                directory
+                    .path()
+                    .join(format!("GRAPH.RHIZODB-wal-{sequence}")),
+            )
+            .unwrap();
+            renamed += 1;
+        }
+    }
+    assert!(renamed >= 2, "{renamed}");
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 2150);
+    db.check().unwrap();
+}
+
+// ast-grep-ignore
+// An empty segment a crash left under another letter case of the file's name holds nothing, yet its number is one the file's own new log can take, so the open that writes removes it rather than refuse the file.
+#[test]
+fn an_empty_log_under_another_letter_case_is_removed_and_blocks_no_open() {
+    for length in [0_u64, 1 << 20] {
+        let directory = tempfile::tempdir().unwrap();
+        let quiet = directory.path().join("graph.rhizodb");
+        let db = Database::open(&quiet).unwrap();
+        run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+        drop(db);
+        for number in 1..=3_u64 {
+            std::fs::File::create(
+                directory
+                    .path()
+                    .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+            )
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        }
+        let db = Database::open(&quiet).unwrap();
+        assert_eq!(count(&db), 100, "{length} bytes");
+        run(&db, "INSERT (:Item {i: 101})");
+        drop(db);
+        let names: Vec<String> = std::fs::read_dir(directory.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        assert!(
+            names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+            "{names:?}"
+        );
+        assert_eq!(count(&Database::open(&quiet).unwrap()), 101);
+    }
+}
+
+// ast-grep-ignore
+// A stale log of another database under another letter case of the file's name is removed only by an open that holds the file alone, so a process that joins a live session past one joins it as on a volume without one, and the next open that holds the file alone removes the set.
+#[test]
+fn a_stale_log_under_another_letter_case_never_stops_a_process_joining_a_live_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let other = directory.path().join("other.rhizodb");
+    crash_through(&other, &other);
+    let quiet = directory.path().join("graph.rhizodb");
+    let live = OpenOptions::new().multi_process(true).open(&quiet).unwrap();
+    run(&live, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    let mut copied = 0;
+    for entry in std::fs::read_dir(directory.path()).unwrap() {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.starts_with("other.rhizodb-wal-") {
+            for number in 0x100..=0x103_u64 {
+                std::fs::copy(
+                    directory.path().join(&name),
+                    directory
+                        .path()
+                        .join(format!("GRAPH.RHIZODB-wal-{number:016x}")),
+                )
+                .unwrap();
+            }
+            copied += 1;
+        }
+    }
+    assert!(copied > 0);
+    let start = directory.path().join("start");
+    std::fs::write(&start, b"").unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "path_spelling_shared_child",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(SHARED_ENV, &quiet)
+        .env(START_ENV, &start)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert_eq!(result_of(&mut child), "result ok");
+    assert_eq!(count(&live), 101);
+    drop(live);
+    let db = Database::open(&quiet).unwrap();
+    assert_eq!(count(&db), 101);
+    drop(db);
+    let names: Vec<String> = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.iter().all(|name| !name.starts_with("GRAPH.RHIZODB")),
+        "{names:?}"
+    );
 }

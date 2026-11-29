@@ -456,3 +456,167 @@ fn an_open_through_a_dangling_symlink_creates_its_target_and_keeps_the_link() {
     );
     assert_eq!(count(&Database::open(&target).unwrap()), 1);
 }
+
+// ast-grep-ignore
+// A log beside the file under another name that reaches the very file, as a symlink beside it does and as another letter case of the name does on a volume that ignores case, is the file's log even when the open names the file itself, so the open moves it under the file's name and replays it rather than refuse the file as a crash that lost its log.
+#[test]
+fn a_log_beside_the_file_under_another_name_of_the_file_replays_through_the_file_itself() {
+    let a = aliases();
+    crash_through(&a.real, &a.real);
+    let own = segments(&a.real);
+    assert!(!own.is_empty());
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&own, &sibling);
+    assert!(segments(&a.real).is_empty());
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    assert!(segments(&sibling).is_empty());
+    assert_every_path_sees_every_commit(&[&a.real, &sibling]);
+}
+
+// ast-grep-ignore
+// A symlink's log, left under the name of one link, is found through another link beside it to the same file, as through another letter case or short name of the link on a volume that ignores case.
+#[test]
+fn a_log_left_beside_a_symlink_is_found_through_another_link_beside_it() {
+    let a = aliases();
+    older_release_layout(&a, 0);
+    let other = a.linked_file.with_file_name("other.rhizodb");
+    std::os::unix::fs::symlink(&a.real, &other).unwrap();
+    let db = Database::open(&other).unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    assert!(segments(&a.linked_file).is_empty());
+    assert_every_path_sees_every_commit(&[&a.real, &a.linked_file, &other]);
+}
+
+// ast-grep-ignore
+// A read-only open that finds the file's log under another name of the file refuses as read-only, naming the writable open that moves the log, and changes no file, rather than call the file corrupt; a multi-process open moves it as an exclusive open does.
+#[test]
+fn a_log_under_another_name_of_the_file_is_refused_read_only_and_moved_by_a_multi_process_open() {
+    let a = aliases();
+    crash_through(&a.real, &a.real);
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&segments(&a.real), &sibling);
+    let before = files(a.real.parent().unwrap());
+    let error = OpenOptions::new()
+        .read_only(true)
+        .open(&a.real)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ReadOnly, "{error}");
+    assert_eq!(files(a.real.parent().unwrap()), before);
+    let db = OpenOptions::new()
+        .multi_process(true)
+        .open(&a.real)
+        .unwrap();
+    assert_eq!(count(&db), 150);
+    drop(db);
+    assert!(segments(&sibling).is_empty());
+    assert_every_path_sees_every_commit(&[&a.real, &sibling]);
+}
+
+// ast-grep-ignore
+// A stale log beside a symlink to the file, left by a database the file has since been replaced with another, is not the file's log, so it neither blocks an open nor gets moved, and the file's own log after a later crash still replays.
+#[test]
+fn a_stale_log_beside_a_symlink_never_blocks_the_file_it_was_replaced_by() {
+    let a = aliases();
+    let backup = a.real.with_file_name("backup.rhizodb");
+    let db = Database::open(&a.real).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    db.backup_to(&backup).unwrap();
+    drop(db);
+    std::fs::remove_file(&a.real).unwrap();
+    crash_through(&a.real, &a.real);
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&segments(&a.real), &sibling);
+    std::fs::rename(&backup, &a.real).unwrap();
+    let stale = segments(&sibling);
+    assert!(!stale.is_empty());
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 100);
+    drop(db);
+    assert_eq!(segments(&sibling), stale);
+    crash_through(&a.real, &a.real);
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 250);
+    db.check().unwrap();
+    drop(db);
+    assert_eq!(segments(&sibling), stale);
+}
+
+/// Commits 100 items, then 2000 large ones that roll the log over, with a peer acknowledged at the
+/// end of the first 100, so a clean close keeps the segments that peer still needs; then 50 more in
+/// a child process that exits without closing.
+fn crash_with_a_log_kept_for_a_peer(real: &Path) {
+    let db = Database::open(real).unwrap();
+    run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+    let early = db.position();
+    run(
+        &db,
+        "UNWIND range(1, 2000) AS i INSERT (:Item {i: i, payload: '0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'})",
+    );
+    db.acknowledge(b"peer", &early).unwrap();
+    drop(db);
+    let status = Command::new(std::env::current_exe().unwrap())
+        .args(["path_alias_child", "--exact", "--ignored", "--nocapture"])
+        .env(DATABASE_ENV, real)
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+// ast-grep-ignore
+// A log whose oldest segment a peer still holds back carries an older log's salt there while its later segments are the file's live log, so it is the file's log under another name: a read-only open refuses as read-only rather than call the file corrupt, and an open that writes moves it and recovers every commit.
+#[test]
+fn a_log_kept_for_a_peer_under_another_name_of_the_file_is_the_files_log() {
+    let a = aliases();
+    crash_with_a_log_kept_for_a_peer(&a.real);
+    let own = segments(&a.real);
+    assert!(own.len() >= 2, "{own:?}");
+    let sibling = a.real.with_file_name("sibling.rhizodb");
+    std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+    move_segments(&own, &sibling);
+    let error = OpenOptions::new()
+        .read_only(true)
+        .open(&a.real)
+        .map(drop)
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ReadOnly, "{error}");
+    let db = Database::open(&a.real).unwrap();
+    assert_eq!(count(&db), 2150);
+    db.check().unwrap();
+}
+
+// ast-grep-ignore
+// A crash between a segment's creation and its header's write leaves it empty, or zeroed where the log grows its segments ahead, and a set of nothing but such segments under another name of the file holds no log, so it blocks no open, writable or read-only.
+#[test]
+fn an_empty_log_under_another_name_of_the_file_blocks_no_open() {
+    for length in [0_u64, 1 << 20] {
+        let a = aliases();
+        let db = Database::open(&a.real).unwrap();
+        run(&db, "UNWIND range(1, 100) AS i INSERT (:Item {i: i})");
+        drop(db);
+        let sibling = a.real.with_file_name("sibling.rhizodb");
+        std::os::unix::fs::symlink("graph.rhizodb", &sibling).unwrap();
+        let empty = a
+            .real
+            .with_file_name("sibling.rhizodb-wal-0000000000000005");
+        std::fs::File::create(&empty)
+            .unwrap()
+            .set_len(length)
+            .unwrap();
+        let db = OpenOptions::new().read_only(true).open(&a.real).unwrap();
+        assert_eq!(count(&db), 100, "read-only, {length} bytes");
+        drop(db);
+        let db = Database::open(&a.real).unwrap();
+        assert_eq!(count(&db), 100, "{length} bytes");
+        run(&db, "INSERT (:Item {i: 101})");
+        drop(db);
+        assert_eq!(count(&Database::open(&a.real).unwrap()), 101);
+    }
+}
