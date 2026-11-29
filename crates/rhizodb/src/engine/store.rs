@@ -1817,9 +1817,12 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.shared.catch_up_holding(cursor, false)
     }
 
-    /// Whether this engine takes part in a multi-process session.
-    pub(crate) fn in_session(&self) -> bool {
-        self.shared.session.is_some()
+    /// Whether this engine joined a multi-process session that another process got ready.
+    pub(crate) fn joined_session(&self) -> bool {
+        self.shared
+            .session
+            .as_ref()
+            .is_some_and(|session| !session.is_getting_ready())
     }
 
     /// Runs `read` on the newest commits of the session once no process of it imports a dump,

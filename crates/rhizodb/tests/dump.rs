@@ -517,12 +517,30 @@ fn import_killed(dump: &std::path::Path, path: &std::path::Path, mode: &str) {
     assert_eq!(status.code(), Some(KILLED_EXIT));
 }
 
+/// The name, length, and a hash of the bytes of every file in `directory`, sorted by name.
+fn files_of(directory: &std::path::Path) -> Vec<(std::ffi::OsString, u64, u64)> {
+    use std::hash::{Hash, Hasher};
+    let mut files: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let bytes = std::fs::read(entry.path()).unwrap();
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            (entry.file_name(), bytes.len() as u64, hasher.finish())
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 #[test]
 fn a_file_whose_import_died_midway_refuses_every_open_and_a_second_import() {
     let directory = tempfile::tempdir().unwrap();
     let dump = long_dump(directory.path());
     let path = directory.path().join("new.rhizodb");
     import_killed(&dump, &path, "");
+    let left = files_of(directory.path());
     for options in [
         rhizodb::OpenOptions::new(),
         rhizodb::OpenOptions::new().multi_process(true),
@@ -530,11 +548,13 @@ fn a_file_whose_import_died_midway_refuses_every_open_and_a_second_import() {
         let error = options.open(&path).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::ImportIncomplete, "{error}");
         assert!(error.to_string().contains("import the dump"), "{error}");
+        assert_eq!(files_of(directory.path()), left);
     }
     let read_only = rhizodb::OpenOptions::new()
         .read_only(true)
         .open(&path)
         .unwrap_err();
+    assert_eq!(files_of(directory.path()), left);
     let refused = if cfg!(windows) {
         ErrorKind::ReadOnly
     } else {
