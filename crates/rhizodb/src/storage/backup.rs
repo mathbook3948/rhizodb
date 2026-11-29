@@ -20,6 +20,16 @@ static STAGED: AtomicU64 = AtomicU64::new(0);
 /// removed where the file system has no such rename, so `path` holds either nothing or the whole
 /// copy, and an existing file at `path` is never replaced.
 pub(crate) fn write<S: Storage>(storage: &S, path: &Path) -> Result<(), StorageError> {
+    write_with(storage, path, sync_directory)
+}
+
+// ast-grep-ignore
+// What `write` does, with the sync of the target's directory given, so a test can make it fail.
+fn write_with<S: Storage>(
+    storage: &S,
+    path: &Path,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), StorageError> {
     let checked = exists(path).map_err(|error| {
         StorageError::io(
             ErrorKind::Storage,
@@ -50,7 +60,8 @@ pub(crate) fn write<S: Storage>(storage: &S, path: &Path) -> Result<(), StorageE
             rename_without_replacing,
             |from, to| fs::hard_link(from, to),
             |staging| fs::remove_file(staging),
-        )
+        )?;
+        settle(path, identity(path).ok(), sync)
     });
     if published.is_err() {
         let _ = fs::remove_file(&staging);
@@ -158,7 +169,83 @@ fn publish(
             }
         },
     }
-    sync_directory(path).map_err(|error| failed("sync the directory of", error))
+    Ok(())
+}
+
+// ast-grep-ignore
+// Makes the name of the backup at `path` durable, and when that fails removes the backup again if `path` still names the copy, the file whose identity, read just after it took the name, is `copy`, so a later backup to it is not refused as one that exists; a file that is not the copy stays. The check and the removal are two calls, so on Unix a file that replaces the copy between them is removed, a window no portable call closes; on Windows the directory needs no sync, so a backup never removes its target there.
+fn settle(
+    path: &Path,
+    copy: Option<Identity>,
+    sync: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<(), StorageError> {
+    let Err(error) = sync(path) else {
+        return Ok(());
+    };
+    let ours = copy.is_some() && identity(path).ok() == copy;
+    let removed = ours && fs::remove_file(path).is_ok();
+    let what = if removed {
+        format!(
+            "cannot sync the directory of {}, so the backup there is not durable and was removed \
+             again, and a later backup to it can be made",
+            path.display()
+        )
+    } else {
+        format!(
+            "cannot sync the directory of {}, so the backup there may not be durable: remove it \
+             before backing up to it again",
+            path.display()
+        )
+    };
+    Err(StorageError::io(ErrorKind::Storage, what, error))
+}
+
+// ast-grep-ignore
+// What tells one file apart from another that later takes its name: its volume and file number, which a file system may give a new file once the old one is gone, the time its metadata last changed, and its length.
+#[derive(Debug, PartialEq, Eq)]
+struct Identity {
+    volume: u64,
+    file: u128,
+    changed: i128,
+    length: u64,
+}
+
+// ast-grep-ignore
+// The identity of the file `path` names, read without opening it on Unix.
+#[cfg(unix)]
+fn identity(path: &Path) -> io::Result<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = fs::symlink_metadata(path)?;
+    Ok(Identity {
+        volume: metadata.dev(),
+        file: u128::from(metadata.ino()),
+        changed: i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()),
+        length: metadata.len(),
+    })
+}
+
+// ast-grep-ignore
+// The identity of the file `path` names.
+#[cfg(windows)]
+fn identity(path: &Path) -> io::Result<Identity> {
+    let file = fs::File::open(path)?;
+    let id = rhizodb_shm::file_id(&file)?;
+    Ok(Identity {
+        volume: id.volume,
+        file: id.file,
+        changed: 0,
+        length: file.metadata()?.len(),
+    })
+}
+
+// ast-grep-ignore
+// No identity where none can be read, so a backup that fails to settle is never removed.
+#[cfg(not(any(unix, windows)))]
+fn identity(_path: &Path) -> io::Result<Identity> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "this platform cannot read a file's identity",
+    ))
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
