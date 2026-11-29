@@ -17,6 +17,11 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `OpenOptions::multi_process`: several processes can open one database file for writing with it, beside any number of read-only processes. A write transaction in any process waits for one in another, as it waits for another thread's today, and begins on the newest commit of every process. Each process reads every commit of every other process made before each of its reads begins, and catches up and adopts the checkpoints of the others from a thread of its own while idle, so it never keeps the file from reusing space for long, and no checkpoint in one process reuses space another process still reads. A process that dies loses no commit it reported: the next writer goes on from the last published one. A writer that closes while other processes have the file open leaves its log to them, and it keeps the log after a checkpoint that another process pins for a snapshot. The processes of a session share the replication role and the acknowledged peers: `Database::promote`, `Database::demote`, and a newer term from `Database::changes_since` or `Database::acknowledge` in any process take or refuse local writes in every process from its next commit on, and a peer acknowledged in any process keeps the log from the checkpoints of every process. It needs a local file system with byte-range locks and shared mappings.
 - `ErrorKind::TooManyProcesses`: an open found every slot of the file's multi-process session taken.
 
+### Fixed
+
+- `Database::apply` on a replica no longer makes reads fail with `ErrorKind::FormatUpgradePending` when it refuses changes that carry an older graph format, with `ErrorKind::Gap`, `Fenced`, `Diverged`, or `ReadOnly`. The replica now starts waiting for an upgrade only once it applies the first of the changes, and a panic during the apply no longer leaves it waiting when the file still holds the current format.
+- A backup killed between linking its copy into place and removing the copy's staging name no longer leaves a file that `Database::open` refuses for its second hard link. On Linux, Android, and Apple platforms the copy now moves into place with a rename that fails rather than replace a file, and it is linked into place only where that rename is missing.
+
 ## 0.2.1
 
 Released on 2026-11-28.

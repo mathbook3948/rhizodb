@@ -8,6 +8,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
+use crate::graph::AdjacencyReader;
 use crate::graph::Direction as Adjacency;
 use crate::graph::GraphTx;
 use crate::graph::Label;
@@ -533,11 +534,19 @@ impl<W: WriteTransaction> Writer<'_, W> {
         nodes.sort_unstable();
         nodes.dedup();
         if detach {
+            let mut reader = AdjacencyReader::default();
+            let mut adjacent = Vec::new();
             for node in &nodes {
                 if self.tx.node_label_set(*node)?.is_some() {
-                    for adjacent in self.tx.adjacent(*node, Adjacency::Both, None)? {
-                        relationships.push(adjacent.relationship);
-                    }
+                    adjacent.clear();
+                    self.tx.adjacent_into(
+                        &mut reader,
+                        *node,
+                        Adjacency::Both,
+                        None,
+                        &mut adjacent,
+                    )?;
+                    relationships.extend(adjacent.iter().map(|found| found.relationship));
                 }
             }
         }

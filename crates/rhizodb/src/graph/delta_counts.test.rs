@@ -198,3 +198,26 @@ fn every_snapshot_one_commit_before_a_fold_reads_the_delta_it_held() {
         assert_eq!(rows.rows(), [vec![Value::Integer(-3)]], "snapshot {id}");
     }
 }
+
+#[test]
+fn outside_work_that_panics_leaves_the_counts_trusted_again() {
+    let db = graph();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = db
+            .graph
+            .apply_outside(false, false, |_| -> () { panic!("the work fails") });
+    }));
+    assert!(caught.is_err());
+    {
+        let counts = super::lock(&db.graph.committed_column_deltas);
+        assert_eq!(counts.outside, 0);
+        assert!(counts.floor.is_some());
+    }
+    learn(&db);
+    let position = crate::storage::Storage::position(&db.graph.storage).unwrap();
+    assert_eq!(
+        super::lock(&db.graph.committed_column_deltas).at(0, position),
+        Some(0)
+    );
+    assert_eq!(value(read(&db, 7)), Some(Value::Integer(7)));
+}

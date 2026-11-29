@@ -16,8 +16,9 @@ static STAGED: AtomicU64 = AtomicU64::new(0);
 
 /// Copies the committed state of `storage`, as one read snapshot sees it, into a new database
 /// file at `path`. The copy is written under a staging name in the same directory, synced, and
-/// linked into place, or moved there where the file system has no hard links, so `path` holds
-/// either nothing or the whole copy, and an existing file at `path` is never replaced.
+/// moved into place by a rename that never replaces a file, or linked there and its staging name
+/// removed where the file system has no such rename, so `path` holds either nothing or the whole
+/// copy, and an existing file at `path` is never replaced.
 pub(crate) fn write<S: Storage>(storage: &S, path: &Path) -> Result<(), StorageError> {
     let checked = exists(path).map_err(|error| {
         StorageError::io(
@@ -43,12 +44,9 @@ pub(crate) fn write<S: Storage>(storage: &S, path: &Path) -> Result<(), StorageE
             error.in_context(|| format!("cannot write the backup to {}", path.display()))
         });
     let published = copied.and_then(|()| {
-        publish(
-            &staging,
-            path,
-            |from, to| fs::hard_link(from, to),
-            rename_without_replacing,
-        )
+        publish(&staging, path, rename_without_replacing, |from, to| {
+            fs::hard_link(from, to)
+        })
     });
     if published.is_err() {
         let _ = fs::remove_file(&staging);
@@ -97,8 +95,8 @@ fn staging_path(path: &Path) -> io::Result<PathBuf> {
 fn publish(
     staging: &Path,
     path: &Path,
-    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
     rename: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), StorageError> {
     let failed = |what: &str, error| {
         StorageError::io(
@@ -112,26 +110,30 @@ fn publish(
         .open(staging)
         .and_then(|file| file.sync_all())
         .map_err(|error| failed("sync the backup for", error))?;
-    match link(staging, path) {
-        Ok(()) => fs::remove_file(staging)
-            .map_err(|error| failed("remove the staging file of the backup at", error))?,
+    match rename(staging, path) {
+        Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             return Err(target_exists(path));
         }
-        Err(link_error) => rename(staging, path).map_err(|error| {
-            if error.kind() == io::ErrorKind::AlreadyExists {
-                return target_exists(path);
+        Err(rename_error) => match link(staging, path) {
+            Ok(()) => fs::remove_file(staging)
+                .map_err(|error| failed("remove the staging file of the backup at", error))?,
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(target_exists(path));
             }
-            StorageError::io(
-                ErrorKind::Storage,
-                format!(
-                    "cannot hard-link the backup to {} ({link_error}), the file system may not \
-                     support hard links, and moving it there without replacing a file failed",
-                    path.display()
-                ),
-                error,
-            )
-        })?,
+            Err(error) => {
+                return Err(StorageError::io(
+                    ErrorKind::Storage,
+                    format!(
+                        "cannot move the backup to {} without replacing a file ({rename_error}), \
+                         and hard-linking it there failed, so the file system may support \
+                         neither",
+                        path.display()
+                    ),
+                    error,
+                ));
+            }
+        },
     }
     sync_directory(path).map_err(|error| failed("sync the directory of", error))
 }

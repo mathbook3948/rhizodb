@@ -9,6 +9,8 @@ use crate::value::unzigzag;
 use crate::value::zigzag;
 
 use super::GraphError;
+use super::Properties;
+use super::ids::NodeId;
 use super::ids::RelationshipId;
 use super::ids::Token;
 use super::records::RelationshipRecord;
@@ -626,6 +628,31 @@ impl<'a> ChunkRef<'a> {
         Ok(Some(out))
     }
 
+    /// The record of the relationship in `slot`, decoded from the columns without first
+    /// encoding it as [`ChunkRef::get`] does.
+    pub(crate) fn record(&self, slot: usize) -> Result<Option<RelationshipRecord>, GraphError> {
+        let Some(index) = self.index(slot) else {
+            return Ok(None);
+        };
+        let rel_type = u32::try_from(self.rel_type.unsigned(index)?).map_err(|_| BAD_COLUMNS)?;
+        let source = NodeId(self.source.unsigned(index)?);
+        let target = NodeId(self.target.unsigned(index)?);
+        let mut properties = Properties::new();
+        let mut columns = self.walk();
+        while let Some(column) = columns.next()? {
+            if column.holders & (1 << slot) != 0 {
+                let key = u32::try_from(column.key).map_err(|_| DecodeError::LengthOverflow)?;
+                properties.insert(Token::new(key), column.value(slot)?);
+            }
+        }
+        Ok(Some(RelationshipRecord {
+            rel_type: Token::new(rel_type),
+            source,
+            target,
+            properties,
+        }))
+    }
+
     /// The type of the relationship in `slot`, or `None` when the slot holds none.
     pub(crate) fn rel_type(&self, slot: usize) -> Result<Option<u32>, GraphError> {
         let Some(index) = self.index(slot) else {
@@ -1084,6 +1111,20 @@ impl ChunkEdit {
     /// The bytes it holds, about.
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
+    }
+
+    /// The record in `slot` decoded, if it holds one.
+    pub(crate) fn record(&self, slot: usize) -> Result<Option<RelationshipRecord>, GraphError> {
+        match &self.held {
+            Held::Records(_) => self
+                .get(slot)?
+                .map(|record| Ok(RelationshipRecord::decode(&record)?))
+                .transpose(),
+            Held::Stored { chunk, kept } => match kept & (1 << slot) {
+                0 => Ok(None),
+                _ => ChunkRef::unsealed(chunk)?.record(slot),
+            },
+        }
     }
 
     /// The record in `slot`, if it holds one.

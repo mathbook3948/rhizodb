@@ -31,6 +31,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A chunk without relationships is not stored.
 - A chunk stays one value however long its records make it, and a chunk longer than 1 KiB but no longer than a quarter of a block cache shard is read from the block cache once a read has loaded its run, until the cache evicts it, so chunks need no cut into parts the way columns and adjacency segments have.
 - A write transaction loads a chunk the first time it changes it and writes the chunks it changed at commit, or all of them earlier once they hold more than 4 MiB of records.
+- A read of a whole relationship record decodes it from the chunk's columns, as a read of one property does, without first encoding it as a record.
+- `DETACH DELETE` collects the relationships of all its nodes through one adjacency reader, so nodes whose adjacency shares a segment read it once.
 - Opening a database written before relationship chunks moves every relationship record into its chunk, in the opening write transaction.
 - Opening a database written before relationship chunk checksums rewrites each chunk with its checksum as a step of the upgrade, and leaves a chunk that already carries one as it is.
 - That upgrade fails on a chunk whose records do not decode instead of sealing damage under a valid checksum.

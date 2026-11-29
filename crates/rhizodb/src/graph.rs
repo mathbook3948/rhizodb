@@ -454,6 +454,26 @@ impl CommittedTokens {
     }
 }
 
+struct FinishOnUnwind<'a, S: Storage>(&'a Graph<S>);
+
+impl<S: Storage> Drop for FinishOnUnwind<'_, S> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            drop(self.0.finish_pending_upgrade(false));
+        }
+    }
+}
+
+struct EndOutside<'a, S: Storage>(&'a Graph<S>);
+
+impl<S: Storage> Drop for EndOutside<'_, S> {
+    fn drop(&mut self) {
+        let mut counts = lock(&self.0.committed_column_deltas);
+        let floor = self.0.storage.position();
+        counts.end_outside(floor);
+    }
+}
+
 impl<S: Storage> Graph<S> {
     /// Records the format version on first open, upgrades a database written in an older
     /// version to the current one, and rejects a database written in a newer version or one
@@ -779,7 +799,7 @@ impl<S: Storage> Graph<S> {
         self.storage.with_follow_held(|| {
             let epoch = self.storage.follow_epoch();
             if epoch != self.followed.load(Ordering::SeqCst) && !writing_here {
-                self.apply_outside(true, |_| ())?;
+                self.apply_outside(true, false, |_| ())?;
                 self.followed.store(epoch, Ordering::SeqCst);
             }
             self.read_followed()
@@ -863,33 +883,38 @@ impl<S: Storage> Graph<S> {
     /// Runs `work`, which changes the storage outside a graph transaction, and then reloads the
     /// index definitions when `indexes` says the work may have changed them. Readers that begin
     /// meanwhile read the definitions from their own snapshot, so none sees data and
-    /// definitions of different commits. No reader trusts a column delta count while `work`
-    /// runs, since it publishes changes the counts do not record, and the counts start over
-    /// from the position the store reads once it and every such work beside it has returned.
+    /// definitions of different commits. When `waits` says the work may make the graph wait for
+    /// an upgrade, or the graph already waits, the wait ends after the work once the file holds
+    /// this build's format, even when the work panics. No reader trusts a column delta count
+    /// while `work` runs, since it publishes changes the counts do not record, and the counts
+    /// start over from the position the store reads once it and every such work beside it has
+    /// returned or unwound.
     pub(crate) fn apply_outside<R>(
         &self,
         indexes: bool,
+        waits: bool,
         work: impl FnOnce(&S) -> R,
     ) -> Result<R, GraphError> {
         if lock(&self.writers.slot).writer == Some(thread::current().id()) {
             return Err(GraphError::WriterOnThisThread);
         }
         lock(&self.committed_column_deltas).begin_outside();
-        let applied = self.apply_untracked(indexes, work);
-        let mut counts = lock(&self.committed_column_deltas);
-        let floor = self.storage.position();
-        counts.end_outside(floor);
-        drop(counts);
+        let outside = EndOutside(self);
+        let applied = self.apply_untracked(indexes, waits, work);
+        drop(outside);
         applied
     }
 
     fn apply_untracked<R>(
         &self,
         indexes: bool,
+        waits: bool,
         work: impl FnOnce(&S) -> R,
     ) -> Result<R, GraphError> {
-        if self.upgrade_pending() {
+        if waits || self.upgrade_pending() {
+            let unwinding = FinishOnUnwind(self);
             let result = work(&self.storage);
+            drop(unwinding);
             self.finish_pending_upgrade(false)?;
             return Ok(result);
         }
@@ -1247,7 +1272,15 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Option<RelationshipRecord>, GraphError> {
         #[cfg(test)]
         tests::note(tests::Read::RelationshipDecode);
-        self.with_relationship(id, |bytes| Ok(RelationshipRecord::decode(bytes)?))
+        let (chunk, slot) = relationships::locate(id);
+        if let Some(edit) = self.relationship_chunks.get(&chunk) {
+            return edit.record(slot);
+        }
+        self.read_relationship(
+            id,
+            |bytes| Ok(RelationshipRecord::decode(bytes)?),
+            |chunk, slot| chunk.record(slot),
+        )
     }
 
     fn read_relationship<R>(
