@@ -448,10 +448,11 @@ fn aggregates_group_by_the_non_aggregated_items() {
     assert_eq!(
         rows,
         [
+            vec![string("Admin"), int(1), list([string("Cy")])],
             vec![
                 string("Person"),
-                int(3),
-                list([string("Ada"), string("Bob"), string("Cy")])
+                int(2),
+                list([string("Ada"), string("Bob")])
             ],
             vec![string("Robot"), int(1), list([string("R2")])],
         ]

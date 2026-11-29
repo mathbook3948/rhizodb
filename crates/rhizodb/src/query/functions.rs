@@ -712,12 +712,11 @@ impl<T: ReadTransaction> Env<'_, T> {
                 other => Err(invalid(&other)),
             },
             Function::Labels => match first {
-                Datum::Node(id) => Ok(Datum::list(
-                    self.node_label_names(id)?
-                        .into_iter()
-                        .map(Datum::String)
-                        .collect(),
-                )),
+                Datum::Node(id) => {
+                    let mut names = self.node_label_names(id)?;
+                    names.sort_unstable();
+                    Ok(Datum::list(names.into_iter().map(Datum::String).collect()))
+                }
                 other => Err(invalid(&other)),
             },
             Function::Type => match first {

@@ -116,7 +116,7 @@ fn labels_keys_and_type_follow_every_change_a_transaction_makes() {
     run(&db, "MATCH (n:N) WHERE n.i >= 100 REMOVE n.b SET n:M");
     let after = agreed(run(&db, query));
     assert_eq!(after[6], names(&["b", "d", "i"], &["N"]));
-    assert_eq!(after[150], names(&["a", "c", "i"], &["N", "M"]));
+    assert_eq!(after[150], names(&["a", "c", "i"], &["M", "N"]));
 
     let mut tx = db.begin_write().unwrap();
     in_tx(
@@ -623,4 +623,23 @@ fn gql_current_time_functions_read_the_statement_clock() {
             boolean(true)
         ]]
     );
+}
+
+#[test]
+fn labels_come_back_sorted_by_name_whatever_order_they_were_created_in() {
+    let created_first = rhizodb::Database::in_memory().unwrap();
+    run(&created_first, "INSERT (:Zeta), (:Alpha)");
+    run(&created_first, "MATCH (n) DELETE n");
+    run(&created_first, "INSERT (:Alpha:Zeta)");
+    let created_last = rhizodb::Database::in_memory().unwrap();
+    run(&created_last, "INSERT (:Alpha), (:Zeta)");
+    run(&created_last, "MATCH (n) DELETE n");
+    run(&created_last, "INSERT (:Zeta:Alpha)");
+    let sorted = vec![vec![Value::List(vec![
+        Value::String("Alpha".to_owned()),
+        Value::String("Zeta".to_owned()),
+    ])]];
+    for db in [&created_first, &created_last] {
+        assert_eq!(run(db, "MATCH (n) RETURN labels(n)"), sorted);
+    }
 }
