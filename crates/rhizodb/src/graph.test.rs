@@ -127,6 +127,36 @@ fn a_created_relationship_reads_back_and_requires_existing_endpoints() {
 }
 
 #[test]
+fn a_relationship_to_a_node_no_group_or_a_deleted_node_holds_fails_as_not_found() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    let knows: Token<RelationshipType> = write.intern_token("KNOWS").unwrap();
+    let a = write.create_node(node_with(&[])).unwrap();
+    let b = write.create_node(node_with(&[])).unwrap();
+    write.commit().unwrap();
+    let missing = |result: Result<RelationshipId, GraphError>, id: u64| {
+        let error = result.unwrap_err();
+        assert!(matches!(error, GraphError::NodeNotFound(NodeId(found)) if found == id));
+        assert_eq!(error.to_string(), format!("node {id} does not exist"));
+    };
+    let mut write = graph.write().unwrap();
+    missing(
+        write.create_relationship(&relationship(knows, a, NodeId(77))),
+        77,
+    );
+    missing(
+        write.create_relationship(&relationship(knows, NodeId(1 << 20), b)),
+        1 << 20,
+    );
+    write.delete_node(a).unwrap();
+    missing(write.create_relationship(&relationship(knows, a, b)), a.0);
+    missing(write.create_relationship(&relationship(knows, b, a)), a.0);
+    write
+        .create_relationship(&relationship(knows, b, b))
+        .unwrap();
+}
+
+#[test]
 fn adjacency_is_visible_from_both_ends_and_filters_by_type() {
     let graph = memory_graph();
     let mut write = graph.write().unwrap();

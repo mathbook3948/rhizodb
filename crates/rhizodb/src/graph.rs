@@ -2708,10 +2708,20 @@ impl<T: WriteTransaction> GraphTx<T> {
     }
 
     fn require_node(&mut self, id: NodeId) -> Result<(), GraphError> {
-        let mut reader = std::mem::take(&mut self.labels);
-        let found = self.with_labels(&mut reader, id, |_| ());
-        self.labels = reader;
-        found?.ok_or(GraphError::NodeNotFound(id))
+        let (group, _) = meta::locate(id);
+        let found = if self.meta.contains_key(&group) {
+            self.node_label_set(id)?.is_some()
+        } else {
+            let mut reader = std::mem::take(&mut self.labels);
+            let found = self.with_labels(&mut reader, id, |_| ());
+            self.labels = reader;
+            found?.is_some()
+        };
+        if found {
+            Ok(())
+        } else {
+            Err(GraphError::NodeNotFound(id))
+        }
     }
 
     fn partial_record(
