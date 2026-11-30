@@ -293,3 +293,296 @@ fn a_sealed_delta_that_does_not_amend_its_chunk_misleads_no_read_but_the_count()
 }
 
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+struct Backward {
+    inner: TestStorage,
+}
+
+struct BackwardRead<'a> {
+    inner: <TestStorage as Storage>::Read<'a>,
+}
+
+impl Storage for Backward {
+    type Read<'a> = BackwardRead<'a>;
+    type Write<'a> = <TestStorage as Storage>::Write<'a>;
+
+    fn begin_read(&self) -> Result<BackwardRead<'_>, StorageError> {
+        Ok(BackwardRead {
+            inner: self.inner.begin_read()?,
+        })
+    }
+
+    fn begin_write(&self) -> Result<Self::Write<'_>, StorageError> {
+        self.inner.begin_write()
+    }
+
+    fn write_copy(snapshot: &BackwardRead<'_>, path: &std::path::Path) -> Result<(), StorageError> {
+        TestStorage::write_copy(&snapshot.inner, path)
+    }
+}
+
+impl ReadTransaction for BackwardRead<'_> {
+    const SEES_ONLY_COMMITTED: bool =
+        <<TestStorage as Storage>::Read<'static> as ReadTransaction>::SEES_ONLY_COMMITTED;
+
+    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(table, key)
+    }
+
+    fn scan_prefix(
+        &self,
+        table: Table,
+        prefix: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        self.inner.scan_prefix(table, prefix)
+    }
+
+    fn scan_range(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        self.inner.scan_range(table, start, end)
+    }
+
+    fn get_with<R, E: From<StorageError>>(
+        &self,
+        table: Table,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> Result<R, E>,
+    ) -> Result<Option<R>, E> {
+        self.inner.get_with(table, key, read)
+    }
+
+    fn visit_prefix<E: From<StorageError>>(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner.visit_prefix(table, prefix, visit)
+    }
+
+    fn visit_range<E: From<StorageError>>(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if table == Table::NodeChunks
+            && start.iter().any(|byte| *byte != 0)
+            && let Some((key, value)) = self.inner.scan_range(table, &[0; 8], end)?.first()
+        {
+            visit(key, value)?;
+        }
+        self.inner.visit_range(table, start, end, visit)
+    }
+}
+
+fn backward_graph() -> std::sync::Arc<Graph<Backward>> {
+    let graph = Graph::open(Backward {
+        inner: test_engine::in_memory(),
+    })
+    .unwrap();
+    graph_with_chunks_and_deltas(&graph);
+    std::sync::Arc::new(graph)
+}
+
+fn within_seconds<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(work());
+    });
+    received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the scan never ended")
+}
+
+#[test]
+fn a_row_group_scan_that_gives_a_group_before_its_start_fails_instead_of_looping() {
+    let graph = backward_graph();
+    let found = within_seconds(move || graph.read().unwrap().node_group(GROUP, None).map(drop));
+    assert!(
+        found.as_ref().is_err_and(is_corruption),
+        "{found:?} is reported as corruption"
+    );
+}
+
+#[test]
+fn a_match_over_row_groups_that_go_back_fails_instead_of_looping() {
+    for threads in [1, 4] {
+        let graph = backward_graph();
+        let found = within_seconds(move || {
+            let statements = crate::query::Statements::new(
+                crate::query::Parallelism {
+                    threads,
+                    ..crate::query::Parallelism::default()
+                },
+                crate::query::Limits::default(),
+            );
+            crate::query::execute(
+                &*graph,
+                &statements,
+                "MATCH (n) WHERE id(n) >= 0 RETURN id(n)",
+                &crate::result::Parameters::new(),
+            )
+            .map(drop)
+            .map_err(|error| error.kind())
+        });
+        assert_eq!(
+            found,
+            Err(crate::error::ErrorKind::CorruptData),
+            "on {threads} threads"
+        );
+    }
+}
+
+struct BackwardSets {
+    inner: TestStorage,
+    backward: std::sync::atomic::AtomicBool,
+}
+
+struct BackwardSetsWrite<'a> {
+    inner: <TestStorage as Storage>::Write<'a>,
+    backward: bool,
+}
+
+impl Storage for BackwardSets {
+    type Read<'a> = <TestStorage as Storage>::Read<'a>;
+    type Write<'a> = BackwardSetsWrite<'a>;
+
+    fn begin_read(&self) -> Result<Self::Read<'_>, StorageError> {
+        self.inner.begin_read()
+    }
+
+    fn begin_write(&self) -> Result<BackwardSetsWrite<'_>, StorageError> {
+        Ok(BackwardSetsWrite {
+            inner: self.inner.begin_write()?,
+            backward: self.backward.load(std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+
+    fn write_copy(snapshot: &Self::Read<'_>, path: &std::path::Path) -> Result<(), StorageError> {
+        TestStorage::write_copy(snapshot, path)
+    }
+}
+
+impl ReadTransaction for BackwardSetsWrite<'_> {
+    const SEES_ONLY_COMMITTED: bool =
+        <<TestStorage as Storage>::Write<'static> as ReadTransaction>::SEES_ONLY_COMMITTED;
+
+    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(table, key)
+    }
+
+    fn scan_prefix(
+        &self,
+        table: Table,
+        prefix: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        self.inner.scan_prefix(table, prefix)
+    }
+
+    fn scan_range(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        self.inner.scan_range(table, start, end)
+    }
+
+    fn get_with<R, E: From<StorageError>>(
+        &self,
+        table: Table,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> Result<R, E>,
+    ) -> Result<Option<R>, E> {
+        self.inner.get_with(table, key, read)
+    }
+
+    fn visit_prefix<E: From<StorageError>>(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner.visit_prefix(table, prefix, visit)
+    }
+
+    fn visit_range<E: From<StorageError>>(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if self.backward
+            && table == Table::LabelSetByTokens
+            && !start.is_empty()
+            && let Some((key, value)) = self.inner.scan_range(table, &[], end)?.first()
+        {
+            visit(key, value)?;
+        }
+        self.inner.visit_range(table, start, end, visit)
+    }
+}
+
+impl WriteTransaction for BackwardSetsWrite<'_> {
+    fn put(&mut self, table: Table, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.inner.put(table, key, value)
+    }
+
+    fn delete(&mut self, table: Table, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete(table, key)
+    }
+
+    fn delete_range(&mut self, table: Table, start: &[u8], end: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete_range(table, start, end)
+    }
+
+    fn commit(self) -> Result<(), StorageError> {
+        self.inner.commit()
+    }
+
+    fn commit_at(self) -> Result<Option<u64>, StorageError> {
+        self.inner.commit_at()
+    }
+
+    fn rollback(self) -> Result<(), StorageError> {
+        self.inner.rollback()
+    }
+}
+
+#[test]
+fn an_upgrade_step_whose_scan_goes_back_before_its_cursor_fails_instead_of_repeating() {
+    let graph = Graph::open(BackwardSets {
+        inner: test_engine::in_memory(),
+        backward: std::sync::atomic::AtomicBool::new(false),
+    })
+    .unwrap();
+    graph_with_chunks_and_deltas(&graph);
+    let keys: Vec<Vec<u8>> = {
+        let read = graph.storage().begin_read().unwrap();
+        read.scan_prefix(Table::LabelSetByTokens, &[])
+            .unwrap()
+            .into_iter()
+            .map(|(key, _)| key)
+            .collect()
+    };
+    assert!(keys.len() > 2, "the graph holds several label sets");
+    graph
+        .storage()
+        .backward
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let cursor = keys[1].clone();
+    let mut write = graph.write().unwrap();
+    let mut budget = upgrade::UpgradeBudget::new(1);
+    let stepped = write.run_upgrade_step(UpgradeStep::LabelSetUses, Some(&cursor), &mut budget);
+    assert!(
+        stepped.as_ref().is_err_and(is_corruption),
+        "{stepped:?} is reported as corruption"
+    );
+}
