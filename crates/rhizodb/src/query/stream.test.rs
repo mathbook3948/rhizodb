@@ -650,3 +650,63 @@ fn a_budget_on_held_rows_changes_no_outcome_of_a_query_that_stays_within_it() {
         "{within} runs stayed within their budget, {exceeded} passed it"
     );
 }
+
+fn graph_of(db: &Database) -> Outcome {
+    outcome(db.execute(
+        "MATCH (n) OPTIONAL MATCH (n)-[r]->(m) RETURN n.k, n.t, labels(n), type(r), m.k \
+         ORDER BY n.k, m.k, type(r)",
+        &none(),
+    ))
+}
+
+#[test]
+fn a_query_stopped_at_any_step_fails_as_interrupted_and_leaves_the_graph_as_it_was() {
+    let mut rng = Rng(test_scale::seed());
+    let writes_to_stop = [
+        "MATCH (a)-[:R]->(b) SET a.t = coalesce(a.t, 0) + 1 RETURN count(*)",
+        "UNWIND range(1, 200) AS i CREATE (:X {k: 1000 + i}) WITH count(*) AS c MATCH (a) RETURN c, count(a)",
+        "MATCH (a)-[:S]->(b) DETACH DELETE b",
+    ];
+    let (mut stopped, mut finished) = (0, 0);
+    for _ in 0..test_scale::cases(4) {
+        let writes = graph_writes(&mut rng);
+        for threads in [1, 4] {
+            let options = || OpenOptions::new().threads(threads).parallel_threshold(2);
+            let reader = build(&writes, options());
+            for round in 0..24 {
+                let reads = round % 4 != 3;
+                let text = match reads {
+                    true => query(&mut rng),
+                    false => writes_to_stop[rng.below(3) as usize].to_owned(),
+                };
+                let fresh;
+                let (db, expected) = if reads {
+                    (&reader, outcome(reader.execute(&text, &none())))
+                } else {
+                    let copy = build(&writes, options());
+                    fresh = build(&writes, options());
+                    (&fresh, outcome(copy.execute(&text, &none())))
+                };
+                let before = graph_of(db);
+                db.interrupt_after(Some(rng.below(3000) as i64));
+                let got = outcome(db.execute(&text, &none()));
+                db.interrupt_after(None);
+                match got {
+                    Err(ErrorKind::QueryInterrupted) => {
+                        stopped += 1;
+                        assert_eq!(graph_of(db), before, "{text} on {threads} threads");
+                    }
+                    got => {
+                        finished += 1;
+                        assert_eq!(got, expected, "{text} on {threads} threads");
+                    }
+                }
+                db.check().unwrap();
+            }
+        }
+    }
+    assert!(
+        stopped > 0 && finished > 0,
+        "{stopped} queries stopped, {finished} finished"
+    );
+}

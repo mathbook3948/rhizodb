@@ -44,7 +44,7 @@ Run one from a clone with `cargo run --example social`.
 
 RhizoDB is in early development, below 1.0, and is meant for Rust programs that want a graph store in-process, the way SQLite is a relational one.
 A breaking change to the API or the on-disk format raises the minor version and is listed in [CHANGELOG.md](https://github.com/mathbook3948/rhizodb/blob/main/CHANGELOG.md).
-A database written by an older version is upgraded in place when it is opened.
+A database written by an older version is upgraded in place when this version first opens it as its writer.
 The [upgrade guide](https://docs.rs/rhizodb/latest/rhizodb/#upgrades) says what that means for backups.
 RhizoDB needs Rust 1.100 or later.
 

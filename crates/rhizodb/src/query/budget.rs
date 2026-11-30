@@ -136,16 +136,17 @@ impl<T: ReadTransaction> Env<'_, T> {
         rows.iter().any(|row| self.hold(row).is_err())
     }
 
-    /// The error of a query that holds more than it may.
+    /// The error of a query that holds more than it may, as the whole result, which a caller
+    /// returns as it is without keeping an error of its own on the stack.
     #[cold]
     #[inline(never)]
-    pub(crate) fn exceeded(&self) -> Error {
-        check(self.limits, usize::MAX).err().unwrap_or_else(|| {
+    pub(crate) fn exceeded<R>(&self) -> Result<R, Error> {
+        Err(check(self.limits, usize::MAX).err().unwrap_or_else(|| {
             Error::new(
                 ErrorKind::QueryMemoryExceeded,
                 "a query held too many bytes of rows",
             )
-        })
+        }))
     }
 }
 

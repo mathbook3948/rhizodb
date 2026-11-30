@@ -1203,9 +1203,9 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 self.totals[at].0 += 1;
                 self.totals[at].1 += u64::from(terms);
                 self.pending_block = Some(block);
-                for (term, positions) in document {
+                for (term, positions) in document.iter() {
                     self.pending
-                        .entry((at, term.clone()))
+                        .entry((at, term.to_owned()))
                         .or_default()
                         .insert(block, element, positions, terms)?;
                 }

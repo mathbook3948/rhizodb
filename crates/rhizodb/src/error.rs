@@ -127,6 +127,11 @@ pub enum ErrorKind {
     /// A query would hold more bytes of rows at once than
     /// [`OpenOptions::max_query_bytes`](crate::OpenOptions::max_query_bytes) allows.
     QueryMemoryExceeded,
+    /// A query ran longer than [`OpenOptions::max_query_time`](crate::OpenOptions::max_query_time)
+    /// allows.
+    QueryTimedOut,
+    /// [`Database::interrupt`](crate::Database::interrupt) stopped a query while it ran.
+    QueryInterrupted,
     /// A `VALUE { ... }` subquery returned more than one row.
     CardinalityViolation,
     /// `CAST` got a value it cannot convert to the target type, such as text that does not read
@@ -174,8 +179,11 @@ pub enum ErrorKind {
     /// its settings do not create one.
     DatabaseNotFound,
     /// The database file is already open, in this process or another, so it cannot be opened
-    /// again until that `Database` is dropped. A file system that does not support file locks
-    /// gives no such check, and a second open of a file there succeeds.
+    /// again until that `Database` is dropped, unless every open of the file that writes it uses
+    /// [`OpenOptions::multi_process`](crate::OpenOptions::multi_process). A process of another
+    /// build that would join a running session of the file fails with this kind too. A file
+    /// system that does not support file locks gives no such check, and a second open of a file
+    /// there succeeds.
     DatabaseAlreadyOpen,
     /// Every slot of the multi-process session that holds the database file is taken by a
     /// process that has it open, so another process can open it only once one of them closes it.
