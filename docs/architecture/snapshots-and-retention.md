@@ -12,7 +12,7 @@ A replica starts from a copy of the database file and then follows the log from 
 - A snapshot holds the checkpoint's tree as a reader does, so no block it reaches is reused or cut off the file while it lives.
 - A snapshot never forces a checkpoint, so taking one does not stall the writer.
 - A snapshot pins only a whole checkpoint, never a stage of one, since a stage's tree holds part of the commits after the checkpoint's LSN.
-- A snapshot's pin lasts at most `snapshot_time_limit`, one hour by default, after which the engine drops its tree and reading it fails as expired, so a forgotten snapshot cannot stop the file from reusing space forever.
+- A snapshot's pin lasts at most `snapshot_time_limit`, one hour by default, after which the engine may drop its tree at any time, and does at the latest at its next checkpoint, and reading it then fails as expired, so a forgotten snapshot cannot stop the file from reusing space forever.
 - A time limit past what the clock can reach never expires the pin.
 - A read of a snapshot holds the pinned tree for as long as it reads, so a pin that expires meanwhile frees no block the read is copying.
 - `DatabaseStats::held_bytes` reports the space that readers and snapshots keep the file from reusing.
