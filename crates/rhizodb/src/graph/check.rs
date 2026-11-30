@@ -551,8 +551,9 @@ thread_local! {
 
 /// The row groups, relationship chunks, and adjacency segments, among other parts, that a
 /// bounded check holds at most at once, so its working set does not grow with the graph,
-/// besides the edges of the one adjacency segment it checks, which a hub makes as many as
-/// its relationships, since a single adjacency part is held whole.
+/// besides the edges of the adjacency parts and slots it holds, which a hub makes as many as
+/// its relationships, since a single adjacency part is held whole and each held part or slot
+/// counts as one.
 #[cfg(test)]
 pub(crate) const HELD_PARTS: usize = HELD_GROUPS * meta::SLOTS
     + HELD_CHUNKS * relationships::CHUNK_SLOTS
