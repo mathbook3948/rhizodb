@@ -404,4 +404,7 @@ strings that [`OpenOptions::max_value_items`] and [`OpenOptions::max_value_bytes
 regular expression has a size cap, each failing with an error kind of its own instead of
 exhausting the host. A query holds at most the bytes of rows at once that
 [`OpenOptions::max_query_bytes`] sets, 1 GiB by default, and fails with
-[`ErrorKind::QueryMemoryExceeded`] once it would hold more, rolling back a write query.
+[`ErrorKind::QueryMemoryExceeded`] once it would hold more, rolling back a write query. A
+query runs at most the time [`OpenOptions::max_query_time`] sets and fails with
+[`ErrorKind::QueryTimedOut`] past it, and [`Database::interrupt`] stops the queries running on
+a handle with [`ErrorKind::QueryInterrupted`], rolling back a write query either way.
