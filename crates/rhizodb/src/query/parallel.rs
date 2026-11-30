@@ -239,7 +239,10 @@ where
                 match split(env, parallelism, workers, clauses, streamed, &rows) {
                     Some(read) => match forgetting(env, read) {
                         Some(done) => Ok(done),
-                        None => env.read_clauses_at(clauses, streamed, rows),
+                        None => {
+                            env.now.stop.check()?;
+                            env.read_clauses_at(clauses, streamed, rows)
+                        }
                     },
                     None => env.read_clauses_at(clauses, streamed, rows),
                 }
@@ -255,7 +258,7 @@ where
 }
 
 // ast-grep-ignore
-// A split that falls back leaves nothing it counted on the calling thread, which then runs the clause itself.
+// A split that falls back leaves nothing it counted on the calling thread, which then runs the clause itself unless the query must stop.
 fn forgetting<'q, T: ReadTransaction>(
     env: &Env<'_, T>,
     read: Split<'q, '_>,
@@ -337,6 +340,7 @@ where
     tests::split_relationships();
     let mut parts = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     if failed.into_inner() || parts.len() != pieces {
+        stop.check()?;
         return prepared.fold_all(tx, stop);
     }
     parts.sort_by_key(|(at, _)| *at);
