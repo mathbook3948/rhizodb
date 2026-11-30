@@ -947,7 +947,7 @@ fn alone(test: &str) -> bool {
             "--test-threads=1",
         ])
         .env(ALONE_ENV, test)
-        .stdout(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()
         .unwrap();
@@ -959,6 +959,11 @@ fn alone(test: &str) -> bool {
         "{test} ended with {}:\n{}",
         output.status,
         tail.join("\n")
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(" 1 passed;"),
+        "{test} ran no test under the name {name}:\n{stdout}"
     );
     false
 }
