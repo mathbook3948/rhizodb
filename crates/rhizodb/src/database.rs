@@ -1237,7 +1237,7 @@ impl Database {
     /// process, or of another process of its [multi-process](OpenOptions::multi_process)
     /// session, holds an older state, the space that state reaches stays in use, so when the free
     /// space it leaves cannot hold the live data, the move waits for a checkpoint after that
-    /// state is let go, rather than growing the file. In a session it first waits up to 200 ms
+    /// state is let go, rather than growing the file. In a session it first waits up to 300 ms
     /// for the other processes to adopt its checkpoints, which an idle process does within that
     /// time. It still returns `Ok(())` then, having
     /// written every commit into the file and cut off the free space at its end, and

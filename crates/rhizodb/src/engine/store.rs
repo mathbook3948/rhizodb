@@ -687,9 +687,9 @@ const FOLLOW_POLL: Duration = Duration::from_millis(100);
 const FOLLOW_POLL: Duration = Duration::from_millis(10);
 
 // ast-grep-ignore
-// A copy waits two polls for the other processes to adopt its checkpoint, and in a unit test at least 50 ms, which leaves a coarse system timer room for the 10 ms poll.
+// A copy waits three polls for the other processes to adopt its checkpoint, and in a unit test five, at least 50 ms, which leaves a coarse system timer room for the 10 ms poll, so the half of the wait after which it stops covers a poll and a half or more, and an idle process whose poll falls late still adopts within it.
 #[cfg(not(test))]
-const ADOPTION_WAIT: Duration = Duration::from_millis(200);
+const ADOPTION_WAIT: Duration = Duration::from_millis(300);
 
 #[cfg(test)]
 const ADOPTION_WAIT: Duration = Duration::from_millis(50);
@@ -3566,7 +3566,7 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits a bounded time for them rather than land only in new space, and stops once half its time moved none of them, a poll in a build that is not a test, since a process that holds an older tree for a read of its own adopts nothing that frees it.
+    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits a bounded time for them rather than land only in new space, and stops once half its time, a poll and a half in a build that is not a test, moved none of them, since a process that holds an older tree for a read of its own adopts nothing that frees it.
     fn wait_for_others_to_adopt(&self) {
         let Some(session) = &self.session else {
             return;

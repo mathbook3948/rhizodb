@@ -3770,3 +3770,41 @@ fn a_steady_session_of_two_writers_and_a_reader_keeps_its_files_bounded() {
         engine.check().unwrap();
     }
 }
+
+// ast-grep-ignore
+// Beside a peer that cannot adopt while a compaction runs, the first copy must take the free slots it may reuse, since the second copy cannot reuse what the first emptied, or the copy lands above all the old data and the file holds a third extent.
+#[test]
+fn a_first_copy_beside_a_peer_that_adopts_nothing_takes_the_free_slots_it_may_reuse() {
+    let fs = SimFs::new();
+    let blocks = || {
+        fs.open(NAME, crate::engine::store::block_size().unwrap())
+            .unwrap()
+            .block_count()
+            .unwrap()
+    };
+    let extent = u64::from(crate::engine::layout::EXTENT_BLOCKS);
+    let a = writer(&fs, EngineOptions::default()).unwrap();
+    let b = writer(&fs, EngineOptions::default()).unwrap();
+    put_round(&a, 0, 4);
+    a.compact().unwrap();
+    b.catch_up().unwrap();
+    let alone = blocks();
+    let mut seen = Vec::new();
+    for round in 1..=6 {
+        put_round(&a, round, 4);
+        a.checkpoint().unwrap();
+        b.catch_up().unwrap();
+        let unadopted = b.hold_catch_up();
+        a.compact().unwrap();
+        drop(unadopted);
+        seen.push(blocks());
+        b.catch_up().unwrap();
+    }
+    assert!(
+        seen.iter().all(|seen| *seen <= alone + 2 * extent + 64),
+        "compactions beside a peer that adopted nothing while they ran took a third extent from \
+         {alone} blocks: {seen:?}"
+    );
+    assert_eq!(round_seen(&b, 4), 6);
+    a.check().unwrap();
+}
