@@ -160,7 +160,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - The catalog keeps whole extents and one rest, since it is read from its first run before the extent table.
 - A file written before that split holds each key and value as whole extents and one rest, which reads and frees as before.
 - The split comes with engine format minor 5, so a build before it refuses a file that may hold split runs instead of reading them as damaged.
-- A pointer to an item checks its length against its first run and the file's size before it counts its runs, and a compaction checks that the lengths of all of a table's long values together fit the file before it plans their runs, since valid values never share a byte, so damaged lengths fail as corrupt data.
+- A pointer to an item checks its length against its first run before it counts its runs, and a compaction checks that the lengths of all of a table's long values together fit the file before it plans their runs, since valid values never share a byte, so damaged lengths fail as corrupt data.
 - Freeing an item follows its chain through the run headers, at most as many runs as its length allows under either split, and fails as corrupt data on a run that is not live, a chain longer than that, or one that ends before its length.
 - A run's header names its table, its role, and the first bytes, length, and hash of the key it belongs to.
 - Each page owns the runs of its long keys, which are rewritten with it, while a value's run stays until its entry changes.
