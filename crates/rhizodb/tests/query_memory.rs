@@ -185,3 +185,30 @@ fn what_the_aggregates_of_a_group_keep_counts_toward_the_budget() {
         assert_eq!(rows.rows().len(), 1);
     }
 }
+
+fn strings(db: &Database, text: &str, n: i64) -> Result<usize, ErrorKind> {
+    let parameters = Parameters::new()
+        .with("n", n)
+        .with("s", rhizodb::Value::String("x".repeat(1 << 20)));
+    db.execute(text, &parameters)
+        .map(|result| result.rows().len())
+        .map_err(|error| error.kind())
+}
+
+#[test]
+fn the_result_counts_each_string_of_its_rows_once() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(10 << 20)
+            .in_memory()
+            .unwrap();
+        let text = "UNWIND range(1, $n) AS i RETURN $s + toString(i)";
+        assert_eq!(strings(&db, text, 8), Ok(8), "{threads} threads");
+        assert_eq!(
+            strings(&db, text, 12),
+            Err(ErrorKind::QueryMemoryExceeded),
+            "{threads} threads"
+        );
+    }
+}

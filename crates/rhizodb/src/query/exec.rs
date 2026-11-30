@@ -334,7 +334,7 @@ fn materialize<T: ReadTransaction>(
     let rows = rows
         .into_iter()
         .map(|row| {
-            env.charge(row_bytes(&row, true))?;
+            env.charge(row_bytes(&row, true).saturating_sub(row_bytes(&row, false)))?;
             row.into_iter()
                 .map(|value| env.value(value, graveyard))
                 .collect()
