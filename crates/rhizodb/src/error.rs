@@ -179,8 +179,11 @@ pub enum ErrorKind {
     /// its settings do not create one.
     DatabaseNotFound,
     /// The database file is already open, in this process or another, so it cannot be opened
-    /// again until that `Database` is dropped. A file system that does not support file locks
-    /// gives no such check, and a second open of a file there succeeds.
+    /// again until that `Database` is dropped, unless every open of the file that writes it uses
+    /// [`OpenOptions::multi_process`](crate::OpenOptions::multi_process). A process of another
+    /// build that would join a running session of the file fails with this kind too. A file
+    /// system that does not support file locks gives no such check, and a second open of a file
+    /// there succeeds.
     DatabaseAlreadyOpen,
     /// Every slot of the multi-process session that holds the database file is taken by a
     /// process that has it open, so another process can open it only once one of them closes it.

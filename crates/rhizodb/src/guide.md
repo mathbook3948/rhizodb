@@ -32,17 +32,22 @@ assert_eq!(result.rows(), [vec![Value::String("Grace".to_owned())]]);
 staging name beside it, synced, and linked into place, so a power loss during creation leaves
 either no file or a whole empty database. A file that is already open, in this process or
 another, fails to open with [`ErrorKind::DatabaseAlreadyOpen`], so two processes never write one
-file. The check needs file locks, so on a file system without them, such as some network
+file, unless every process that writes it opens it with [`OpenOptions::multi_process`], which
+lets the processes of one machine write one file in turn. The check needs file locks, so on a file system without them, such as some network
 mounts, a second open succeeds and the host must keep to one `Database` per file.
 [`OpenOptions`] opens with other settings, such as failing with
 [`ErrorKind::DatabaseNotFound`] instead of creating a missing file.
 [`Database::in_memory`] makes a database that is gone when dropped.
 
-[`OpenOptions::read_only`] opens an existing file for reading without ever writing a file, so
-any number of processes read one file at once while none of them writes it. A read-only open
-waits for no writer: it fails with [`ErrorKind::DatabaseAlreadyOpen`] while a `Database` that
-writes holds the file, and an open that writes fails the same way while a read-only one holds
-it. Every call that would change the file fails with [`ErrorKind::ReadOnly`].
+[`OpenOptions::read_only`] opens an existing file for reading without writing the database or
+its log, so any number of processes read one file at once. Where the directory allows, it
+creates and maps a side file named after the database file with `-shm`, through which the
+readers share the file. A
+read-only open fails with [`ErrorKind::DatabaseAlreadyOpen`] while a `Database` that writes
+without [`OpenOptions::multi_process`] holds the file, and such an open that writes fails the
+same way while a read-only one holds it, while a read-only open of a file that processes with
+[`OpenOptions::multi_process`] write joins their session and reads every commit they make.
+Every call that would change the file fails with [`ErrorKind::ReadOnly`].
 
 A damaged file fails with [`ErrorKind::CorruptData`] when it is opened or when an operation
 reads the damage, since every page of the file carries a checksum.
@@ -127,8 +132,11 @@ never on the message, which may change. `ErrorKind` is `#[non_exhaustive]`, so a
 needs a catch-all arm.
 
 Every method that reads or writes the database can fail with [`ErrorKind::Storage`] or
-[`ErrorKind::CorruptData`], described below, and every call that creates data, such as a writing
-query, an index creation, or an import, can fail with [`ErrorKind::IdSpaceExhausted`]. A method's
+[`ErrorKind::CorruptData`], described below, every call that creates data, such as a writing
+query, an index creation, or an import, can fail with [`ErrorKind::IdSpaceExhausted`], and every
+call that reads the graph of a replica, or of a writer that reopened fenced, can fail with
+[`ErrorKind::FormatUpgradePending`] until the upgrade that the section on upgrades describes has
+reached it. A method's
 own docs leave these out and name only the kinds it adds, and a method whose docs name none fails
 only with these.
 
@@ -150,7 +158,8 @@ The kinds a host may retry are these.
   fail.
 - [`ErrorKind::Io`]: the reader or writer of an export or import failed.
 - [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file. Open it again once
-  that one is dropped.
+  that one is dropped, or open every `Database` of the file with
+  [`OpenOptions::multi_process`] to share it between processes.
 
 [`ErrorKind::CorruptData`] means a page of the file fails its checksum or breaks an invariant
 the file records. Restore from a backup when opening the file again does not clear it.
@@ -262,10 +271,13 @@ sign. Every other value is an object with one tagged field.
 
 An import needs a database that holds no index and has never held a node or relationship, and
 fails with [`ErrorKind::DatabaseNotEmpty`] otherwise. It commits a batch of lines at a time, so
-its memory stays bounded, and a failed import leaves the batches before the failure behind.
+its memory is bounded by its batches and its longest line, which
+[`OpenOptions::max_dump_line_bytes`] bounds in turn, and a failed import leaves the batches before
+the failure behind.
 Import into a new file and delete it when the import fails. A file whose import never finished,
 because it failed or because its process died, fails every later open and import with
-[`ErrorKind::ImportIncomplete`], so a host that restarts finds out and imports again.
+[`ErrorKind::ImportIncomplete`], so a host that restarts finds out and imports again. A replica,
+and a process that joins the session of the process still importing, open it as usual.
 
 The version counts up when the format changes. A build reads every version up to its own,
 refuses a newer one with [`ErrorKind::UnsupportedDumpVersion`], and writes only its own. A new
@@ -346,7 +358,9 @@ replica.execute("INSERT (:Order {id: 2})", &Parameters::new())?;
 
 The file records a format version. Opening a file written by an older version of RhizoDB as
 its writer upgrades it in place before anything else reads it, in commits of bounded size that
-resume where they stopped after a crash. A read-only open upgrades nothing, so it fails with
+resume where they stopped after a crash, and the open returns once the upgrade has finished. A
+writer that reopens fenced upgrades in its next [`Database::promote`] instead. A read-only open
+upgrades nothing, so it fails with
 [`ErrorKind::ReadOnly`] on such a file, and a replica waits with
 [`ErrorKind::FormatUpgradePending`] until its writer's upgrade reaches it. Opening a file
 written by a newer version, or by a pre-release build in a format older than any this build
@@ -378,7 +392,8 @@ is reused by later checkpoints. When the file holds more than twice its live dat
 start of the file and shortens the file. Reads and writes go on meanwhile, and a writer waits only when its commits
 outrun the compaction. [`Database::compact`] compacts at once, [`Database::stats`] reports the
 file's size, its live bytes, and its log's size, and [`Database::check`] reads every page and
-fails with [`ErrorKind::CorruptData`] on the first that does not hold.
+checks what the graph records against itself, and fails with [`ErrorKind::CorruptData`], which
+counts the checks that fail and names the first, when any does not hold.
 
 # Limits
 
