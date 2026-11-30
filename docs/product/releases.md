@@ -8,7 +8,7 @@ The crate is developed and released from its own repository, and hosts depend on
 
 ## Decisions
 
-- Only the `rhizodb` crate is published.
+- The `rhizodb` crate is published, and before it `rhizodb-shm`, the crate of platform calls it depends on, at the same version, skipped when that version is already on crates.io.
 - Versions follow Semantic Versioning, and they stay below 1.0 until the public API is declared stable.
 - Below 1.0, a breaking change to the public API or the on-disk format raises the minor version.
 - A release is a tag `v<version>` on `main` whose version equals the crate version in `Cargo.toml`.
