@@ -203,6 +203,7 @@ impl Catalog {
                 open,
                 reusable: std::collections::BTreeSet::new(),
                 holes: Vec::new(),
+                fresh: Vec::new(),
             },
             live_counts,
         })
