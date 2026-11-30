@@ -37,6 +37,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A query split across threads that raises the budget error runs again on one thread and gives that run's outcome, since a split may hold rows that one thread streams.
 - A split that holds fewer rows than one thread can give the outcome of applying the clauses in turn where one thread raises the budget error first.
 - A query stops once `Database::interrupt` is called after it started or once `OpenOptions::max_query_time` passes, and it looks every few thousand steps of work: the steps of a match, the rows of a scan, the relationships of a fold, the items of `UNWIND` and of list expressions, and the rows a procedure returns.
+- A function or operator that builds or reads a long list or string, such as `range`, `tail`, a slice, `+`, `IN`, `split`, `replace`, or `toLower`, does it a few thousand items or a few hundred KiB at a time and looks between the parts, and a short one runs in one go.
+- `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
 - A sort, a commit, and the body of a host procedure run to their end before the query looks again.
@@ -48,5 +50,6 @@ The executor applied each clause to every row before the next clause began, so `
 - A `DISTINCT` projection without a `LIMIT` holds every row its input gives before it drops duplicates, so a match that finds many paths to few nodes passes the budget instead of streaming.
 - A token that stops one query of many, which needs a way to pass options with each query.
 - Stopping `Database::import`, `Database::export`, `Database::check`, and backups.
+- A string value is copied whole each time a query reads it, and lists are compared and measured for the row budget in one go, so a stop can wait for one such pass over a value as large as the value limits allow.
 - The check for expressions that cannot fail does not know the type of a property, so arithmetic such as `a.k % 7`, which fails on a string, keeps a `LIMIT` reading to the end.
 - Which clauses cannot fail is decided again on every run, since it depends on the parameters and on what the statement deleted.

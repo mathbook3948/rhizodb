@@ -32,6 +32,8 @@ use crate::graph::Token;
 use crate::storage::ReadTransaction;
 use crate::temporal::Clocks;
 
+use super::build::STEPPED_ITEMS;
+use super::build::built_in_steps;
 use super::compare::Comparison;
 use super::compare::Key;
 use super::compare::compare;
@@ -827,7 +829,13 @@ impl<T: ReadTransaction> Env<'_, T> {
             ),
             other => other.flatten(),
         };
-        settle(slice(base, from.as_ref(), to.as_ref()), doubtful, taint)
+        let sliced = match base {
+            Datum::List(items) if items.len() >= STEPPED_ITEMS => {
+                self.sliced_list(&items, from.as_ref(), to.as_ref())
+            }
+            base => slice(base, from.as_ref(), to.as_ref()),
+        };
+        settle(sliced, doubtful, taint)
     }
 
     #[inline(never)]
@@ -910,6 +918,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
                 self.patterns.matches(text, pattern).map(Datum::Boolean)
             }
+            _ if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
             _ => binary(self.limits, op, lhs, rhs),
         };
         settle(
@@ -1258,7 +1267,11 @@ impl<T: ReadTransaction> Env<'_, T> {
             let lhs = local
                 .get_mut(reduce.accumulator)
                 .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
-            let result = extended(self.limits, op, lhs, rhs);
+            let result = if built_in_steps(op, &lhs, &rhs) {
+                self.built(op, lhs, rhs)
+            } else {
+                extended(self.limits, op, lhs, rhs)
+            };
             (accumulator, accumulator_taint) = self.tolerated(settle(
                 result,
                 accumulator_taint.is_whole() || rhs_taint.is_whole(),
@@ -1386,7 +1399,23 @@ fn sliced<T>(
     from: Option<&Datum>,
     to: Option<&Datum>,
 ) -> Result<Option<Vec<T>>, Error> {
-    let length = i64::try_from(items.len()).unwrap_or(i64::MAX);
+    Ok(slice_range(items.len(), from, to)?.map(|range| {
+        items
+            .into_iter()
+            .skip(range.start)
+            .take(range.len())
+            .collect()
+    }))
+}
+
+/// The positions a slice from `from` to `to` keeps of a list of `length` items, or `None` when
+/// a bound is null.
+pub(crate) fn slice_range(
+    length: usize,
+    from: Option<&Datum>,
+    to: Option<&Datum>,
+) -> Result<Option<std::ops::Range<usize>>, Error> {
+    let length = i64::try_from(length).unwrap_or(i64::MAX);
     let bound = |bound: Option<&Datum>, default: i64| -> Result<Option<i64>, Error> {
         match bound {
             None => Ok(Some(default)),
@@ -1404,12 +1433,9 @@ fn sliced<T>(
     let (Some(from), Some(to)) = (bound(from, 0)?, bound(to, length)?) else {
         return Ok(None);
     };
-    if from >= to {
-        return Ok(Some(Vec::new()));
-    }
     let from = usize::try_from(from).unwrap_or(0);
     let to = usize::try_from(to).unwrap_or(0);
-    Ok(Some(items.into_iter().skip(from).take(to - from).collect()))
+    Ok(Some(from..to.max(from)))
 }
 
 fn negate(operand: Datum) -> Result<Datum, Error> {

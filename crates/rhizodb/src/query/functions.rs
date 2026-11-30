@@ -761,19 +761,27 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Datum::List(items) => Ok(match function {
                     Function::Head => items.first().cloned().unwrap_or(Datum::Null),
                     Function::Last => items.last().cloned().unwrap_or(Datum::Null),
-                    _ => Datum::list(items.iter().skip(1).cloned().collect()),
+                    _ => {
+                        let mut tail = Vec::with_capacity(items.len().saturating_sub(1));
+                        self.pour(&mut tail, items.iter().skip(1).cloned())?;
+                        Datum::list(tail)
+                    }
                 }),
                 other => Err(invalid(&other)),
             },
             Function::Reverse => match first {
-                Datum::List(mut items) => {
-                    Arc::make_mut(&mut items).reverse();
-                    Ok(Datum::List(items))
-                }
-                Datum::String(text) => Ok(Datum::String(text.chars().rev().collect())),
+                Datum::List(items) => self.reversed_list(items),
+                Datum::String(text) => self.reversed_text(&text).map(Datum::String),
                 other => Err(invalid(&other)),
             },
-            Function::Range => range(first, second, third, self.limits),
+            Function::Range => match range_span(first, second, third, self.limits)? {
+                Some(items) => {
+                    let mut built = Vec::with_capacity(items.size_hint().1.unwrap_or(0));
+                    self.pour(&mut built, items.map(Datum::Integer))?;
+                    Ok(Datum::list(built))
+                }
+                None => Ok(Datum::Null),
+            },
             Function::ToInteger => to_integer(first),
             Function::ToFloat => to_float(first),
             Function::ToString => to_string(first),
@@ -876,11 +884,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                 other => Err(invalid(&other)),
             },
             Function::ToUpper | Function::ToLower => match first {
-                Datum::String(text) => self.limits.text(if function == Function::ToUpper {
-                    text.to_uppercase()
-                } else {
-                    text.to_lowercase()
-                }),
+                Datum::String(text) => {
+                    let cased = self.cased(&text, function == Function::ToUpper)?;
+                    self.limits.text(cased)
+                }
                 other => Err(invalid(&other)),
             },
             Function::Trim | Function::BTrim | Function::LTrim | Function::RTrim => {
@@ -891,26 +898,19 @@ impl<T: ReadTransaction> Env<'_, T> {
                     Some(Datum::String(characters)) => Some(characters),
                     Some(other) => return Err(invalid(&other)),
                 };
-                let trimmed = |text: &str| -> String {
-                    let start = function != Function::RTrim;
-                    let end = function != Function::LTrim;
-                    let strip = |c: char| match &characters {
-                        Some(characters) => characters.contains(c),
-                        None => c.is_whitespace(),
-                    };
-                    let text = if start {
-                        text.trim_start_matches(strip)
-                    } else {
-                        text
-                    };
-                    let text = if end {
-                        text.trim_end_matches(strip)
-                    } else {
-                        text
-                    };
-                    text.to_owned()
+                let strip = |c: char| match &characters {
+                    Some(characters) => characters.contains(c),
+                    None => c.is_whitespace(),
                 };
-                Ok(Datum::String(trimmed(&text)))
+                let (start, end) = self.trimmed(
+                    &text,
+                    function != Function::RTrim,
+                    function != Function::LTrim,
+                    strip,
+                )?;
+                let mut trimmed = String::new();
+                self.write(&mut trimmed, &text[start..end])?;
+                Ok(Datum::String(trimmed))
             }
             Function::Substring => {
                 let text = string_argument(function, first)?;
@@ -924,12 +924,16 @@ impl<T: ReadTransaction> Env<'_, T> {
                         None => return Ok(Datum::Null),
                     },
                 };
-                let start = non_negative(start)?;
-                let chars = text.chars().skip(start);
-                Ok(Datum::String(match length {
-                    Some(length) => chars.take(non_negative(length)?).collect(),
-                    None => chars.collect(),
-                }))
+                let start = self.char_offset(&text, non_negative(start)?)?;
+                let end = match length {
+                    Some(length) => {
+                        start + self.char_offset(&text[start..], non_negative(length)?)?
+                    }
+                    None => text.len(),
+                };
+                let mut part = String::new();
+                self.write(&mut part, &text[start..end])?;
+                Ok(Datum::String(part))
             }
             Function::Left | Function::Right => {
                 let text = string_argument(function, first)?;
@@ -937,13 +941,15 @@ impl<T: ReadTransaction> Env<'_, T> {
                     return Ok(Datum::Null);
                 };
                 let count = non_negative(count)?;
-                let chars: Vec<char> = text.chars().collect();
-                let count = count.min(chars.len());
-                Ok(Datum::String(if function == Function::Left {
-                    chars[..count].iter().collect()
+                let part = if function == Function::Left {
+                    &text[..self.char_offset(&text, count)?]
                 } else {
-                    chars[chars.len() - count..].iter().collect()
-                }))
+                    let skipped = self.char_count(&text)?.saturating_sub(count);
+                    &text[self.char_offset(&text, skipped)?..]
+                };
+                let mut kept = String::new();
+                self.write(&mut kept, part)?;
+                Ok(Datum::String(kept))
             }
             Function::Replace => {
                 let text = string_argument(function, first)?;
@@ -959,16 +965,16 @@ impl<T: ReadTransaction> Env<'_, T> {
                 };
                 if to.len() > from.len() {
                     let matches = if from.is_empty() {
-                        text.chars().count().saturating_add(1)
+                        self.char_count(&text)?.saturating_add(1)
                     } else {
-                        text.matches(from.as_str()).count()
+                        self.occurrences(&text, from)?
                     };
                     self.limits.check_bytes(
                         text.len()
                             .saturating_add(matches.saturating_mul(to.len() - from.len())),
                     )?;
                 }
-                Ok(Datum::String(text.replace(from.as_str(), to)))
+                self.replaced(&text, from, to).map(Datum::String)
             }
             Function::Temporal(temporal) => {
                 let args = std::iter::once(first).chain(second).chain(third);
@@ -977,31 +983,26 @@ impl<T: ReadTransaction> Env<'_, T> {
             Function::Split => {
                 let text = string_argument(function, first)?;
                 self.limits.check_bytes(text.len())?;
-                if text.len() >= self.limits.items {
-                    self.limits.check_items(match &second {
-                        Some(Datum::String(delimiter)) if delimiter.is_empty() => {
-                            text.chars().count()
-                        }
-                        Some(Datum::String(delimiter)) => {
-                            text.matches(delimiter.as_str()).count() + 1
-                        }
-                        _ => 0,
-                    })?;
-                }
+                let most = self.limits.items.saturating_add(1);
+                let mut parts = Vec::new();
                 match second {
-                    Some(Datum::String(delimiter)) if delimiter.is_empty() => Ok(Datum::list(
+                    Some(Datum::String(delimiter)) if delimiter.is_empty() => self.pour(
+                        &mut parts,
                         text.chars()
                             .map(|char| Datum::String(char.to_string()))
-                            .collect(),
-                    )),
-                    Some(Datum::String(delimiter)) => Ok(Datum::list(
+                            .take(most),
+                    )?,
+                    Some(Datum::String(delimiter)) => self.pour(
+                        &mut parts,
                         text.split(delimiter.as_str())
                             .map(|part| Datum::String(part.to_owned()))
-                            .collect(),
-                    )),
-                    Some(Datum::Null) | None => Ok(Datum::Null),
-                    Some(other) => Err(invalid(&other)),
+                            .take(most),
+                    )?,
+                    Some(Datum::Null) | None => return Ok(Datum::Null),
+                    Some(other) => return Err(invalid(&other)),
                 }
+                self.limits.check_items(parts.len())?;
+                Ok(Datum::list(parts))
             }
         }
     }
@@ -1086,18 +1087,6 @@ pub(crate) fn range_items(
         return Ok(None);
     }
     range_span(start, args.next(), args.next(), limits)
-}
-
-fn range(
-    start: Datum,
-    end: Option<Datum>,
-    step: Option<Datum>,
-    limits: Limits,
-) -> Result<Datum, Error> {
-    Ok(match range_span(start, end, step, limits)? {
-        Some(items) => Datum::list(items.map(Datum::Integer).collect()),
-        None => Datum::Null,
-    })
 }
 
 fn range_span(
