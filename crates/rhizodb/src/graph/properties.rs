@@ -1063,6 +1063,30 @@ impl<T: ReadTransaction> GraphTx<T> {
             changes.binary_search_by_key(&at, |(held, _)| *held).is_ok()
         };
         let first_key = columns::segment_key(group, token, segment, 0);
+        let first = self
+            .transaction
+            .get_with(Table::NodeColumns, &first_key, |bytes| {
+                Ok::<_, GraphError>(match columns::chunks_of(bytes)? {
+                    None if SegmentRef::parse(&first_key, bytes)?.span() == SEGMENT_SLOTS => {
+                        Some(bytes.to_vec())
+                    }
+                    _ => None,
+                })
+            })?;
+        match first {
+            None => return self.merge_segment(group, token, segment, changes, Vec::new(), writes),
+            Some(Some(bytes)) => {
+                let whole = StoredPart {
+                    key: first_key.to_vec(),
+                    length: bytes.len(),
+                    bytes: Some(bytes),
+                    entries: vec![first_key.to_vec()],
+                    count: 1,
+                };
+                return self.merge_segment(group, token, segment, changes, vec![whole], writes);
+            }
+            Some(None) => {}
+        }
         let mut alone = false;
         self.transaction.visit_range_peek(
             Table::NodeColumns,
@@ -1116,11 +1140,27 @@ impl<T: ReadTransaction> GraphTx<T> {
                 );
             }
         }
+        if alone {
+            for part in &mut stored {
+                if changed(&part.key) {
+                    part.bytes = None;
+                }
+            }
+        }
+        self.merge_segment(group, token, segment, changes, stored, writes)
+    }
+
+    fn merge_segment(
+        &self,
+        group: u64,
+        token: Token<PropertyKey>,
+        segment: usize,
+        changes: &SegmentChanges<'_>,
+        stored: Vec<StoredPart>,
+        writes: &mut Vec<ColumnWrite>,
+    ) -> Result<(), GraphError> {
         let mut cells = Vec::new();
         for part in &stored {
-            if alone && changed(&part.key) {
-                continue;
-            }
             if let Some(bytes) = &part.bytes {
                 for cell in SegmentRef::parse(&part.key, bytes)?.cells() {
                     cells.push(cell?);
