@@ -836,6 +836,7 @@ fn rank(a: &Ranked, b: &Ranked, directions: &[SortDirection]) -> Ordering {
     rank_keys(&a.keys, a.position, b, directions)
 }
 
+#[inline]
 fn rank_keys(
     keys: &[Datum],
     position: usize,
