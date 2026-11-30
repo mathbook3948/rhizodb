@@ -11,14 +11,15 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - RhizoDB's own engine is the only storage backend of `Database`, on disk and in memory.
 - The engine is a module of the `rhizodb` crate.
 - The engine implements the storage trait, and the graph layer reaches it only through that trait.
-- A database at rest is one file.
+- A database at rest is one file, beside the log segments it keeps for its peers.
 - The engine holds an exclusive lock on the database file while it is open, so a second open of a database fails in any process until the first closes it.
 - A read-only open takes a shared lock on the database file instead, so any number of read-only opens hold the file at once, and each keeps out every open that writes except one that joins its multi-process session.
 - An open that finds the lock held tries again for half a second before it fails, since a child process the host spawns shares the lock until it starts its program.
 - The simulated file system enforces locks as Windows does, so an exclusive lock keeps other handles from reading or writing the file, and a shared lock keeps every handle from writing it.
 - A read-only open opens every file but the side file of its multi-process session without write access, and never creates, writes, renames, or removes another file, not even a staging file or a leftover segment.
 - A read-only open of a missing or empty file fails instead of creating a database.
-- A read-only open joins or starts a multi-process session, and one that cannot have a side file there takes its shared lock, the whole-file lock on Linux and a shared range lock on the reader byte elsewhere, and only then fails with `DatabaseAlreadyOpen` when a `-shm` side file lies beside the database file or another process holds the session's range lock, so it never reads a file that a session holds.
+- A read-only open joins or starts a multi-process session, and one that cannot have a side file there fails with `DatabaseAlreadyOpen` when another process holds the session's range lock, or, on a file system that cannot share a side file, when a `-shm` side file lies beside the database file.
+- Otherwise it takes its shared lock, the whole-file lock on Linux and a shared range lock on the reader byte elsewhere, and then tests the session's range lock again, and looks for a side file again when one may have appeared since, so it never reads a file that a session holds.
 - An open that joins no session detects one by its `-shm` file and by a test of the session's range lock, so the side file is created only under the exclusive lock.
 - A read-only open of a cleanly closed database reads no log, and one after an unclean shutdown replays the log into memory and leaves a torn tail and an unfinished last segment on disk.
 - A read-only open syncs every segment it replayed, and their names, before any reader sees a replayed commit, since a writer that died between an append and its sync left a record that only the page cache holds and a power loss would take back.
@@ -57,7 +58,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A check of a stray set claims the file in its process first and refuses while another open there holds it, since closing any descriptor of the file drops every classic `fcntl` lock the process holds on it.
 - An open refuses, and changes no file, when the segments beside the file do not exactly continue the ones beside the symlink, and a read-only open refuses wherever the move is due.
 - On Windows resolving a path needs `GetFinalPathNameByHandle`, so a volume without it cannot hold a database, and paths in messages may take the `\\?\` form.
-- A WAL record is a logical key-value operation, the put of a value under a key of a table or the delete of a key.
+- A WAL record holds the logical key-value operations of one committed transaction, each the put of a value under a key of a table, the delete of a key, or the delete of a range of keys, and the other records mark a checkpoint, or a writer beginning a term or stepping down from it.
 - A range delete of the storage trait is logged as one operation of its batch.
 - Every WAL record carries a log sequence number (LSN) and a checksum of its own.
 - Each WAL segment starts with a header holding the database id, the segment number, and the segment's first LSN.
@@ -65,7 +66,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A commit returns only after its WAL records are durable.
 - A checkpoint writes the committed WAL records into the database file.
 - Checkpoints run on a background thread by default, and an inline mode runs them on the committing thread for deterministic tests.
-- A clean close checkpoints the whole WAL and removes its segments.
+- A clean close checkpoints the whole WAL and removes its segments, except the ones it keeps for its peers.
 - Opening a database that has WAL segments replays them before any transaction begins.
 - After a crash, the database holds a prefix of the commits that includes every acknowledged commit.
 - A failed fsync makes the engine refuse every later commit until the database is reopened.
@@ -87,7 +88,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - The copy is closed cleanly before the rename, so the renamed file needs no log.
 - `OpenOptions` holds no engine setting but the block cache's size, a snapshot's time limit, and the log it keeps for peers, so the rest of the engine's tuning stays internal.
 - `Database` gains `compact`, `stats`, and `check`, and they are its whole maintenance API.
-- Maintenance on the thread that holds the write transaction fails instead of waiting for itself.
+- `compact`, `check`, `promote`, and `demote` on the thread that holds the write transaction fail instead of waiting for itself, and `stats` waits for no transaction, so it answers there.
 - `stats` reports the file's bytes and live bytes, its live and free extents, the log's bytes, and the block cache's hits and misses since the open.
 - `check` checks the file as its last checkpoint left it, and the commits after that checkpoint are checked as the log replays them.
 - Each block cache shard counts its hits and misses beside its lock, so counting adds no shared cache line to a read.
@@ -121,7 +122,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - Opens that race to create a database take turns through a lock on the staging file, so exactly one of them creates the database and the others find that database.
 - Opening reuses a staging file left by an interrupted open, and removes one found next to an existing database.
 - On Windows, a staging file that another open is removing refuses access until it is gone, so an open that meets a refusal of access at any step of creating the database waits and tries again as it does for a locked staging file.
-- Opening a cleanly closed database starts a log with a new salt, which a header without the clean flag records before any commit, and removes leftover segments once that header is durable.
+- Opening a cleanly closed database starts a log with a new salt, which a header without the clean flag records before any commit, and removes the leftover segments numbered from the new log's first one on before it writes that header, and the older ones it does not keep once that header is durable.
 - Opening a database after an unclean shutdown writes every replayed commit into the file under a clean header and then starts a new log as for a cleanly closed database, so no commit rests on log records or a header that only the page cache held, and a power loss before that header is durable leaves the old log as it was.
 - That checkpoint places nothing in free blocks or free slots and cuts off only blocks it appended itself, since the header the open read may be one only the page cache held, and the older header in the other slot may still reach those blocks.
 - An exclusive open of an existing file writes nothing until it has read the header, the catalog, and the log, replayed the log into memory, and let the graph above read its format and its tokenizer, and, for a graph of the current format and tokenizer, its index definitions, so a file the open cannot read is refused as it was found.
@@ -134,7 +135,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A read reaches its snapshot's layers newest first: the memtable commits go to, the memtable a checkpoint is writing out, and the tree of the last checkpoint.
 - The memtable keeps each key's versions tagged by LSN, and a reader sees the newest version at or below its snapshot.
 - Every reader registers its snapshot, and a commit drops each version that no registered snapshot or later one can see.
-- A commit's tombstone of a key that neither the frozen memtable nor the tree holds is dropped with its key's versions once every registered snapshot sees the commit.
+- A commit's tombstone of a key that neither the frozen memtable nor the tree holds is dropped with its key's versions once every registered snapshot sees the commit, except in a multi-process session, which keeps it.
 - A range delete remembers which keys it found below the active memtable, so its commit looks up only the rest to find tombstones that hide nothing.
 - A write transaction keeps its operations in order, for the log, and each written key's value now, for its own reads and for the memtable.
 - A scan copies memtable entries out in batches that grow as it reads, each under its own read lock, so a scan that stops early copies about as many entries as it read, and no lock is held while the caller handles an entry.
@@ -149,7 +150,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A cell stores its key before its value or child pointer, and a search compares the page prefix once and then the stored rests.
 - A leaf whose keys and values all have one width uses a fixed format without per-cell offsets, which stores every key before every value, so a search reads only the cache lines that hold keys.
 - A fixed leaf of engine format minor 0 stores each key beside its value, and every later minor still reads it.
-- Every header a checkpoint writes records this build's minor, so an older build refuses a file that holds pages it cannot read.
+- Every header written by an open that writes the file, a replica's included, records this build's minor, since such an open gives the file an incarnation, so an older build refuses a file that this build opened to write, even one it wrote no pages to, and a read-only open writes no header and leaves the minor as it is.
 - A branch stores the lowest key of each child but the first, chosen as the shortest key that separates two leaves.
 - A value longer than 1 KiB lives in a run of blocks inside one extent, and its cell holds the run's reference, block count, LSN, the value's length, and its checksum.
 - A scan reads a value's run only for a caller that asks for the value, and gives the value's length to one that does not.
@@ -168,10 +169,10 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A short page joined with its neighbour is packed greedily too when the pair ends the rightmost path, so an append that leaves a short last page splits no full page in two.
 - A rewritten page under a quarter full is merged with a sibling, and a root with one child gives way to that child until the root has several children or is a leaf.
 - Every page and run a checkpoint writes carries the checkpoint's LSN and header generation.
-- The catalog holds every table's root, height, and entry count, and the whole extent table, written as a run at each checkpoint.
+- The catalog holds every table's root, height, and entry count, and the whole extent table, written as a run at each checkpoint that writes pages.
 - The extent table records each extent's slot, written and live blocks, state, and purpose, and keeps room for a replication scheme and the term that opened it.
 - A checkpoint appends tree pages, runs of keys and values, and the catalog to one open extent, so a file ends after its live blocks instead of after a mostly empty extent for each kind of block.
-- A block goes to the first open extent with room for it, and when none has room, a run of more than half an extent takes an extent of its own, sealed at once, so the open extent keeps its room for the pages and short runs after it, while anything shorter goes to the end of an extent the same checkpoint sealed with room for it, or else every open extent is sealed and one new extent is opened.
+- A block goes to the first open extent with room for it, and when none has room, to the end of an extent the same checkpoint sealed with room for it, and otherwise a run of more than half an extent takes an extent of its own, sealed at once, so the open extent keeps its room for the pages and short runs after it, while anything shorter seals every open extent and opens one new extent.
 - A file of engine format minor 1 may hold an open extent for each kind of block, and checkpoints fill the room left in each of them before the first new extent.
 - Every new extent is recorded with the tree purpose as the first open extent, so this layout needed no format minor of its own.
 - Extents stay 1024 blocks at every file size, since the space a small file lost was the empty room of one open extent per kind of block.
@@ -184,7 +185,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - Writing a block removes the page or value the block cache held for it, so a reused block never reads back its old page or value.
 - The block cache keys a long value, and writing removes it, by its chain's first block alone, since a block of a later run is written again only once no tree reaches the chain, so no tree can still look up a pointer to it.
 - A compaction places nothing in free ranges, and its first copy takes no free slot either while this process holds no tree older than the durable one and no other process shares the file, whose adoption of each copy the second copy would otherwise wait on, so it empties every old extent and lands above them all, and its second fills the lowest free slots from the first, so a second copy that fits in the extents the first one emptied leaves no free slot below its data.
-- Opening a file of engine format minor 1, whose catalog counts each extent's live blocks without naming them, finds them by walking every tree, and the first checkpoint stores them.
+- Opening a file of engine format minor 1, whose catalog counts each extent's live blocks without naming them, finds them by walking every tree, and the first checkpoint that writes pages stores them.
 - A checkpoint drops every sealed extent left with no live block from the extent table, and its slot becomes free.
 - A free slot takes a new extent only in a later checkpoint and only once no reader holds a tree older than the one that dropped it, so neither a durable header nor a snapshot loses a page.
 - An extent in a reused slot has a new id, so a page left there by the extent before it fails as written for another block.

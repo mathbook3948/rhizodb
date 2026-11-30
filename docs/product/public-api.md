@@ -10,7 +10,7 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 
 - Every public enum is `#[non_exhaustive]`, and so is every struct with public fields.
 - Result types keep their fields private and expose accessor methods, so a field can be added or stored differently.
-- `Node` and `Relationship` return their labels as a `BTreeSet` and their properties as a `BTreeMap`, like `Value::Map`, so hosts look up and iterate them in sorted order, and storing them as other types is a breaking change.
+- `Node` returns its labels as a `BTreeSet`, and `Node` and `Relationship` return their properties as a `BTreeMap`, like `Value::Map`, so hosts look up and iterate them in sorted order, and storing them as other types is a breaking change.
 - `Parameters` and `ProcedureOutput` are types of their own instead of aliases of standard types.
 - A procedure body fails with the standard `Box<dyn Error + Send + Sync>`, named `ProcedureError`, so any error converts with `?` and the query keeps it as the source of its error.
 - `QueryResult` holds every row in memory by contract, and its slice of rows stays.
