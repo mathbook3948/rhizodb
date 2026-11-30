@@ -73,7 +73,19 @@ fn a_result_row_that_passes_the_budget_holds_no_more_than_it() {
         PEAK.store(before, Ordering::Relaxed);
         let result = db.execute(text, &parameters);
         let held = PEAK.load(Ordering::Relaxed) - before;
-        assert!(result.is_ok(), "{text} at {share} of the budget");
+        let result =
+            result.unwrap_or_else(|error| panic!("{text} at {share} of the budget: {error}"));
+        let expected = Value::String("x".repeat(size));
+        for row in result.rows() {
+            let strings: Vec<&Value> = row
+                .iter()
+                .filter(|value| !matches!(value, Value::Integer(_)))
+                .collect();
+            assert!(
+                !strings.is_empty() && strings.iter().all(|value| **value == expected),
+                "{text} left a column without its value"
+            );
+        }
         drop(result);
         let unbudgeted = 2 * size;
         assert!(
