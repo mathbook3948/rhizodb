@@ -10,7 +10,7 @@ readme = "README.md"
 documentation = "https://docs.rs/rhizodb"
 keywords = ["graph", "database", "gql", "cypher", "embedded"]
 categories = ["database-implementations", "database"]
-include = ["src/**/*", "examples/**/*", "LICENSE-*", "README.md", "Cargo.toml"]
+include = ["src/**/*", "!src/**/*.test.rs", "examples/**/*", "LICENSE-*", "README.md", "Cargo.toml"]
 
 [package.metadata.docs.rs]
 targets = ["x86_64-unknown-linux-gnu"]
