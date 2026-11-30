@@ -45,7 +45,6 @@ impl Scale {
 
     /// The counts for this scale.
     ///
-    /// RhizoDB has no property index, so a lookup by property scans every node with the label.
     /// The operation counts keep one run of each workload to seconds on RhizoDB at every scale.
     pub fn plan(self) -> Plan {
         let (persons, cities, lookups, traversals, small_commits, per_row_loads, statement_edges) =
