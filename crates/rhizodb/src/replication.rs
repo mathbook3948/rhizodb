@@ -773,7 +773,9 @@ impl Database {
     /// with [`ErrorKind::InvalidArgumentValue`], and a call on the thread that holds the open
     /// write transaction fails with [`ErrorKind::WriteTransactionOnThisThread`]. A promotion
     /// that another call, in this process or another of the session, overtakes by changing the
-    /// role while it runs fails with [`ErrorKind::WriterBusy`].
+    /// role while it runs fails with [`ErrorKind::WriterBusy`], or with [`ErrorKind::Fenced`]
+    /// when that call fenced the database. On a database opened read-only it fails with
+    /// [`ErrorKind::ReadOnly`].
     pub fn promote(&self, term: u64, writer_id: &[u8]) -> Result<Position, Error> {
         check_epoch(term, writer_id)?;
         if term == 0 {
@@ -801,7 +803,8 @@ impl Database {
     /// calling it again once the transaction ended finishes the demotion. On the thread that
     /// holds the open write transaction it fails with
     /// [`ErrorKind::WriteTransactionOnThisThread`] before it fences anything, so the database
-    /// takes writes as before.
+    /// takes writes as before. On a database opened read-only it fails with
+    /// [`ErrorKind::ReadOnly`].
     ///
     /// The next writer applies the changes up to the final position and promotes with a higher
     /// term, so a planned handover loses no write.

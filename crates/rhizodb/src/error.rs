@@ -273,7 +273,10 @@ pub enum ErrorKind {
     /// holds a writer's changes and was never demoted.
     NotReplica,
     /// [`Database::demote`](crate::Database::demote) waited for an open write transaction longer
-    /// than it was given. The database takes no write meanwhile, and a later demotion finishes.
+    /// than it was given, in which case the database takes no write meanwhile and a later
+    /// demotion finishes, or another call changed the role while
+    /// [`Database::promote`](crate::Database::promote) ran, in which case promoting again may
+    /// succeed.
     WriterBusy,
     /// A position, changes, or a snapshot to install belong to another database than this one
     /// follows, as when a replica is pointed at the writer of an unrelated database. Unlike
