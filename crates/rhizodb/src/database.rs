@@ -130,10 +130,11 @@ impl OpenOptions {
 
     /// Whether the database opens read-only, which it does not unless this is set to `true`. A
     /// read-only open takes a shared lock on the file, so any number of processes read the file
-    /// at once, while an open that writes fails with
+    /// at once, while an open that writes without [`OpenOptions::multi_process`] fails with
     /// [`ErrorKind::DatabaseAlreadyOpen`](crate::ErrorKind::DatabaseAlreadyOpen) until every one
-    /// of them is dropped, and a read-only open fails the same way while an open that writes
-    /// holds the file. A process holds one open of a file at a time, so a second read-only open
+    /// of them is dropped, and a read-only open fails the same way while such an open holds the
+    /// file, but joins the session of processes that write with `multi_process` and reads every
+    /// commit they make. A process holds one open of a file at a time, so a second read-only open
     /// in the same process fails with `DatabaseAlreadyOpen` too; share the one `Database`
     /// across threads instead.
     ///
@@ -210,10 +211,12 @@ impl OpenOptions {
     ///
     /// The file must lie on a local file system of this machine that takes byte-range locks
     /// and shared mappings, and the directory must be able to hold its side file, or the open
-    /// fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage). A writer that closes while
-    /// read-only processes still have the file open leaves its log for the next open that
-    /// writes, which replays it, and writes nothing else. It has no effect on a database in
-    /// memory or one opened read-only.
+    /// fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage). An open that finds every
+    /// slot of the session taken fails with
+    /// [`ErrorKind::TooManyProcesses`](crate::ErrorKind::TooManyProcesses). A writer that
+    /// closes while read-only processes still have the file open leaves its log for the next
+    /// open that writes, which replays it, and writes nothing else. It has no effect on a
+    /// database in memory or one opened read-only.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -696,7 +699,10 @@ impl Database {
     /// the file records a format version newer than this build reads, or older than the oldest
     /// it upgrades. A damaged file fails with
     /// [`ErrorKind::CorruptData`](crate::ErrorKind::CorruptData), on open or on the operation that
-    /// reads the damage, since every page carries a checksum.
+    /// reads the damage, since every page carries a checksum. A file that holds an import that
+    /// did not finish fails with
+    /// [`ErrorKind::ImportIncomplete`](crate::ErrorKind::ImportIncomplete), as
+    /// [`Database::import`] describes.
     ///
     /// The log segments beside the file are named after it, found through `path` with every
     /// symlink and `..` resolved and under the name the file system stores for the file, so
@@ -761,6 +767,12 @@ impl Database {
     /// type, or value error, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
     /// when a query with updating clauses runs on a thread that holds a write transaction.
+    /// It fails with
+    /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
+    /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
+    /// [`ErrorKind::QueryInterrupted`](crate::ErrorKind::QueryInterrupted) when a limit of
+    /// [`OpenOptions`](crate::OpenOptions) or [`Database::interrupt`](crate::Database::interrupt)
+    /// stops it.
     ///
     /// ```
     /// use rhizodb::Database;

@@ -13,10 +13,12 @@ use crate::storage::StorageError;
 /// fails the install instead of becoming data. [`Snapshot::read_at`] returns the same bytes for
 /// an offset every time, so a transfer cut off part way resumes from the offset it reached.
 ///
-/// While a `Snapshot` lives, the database keeps every page of its checkpoint and the log after
-/// its [position](Snapshot::position), so writes, deletes, and compaction go on without
-/// changing the copy. Drop it once the transfer ends, after acknowledging the receiver's
-/// position with [`Database::acknowledge`] so the log after it stays for the receiver.
+/// While a `Snapshot` lives, up to
+/// [`OpenOptions::snapshot_time_limit`](crate::OpenOptions::snapshot_time_limit), the database
+/// keeps every page of its checkpoint and the log after its [position](Snapshot::position), so
+/// writes, deletes, and compaction go on without changing the copy. Drop it once the transfer
+/// ends, after acknowledging the receiver's position with [`Database::acknowledge`] so the log
+/// after it stays for the receiver.
 ///
 /// [`Database::snapshot`]: crate::Database::snapshot
 /// [`Database::install_snapshot`]: crate::Database::install_snapshot
@@ -53,8 +55,9 @@ impl<'db> Snapshot<'db> {
     /// Copies the stream's bytes from `offset` on into `buffer` and returns how many it copied,
     /// which is less than the buffer only at the end of the stream, and zero at or past it.
     ///
-    /// Fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage) when reading the database
-    /// file fails.
+    /// Fails with [`ErrorKind::SnapshotExpired`](crate::ErrorKind::SnapshotExpired) once the
+    /// database released the snapshot after
+    /// [`OpenOptions::snapshot_time_limit`](crate::OpenOptions::snapshot_time_limit).
     pub fn read_at(&self, offset: u64, buffer: &mut [u8]) -> Result<usize, Error> {
         Ok(self
             .export

@@ -415,4 +415,5 @@ exhausting the host. A query holds at most the bytes of rows at once that
 [`ErrorKind::QueryMemoryExceeded`] once it would hold more, rolling back a write query. A
 query runs at most the time [`OpenOptions::max_query_time`] sets and fails with
 [`ErrorKind::QueryTimedOut`] past it, and [`Database::interrupt`] stops the queries running on
-a handle with [`ErrorKind::QueryInterrupted`], rolling back a write query either way.
+a handle with [`ErrorKind::QueryInterrupted`], rolling back a write query either way, while a
+write query whose commit has begun commits.

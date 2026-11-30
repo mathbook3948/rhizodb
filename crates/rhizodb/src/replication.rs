@@ -179,8 +179,8 @@ pub enum Role {
     Replica,
     /// The database was the writer of its newest term but takes no write and applies no change
     /// until [`Database::promote`] makes it the writer again or [`Database::demote`] makes it a
-    /// replica. A writer opens this way after every restart, and a writer that hears of a higher
-    /// term from a peer becomes fenced.
+    /// replica. A writer that a promotion made opens this way after every restart, and a writer
+    /// that hears of a higher term from a peer becomes fenced.
     Fenced,
 }
 
@@ -658,7 +658,8 @@ impl Database {
     /// are empty. A `position` that is not part of this database's history, by its term, its
     /// writer, or its chain hash, fails with [`ErrorKind::Diverged`], and one whose following
     /// changes the log no longer keeps fails with [`ErrorKind::TooFarBehind`], after which the
-    /// database behind it installs a snapshot.
+    /// database behind it installs a snapshot. A `position` of another database fails with
+    /// [`ErrorKind::DifferentDatabase`].
     ///
     /// A `position` of a term higher than any this database has seen makes a writer
     /// [fenced](Role::Fenced), so a host passes only positions of authenticated peers.
@@ -768,7 +769,9 @@ impl Database {
     /// change also records the graph's format, as opening a new database as a writer does. A
     /// database that holds an import its writer never finished, or one whose import is still
     /// running, fails with [`ErrorKind::ImportIncomplete`], so it never becomes the writer of a
-    /// partial graph.
+    /// partial graph. A term of 0, or a writer id that is empty or longer than 64 bytes, fails
+    /// with [`ErrorKind::InvalidArgumentValue`], and a call on the thread that holds the open
+    /// write transaction fails with [`ErrorKind::WriteTransactionOnThisThread`].
     pub fn promote(&self, term: u64, writer_id: &[u8]) -> Result<Position, Error> {
         check_epoch(term, writer_id)?;
         if term == 0 {

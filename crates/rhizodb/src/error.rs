@@ -99,6 +99,8 @@ pub enum ErrorKind {
     /// A function or aggregate got an argument it cannot use, found by evaluating the query
     /// rather than read off its text: an argument of the wrong type, such as `toUpper(x)` for a
     /// number `x`, or a percentile that differs between the rows of one group.
+    /// [`Database::promote`](crate::Database::promote) fails with it too for a term of 0 or a
+    /// writer id that is empty or longer than 64 bytes.
     InvalidArgumentValue,
     /// An argument of `range()`, which takes only integers, is a value of another type. Like
     /// [`ErrorKind::InvalidArgumentType`], it fails before any data is read when the query text
@@ -166,41 +168,50 @@ pub enum ErrorKind {
     ReservedProcedureName,
     /// The storage engine failed.
     Storage,
-    /// Stored data does not decode, breaks an invariant, or makes the storage engine fail.
+    /// Stored data, or the bytes of a position, a history, changes, or a snapshot stream, do not
+    /// decode or break an invariant, or stored data makes the storage engine fail.
     CorruptData,
     /// The database was written in a format version this build cannot read, of the graph layer
-    /// or of the storage engine, or [`Database::apply`](crate::Database::apply) refused a change
-    /// that records a graph format newer than this build reads.
+    /// or of the storage engine, [`Database::apply`](crate::Database::apply) refused a change
+    /// that records a graph format newer than this build reads, or a snapshot stream given to
+    /// [`Database::install_snapshot`](crate::Database::install_snapshot) is in a format this
+    /// build does not read.
     UnsupportedFormatVersion,
     /// No node, relationship, or token identifiers are left. Node and relationship IDs stop below
     /// `i64::MAX`, so each one fits an [`Value::Integer`](crate::Value::Integer).
     IdSpaceExhausted,
-    /// [`OpenOptions::open`](crate::OpenOptions::open) found no database file at the path, and
-    /// its settings do not create one.
+    /// [`OpenOptions::open`](crate::OpenOptions::open) found no database file, or an empty one,
+    /// at the path, and its settings do not create one, or
+    /// [`OpenOptions::in_memory`](crate::OpenOptions::in_memory) was asked to open read-only.
     DatabaseNotFound,
     /// The database file is already open, in this process or another, so it cannot be opened
     /// again until that `Database` is dropped, unless every open of the file that writes it uses
     /// [`OpenOptions::multi_process`](crate::OpenOptions::multi_process). A process of another
     /// build that would join a running session of the file fails with this kind too. A file
     /// system that does not support file locks gives no such check, and a second open of a file
-    /// there succeeds.
+    /// there succeeds. [`Database::install_snapshot`](crate::Database::install_snapshot) fails
+    /// with this kind too when a `Database` holds the file it would replace.
     DatabaseAlreadyOpen,
     /// Every slot of the multi-process session that holds the database file is taken by a
     /// process that has it open, so another process can open it only once one of them closes it.
     TooManyProcesses,
     /// A database opened with [`OpenOptions::read_only`](crate::OpenOptions::read_only) was
     /// asked to change its file: a query that updates the graph, a write transaction, an index
-    /// change, an import, a compaction, a call that writes for replication, or an upgrade of a
-    /// file written in an older format, which a database opened for writing makes once.
+    /// change, an import, a compaction, a call that writes for replication, or an install of a
+    /// snapshot. It also fails to open, or to take a snapshot, when only an open that writes can
+    /// finish what the file needs first: an upgrade of a file written in an older format or
+    /// keyword tokenizer, the recovery of an unclean shutdown, or marking an empty file a
+    /// replica.
     ReadOnly,
     /// [`Database::backup_to`](crate::Database::backup_to) found a file or directory at the
     /// path, which a backup never replaces.
     BackupTargetExists,
-    /// The reader or writer the host passed to [`Database::import`] or [`Database::export`]
-    /// failed.
+    /// The reader or writer the host passed to [`Database::import`], [`Database::export`], or
+    /// [`Database::install_snapshot`] failed.
     ///
     /// [`Database::import`]: crate::Database::import
     /// [`Database::export`]: crate::Database::export
+    /// [`Database::install_snapshot`]: crate::Database::install_snapshot
     Io,
     /// A dump given to [`Database::import`](crate::Database::import) is malformed: a line that
     /// is not the JSON the format defines, lines out of order, an ID out of order, a
@@ -230,18 +241,19 @@ pub enum ErrorKind {
     /// [`Database::check`](crate::Database::check), and it serves reads again once it applies
     /// its writer's upgrade, or once the host promotes it, which upgrades it.
     FormatUpgradePending,
-    /// A change or a promotion carries a term lower than the highest term this database has
-    /// seen, so it comes from a writer that a later one replaced.
+    /// A change, a promotion, or a snapshot to install carries a term lower than the highest
+    /// term this database has seen, so it comes from a writer that a later one replaced.
     Fenced,
     /// Two databases hold different changes at the same place of their history: a change, or
-    /// a [`Position`](crate::Position), names another writer or term than the one this database
-    /// recorded for that log sequence number. Neither side is chosen, and the host decides
-    /// which one installs a snapshot of the other.
+    /// a [`Position`](crate::Position), names another writer, term, or chain hash than this
+    /// database holds at that log sequence number, or a promotion reuses a term this database
+    /// cannot take again. Neither side is chosen, and the host decides which one installs a
+    /// snapshot of the other.
     Diverged,
     /// The changes after a [`Position`](crate::Position) are no longer kept, so the database
     /// behind it must install a snapshot instead.
     TooFarBehind,
-    /// Changes to apply do not start right after the last change the database holds.
+    /// Changes to apply follow a change that the database does not hold yet.
     Gap,
     /// A peer id given to [`Database::acknowledge`](crate::Database::acknowledge) or
     /// [`Database::forget_peer`](crate::Database::forget_peer) is empty or longer than 64
@@ -256,13 +268,15 @@ pub enum ErrorKind {
     /// [`Database::forget_peer`](crate::Database::forget_peer), or relay through a replica.
     TooManyPeers,
     /// Changes were given to [`Database::apply`](crate::Database::apply) of a database that is
-    /// a writer, which takes no changes of another writer until it is demoted.
+    /// a writer, which takes no changes of another writer until it is demoted. An open with
+    /// [`OpenOptions::replica`](crate::OpenOptions::replica) fails with it too on a file that
+    /// holds a writer's changes and was never demoted.
     NotReplica,
     /// [`Database::demote`](crate::Database::demote) waited for an open write transaction longer
     /// than it was given. The database takes no write meanwhile, and a later demotion finishes.
     WriterBusy,
-    /// A position or changes belong to another database than this one follows, as when a
-    /// replica is pointed at the writer of an unrelated database. Unlike
+    /// A position, changes, or a snapshot to install belong to another database than this one
+    /// follows, as when a replica is pointed at the writer of an unrelated database. Unlike
     /// [`ErrorKind::Diverged`], installing a snapshot of the other side is not the answer.
     DifferentDatabase,
 }
