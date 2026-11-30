@@ -280,3 +280,44 @@ fn an_interrupt_stops_a_long_chain_of_correlated_calls_between_them() {
         stops_within_a_step_of_an_interrupt(&text);
     }
 }
+
+fn steps_taken(db: &Database, text: &str) -> i64 {
+    let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+    db.execute(text, &none()).unwrap();
+    let taken = i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed);
+    db.interrupt_after(None);
+    taken
+}
+
+#[test]
+fn a_clause_applied_in_turn_counts_a_step_for_each_row_it_reads() {
+    let db = Database::in_memory().unwrap();
+    let lets: String = (1..=100).map(|i| format!(" LET m{i} = n")).collect();
+    for chain in [
+        " WITH n".repeat(100),
+        " WITH n WHERE n > 0".repeat(100),
+        lets,
+    ] {
+        let text = format!("UNWIND range(1, 1000) AS n{chain} RETURN count(*)");
+        let taken = steps_taken(&db, &text);
+        assert!(taken >= 100_000, "{} took {taken} steps", &chain[..20]);
+    }
+}
+
+#[test]
+fn an_updating_clause_counts_a_step_for_each_row_it_writes() {
+    let db = Database::in_memory().unwrap();
+    db.execute("UNWIND range(1, 1000) AS i CREATE (:W {i: i})", &none())
+        .unwrap();
+    for chain in [
+        " SET n.x = 1",
+        " REMOVE n.x",
+        " SET n:L",
+        " REMOVE n:L",
+        " CREATE (:Made)",
+    ] {
+        let text = format!("MATCH (n:W){} RETURN count(*)", chain.repeat(50));
+        let taken = steps_taken(&db, &text);
+        assert!(taken >= 50_000, "{chain} took {taken} steps");
+    }
+}

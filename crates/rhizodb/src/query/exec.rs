@@ -176,6 +176,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
         recent: Default::default(),
         holds: &program.holds,
         caches: Caches::default(),
+        ticks: super::stop::first_steps(),
     };
     let rows = run(program, |clauses, rows| writer.step(clauses, rows))?;
     for node in &graveyard.deleted_nodes {
@@ -427,7 +428,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut at = 0;
         let mut counted = None;
         loop {
-            if self.stops(1) {
+            if self.stops(u32::try_from(rows.len()).unwrap_or(u32::MAX).max(1)) {
                 return self.stopped();
             }
             let mark = match counted.take() {
@@ -586,13 +587,13 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     /// Applies `clause` to `rows`, counting the rows it holds toward what the query may hold,
-    /// and counting the clause as a step of work.
+    /// and counting each row it reads, or the clause when there is none, as a step of work.
     pub(crate) fn read_clause(
         &self,
         clause: &ReadClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
-        if self.stops(1) {
+        if self.stops(u32::try_from(rows.len()).unwrap_or(u32::MAX).max(1)) {
             return self.stopped();
         }
         let mark = self.enter(&rows);

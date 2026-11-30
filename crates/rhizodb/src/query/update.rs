@@ -80,15 +80,22 @@ pub(crate) struct Writer<'a, W> {
     pub(crate) holds: &'a [Holds],
     /// What the query's evaluations read and looked up so far.
     pub(crate) caches: Caches,
+    /// The steps of work its updating clauses take until the query next looks at whether it
+    /// must stop.
+    pub(crate) ticks: std::cell::Cell<u32>,
 }
 
 impl<W: WriteTransaction> Writer<'_, W> {
     /// Applies one updating clause to every row, in row order. Later rows see earlier rows' writes.
+    /// Each row counts as a step of work.
     pub(crate) fn apply(
         &mut self,
         clause: &UpdateClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
+        if self.stops(rows.len()) {
+            return Err(self.now.stop.error());
+        }
         match clause {
             UpdateClause::Create(parts) => {
                 let mut rows = rows;
@@ -149,6 +156,12 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(out)
             }
         }
+    }
+
+    #[inline(never)]
+    fn stops(&self, rows: usize) -> bool {
+        let steps = u32::try_from(rows).unwrap_or(u32::MAX).max(1);
+        self.now.stop.tick(&self.ticks, steps).is_err()
     }
 
     /// Applies the first of `clauses`, with the one after it when a read can fuse the two, and

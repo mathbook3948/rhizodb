@@ -439,10 +439,10 @@ impl OpenOptions {
     /// How long one query may run, counted from when it starts to run, which is not limited by
     /// default. A query still running then fails with
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut) at its next look at the
-    /// clock, which comes at least every few thousand steps of its work, such as the clauses
-    /// a query applies, the relationships a match follows, the rows a scan reads, and the items
-    /// `UNWIND` or a list expression goes through. A query that updates the graph then rolls back as any failed
-    /// query does. A sort, a commit, and the body of a host procedure run to their end before
+    /// clock, which comes at least every few thousand steps of its work, such as each row a
+    /// clause reads or updates, the relationships a match follows, the rows a scan reads, and
+    /// the items `UNWIND` or a list expression goes through. A query that updates the graph then
+    /// rolls back as any failed query does. A sort, a commit, and the body of a host procedure run to their end before
     /// the query looks again, and a query that must stop by then still fails rather than return
     /// its rows. A zero time fails every query before it reads anything.
     ///
