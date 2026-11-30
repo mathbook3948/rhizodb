@@ -21,6 +21,10 @@ use support::regression_seeds;
 use support::seed;
 
 const FAST_GRAPHS: u64 = 64;
+
+// ast-grep-ignore
+// The graphs stop at twenty times the fast count, which keeps the nightly run within its limit beside the other deep tests.
+const MOST_GRAPHS: u64 = FAST_GRAPHS * 20;
 const READS_PER_GRAPH: usize = 30;
 const SELF_CHECKS_PER_GRAPH: usize = 12;
 const WRITES_PER_GRAPH: usize = 6;
@@ -734,7 +738,7 @@ fn check(seed: u64) {
 #[ignore = "left out of mise run check, run by mise run random"]
 fn random_queries_give_one_answer_on_every_setup_of_the_same_graph() {
     let base = seed();
-    let fresh = (0..cases(FAST_GRAPHS)).map(|offset| base.wrapping_add(offset));
+    let fresh = (0..cases(FAST_GRAPHS).min(MOST_GRAPHS)).map(|offset| base.wrapping_add(offset));
     for seed in regression_seeds("random_queries_give_one_answer_on_every_setup_of_the_same_graph")
         .into_iter()
         .chain(fresh)

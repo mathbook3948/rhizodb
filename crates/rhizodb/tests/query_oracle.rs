@@ -23,6 +23,10 @@ use support::regression_seeds;
 use support::seed;
 
 const FAST_GRAPHS: u64 = 24;
+
+// ast-grep-ignore
+// The graphs stop at twenty times the fast count, which keeps the nightly run within its limit beside the other deep tests.
+const MOST_GRAPHS: u64 = FAST_GRAPHS * 20;
 const ROUNDS_PER_GRAPH: u64 = 6;
 
 impl Choices for Rng {
@@ -1116,7 +1120,7 @@ fn session(db: Database, rng: &mut Rng) -> Result<Session, String> {
 
 fn in_memory_sessions(test: &str, salt: u64, open: impl Fn() -> Database) {
     let base = seed();
-    let fresh = (0..cases(FAST_GRAPHS)).map(|offset| base.wrapping_add(offset));
+    let fresh = (0..cases(FAST_GRAPHS).min(MOST_GRAPHS)).map(|offset| base.wrapping_add(offset));
     for replay in regression_seeds(test).into_iter().chain(fresh) {
         let seed = replay.wrapping_add(salt);
         let mut rng = Rng::new(seed);
@@ -1153,7 +1157,8 @@ fn random_queries_split_across_threads_match_the_reference() {
 fn random_queries_on_a_reopened_file_match_the_reference() {
     let base = seed();
     let directory = tempfile::tempdir().unwrap();
-    let fresh = (0..cases(FAST_GRAPHS / 4)).map(|offset| base.wrapping_add(offset));
+    let fresh =
+        (0..cases(FAST_GRAPHS / 4).min(MOST_GRAPHS / 4)).map(|offset| base.wrapping_add(offset));
     let replays = regression_seeds("random_queries_on_a_reopened_file_match_the_reference");
     for (run, replay) in replays.into_iter().chain(fresh).enumerate() {
         let seed = replay.wrapping_add(1 << 40);

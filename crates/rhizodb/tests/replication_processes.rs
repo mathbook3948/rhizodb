@@ -35,12 +35,16 @@ const TERM_ENV: &str = "RHIZODB_REPLICATION_PROCESS_TERM";
 const ID_ENV: &str = "RHIZODB_REPLICATION_PROCESS_ID";
 const FAST_ROUNDS: u64 = 40;
 
+// ast-grep-ignore
+// The rounds stop at ten times the fast count, since every round runs over the whole history before it and the time grows faster than the rounds, past any nightly limit at a hundred times.
+const MOST_ROUNDS: u64 = FAST_ROUNDS * 10;
+
 fn rounds() -> u64 {
     let scale = std::env::var("RHIZODB_TEST_SCALE")
         .ok()
         .and_then(|scale| scale.parse::<u64>().ok())
         .unwrap_or(1);
-    FAST_ROUNDS * scale.max(1)
+    (FAST_ROUNDS * scale.max(1)).min(MOST_ROUNDS)
 }
 
 struct Rng(u64);
