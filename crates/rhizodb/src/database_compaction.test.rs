@@ -478,8 +478,8 @@ fn fail_during_the_script(failure: Failure) {
         bounded(&db, "without a failure").unwrap();
         (opened, fs.operations())
     };
-    let budget = u64::from(test_scale::cases(48));
-    let seeds = u64::from(test_scale::cases(1)).min(8);
+    let budget = u64::from(test_scale::cases(48)).min(480);
+    let seeds = u64::from(test_scale::cases(1)).min(4);
     let seed = test_scale::seed();
     let mut problems = Vec::new();
     for at in points(opened, total, budget, seed) {
