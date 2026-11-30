@@ -13,13 +13,13 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - The engine implements the storage trait, and the graph layer reaches it only through that trait.
 - A database at rest is one file.
 - The engine holds an exclusive lock on the database file while it is open, so a second open of a database fails in any process until the first closes it.
-- A read-only open takes a shared lock on the database file instead, so any number of read-only opens hold the file at once and each keeps out every open that writes.
+- A read-only open takes a shared lock on the database file instead, so any number of read-only opens hold the file at once, and each keeps out every open that writes except one that joins its multi-process session.
 - An open that finds the lock held tries again for half a second before it fails, since a child process the host spawns shares the lock until it starts its program.
 - The simulated file system enforces locks as Windows does, so an exclusive lock keeps other handles from reading or writing the file, and a shared lock keeps every handle from writing it.
 - A read-only open opens every file but the side file of its multi-process session without write access, and never creates, writes, renames, or removes another file, not even a staging file or a leftover segment.
 - A read-only open of a missing or empty file fails instead of creating a database.
-- A read-only open joins or starts a multi-process session, and one that cannot have a side file there takes the standard library's whole-file shared lock and only then fails with `DatabaseAlreadyOpen` when a `-shm` side file lies beside the database file, so it never reads a file that a session holds.
-- An open that joins no session detects one only by its `-shm` file, so the side file is created only under the exclusive lock.
+- A read-only open joins or starts a multi-process session, and one that cannot have a side file there takes its shared lock, the whole-file lock on Linux and a shared range lock on the reader byte elsewhere, and only then fails with `DatabaseAlreadyOpen` when a `-shm` side file lies beside the database file or another process holds the session's range lock, so it never reads a file that a session holds.
+- An open that joins no session detects one by its `-shm` file and by a test of the session's range lock, so the side file is created only under the exclusive lock.
 - A read-only open of a cleanly closed database reads no log, and one after an unclean shutdown replays the log into memory and leaves a torn tail and an unfinished last segment on disk.
 - A read-only open syncs every segment it replayed, and their names, before any reader sees a replayed commit, since a writer that died between an append and its sync left a record that only the page cache holds and a power loss would take back.
 - Syncing the segment names on replay is defense in depth, since a writer syncs the directory as it creates a segment, so the names are durable already unless that writer died in between.
@@ -85,7 +85,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A failed fsync of a file in the simulated file system leaves the writes since the last sync to land, tear, or vanish at a crash, and no later fsync makes them durable, as Linux marks the pages of a failed writeback clean.
 - A failed sync of the simulated file system's names fails every later one.
 - The copy is closed cleanly before the rename, so the renamed file needs no log.
-- `OpenOptions` holds no engine setting but the log it keeps for peers, so the engine's tuning stays internal.
+- `OpenOptions` holds no engine setting but the block cache's size, a snapshot's time limit, and the log it keeps for peers, so the rest of the engine's tuning stays internal.
 - `Database` gains `compact`, `stats`, and `check`, and they are its whole maintenance API.
 - Maintenance on the thread that holds the write transaction fails instead of waiting for itself.
 - `stats` reports the file's bytes and live bytes, its live and free extents, the log's bytes, and the block cache's hits and misses since the open.
@@ -173,7 +173,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A checkpoint appends tree pages, runs of keys and values, and the catalog to one open extent, so a file ends after its live blocks instead of after a mostly empty extent for each kind of block.
 - A block goes to the first open extent with room for it, and when none has room, a run of more than half an extent takes an extent of its own, sealed at once, so the open extent keeps its room for the pages and short runs after it, while anything shorter goes to the end of an extent the same checkpoint sealed with room for it, or else every open extent is sealed and one new extent is opened.
 - A file of engine format minor 1 may hold an open extent for each kind of block, and checkpoints fill the room left in each of them before the first new extent.
-- Every new extent is recorded with the tree purpose as the first open extent, so the layout needs no new format minor and an earlier build still reads and writes the file.
+- Every new extent is recorded with the tree purpose as the first open extent, so this layout needed no format minor of its own.
 - Extents stay 1024 blocks at every file size, since the space a small file lost was the empty room of one open extent per kind of block.
 - The extent table records which blocks of each extent hold a live page or run, stored as the free ranges below its written length.
 - A checkpoint places each page and short run in the first free range that fits it in the lowest slot, and a run of more than half an extent in the smallest free range that fits it, so it leaves the larger ranges to the runs that need them, and appends only when no free range fits.

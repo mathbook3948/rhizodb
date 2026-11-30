@@ -84,6 +84,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - A host with more vectors than one query can scan keeps an approximate index of its own outside the database and reads the elements it returns by ID.
 - The score is higher for closer vectors: the cosine similarity, the dot product, or the negative euclidean distance.
 - The integrity check derives every index entry from the nodes and relationships and compares it with the stored entries byte for byte.
+- An entry under an ID that more than one index holds, which the check reports as a duplicate, is judged only by whether it is there, since each of those indexes builds its own value for it.
 - A property index covers one property, and the host creates it with `Database::create_property_index`.
 - A property index entry is keyed by the index ID, the key of the property value, and the element ID.
 - Two property values have the same key exactly when `=` holds between them.

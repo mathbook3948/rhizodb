@@ -42,7 +42,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - `Database::check` then checks that the graph's tables agree with each other, as the integrity check that tests run does, and reports the same violations, except while the database waits for an upgrade of its graph format or tokenizer, whose older layout it does not read.
 - That check holds a fixed number of row groups, relationship chunks, adjacency segments, names, and label sets at once and reads every table in batches of a fixed size, so its memory does not grow with the database, and a single adjacency part, which holds one slot's relationships however many, is held whole.
 - It checks each row group's node meta and columns together, each relationship chunk against the nodes and adjacency it names, and each adjacency segment against the relationships it lists, reading what an element names by point lookups rather than holding a table.
-- It checks every index entry an element calls for by its key, and scans an index table for entries no element calls for only when the table holds more entries than the elements call for that it found, so a consistent file needs no lookup from an index entry back to its element.
+- It checks every index entry an element calls for by its key, and scans an index table for entries no element calls for only when the table holds more entries than the elements call for that it found, or when two indexes share an ID, so a consistent file needs no lookup from an index entry back to its element.
 - It counts the row groups that name each label set over windows of a fixed number of label sets, reading node meta once per window.
 - Tests keep the integrity check that holds the whole graph as the oracle for this one, and each of its runs on committed state requires both to report the same violations.
 - Adjacency is stored per row group, side, run of 16 slots, and relationship type, as one segment in compressed sparse row form, so reading one node's adjacency of one type usually meets one part.
@@ -58,7 +58,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A commit that changes a few slots of a segment with stored parts writes one delta per changed slot, which lists the relationships it removes from the parts and the ones it adds.
 - Deltas sort before the parts of their segment, so a read of one slot meets its delta before its part and merges them in one pass.
 - A segment keeps at most 4 deltas.
-- A delta of a slot that shares its part holds at most half a part, and one of a slot with a part larger than a part may be at most the square root of eight times that part's bytes, so a hub that gains one relationship a commit rewrites its part ever more rarely as it grows.
+- A delta of a slot that shares its part holds at most half a part, and one of a slot with a part larger than a part may be at most half a part or the square root of eight times that part's bytes, whichever is larger, so a hub that gains one relationship a commit rewrites its part ever more rarely as it grows.
 - A commit that would leave more deltas, or a larger one, lays the segment out again and deletes every delta but those within their bound of slots with a part larger than a part may be, at most 4 and the largest parts first.
 - Laying a segment out again copies the encoded relationships of each slot no change touched as they are stored, and writes only the parts whose bytes differ, so a change beside a hub does not rewrite the hub's part.
 - A commit that leaves a segment without relationships deletes its parts and deltas.
@@ -97,8 +97,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A write transaction reads each ID and token counter once and writes it once, at commit.
 - Each row group keeps one property column per property key that a live node of the group holds, stored as segments of 64 slots.
 - A segment is stored as one or more parts, keyed by the group, the key, the segment, and the part, with each number in its fewest big-endian bytes.
-- A part stays small enough that the storage engine packs four or more parts with their keys into one page, so no stored value spans a page and reading one value copies little.
-- A segment that does not fit one part is split into parts that each cover the same run of slots, the longest run under which every part fits, with the last part ending at the end of the segment.
+- A part stays small enough that the storage engine packs four or more parts with their keys into one page, unless it holds a single value, so reading one value copies little.
+- A segment that does not fit one part is split into parts that each cover the same run of slots, the longest run under which every part fits, or one slot when none does, with the last part ending at the end of the segment.
 - A part records the run of slots each part of its segment covers, and the first part of a split segment is stored even without values, so a reader finds the part that holds a slot with at most two reads.
 - A part longer than a part may be and at most 64 KiB is stored as chunks of even size, each no longer than a part may be, the first under the part's key behind a marker byte no layout version takes and the number of chunks, and each other under the part's key and its index, so the storage engine packs a value of a few KiB into its pages instead of rounding it up to whole blocks of its own.
 - A longer part is stored whole, where the blocks it takes cost a small share of its size.

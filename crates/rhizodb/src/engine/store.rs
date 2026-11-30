@@ -1260,7 +1260,8 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     /// Opens the existing database file `name` on `fs` under a shared lock, which any number of
-    /// read-only opens hold at once and which keeps out every open that writes. It writes no
+    /// read-only opens hold at once and which keeps out every open that writes except one that
+    /// joins its multi-process session. It writes no
     /// file: the log of an unclean shutdown is replayed into memory alone, and every write,
     /// checkpoint, and compaction is refused.
     pub(crate) fn open_read_only(
