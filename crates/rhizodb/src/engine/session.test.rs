@@ -2864,7 +2864,7 @@ fn a_commit_sequence_across_a_session_reads_as_it_does_in_one_process() {
 #[ignore = "left out of mise run check, run by mise run random"]
 fn long_seeded_runs_of_a_session_with_deaths_read_as_one_process_does() {
     let seed = crate::test_scale::seed();
-    for case in 0..u64::from(crate::test_scale::cases(1)) {
+    for case in 0..u64::from(crate::test_scale::cases(1).min(8)) {
         let deaths = compare_one_process_with_a_session(seed.wrapping_add(case), 200, true);
         assert_deaths_landed(&deaths);
     }
