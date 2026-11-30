@@ -243,8 +243,18 @@ fn a_database_check_fails_on_a_stale_index_entry_its_pages_hide() {
     );
 }
 
-#[test]
-fn the_bounded_check_reports_postings_of_an_index_whose_id_another_index_took() {
+fn take_the_id_of(graph: &Graph<TestStorage>, name: &[u8], owner: &[u8]) {
+    let mut write = graph.storage().begin_write().unwrap();
+    let taken = Index::decode(&write.get(Table::Indexes, owner).unwrap().unwrap())
+        .unwrap()
+        .id;
+    let mut index = Index::decode(&write.get(Table::Indexes, name).unwrap().unwrap()).unwrap();
+    index.id = taken;
+    write.put(Table::Indexes, name, &index.encode()).unwrap();
+    write.commit().unwrap();
+}
+
+fn keyword_indexes_on_nodes_and_relationships() -> Graph<TestStorage> {
     let graph = Graph::open(test_engine::in_memory()).unwrap();
     let mut write = graph.write().unwrap();
     write
@@ -254,20 +264,17 @@ fn the_bounded_check_reports_postings_of_an_index_whose_id_another_index_took() 
         .create_keyword_index("rel_words", IndexTarget::RelationshipType("S"), &["text"])
         .unwrap();
     write.commit().unwrap();
+    graph
+}
+
+#[test]
+fn the_bounded_check_reports_postings_of_an_index_whose_id_another_index_took() {
+    let graph = keyword_indexes_on_nodes_and_relationships();
     run(
         &graph,
         "CREATE (a:B {text: 'alpha beta'})-[:S {text: 'alpha beta'}]->(b:B {text: 'alpha'})",
     );
-    let mut write = graph.storage().begin_write().unwrap();
-    let taken = Index::decode(&write.get(Table::Indexes, b"rel_words").unwrap().unwrap())
-        .unwrap()
-        .id;
-    let mut index = Index::decode(&write.get(Table::Indexes, b"words").unwrap().unwrap()).unwrap();
-    index.id = taken;
-    write
-        .put(Table::Indexes, b"words", &index.encode())
-        .unwrap();
-    write.commit().unwrap();
+    take_the_id_of(&graph, b"words", b"rel_words");
     let read = graph.read().unwrap();
     let bounded = listed(&read.check_bounded().unwrap().0);
     assert!(
@@ -277,6 +284,33 @@ fn the_bounded_check_reports_postings_of_an_index_whose_id_another_index_took() 
         "{bounded:?}"
     );
     assert_eq!(bounded, listed(&read.check_integrity().unwrap()));
+}
+
+#[test]
+fn both_checks_judge_an_entry_that_two_indexes_of_one_id_build_only_by_its_presence() {
+    for (name, owner) in [("words", "rel_words"), ("rel_words", "words")] {
+        let graph = keyword_indexes_on_nodes_and_relationships();
+        run(
+            &graph,
+            "CREATE (a:B {text: 'alpha beta'})-[:S {text: 'gamma'}]->(b:B {text: 'delta'})",
+        );
+        take_the_id_of(&graph, name.as_bytes(), owner.as_bytes());
+        let read = graph.read().unwrap();
+        let bounded = listed(&read.check_bounded().unwrap().0);
+        assert!(
+            bounded
+                .iter()
+                .any(|violation| violation.starts_with("DuplicateIndexId")),
+            "{bounded:?}"
+        );
+        assert!(
+            !bounded
+                .iter()
+                .any(|violation| violation.starts_with("WrongIndexEntry")),
+            "{bounded:?}"
+        );
+        assert_eq!(bounded, listed(&read.check_integrity().unwrap()));
+    }
 }
 
 fn one_person() -> Graph<TestStorage> {
