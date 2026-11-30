@@ -450,9 +450,18 @@ fn points(from: u64, total: u64, budget: u64, seed: u64) -> Vec<u64> {
 fn modes(seeds: u64, salt: u64) -> Vec<Crash> {
     let mut modes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
     modes.extend((0..seeds).map(|seed| Crash::Reorder {
-        seed: salt * 1_000 + seed,
+        seed: salt.wrapping_mul(1_000).wrapping_add(seed),
     }));
     modes
+}
+
+#[test]
+fn crash_modes_take_any_salt_a_clock_seed_gives() {
+    for salt in [0, 1, test_scale::seed(), u64::MAX / 999, u64::MAX] {
+        let modes = modes(2, salt);
+        assert_eq!(modes.len(), 4);
+        assert_ne!(modes[2], modes[3]);
+    }
 }
 
 fn fail_during_the_script(failure: Failure) {
