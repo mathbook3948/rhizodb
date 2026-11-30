@@ -480,7 +480,7 @@ pub(crate) const HELD_PARTS: usize = HELD_GROUPS * meta::SLOTS
     + HELD_CHUNKS * relationships::CHUNK_SLOTS
     + HELD_SEGMENTS
     + 2 * HELD_NAMES
-    + 2 * SET_WINDOW
+    + 3 * SET_WINDOW
     + 2 * BATCH
     + 128;
 
@@ -925,6 +925,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             } else {
                 u32::MAX
             };
+            drop(window);
             let within = |set: LabelSetId| (low..=high).contains(&set.0);
             let mut stored: BTreeMap<LabelSetId, i64> = BTreeMap::new();
             self.scan(Table::LabelSetByTokens, &[], &mut |_, _, value| {
@@ -942,8 +943,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 }
                 Ok(())
             })?;
-            self.note(stored.len() + named.len() + window.len());
             let sets: BTreeSet<LabelSetId> = stored.keys().chain(named.keys()).copied().collect();
+            self.note(stored.len() + named.len() + sets.len());
             for set in sets {
                 let stored = stored.get(&set).copied().unwrap_or_default();
                 let actual = named.get(&set).copied().unwrap_or_default();

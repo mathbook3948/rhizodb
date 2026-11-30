@@ -81,10 +81,12 @@ fn graph_writes(rng: &mut Rng) -> Vec<String> {
         let pairs: Vec<String> = (0..nodes + rng.below(nodes))
             .map(|_| format!("[{}, {}]", rng.below(nodes), rng.below(nodes)))
             .collect();
-        writes.push(format!(
-            "UNWIND [{}] AS p MATCH (a {{k: p[0]}}), (b {{k: p[1]}}) CREATE (a)-[:{rel} {{w: p[0] % 3}}]->(b)",
-            pairs.join(", ")
-        ));
+        for chunk in pairs.chunks(8) {
+            writes.push(format!(
+                "UNWIND [{}] AS p MATCH (a {{k: p[0]}}), (b {{k: p[1]}}) CREATE (a)-[:{rel} {{w: p[0] % 3}}]->(b)",
+                chunk.join(", ")
+            ));
+        }
     }
     writes
 }
@@ -599,4 +601,52 @@ fn a_variable_counts_as_an_integer_only_when_every_value_it_takes_is_one() {
         assert_eq!(in_turn, Err(ErrorKind::TypeMismatch), "{text}");
         assert_eq!(streamed, in_turn, "{text}");
     }
+}
+
+#[test]
+fn a_budget_on_held_rows_changes_no_outcome_of_a_query_that_stays_within_it() {
+    let mut rng = Rng(test_scale::seed());
+    let (mut within, mut exceeded) = (0, 0);
+    for _ in 0..test_scale::cases(8) {
+        let writes = graph_writes(&mut rng);
+        let free = build(&writes, OpenOptions::new().threads(1));
+        let budget = [12 << 10, 48 << 10, 192 << 10][rng.below(3) as usize];
+        let serial = build(
+            &writes,
+            OpenOptions::new().threads(1).max_query_bytes(budget),
+        );
+        let split = build(
+            &writes,
+            OpenOptions::new()
+                .threads(4)
+                .parallel_threshold(2)
+                .max_query_bytes(budget),
+        );
+        for _ in 0..30 {
+            let text = query(&mut rng);
+            let (unbounded, _) = counted(true, || free.execute(&text, &none()));
+            let (in_turn, _) = counted(true, || serial.execute(&text, &none()));
+            let (streamed, _) = counted(false, || serial.execute(&text, &none()));
+            let (parallel, _) = counted(false, || split.execute(&text, &none()));
+            if parallel == Err(ErrorKind::QueryMemoryExceeded) {
+                assert_eq!(
+                    streamed, parallel,
+                    "{text} split under {budget}\n{writes:#?}"
+                );
+            }
+            for bounded in [&in_turn, &streamed, &parallel] {
+                match bounded {
+                    Err(ErrorKind::QueryMemoryExceeded) => exceeded += 1,
+                    _ => {
+                        within += 1;
+                        assert_eq!(bounded, &unbounded, "{text} under {budget}\n{writes:#?}");
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        within > 0 && exceeded > 0,
+        "{within} runs stayed within their budget, {exceeded} passed it"
+    );
 }

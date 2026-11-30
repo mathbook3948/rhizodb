@@ -99,6 +99,11 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     /// How many stages the streamed runs this environment is inside hold, each of which keeps
     /// frames on the stack while a row passes through it.
     pub(crate) streaming: Cell<usize>,
+    /// How many bytes of rows the clauses this environment is applying hold, as
+    /// [`Env::hold`] counts them.
+    pub(crate) held: Cell<usize>,
+    /// Every byte [`Env::charge`] counted, which it never takes back.
+    pub(crate) charged: Cell<usize>,
 }
 
 impl<'a, T: ReadTransaction> Env<'a, T> {
@@ -187,6 +192,8 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             morsel: None,
             holds: &[],
             streaming: Cell::new(0),
+            held: Cell::new(0),
+            charged: Cell::new(0),
         }
     }
 }

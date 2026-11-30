@@ -3637,3 +3637,115 @@ fn a_session_writer_rolls_over_onto_a_number_a_file_already_holds() {
         Some(vec![7; 200])
     );
 }
+
+// ast-grep-ignore
+// A tree an idle peer still reaches keeps every slot freed after it from reuse, so a copy of the live data then could free nothing and only grow the file, until the peer adopts the newer checkpoints.
+#[test]
+fn compactions_beside_a_peer_that_holds_an_older_tree_never_grow_the_file() {
+    let fs = SimFs::new();
+    let a = writer(&fs, EngineOptions::default()).unwrap();
+    let b = writer(&fs, EngineOptions::default()).unwrap();
+    let blocks = || {
+        fs.open(NAME, crate::engine::store::block_size().unwrap())
+            .unwrap()
+            .block_count()
+            .unwrap()
+    };
+    put_round(&a, 0, 4);
+    a.compact().unwrap();
+    let start = blocks();
+    let read = b.begin_read().unwrap();
+    for round in 1..=6 {
+        put_round(&a, round, 4);
+        a.compact().unwrap();
+    }
+    let held = blocks();
+    assert!(
+        held <= start + 64,
+        "six compactions beside a peer's read grew the file from {start} to {held} blocks"
+    );
+    drop(read);
+    let again = b.begin_read().unwrap();
+    drop(again);
+    let extent = u64::from(crate::engine::layout::EXTENT_BLOCKS);
+    for round in 7..=9 {
+        put_round(&a, round, 4);
+        a.compact().unwrap();
+        assert!(
+            blocks() <= start + extent + 64,
+            "compactions beside a peer that read again grew the file past one extent from {start} to {} blocks",
+            blocks()
+        );
+    }
+    let mut seen = Vec::new();
+    for round in 10..=15 {
+        b.catch_up().unwrap();
+        a.compact().unwrap();
+        seen.push(blocks());
+        b.catch_up().unwrap();
+        put_round(&a, round, 4);
+        a.checkpoint().unwrap();
+        seen.push(blocks());
+    }
+    assert!(
+        seen.iter().all(|seen| *seen <= start + extent + 64),
+        "compactions beside a peer that caught up grew the file past one extent from {start}: {seen:?}"
+    );
+    assert!(
+        seen.iter().any(|seen| *seen <= start + 64),
+        "the file never gave its space back once the peer caught up, from {start}: {seen:?}"
+    );
+    b.catch_up().unwrap();
+    assert_eq!(round_seen(&b, 4), 15);
+    a.check().unwrap();
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_steady_session_of_two_writers_and_a_reader_keeps_its_files_bounded() {
+    let fs = SimFs::new();
+    let options = EngineOptions {
+        segment_target: 16 << 10,
+        memtable_limit: 32 << 10,
+        wal_limit: 128 << 10,
+        checkpoint: crate::engine::store::CheckpointMode::Inline,
+        cache_bytes: 64 * BLOCK,
+        ..EngineOptions::default()
+    };
+    let writers = [writer(&fs, options).unwrap(), writer(&fs, options).unwrap()];
+    let reader = Engine::open_read_only(Arc::new(fs.clone()), NAME, options).unwrap();
+    let rounds = u64::from(crate::test_scale::cases(300));
+    let mut used = Vec::new();
+    for round in 0..rounds {
+        let held = (round % 3 == 0).then(|| reader.begin_read().unwrap());
+        for (index, engine) in writers.iter().enumerate() {
+            let mut write = engine.begin_write().unwrap();
+            for key in 0..48_u64 {
+                write
+                    .put(
+                        Table::Nodes,
+                        &(key * 2 + index as u64).to_be_bytes(),
+                        &vec![round as u8; 100 + (key as usize * 37) % 900],
+                    )
+                    .unwrap();
+            }
+            write.commit().unwrap();
+        }
+        if round % 5 == 4 {
+            writers[(round / 5) as usize % 2].compact().unwrap();
+        }
+        if round % 7 == 6 {
+            writers[(round / 7) as usize % 2].checkpoint().unwrap();
+        }
+        drop(held);
+        reader.catch_up().unwrap();
+        used.push(fs.used());
+    }
+    let third = used.len() / 3;
+    let middle = *used[third..2 * third].iter().max().unwrap();
+    let last = *used[2 * third..].iter().max().unwrap();
+    eprintln!("session files: middle peak {middle}, last peak {last}");
+    for engine in &writers {
+        engine.check().unwrap();
+    }
+}
