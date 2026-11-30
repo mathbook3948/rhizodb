@@ -650,13 +650,18 @@ impl<T: ReadTransaction> GraphTx<T> {
                 None => actual.remove(&at),
             };
         }
+        let shared = super::check::shared_ids(indexes);
         for ((table, key), value) in &expected {
             match actual.get(&(*table, key.clone())) {
                 None => violations.push(IntegrityViolation::MissingIndexEntry {
                     table: *table,
                     key: key.clone(),
                 }),
-                Some(stored) if stored != value => {
+                Some(stored)
+                    if stored != value
+                        && !super::check::index_id_of(key)
+                            .is_some_and(|id| shared.contains(&id)) =>
+                {
                     violations.push(IntegrityViolation::WrongIndexEntry {
                         table: *table,
                         key: key.clone(),

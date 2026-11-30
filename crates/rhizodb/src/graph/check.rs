@@ -626,10 +626,29 @@ struct Bounded<'a, T: ReadTransaction> {
     totals: Vec<(u64, u64)>,
     expected: BTreeMap<Table, u64>,
     missing: BTreeMap<Table, u64>,
+    shared: BTreeSet<u32>,
+    reported: BTreeSet<(Table, Vec<u8>)>,
     segment: Option<(SegmentId, Vec<adjacency::Stored>)>,
     highest_node: Option<u64>,
     highest_relationship: Option<u64>,
     peak: usize,
+}
+
+/// The IDs that more than one index of `indexes` takes. The integrity checks judge an index
+/// entry under such an ID only by whether it is there, since the indexes that share the ID each
+/// build their own value for it.
+pub(super) fn shared_ids(indexes: &[Index]) -> BTreeSet<u32> {
+    let mut seen = BTreeSet::new();
+    indexes
+        .iter()
+        .filter(|index| !seen.insert(index.id))
+        .map(|index| index.id)
+        .collect()
+}
+
+/// The ID of the index an entry of an index table belongs to, which leads its key.
+pub(super) fn index_id_of(key: &[u8]) -> Option<u32> {
+    key.first_chunk::<4>().map(|id| u32::from_be_bytes(*id))
 }
 
 fn first_found<T: ReadTransaction>(
@@ -663,6 +682,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             totals: Vec::new(),
             expected: BTreeMap::new(),
             missing: BTreeMap::new(),
+            shared: BTreeSet::new(),
+            reported: BTreeSet::new(),
             segment: None,
             highest_node: None,
             highest_relationship: None,
@@ -1209,13 +1230,17 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     ) -> Result<(), GraphError> {
         for ((table, key), value) in rows {
             *self.expected.entry(table).or_default() += 1;
+            let shared = index_id_of(&key).is_some_and(|id| self.shared.contains(&id));
             match self.tx.transaction.get(table, &key)? {
                 None => {
                     *self.missing.entry(table).or_default() += 1;
+                    if shared && !self.reported.insert((table, key.clone())) {
+                        continue;
+                    }
                     self.violations
                         .push(IntegrityViolation::MissingIndexEntry { table, key });
                 }
-                Some(stored) if stored != value => {
+                Some(stored) if stored != value && !shared => {
                     self.violations
                         .push(IntegrityViolation::WrongIndexEntry { table, key });
                 }
@@ -1449,7 +1474,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     }
 
     fn expected_entry(&mut self, table: Table, key: &[u8]) -> Result<bool, GraphError> {
-        let Some(id) = key.first_chunk::<4>().map(|id| u32::from_be_bytes(*id)) else {
+        let Some(id) = index_id_of(key) else {
             return Ok(false);
         };
         let held: Vec<usize> = (0..self.indexes.len())
@@ -1534,8 +1559,6 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     }
 
     fn check_unexpected_entries(&mut self) -> Result<(), GraphError> {
-        let ids: BTreeSet<u32> = self.indexes.iter().map(|index| index.id).collect();
-        let counted_once = ids.len() == self.indexes.len();
         for table in ENTRY_TABLES {
             let mut stored = 0u64;
             stopped(self.tx.transaction.visit_prefix_peek(table, &[], |_, _| {
@@ -1544,7 +1567,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             }))?;
             let expected = self.expected.get(&table).copied().unwrap_or_default();
             let missing = self.missing.get(&table).copied().unwrap_or_default();
-            if counted_once && stored == expected - missing {
+            if self.shared.is_empty() && stored == expected - missing {
                 continue;
             }
             self.scan(table, &[], &mut |this, key, _| {
@@ -1590,6 +1613,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         let highest_set = self.check_label_sets()?;
         self.check_label_set_uses()?;
         self.indexes = self.tx.load_indexes(&mut self.violations)?;
+        self.shared = shared_ids(&self.indexes);
         self.totals = vec![(0, 0); self.indexes.len()];
         let targets: Vec<(u8, u32)> = self
             .indexes
