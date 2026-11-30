@@ -577,6 +577,12 @@ pub(crate) fn encode_segment(
     Ok(out)
 }
 
+/// Whether `cell` takes more than `PART_BYTES` as the only value of a part, so that every
+/// segment that holds it stores each of its positions as a part of its own.
+pub(crate) fn stands_alone(cell: &Cell<'_>) -> bool {
+    part_bytes(1, &[(0, *cell)]) > PART_BYTES
+}
+
 fn span_of(cells: &[(usize, Cell<'_>)]) -> usize {
     let least: usize = cells.iter().map(|(_, cell)| least_bytes(cell)).sum();
     (1..=SEGMENT_SLOTS)
@@ -858,6 +864,11 @@ impl<'a> SegmentRef<'a> {
             bytes,
             layout: Layout::of(part_of_key(key), bytes)?,
         })
+    }
+
+    /// The positions of the segment that each of its parts covers.
+    pub(crate) fn span(&self) -> usize {
+        self.layout.span
     }
 
     /// The part of its segment that holds position `at`, by the span this part records.
