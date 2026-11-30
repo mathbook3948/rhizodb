@@ -113,12 +113,16 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.
 - The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen.
 - The upgrade to graph format 17 deletes the column entries that earlier versions left for groups that hold no node, so an upgraded file passes that check.
-- Both steps of the upgrade to graph format 17 run on every older file, a file of format 16 included, since builds between releases wrote format 16 without them, and the two steps touch disjoint tables, so their order does not matter.
+- Every step of the upgrade to graph format 17 runs on every older file, a file of format 16 included, since builds between releases wrote format 16 without them, and the steps that delete the column entries of groups without nodes and count the uses of label sets touch disjoint tables, so their order does not matter.
 - Each node with properties that differ from its group's segments keeps one delta, keyed by the group and the slot, that holds each such property's value now or that it holds none.
 - Deltas sort before every segment, so a load that fills groups in order writes each segment past the end of the column table, where the storage engine packs entries into full pages, and a scan of one column's segments reads no delta.
 - A commit writes the column entries of all its groups in key order.
 - A commit that creates or changes a few nodes of a group writes or replaces one delta per node and leaves the segments as they are, except for the values the next line names.
 - A created or changed value too large to share a part with another, or one that replaces such a value in the segments, goes straight to its segment instead of a delta, so no delta masks or holds a value that large, a read of a group's deltas never loads one, and rewriting large values leaves one copy of each.
+- The upgrade to graph format 17 folds each group whose deltas hold a value too large to share a part, so a file that earlier versions wrote keeps no such delta.
+- That step runs last, after the column entries of groups without nodes are gone, so it folds only groups that hold nodes, and a file that an earlier build left in the middle of its upgrade runs it too.
+- That step reads no delta stored apart from its key, and folds the group of any such delta longer than a part, so it may fold a group whose deltas hold no single value that large.
+- `Database::compact` folds such groups the same way, in commits of bounded size, before it takes the maintenance lock, so a file of graph format 17 that still holds such deltas loses them too.
 - A segment rewrite that keeps a value too large to share a part, in a segment whose positions already each have a part of their own, writes only the parts of the positions it changes and reads no other part.
 - A segment rewrite reads no stored part whose only position it replaces.
 - A node created in a transaction holds no stored value, so its delta is written without reading the segments, and only a value of it that goes straight to its segment rewrites one.

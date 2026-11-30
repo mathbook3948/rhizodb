@@ -1360,6 +1360,8 @@ impl Database {
     /// when the calling thread holds a write transaction. It fails with
     /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only.
     pub fn compact(&self) -> Result<(), Error> {
+        self.graph.refuse_on_writer_thread()?;
+        self.graph.fold_large_deltas()?;
         Ok(self.graph.maintain(Maintenance::compact)??)
     }
 
