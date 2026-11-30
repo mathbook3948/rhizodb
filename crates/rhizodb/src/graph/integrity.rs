@@ -454,6 +454,25 @@ impl<T: ReadTransaction> GraphTx<T> {
                 }
             }
         }
+        for (group, edit) in &self.meta {
+            if let Flush::Rewrite { view, .. } = edit.clone().flush()?.0
+                && view.encode(*group, |set| self.label_set(set))?.is_none()
+            {
+                let (start, end) = columns::deltas_range(*group);
+                let segments = (
+                    columns::segments_start(*group).to_vec(),
+                    columns::segments_end(*group).to_vec(),
+                );
+                let doomed: Vec<Vec<u8>> = entries
+                    .range(start.to_vec()..end.to_vec())
+                    .chain(entries.range(segments.0..segments.1))
+                    .map(|(key, _)| key.clone())
+                    .collect();
+                for key in doomed {
+                    entries.remove(&key);
+                }
+            }
+        }
         check_columns(entries, live, violations)
     }
 
