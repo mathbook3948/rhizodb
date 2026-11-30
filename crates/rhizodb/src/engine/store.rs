@@ -663,7 +663,13 @@ const JOIN_TRIES: usize = 1000;
 
 type PublishedReplay<B> = (Loaded<B>, Arc<Layers>, Replayed);
 
+#[cfg(not(test))]
 const FOLLOW_POLL: Duration = Duration::from_millis(100);
+
+// ast-grep-ignore
+// The simulated processes of a unit test poll more often, so a compaction that waits for them to adopt its checkpoints costs a test little.
+#[cfg(test)]
+const FOLLOW_POLL: Duration = Duration::from_millis(10);
 
 #[cfg(test)]
 thread_local! {
@@ -3514,13 +3520,26 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // A copy of every table while this process holds a tree older than the durable one frees no slot until that tree goes, so it only grows the file when the slots it may reuse cannot hold the live data, and the trees other processes hold are left out, since each catches up from a thread of its own.
+    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits a bounded time for them rather than land only in new space.
+    fn wait_for_others_to_adopt(&self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        let generation = lock(&self.durable).tree.generation;
+        let deadline = Instant::now() + 2 * FOLLOW_POLL;
+        while session.oldest_other_generation() < generation && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    // ast-grep-ignore
+    // A copy of every table while this process or another holds a tree older than the durable one frees no slot until that tree goes, so it only grows the file when the slots it may reuse cannot hold the live data.
     fn copy_would_only_grow(&self) -> bool {
         let (generation, extents) = {
             let durable = lock(&self.durable);
             (durable.tree.generation, durable.extents.clone())
         };
-        if self.own_oldest_tree() >= generation {
+        if self.oldest_tree() >= generation {
             return false;
         }
         let live: u64 = extents
@@ -3535,6 +3554,7 @@ impl<F: FileSystem + 'static> Shared<F> {
     fn compact(&self) -> Result<(), EngineError> {
         let mut copied = 0;
         for _ in 0..2 {
+            self.wait_for_others_to_adopt();
             if self.copy_would_only_grow() {
                 self.compaction_due.store(true, Ordering::Release);
                 break;
