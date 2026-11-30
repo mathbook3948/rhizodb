@@ -54,6 +54,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows the registry is keyed by the volume serial number and the 128-bit file id of `FILE_ID_INFO`, since the 64-bit file index is not unique on ReFS.
 - The registry also holds the side file's one handle, so no other open in the process opens or closes a descriptor of it.
 - A session keeps its shared state in a side file named after the database file with `-shm`, which the first process of each session creates or resets in place and never truncates.
+- A process outside the session that truncates a live session's side file ends every process that maps it on Unix, where a load or store past the file's end raises `SIGBUS`, while Windows refuses to truncate a file that a process maps.
 - The side file holds the session's identity, a copy of the newest durable header, the end of the log, the acknowledged peers, the replication role, and one slot per process.
 - The session's identity is the side file's layout version, the engine format minor, the graph format version and the tokenizer fingerprint of the build, the database id, and the database file's identity, which is its device and inode on Unix and its volume serial number and 128-bit file id on Windows.
 - An open checks the side file's length and its layout's magic word before it maps or reads it, and a later process that finds a side file too short or of another layout fails to join without mapping it, since a mapping past a file's end raises `SIGBUS`.
