@@ -961,3 +961,50 @@ fn a_steady_workload_on_a_file_keeps_its_file_memory_and_descriptors_bounded() {
     .unwrap();
     steady(&samples, "on a file").unwrap();
 }
+
+#[test]
+fn rewriting_large_values_node_by_node_keeps_one_copy_of_each_through_a_compaction() {
+    const NODES: i64 = 64;
+    const VALUE: usize = 64 << 10;
+    let fs = SimFs::new();
+    let db = inline(&fs).unwrap();
+    let text = |round: u8, node: i64| {
+        Value::String(format!("{round}:{node}:{}", "v".repeat(VALUE))[..VALUE].to_owned())
+    };
+    for node in 0..NODES {
+        db.execute(
+            "INSERT (:B {i: $i, v: $v})",
+            &parameters(&[("i", Value::Integer(node)), ("v", text(0, node))]),
+        )
+        .unwrap();
+    }
+    db.compact().unwrap();
+    let loaded = db.stats().unwrap().live_bytes;
+    for round in 1..=2 {
+        for node in 0..NODES {
+            db.execute(
+                "MATCH (b:B {i: $i}) SET b.v = $v",
+                &parameters(&[("i", Value::Integer(node)), ("v", text(round, node))]),
+            )
+            .unwrap();
+        }
+        db.compact().unwrap();
+        let live = db.stats().unwrap().live_bytes;
+        let held = db
+            .execute(
+                "MATCH (b:B) RETURN sum(size(b.v)) AS held",
+                &Parameters::new(),
+            )
+            .unwrap();
+        assert_eq!(
+            held.rows()[0][0],
+            Value::Integer(NODES * VALUE as i64),
+            "round {round}"
+        );
+        assert!(
+            live <= loaded + loaded / 16,
+            "round {round}: {live} live bytes after rewriting values that took {loaded}"
+        );
+    }
+    db.check().unwrap();
+}

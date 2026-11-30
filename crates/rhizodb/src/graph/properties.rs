@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
+use crate::storage::Peek;
 use crate::storage::ReadTransaction;
 use crate::storage::StorageError;
 use crate::storage::Table;
@@ -25,6 +26,7 @@ use super::columns::Delta;
 use super::columns::DeltaRef;
 use super::columns::Deltas;
 use super::columns::IndexedColumn;
+use super::columns::PART_BYTES;
 use super::columns::Probes;
 use super::columns::Quick;
 use super::columns::SEGMENT_SLOTS;
@@ -579,11 +581,23 @@ impl<T: ReadTransaction> GraphTx<T> {
         slot: usize,
         mut changes: Changes,
         values: Changes,
+        direct: &mut Vec<(usize, Token<PropertyKey>, Option<PropertyValue>)>,
     ) -> Result<Changes, GraphError> {
         for (token, value) in values {
-            if self.segment_holds(group, token, slot, value.as_ref())? {
+            let new = value.as_ref().map(Cell::of);
+            let (holds, alone) = self.segment_cell((group, token), slot, |cell| {
+                Ok((
+                    columns::same_state(cell, new),
+                    cell.as_ref().is_some_and(columns::stands_alone)
+                        || new.as_ref().is_some_and(columns::stands_alone),
+                ))
+            })?;
+            if holds || alone {
                 if let Ok(index) = changes.binary_search_by_key(&token, |(held, _)| *held) {
                     changes.remove(index);
+                }
+                if !holds {
+                    direct.push((slot, token, value));
                 }
             } else {
                 columns::put_change(&mut changes, token, value);
@@ -592,21 +606,35 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(changes)
     }
 
-    fn segment_holds(
+    fn write_direct(
         &self,
         group: u64,
-        token: Token<PropertyKey>,
-        slot: usize,
-        value: Option<&PropertyValue>,
-    ) -> Result<bool, GraphError> {
-        self.segment_cell((group, token), slot, |cell| {
-            Ok(columns::same_state(cell, value.map(Cell::of)))
-        })
+        mut direct: Vec<(usize, Token<PropertyKey>, Option<PropertyValue>)>,
+        writes: &mut Vec<ColumnWrite>,
+    ) -> Result<(), GraphError> {
+        direct.sort_by_key(|(slot, token, _)| (*token, *slot));
+        let mut changes: SegmentChanges<'_> = Vec::new();
+        for run in direct.chunk_by(|(left, held, _), (right, token, _)| {
+            held == token && left / SEGMENT_SLOTS == right / SEGMENT_SLOTS
+        }) {
+            let Some((first, token, _)) = run.first() else {
+                continue;
+            };
+            changes.clear();
+            changes.extend(
+                run.iter()
+                    .map(|(slot, _, value)| (slot % SEGMENT_SLOTS, value.as_ref().map(Cell::of))),
+            );
+            self.rewrite_segment(group, *token, first / SEGMENT_SLOTS, &changes, writes)?;
+        }
+        Ok(())
     }
 
     /// What commit writes for the property columns of one group: a delta for each changed node
-    /// that differs from the segments, or, once the group's stored deltas and changed nodes
-    /// together exceed `MAX_DELTAS`, the segments its deltas and changes touch, rewritten.
+    /// that differs from the segments, with each value that stands alone in its part, or that
+    /// replaces one, written straight to its segment instead, or, once the group's stored deltas
+    /// and changed nodes together exceed `MAX_DELTAS`, the segments its deltas and changes
+    /// touch, rewritten.
     pub(crate) fn column_writes(
         &self,
         group: u64,
@@ -616,6 +644,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         let folds = stored + slots.len() > columns::MAX_DELTAS;
         let mut merged: Merged<'_> = Vec::with_capacity(slots.len());
         let mut kept = stored;
+        let mut direct = Vec::new();
         for (slot, edit) in slots {
             let key = columns::delta_key(group, slot);
             let before = match edit.fresh || stored == 0 {
@@ -628,7 +657,9 @@ impl<T: ReadTransaction> GraphTx<T> {
                     let changes = delta_changes(&key, bytes)?;
                     SlotChanges::Owned(match folds {
                         true => overlaid(changes, edit.values),
-                        false => self.changes_over(group, slot, changes, edit.values)?,
+                        false => {
+                            self.changes_over(group, slot, changes, edit.values, &mut direct)?
+                        }
                     })
                 }
                 None if edit.fresh => match edit.created(&heap) {
@@ -645,6 +676,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     slot,
                     Changes::new(),
                     edit.values,
+                    &mut direct,
                 )?),
             };
             kept += usize::from(!changes.is_empty());
@@ -675,6 +707,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 writes.push(ColumnWrite::Put(key.to_vec(), bytes));
             }
         }
+        self.write_direct(group, direct, &mut writes)?;
         Ok((writes, kept))
     }
 
@@ -770,29 +803,82 @@ impl<T: ReadTransaction> GraphTx<T> {
         changes: &SegmentChanges<'_>,
         writes: &mut Vec<ColumnWrite>,
     ) -> Result<(), GraphError> {
-        let first_key = columns::segment_key(group, token, segment, 0);
-        let mut stored: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-        let split = self
-            .transaction
-            .get_with(Table::NodeColumns, &first_key, |bytes| {
-                let whole = SegmentRef::parse(&first_key, bytes)?.part_of(SEGMENT_SLOTS - 1) == 0;
-                stored.push((first_key.to_vec(), bytes.to_vec()));
-                Ok::<bool, GraphError>(!whole)
-            })?
-            .unwrap_or(false);
-        if split {
-            stored.clear();
-            self.transaction.visit_prefix(
-                Table::NodeColumns,
-                &columns::parts_prefix(group, token, segment),
-                |key, bytes| {
-                    stored.push((key.to_vec(), bytes.to_vec()));
-                    Ok::<(), GraphError>(())
-                },
-            )?;
+        let mut stored: Vec<StoredPart> = Vec::new();
+        self.transaction.visit_prefix_peek(
+            Table::NodeColumns,
+            &columns::parts_prefix(group, token, segment),
+            |key, peek| {
+                stored.push(match peek {
+                    Peek::Bytes(bytes) => StoredPart {
+                        key: key.to_vec(),
+                        length: bytes.len(),
+                        bytes: Some(bytes.to_vec()),
+                    },
+                    Peek::Apart(length) => StoredPart {
+                        key: key.to_vec(),
+                        length,
+                        bytes: None,
+                    },
+                });
+                Ok::<(), GraphError>(())
+            },
+        )?;
+        let alone = match stored.first() {
+            Some(first) if columns::part_of_key(&first.key) == 0 => match &first.bytes {
+                Some(bytes) => SegmentRef::parse(&first.key, bytes)?.span() == 1,
+                None => true,
+            },
+            _ => false,
+        };
+        let changed = |key: &[u8]| {
+            let at = columns::part_of_key(key);
+            changes.binary_search_by_key(&at, |(held, _)| *held).is_ok()
+        };
+        if alone
+            && (changes
+                .iter()
+                .any(|(_, cell)| cell.as_ref().is_some_and(columns::stands_alone))
+                || stored
+                    .iter()
+                    .any(|part| part.length > PART_BYTES && !changed(&part.key)))
+        {
+            for (at, cell) in changes {
+                let key = columns::segment_key(group, token, segment, *at);
+                let held = stored.iter().find(|part| *part.key == *key);
+                let bytes = match cell {
+                    Some(cell) => columns::encode_part(&key, 1, &[(*at, *cell)])?,
+                    None if *at == 0 => columns::encode_part(&key, 1, &[])?,
+                    None => {
+                        if held.is_some() {
+                            writes.push(ColumnWrite::Delete(key.to_vec()));
+                        }
+                        continue;
+                    }
+                };
+                if held.is_none_or(|part| part.bytes.as_ref() != Some(&bytes)) {
+                    writes.push(ColumnWrite::Put(key.to_vec(), bytes));
+                }
+            }
+            return Ok(());
+        }
+        let mut loaded = Vec::with_capacity(stored.len());
+        for part in &stored {
+            if alone && changed(&part.key) {
+                continue;
+            }
+            match &part.bytes {
+                Some(bytes) => loaded.push((part.key.as_slice(), bytes.clone())),
+                None => {
+                    let bytes = self
+                        .transaction
+                        .get(Table::NodeColumns, &part.key)?
+                        .ok_or(GraphError::Corrupt("a property column part vanished"))?;
+                    loaded.push((part.key.as_slice(), bytes));
+                }
+            }
         }
         let mut cells = Vec::new();
-        for (key, bytes) in &stored {
+        for (key, bytes) in &loaded {
             for cell in SegmentRef::parse(key, bytes)?.cells() {
                 cells.push(cell?);
             }
@@ -803,21 +889,27 @@ impl<T: ReadTransaction> GraphTx<T> {
             segment,
             &columns::merged(cells.into_iter().map(Ok), changes)?,
         )?;
-        for (key, _) in &stored {
-            if !parts.iter().any(|(part, _)| **part == **key) {
-                writes.push(ColumnWrite::Delete(key.clone()));
+        for part in &stored {
+            if !parts.iter().any(|(key, _)| **key == *part.key) {
+                writes.push(ColumnWrite::Delete(part.key.clone()));
             }
         }
         for (key, bytes) in parts {
             let same = stored
                 .iter()
-                .any(|(held, before)| **held == *key && *before == bytes);
+                .any(|part| *part.key == *key && part.bytes.as_ref() == Some(&bytes));
             if !same {
                 writes.push(ColumnWrite::Put(key.to_vec(), bytes));
             }
         }
         Ok(())
     }
+}
+
+struct StoredPart {
+    key: Vec<u8>,
+    length: usize,
+    bytes: Option<Vec<u8>>,
 }
 
 type SegmentChanges<'a> = Vec<(usize, Option<Cell<'a>>)>;

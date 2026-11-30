@@ -44,7 +44,7 @@ impl Model {
 /// float to the other zero. Two values are large enough that a segment holding several of them
 /// splits into parts.
 pub(super) fn value_at(pick: u8) -> PropertyValue {
-    match pick % 18 {
+    match pick % 20 {
         0 => PropertyValue::Integer(0),
         1 => PropertyValue::Integer(-3),
         2 => PropertyValue::Integer(i64::MAX),
@@ -65,6 +65,12 @@ pub(super) fn value_at(pick: u8) -> PropertyValue {
         ]),
         15 => PropertyValue::Bytes(vec![0, 255]),
         16 => PropertyValue::String("w".repeat(700)),
+        17 => PropertyValue::String("z".repeat(1500)),
+        18 => PropertyValue::List(
+            (0..150)
+                .map(|at| PropertyValue::Float(f64::from(at)))
+                .collect(),
+        ),
         _ => PropertyValue::List(
             (0..40)
                 .map(|at| PropertyValue::Float(f64::from(at)))
@@ -807,7 +813,13 @@ fn a_column_of_large_values_splits_its_segments_and_joins_them_again_as_they_shr
         set(&mut write, &mut model, id, "b", Some(long_text(id, 2000)));
     }
     write.commit().unwrap();
-    assert_eq!(stored(&graph.read().unwrap()).deltas[&0], 3);
+    let layout = stored(&graph.read().unwrap());
+    assert_eq!(
+        layout.deltas.get(&0),
+        None,
+        "a value too large for a part goes straight to its segment"
+    );
+    assert!(layout.segments[&(0, b.id())] > segments, "{layout:?}");
     check(&graph.read().unwrap(), &model).unwrap();
     let mut write = graph.write().unwrap();
     for id in 100..180 {
@@ -855,17 +867,20 @@ fn a_column_of_large_values_splits_its_segments_and_joins_them_again_as_they_shr
     write.commit().unwrap();
     assert_eq!(
         stored(&graph.read().unwrap()).deltas[&0],
-        columns::MAX_DELTAS
+        columns::MAX_DELTAS - 1,
+        "the value that replaces one too large for a part goes straight to its segment"
     );
     check(&graph.read().unwrap(), &model).unwrap();
     let mut write = graph.write().unwrap();
-    set(
-        &mut write,
-        &mut model,
-        64,
-        "b",
-        Some(PropertyValue::Integer(5)),
-    );
+    for id in [64, 65] {
+        set(
+            &mut write,
+            &mut model,
+            id,
+            "b",
+            Some(PropertyValue::Integer(5)),
+        );
+    }
     write.commit().unwrap();
     let layout = stored(&graph.read().unwrap());
     assert_eq!(layout.deltas.get(&0), None);
@@ -1420,4 +1435,96 @@ fn a_point_read_of_a_snapshot_beside_scattered_updates_reads_one_delta_of_the_gr
         "the loaded deltas serve every later read of the group"
     );
     check(&read, &model).unwrap();
+}
+
+fn column_bytes(read: &GraphTx<impl ReadTransaction>) -> usize {
+    read.transaction
+        .scan_prefix(Table::NodeColumns, &[])
+        .unwrap()
+        .iter()
+        .map(|(key, value)| key.len() + value.len())
+        .sum()
+}
+
+#[test]
+fn a_value_too_large_for_a_part_replaces_the_one_before_it_in_its_segment() {
+    const COUNT: u64 = 130;
+    const LENGTH: usize = 4000;
+    let (fs, graph, mut model) = graph_of(COUNT, |id| Values::from([("b", long_text(id, LENGTH))]));
+    let b = graph
+        .read()
+        .unwrap()
+        .lookup_token::<PropertyKey>("b")
+        .unwrap()
+        .unwrap();
+    let loaded = column_bytes(&graph.read().unwrap());
+    for id in 0..COUNT {
+        let mut write = graph.write().unwrap();
+        set(
+            &mut write,
+            &mut model,
+            id,
+            "b",
+            Some(long_text(id + COUNT, LENGTH)),
+        );
+        write.commit().unwrap();
+        let read = graph.read().unwrap();
+        assert_eq!(stored(&read).deltas.get(&0), None, "after node {id}");
+        assert_eq!(column_bytes(&read), loaded, "after node {id}");
+    }
+    assert_eq!(segment_values(&graph.read().unwrap(), 0, b), COUNT as usize);
+    check(&graph.read().unwrap(), &model).unwrap();
+    drop(graph);
+    check(&open(&fs).read().unwrap(), &model).unwrap();
+}
+
+#[test]
+fn a_value_that_grows_past_a_part_or_shrinks_below_one_leaves_its_segment_canonical() {
+    let (fs, graph, mut model) = graph_of(130, |id| {
+        Values::from([("b", PropertyValue::Integer(id as i64))])
+    });
+    let b = graph
+        .read()
+        .unwrap()
+        .lookup_token::<PropertyKey>("b")
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored(&graph.read().unwrap()).segments[&(0, b.id())], 3);
+    let steps: [&[(u64, Option<PropertyValue>)]; 7] = [
+        &[(5, Some(long_text(5, 2000)))],
+        &[(9, Some(long_text(9, 3000)))],
+        &[(5, Some(PropertyValue::Integer(-5)))],
+        &[(9, None)],
+        &[(0, Some(long_text(0, 2000))), (1, Some(long_text(1, 2000)))],
+        &[(0, None)],
+        &[(1, Some(PropertyValue::Integer(-1)))],
+    ];
+    let parts = [66, 66, 66, 3, 65, 65, 3];
+    for (step, (changes, parts)) in steps.iter().zip(parts).enumerate() {
+        let mut write = graph.write().unwrap();
+        set(
+            &mut write,
+            &mut model.clone(),
+            1,
+            "b",
+            Some(long_text(1, 5000)),
+        );
+        write.rollback().unwrap();
+        check(&graph.read().unwrap(), &model).unwrap();
+        let mut write = graph.write().unwrap();
+        for (id, value) in *changes {
+            set(&mut write, &mut model, *id, "b", value.clone());
+        }
+        write.commit().unwrap();
+        let layout = stored(&graph.read().unwrap());
+        assert_eq!(layout.deltas.get(&0), None, "step {step}");
+        assert_eq!(
+            layout.segments[&(0, b.id())],
+            parts,
+            "step {step}: {layout:?}"
+        );
+        check(&graph.read().unwrap(), &model).unwrap();
+    }
+    drop(graph);
+    check(&open(&fs).read().unwrap(), &model).unwrap();
 }

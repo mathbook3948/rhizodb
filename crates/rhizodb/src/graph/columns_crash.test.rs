@@ -109,8 +109,38 @@ fn same(read: &GraphTx<impl ReadTransaction>, model: &Model) -> bool {
 }
 
 fn crash_at_every_operation(small: u64, work: Work) {
+    crash_at_every_operation_from(|fs| prepare(fs, small), work);
+}
+
+fn large_text(id: u64) -> PropertyValue {
+    PropertyValue::String(format!("{id}{}", "l".repeat(1500)))
+}
+
+fn prepare_large(fs: &SimFs) -> Model {
+    let mut model = prepare(fs, 10);
+    let graph = open(fs);
+    let mut write = graph.write().unwrap();
+    for id in [0, 2, 4, 6] {
+        set(&mut write, &mut model, id, "b", Some(large_text(id)));
+    }
+    write.commit().unwrap();
+    model
+}
+
+fn rewrite_large_values(
+    write: &mut GraphTx<<TestStorage as Storage>::Write<'_>>,
+    model: &mut Model,
+) {
+    set(write, model, 0, "b", Some(large_text(1000)));
+    set(write, model, 2, "b", Some(PropertyValue::Integer(2)));
+    set(write, model, 4, "b", None);
+    set(write, model, 8, "b", Some(large_text(8)));
+    set(write, model, 70, "b", Some(large_text(70)));
+}
+
+fn crash_at_every_operation_from(prepare: impl Fn(&SimFs) -> Model, work: Work) {
     let prepared = SimFs::new();
-    let before = prepare(&prepared, small);
+    let before = prepare(&prepared);
     let mut after = before.clone();
     let operations = {
         let fs = prepared.crash(Crash::KeepUnsynced);
@@ -225,6 +255,13 @@ fn a_crash_inside_a_commit_that_empties_a_column_leaves_the_graph_before_or_afte
 #[ignore = "left out of mise run check, run by mise run random"]
 fn a_crash_inside_a_commit_that_folds_deltas_into_segments_leaves_the_graph_before_or_after_it() {
     crash_at_every_operation(40, fold_deltas);
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_crash_inside_a_commit_that_rewrites_values_too_large_for_a_part_leaves_the_graph_before_or_after_it()
+ {
+    crash_at_every_operation_from(prepare_large, rewrite_large_values);
 }
 
 #[test]
