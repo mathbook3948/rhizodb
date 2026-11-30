@@ -1571,11 +1571,12 @@ fn a_writer_that_freezes_after_another_process_published_a_checkpoint_builds_on_
     let gate = first.hold_checkpoints();
     put_round(&first, 2, 40);
     let mut write = second.begin_write().unwrap();
+    let began = second.header().generation;
     drop(gate);
     first.wait_for_checkpoints();
     let theirs = first.header();
     assert!(
-        theirs.generation > second.header().generation,
+        theirs.generation > began,
         "the other process published no checkpoint while the write was open"
     );
     for key in 0..40u64 {
