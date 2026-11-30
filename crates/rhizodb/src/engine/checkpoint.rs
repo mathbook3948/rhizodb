@@ -8,8 +8,10 @@ use super::blob::RunRef;
 use super::blob::RunSpec;
 use super::blob::decode_run;
 use super::blob::item_checksum;
+use super::blob::most_runs;
 use super::blob::run_blocks;
 use super::blob::split_runs;
+use super::blob::split_whole;
 use super::block_file::BlockFile;
 use super::cache::Access;
 use super::catalog::Catalog;
@@ -247,7 +249,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         lsn: u64,
         role: Role,
     ) -> Result<Vec<RunRef>, EngineError> {
-        let mut runs = split_runs(length)
+        let mut runs = sizes_of(role, length)
             .into_iter()
             .rev()
             .map(|payload| {
@@ -272,7 +274,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         owner: &[u8],
         bytes: &[u8],
     ) -> Result<BlobRef, EngineError> {
-        let sizes = split_runs(bytes.len());
+        let sizes = sizes_of(role, bytes.len());
         let mut offset = 0;
         for (index, (run, size)) in runs.iter().zip(&sizes).enumerate() {
             let next = runs.get(index + 1).copied().unwrap_or_default();
@@ -326,16 +328,33 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
     }
 
     fn free_item(&mut self, blob: &BlobRef, role: Role) -> Result<(), EngineError> {
+        let length = usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)?;
+        if length <= RUN_PAYLOAD_LIMIT && blob.first.blocks == run_blocks(length) {
+            self.extents.free(blob.first.at, blob.first.blocks)?;
+            self.freed += u64::from(blob.first.blocks);
+            return Ok(());
+        }
         let mut run = blob.first;
-        for _ in 0..(blob.length as usize / RUN_PAYLOAD_LIMIT + 1) {
-            self.extents.free(run.at, run.blocks)?;
-            self.freed += u64::from(run.blocks);
-            if blob.length as usize <= RUN_PAYLOAD_LIMIT {
-                return Ok(());
-            }
+        let mut held = 0usize;
+        for _ in 0..most_runs(length) {
             let bytes = self.source().run_bytes(run)?;
             let (_, decoded) = decode_run(self.pages.seed(), &bytes, run, role)?;
+            held += decoded.payload.len();
+            if decoded.total != blob.length || held > length {
+                return Err(EngineError::corrupt(format!(
+                    "the run at {:?} does not belong to the item it is freed with",
+                    run.at
+                )));
+            }
+            self.extents.free(run.at, run.blocks)?;
+            self.freed += u64::from(run.blocks);
             if decoded.next.at.is_null() {
+                if held != length {
+                    return Err(EngineError::corrupt(format!(
+                        "the runs of the item at {:?} end before its length",
+                        blob.first.at
+                    )));
+                }
                 return Ok(());
             }
             run = decoded.next;
@@ -765,20 +784,63 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         if !tree.roots.contains_key(&table) {
             return Ok(None);
         }
-        let mut builder = Builder::default();
+        let mut long = Vec::new();
         tree.scan::<StorageError>(
+            table,
+            Bound::Unbounded,
+            Bound::Unbounded,
+            &mut |key, value| {
+                if let CellValue::External(blob) = value {
+                    long.push((Bytes::from(key), blob));
+                }
+                Ok(())
+            },
+        )?;
+        let mut planned: Vec<Vec<RunRef>> = long
+            .iter()
+            .map(|(_, blob)| {
+                let length = usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)?;
+                Ok(vec![RunRef::default(); split_runs(length).len()])
+            })
+            .collect::<Result<_, EngineError>>()?;
+        let mut order: Vec<(u32, usize, usize)> = Vec::new();
+        for (item, (_, blob)) in long.iter().enumerate() {
+            let length = usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)?;
+            for (index, payload) in split_runs(length).into_iter().enumerate() {
+                order.push((run_blocks(payload), item, index));
+            }
+        }
+        order.sort_by_key(|(blocks, item, index)| (std::cmp::Reverse(*blocks), *item, *index));
+        for (blocks, item, index) in order {
+            let pages = self.pages;
+            let at = self
+                .extents
+                .place(blocks, |id, slot| pages.place_extent(id, slot))?;
+            planned[item][index] = RunRef {
+                at,
+                blocks,
+                lsn: self.lsn,
+            };
+        }
+        let mut moved = BTreeMap::new();
+        for ((key, blob), runs) in long.into_iter().zip(planned) {
+            let value = load_blob(&*tree.source, &blob, Role::Value)?;
+            let written = self.write_runs(&runs, Role::Value, table, &key, &value)?;
+            moved.insert(key, StoredValue::External(written));
+        }
+        let mut builder = Builder::default();
+        tree.scan::<EngineError>(
             table,
             Bound::Unbounded,
             Bound::Unbounded,
             &mut |key, value| {
                 let key = Bytes::from(key);
                 let value = match value {
-                    CellValue::Inline(value) => Bytes::from(value),
-                    CellValue::External(blob) => {
-                        Bytes::from(load_blob(&*tree.source, &blob, Role::Value)?)
-                    }
+                    CellValue::Inline(value) => self.stored(table, &key, &Bytes::from(value))?,
+                    CellValue::External(_) => moved.remove(&key).ok_or_else(|| {
+                        EngineError::corrupt("a long value changed while the file was compacted")
+                    })?,
                 };
-                let value = self.stored(table, &key, &value)?;
                 builder.push_leaf(self, table, LeafEntry { key, value })?;
                 Ok(())
             },
@@ -1014,3 +1076,10 @@ pub(crate) fn load_catalog(
 #[cfg(test)]
 #[path = "checkpoint.test.rs"]
 mod tests;
+
+fn sizes_of(role: Role, length: usize) -> Vec<usize> {
+    match role {
+        Role::Catalog => split_whole(length),
+        Role::Key | Role::Value => split_runs(length),
+    }
+}
