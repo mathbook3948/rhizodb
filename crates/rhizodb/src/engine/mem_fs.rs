@@ -8,6 +8,7 @@ use std::sync::PoisonError;
 use super::block_file::BlockFile;
 use super::block_file::BlockSize;
 use super::block_file::FileSystem;
+use super::codec::resize_zeroed;
 
 type Bytes = Arc<Mutex<Vec<u8>>>;
 
@@ -70,15 +71,30 @@ pub(crate) fn write_blocks(
         .checked_add(buffer.len())
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "offset out of range"))?;
     if stored.len() < end {
-        stored.resize(end, 0);
+        resize_zeroed(stored, end);
     }
     stored[start..end].copy_from_slice(buffer);
     Ok(())
 }
 
 pub(crate) fn resize_blocks(stored: &mut Vec<u8>, size: BlockSize, count: u64) -> io::Result<()> {
-    stored.resize(byte_index(size.offset(count)?)?, 0);
+    resize_zeroed(stored, byte_index(size.offset(count)?)?);
     Ok(())
+}
+
+impl MemFs {
+    /// A file system that holds a copy of every file of this one, so that writes to either
+    /// leave the other as it was.
+    #[cfg(any(test, fuzzing))]
+    pub(crate) fn duplicate(&self) -> MemFs {
+        let files = lock(&self.files)
+            .iter()
+            .map(|(name, bytes)| (name.clone(), Arc::new(Mutex::new(lock(bytes).clone()))))
+            .collect();
+        MemFs {
+            files: Mutex::new(files),
+        }
+    }
 }
 
 impl FileSystem for MemFs {
