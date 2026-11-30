@@ -205,6 +205,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A closer whose try succeeds is the last process of the session, keeps the gate until it has closed, catches up with the log, and then closes as a single process does today, checkpointing the whole log, writing a clean header, and removing the segments no peer needs.
 - The last closer keeps the gate rather than taking it again to remove the side file, since an open that holds the gate waits for the session lock, which the closer holds exclusively.
 - A closer whose try fails writes nothing and closes, so when the last processes close together the next session's first process recovers the log.
+- A read-only last closer cannot checkpoint, so it leaves the log beside the file, one segment for each session whose writers all closed before it, holding their commits since the last checkpoint, which every read-only open replays until the next writer that ends a session, or the next writer open without `OpenOptions::multi_process`, checkpoints and removes them.
 - An automatic compaction that finds a slot below the durable generation marks itself due and runs once the checkpoint thread's poll finds every slot at the durable generation, as it defers for older trees in one process today.
 - `compact` shrinks the file only as far as the trees of other processes allow.
 - Each process keeps its own block cache.

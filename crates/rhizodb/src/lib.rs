@@ -127,6 +127,36 @@ pub fn install_damaged_snapshot_for_fuzzing(bytes: &[u8]) -> Result<(), String> 
     engine::fuzz::install_damaged_stream(bytes)
 }
 
+/// Damages a snapshot stream by `bytes`, writes the checksum of every page it carries again,
+/// seals it again, installs it, reads every entry, and checks it, for the fuzzer. A panic is the
+/// failure.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub fn install_resealed_snapshot_for_fuzzing(bytes: &[u8]) -> Result<(), String> {
+    engine::fuzz::install_resealed_stream(bytes)
+}
+
+/// Every page of an undamaged database file, found by its checksum, so that the fuzzer can
+/// write the checksums of a damaged copy again and reach the decoders behind them.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct SealedPagesForFuzzing(engine::fuzz::Pages);
+
+#[cfg(fuzzing)]
+impl SealedPagesForFuzzing {
+    /// Finds every page of the undamaged database `file`.
+    pub fn find(file: &[u8]) -> Result<Self, String> {
+        engine::fuzz::find_pages_in(file).map(Self)
+    }
+
+    /// Writes the checksum of every page found again in `file`, a damaged copy, leaving out
+    /// the pages a shortened copy no longer holds whole.
+    pub fn reseal(&self, file: &mut [u8]) {
+        engine::fuzz::reseal_pages(&self.0, file);
+    }
+}
+
 /// Damages the stored relationship chunks of a small graph by `bytes`, past the storage engine's
 /// own checks, and reads every relationship, for the fuzzer. Fails when a damaged chunk reads
 /// without an error or passes the check.

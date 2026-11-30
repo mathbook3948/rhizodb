@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::Database;
+use crate::database::Template;
 use crate::result::Parameters;
 use crate::storage::Entry;
 use crate::storage::ReadTransaction;
@@ -32,20 +34,38 @@ fn damage(original: &[u8], edits: &[u8], entries: &[Entry]) -> Vec<u8> {
     damaged
 }
 
+type Relationships = (Template, BTreeMap<RelationshipId, RelationshipRecord>);
+
+fn build_relationships() -> Result<Relationships, String> {
+    let fail = |error: crate::Error| error.to_string();
+    let template = Template::build(|db| {
+        db.execute(SETUP, &Parameters::new())?;
+        db.execute(
+            "MATCH ()-[r]->() WHERE r.w % 7 = 3 DELETE r",
+            &Parameters::new(),
+        )
+        .map(drop)
+    })
+    .map_err(fail)?;
+    let expected = records(&template.copy().map_err(fail)?).map_err(|error| error.to_string())?;
+    Ok((template, expected))
+}
+
+fn relationships() -> Result<&'static Relationships, String> {
+    static RELATIONSHIPS: OnceLock<Result<Relationships, String>> = OnceLock::new();
+    RELATIONSHIPS
+        .get_or_init(build_relationships)
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 /// Damages the stored relationship chunks of a small graph by `bytes`, writing them past the
 /// storage engine's own checks, and reads every relationship. The first byte picks the chunk,
 /// and each three bytes after it flip, cut, or insert a byte, or put another chunk in its place.
 /// Fails when a changed chunk reads without an error or passes [`Database::check`].
 pub(crate) fn read_damaged_relationship_chunks(bytes: &[u8]) -> Result<(), String> {
-    let fail = |error: crate::Error| error.to_string();
-    let db = Database::in_memory().map_err(fail)?;
-    db.execute(SETUP, &Parameters::new()).map_err(fail)?;
-    db.execute(
-        "MATCH ()-[r]->() WHERE r.w % 7 = 3 DELETE r",
-        &Parameters::new(),
-    )
-    .map_err(fail)?;
-    let expected = records(&db).map_err(|error| error.to_string())?;
+    let (template, expected) = relationships()?;
+    let db = template.copy().map_err(|error| error.to_string())?;
     let storage = db.graph.storage();
     let chunks = storage
         .begin_read()
@@ -63,7 +83,7 @@ pub(crate) fn read_damaged_relationship_chunks(bytes: &[u8]) -> Result<(), Strin
         return Ok(());
     }
     if let Ok(found) = records(&db) {
-        return Err(if found == expected {
+        return Err(if found == *expected {
             "a damaged chunk read without an error".to_owned()
         } else {
             "a damaged chunk read as other relationships".to_owned()
@@ -133,7 +153,9 @@ const RESEALED_TABLES: [Table; 11] = [
 /// as [`read_damaged_relationship_chunks`] does. Damage under a valid checksum may read as
 /// other data, so only a panic, a hang, or an allocation the fuzzer bounds is a bug.
 pub(crate) fn read_resealed_entries(bytes: &[u8]) -> Result<(), String> {
-    let db = every_kind_of_entry()?;
+    let db = every_kind_of_entry()?
+        .copy()
+        .map_err(|error| error.to_string())?;
     let [table, entry, edits @ ..] = bytes else {
         return Ok(());
     };
@@ -152,28 +174,31 @@ pub(crate) fn read_resealed_entries(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn every_kind_of_entry() -> Result<Database, String> {
+fn every_kind_of_entry() -> Result<&'static Template, String> {
+    static TEMPLATE: OnceLock<Result<Template, String>> = OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| Template::build(fill_every_kind).map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn fill_every_kind(db: &Database) -> Result<(), crate::Error> {
     use super::IndexTarget;
     use super::VectorMetric;
 
-    let fail = |error: crate::Error| error.to_string();
-    let db = Database::in_memory().map_err(fail)?;
-    db.create_keyword_index("words", IndexTarget::Label("A"), &["s"])
-        .map_err(fail)?;
+    db.create_keyword_index("words", IndexTarget::Label("A"), &["s"])?;
     db.create_vector_index(
         "vectors",
         IndexTarget::Label("A"),
         "v",
         2,
         VectorMetric::Euclidean,
-    )
-    .map_err(fail)?;
-    db.create_property_index("by_i", IndexTarget::Label("A"), "i")
-        .map_err(fail)?;
+    )?;
+    db.create_property_index("by_i", IndexTarget::Label("A"), "i")?;
     for query in RESEALED_SETUP {
-        db.execute(query, &Parameters::new()).map_err(fail)?;
+        db.execute(query, &Parameters::new())?;
     }
-    Ok(db)
+    Ok(())
 }
 
 fn stored(db: &Database, table: Table) -> Result<Vec<Entry>, String> {

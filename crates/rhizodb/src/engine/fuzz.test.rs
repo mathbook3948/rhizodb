@@ -137,6 +137,80 @@ fn a_damaged_page_passes_its_checksum_once_resealed() {
 }
 
 #[test]
+fn a_damaged_page_of_a_stream_passes_its_checksum_once_resealed() {
+    let (logical, _, _, (_, pages)) = stream().unwrap();
+    let (image_seed, image_pages) = pages_of_image();
+    assert!(!pages.is_empty());
+    assert!(pages.len() <= image_pages.len());
+    let names_a_checksum = |installed: Result<Engine<MemFs>, String>| match installed {
+        Err(error) => error.contains("checksum"),
+        Ok(engine) => {
+            everything(&engine).is_err_and(|error| error.to_string().contains("checksum"))
+                || engine
+                    .check()
+                    .is_err_and(|error| error.to_string().contains("checksum"))
+        }
+    };
+    for (block, count) in pages {
+        let at = (block + count) * BLOCK - 1;
+        let damage = [(at >> 16) as u8, (at >> 8) as u8, at as u8, 1];
+        assert!(at < logical.len() && *image_seed != 0);
+        assert!(
+            names_a_checksum(install_damaged(&damage, false).unwrap()),
+            "page at block {block}"
+        );
+        assert!(
+            !names_a_checksum(install_damaged(&damage, true).unwrap()),
+            "resealed page at block {block}"
+        );
+    }
+}
+
+#[test]
+fn a_damaged_page_of_a_database_file_passes_its_checksum_once_resealed() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pages.rhizodb");
+    let db = crate::Database::open(&path).unwrap();
+    db.execute(
+        "UNWIND range(1, 300) AS i INSERT (:Item {i: i, text: 'word ' + toString(i)})",
+        &crate::Parameters::new(),
+    )
+    .unwrap();
+    drop(db);
+    let file = std::fs::read(&path).unwrap();
+    let pages = find_pages_in(&file).unwrap();
+    assert!(!pages.1.is_empty());
+    let names_a_checksum = |damaged: &[u8]| {
+        std::fs::write(&path, damaged).unwrap();
+        match crate::Database::open(&path) {
+            Err(error) => error.to_string().contains("checksum"),
+            Ok(db) => db
+                .check()
+                .is_err_and(|error| error.to_string().contains("checksum")),
+        }
+    };
+    for (block, count) in &pages.1 {
+        let mut damaged = file.clone();
+        damaged[(block + count) * BLOCK - 1] ^= 1;
+        assert!(names_a_checksum(&damaged), "page at block {block}");
+        reseal_pages(&pages, &mut damaged);
+        assert!(
+            !names_a_checksum(&damaged),
+            "resealed page at block {block}"
+        );
+    }
+}
+
+#[test]
+fn the_undamaged_stream_installs_once_resealed() {
+    assert_eq!(install_resealed_stream(&[]), Ok(()));
+}
+
+fn pages_of_image() -> &'static Pages {
+    pages().unwrap()
+}
+
+#[test]
 fn the_undamaged_file_reads_back_once_resealed() {
     assert_eq!(open_resealed_file(&[]), Ok(()));
 }
@@ -160,6 +234,12 @@ proptest! {
     #[ignore = "left out of mise run check, run by mise run random"]
     fn a_damaged_stream_never_panics_or_installs_differently(damage in vec(any::<u8>(), 4..64)) {
         prop_assert_eq!(install_damaged_stream(&damage), Ok(()));
+    }
+
+    #[test]
+    #[ignore = "left out of mise run check, run by mise run random"]
+    fn a_damaged_stream_under_valid_checksums_never_panics(damage in vec(any::<u8>(), 4..64)) {
+        prop_assert_eq!(install_resealed_stream(&damage), Ok(()));
     }
 
     #[test]

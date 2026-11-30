@@ -428,6 +428,11 @@ impl<T: ReadTransaction> GraphTx<T> {
                 &columns::segment_key(group, from, 0, 0),
                 &end,
                 |key, _| match columns::parse_key(key)? {
+                    ColumnKey::Segment { token, .. } if token.id() < from.id() => {
+                        Err(Visit::Failed(GraphError::Corrupt(
+                            "a property column segment lies before the key its scan began at",
+                        )))
+                    }
                     ColumnKey::Segment { token, .. } => {
                         keys.push(token);
                         next = token.id().checked_add(1).map(Token::new);

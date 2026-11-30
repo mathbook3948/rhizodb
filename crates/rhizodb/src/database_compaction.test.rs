@@ -928,9 +928,52 @@ fn steady(samples: &[Sample], what: &str) -> Result<(), String> {
     }
 }
 
+const ALONE_ENV: &str = "RHIZODB_STEADY_WORKLOAD";
+
+// ast-grep-ignore
+// The samples count the memory and descriptors of the whole process, which any test beside the workload moves, so the workload runs again in a child process that holds it alone.
+fn alone(test: &str) -> bool {
+    if std::env::var(ALONE_ENV).is_ok_and(|name| name == test) {
+        return true;
+    }
+    let name = format!("{}::{test}", module_path!());
+    let name = name.strip_prefix("rhizodb::").unwrap_or(&name);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            name,
+            "--exact",
+            "--include-ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(ALONE_ENV, test)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let tail: Vec<&str> = stderr.lines().rev().take(15).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    assert!(
+        output.status.success(),
+        "{test} ended with {}:\n{}",
+        output.status,
+        tail.join("\n")
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(" 1 passed;"),
+        "{test} ran no test under the name {name}:\n{stdout}"
+    );
+    false
+}
+
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn a_steady_workload_on_a_simulated_volume_keeps_its_file_and_memory_bounded() {
+    if !alone("a_steady_workload_on_a_simulated_volume_keeps_its_file_and_memory_bounded") {
+        return;
+    }
     let fs = SimFs::new();
     let db = open(&fs, crate::engine::store::CheckpointMode::Background).unwrap();
     let backups = tempfile::tempdir().unwrap();
@@ -947,6 +990,9 @@ fn a_steady_workload_on_a_simulated_volume_keeps_its_file_and_memory_bounded() {
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn a_steady_workload_on_a_file_keeps_its_file_memory_and_descriptors_bounded() {
+    if !alone("a_steady_workload_on_a_file_keeps_its_file_memory_and_descriptors_bounded") {
+        return;
+    }
     let directory = tempfile::tempdir().unwrap();
     let db = OpenOptions::new()
         .cache_bytes(FEW_PAGES)

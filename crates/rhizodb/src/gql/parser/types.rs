@@ -93,6 +93,11 @@ impl Parser {
             self.expect_punct(Punct::Gt)?;
             return Ok(ValueType::List(Box::new(inner)));
         }
+        self.named_type()
+    }
+
+    #[inline(never)]
+    fn named_type(&mut self) -> ParseResult<ValueType> {
         if self.eat_keyword("ANY") {
             if self.eat_keyword("NODE") || self.eat_keyword("VERTEX") {
                 return Ok(ValueType::Node);

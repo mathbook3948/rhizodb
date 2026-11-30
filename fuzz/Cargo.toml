@@ -97,3 +97,17 @@ path = "fuzz_targets/parameters.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "db_file_resealed"
+path = "fuzz_targets/db_file_resealed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "snapshot_resealed"
+path = "fuzz_targets/snapshot_resealed.rs"
+test = false
+doc = false
+bench = false

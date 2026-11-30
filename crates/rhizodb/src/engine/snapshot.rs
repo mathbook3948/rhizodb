@@ -12,6 +12,7 @@ use super::codec::checksum;
 use super::codec::put_u16;
 use super::codec::put_u32;
 use super::codec::put_u64;
+use super::codec::resize_zeroed;
 use super::error::EngineError;
 use super::header::Header;
 use super::header::Replication;
@@ -325,7 +326,7 @@ impl<R: Read> Frames<R> {
         if length < held {
             return Err(EngineError::corrupt("a snapshot chunk is too short"));
         }
-        self.payload.resize(length + SUM, 0);
+        resize_zeroed(&mut self.payload, length + SUM);
         self.input
             .read_exact(&mut self.payload[held..])
             .map_err(input_error)?;
@@ -365,7 +366,7 @@ impl<R: Read> Frames<R> {
         let mut bytes = Vec::with_capacity(length.min(CHUNK));
         while bytes.len() < length {
             let start = bytes.len();
-            bytes.resize(start + (length - start).min(CHUNK), 0);
+            resize_zeroed(&mut bytes, start + (length - start).min(CHUNK));
             self.read_exact(&mut bytes[start..])?;
         }
         Ok(bytes)
