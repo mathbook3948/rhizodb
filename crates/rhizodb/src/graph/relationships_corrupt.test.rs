@@ -246,6 +246,7 @@ fn the_check_of_one_process_reads_a_chunk_another_process_damaged_after_it_last_
     };
     let first = open();
     let second = open();
+    let held = first.graph.storage().hold_catch_up();
     second
         .execute(
             "UNWIND range(0, 99) AS i CREATE (:Item {i: i})-[:R {k: i}]->(:Item {i: i + 100})",
@@ -255,6 +256,7 @@ fn the_check_of_one_process_reads_a_chunk_another_process_damaged_after_it_last_
     let (key, value) = stored_chunks(&second).remove(0);
     store_chunk(&second, &key, &silent_damage(&key, &value));
     assert!(first.graph.storage().is_behind());
+    drop(held);
 
     assert_eq!(first.check().unwrap_err().kind(), ErrorKind::CorruptData);
 }

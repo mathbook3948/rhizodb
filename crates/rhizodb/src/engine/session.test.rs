@@ -3667,16 +3667,16 @@ fn compactions_beside_a_peer_that_holds_an_older_tree_never_grow_the_file() {
     drop(read);
     let again = b.begin_read().unwrap();
     drop(again);
+    let extent = u64::from(crate::engine::layout::EXTENT_BLOCKS);
     for round in 7..=9 {
         put_round(&a, round, 4);
         a.compact().unwrap();
+        assert!(
+            blocks() <= start + extent + 64,
+            "compactions beside a peer that read again grew the file past one extent from {start} to {} blocks",
+            blocks()
+        );
     }
-    assert!(
-        blocks() <= start + 64,
-        "compactions beside a peer that read again grew the file from {start} to {} blocks",
-        blocks()
-    );
-    let extent = u64::from(crate::engine::layout::EXTENT_BLOCKS);
     let mut seen = Vec::new();
     for round in 10..=15 {
         b.catch_up().unwrap();

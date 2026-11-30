@@ -2032,8 +2032,10 @@ mod shared {
         let first = open_shared(&fs);
         let second = open_shared(&fs);
         let term = terms(&first).last().copied().unwrap_or(0) + 1;
+        let held = first.graph.storage().hold_catch_up();
         second.promote(term, b"second").unwrap();
         assert!(first.graph.storage().is_behind());
+        drop(held);
         assert!(
             terms(&first).contains(&term),
             "the history {:?} lacks the term {term} another process began",

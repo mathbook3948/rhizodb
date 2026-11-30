@@ -671,6 +671,14 @@ const FOLLOW_POLL: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const FOLLOW_POLL: Duration = Duration::from_millis(10);
 
+// ast-grep-ignore
+// A copy waits two polls for the other processes to adopt its checkpoint, and in a unit test at least 50 ms, which leaves a coarse system timer room for the 10 ms poll.
+#[cfg(not(test))]
+const ADOPTION_WAIT: Duration = Duration::from_millis(200);
+
+#[cfg(test)]
+const ADOPTION_WAIT: Duration = Duration::from_millis(50);
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static ADOPTED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -3526,7 +3534,7 @@ impl<F: FileSystem + 'static> Shared<F> {
             return;
         };
         let generation = lock(&self.durable).tree.generation;
-        let deadline = Instant::now() + 2 * FOLLOW_POLL;
+        let deadline = Instant::now() + ADOPTION_WAIT;
         while session.oldest_other_generation() < generation && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(1));
         }
