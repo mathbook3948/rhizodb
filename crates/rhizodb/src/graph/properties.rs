@@ -158,14 +158,16 @@ impl<T: ReadTransaction> GraphTx<T> {
             &columns::segment_key(group, token, from, 0),
             &columns::segment_key(group, token, to, 0),
             |key, value| {
-                if let ColumnKey::Delta { .. } = columns::parse_key(key)? {
-                    return Err(GraphError::Corrupt(
-                        "a property column delta lies among segments",
-                    ));
-                }
-                if let Some(whole) = chunks.take(key, value)?
-                    && let ColumnKey::Segment { segment, .. } = columns::parse_key(whole.key())?
-                {
+                let (segment, chunk) = match columns::parse_key(key)? {
+                    ColumnKey::Segment { segment, .. } => (segment, None),
+                    ColumnKey::Chunk { segment, chunk, .. } => (segment, Some(chunk)),
+                    ColumnKey::Delta { .. } => {
+                        return Err(GraphError::Corrupt(
+                            "a property column delta lies among segments",
+                        ));
+                    }
+                };
+                if let Some(whole) = chunks.take_parsed(chunk, key, value)? {
                     column.insert(segment, Segment::load(whole.key(), whole.bytes())?);
                 }
                 Ok::<(), GraphError>(())
