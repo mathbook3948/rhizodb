@@ -401,10 +401,7 @@ fn reading_in_what_a_host_procedure_returns_counts_a_step_for_each_value() {
         "CALL test.list() YIELD l RETURN size(l)",
     ] {
         let taken = steps_taken(&db, text);
-        assert!(
-            taken >= 100_000 - i64::from(crate::query::datum::PACE),
-            "{text} took {taken} steps"
-        );
+        assert!(taken >= 100_000, "{text} took {taken} steps");
     }
 }
 

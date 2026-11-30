@@ -638,6 +638,12 @@ impl<F: FnMut(u32) -> bool> Paced<F> {
     pub(crate) fn new(stops: F) -> Self {
         Self { left: PACE, stops }
     }
+
+    /// Counts the steps taken since the last whole pace, and says whether the query must stop.
+    pub(crate) fn finish(mut self) -> bool {
+        let taken = PACE - self.left;
+        taken > 0 && (self.stops)(taken)
+    }
 }
 
 impl<F: FnMut(u32) -> bool> Pace for Paced<F> {

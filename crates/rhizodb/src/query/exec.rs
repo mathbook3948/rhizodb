@@ -832,6 +832,9 @@ impl<T: ReadTransaction> Env<'_, T> {
             }
             rows.push(row);
         }
+        if pace.finish() {
+            return self.stopped();
+        }
         Ok(rows)
     }
 
