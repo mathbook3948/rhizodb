@@ -399,14 +399,18 @@ impl<T: ReadTransaction> Env<'_, T> {
                 .unwrap_or(clauses.len())
         });
         let mut at = 0;
+        let mut counted = None;
         loop {
-            let mark = self.enter(&rows);
+            let mark = match counted.take() {
+                Some(bytes) => self.enter_counted(bytes),
+                None => self.enter(&rows),
+            };
             let window = match end {
                 0 => None,
                 _ => streamed.map(|count| count - at),
             };
             let mut stepped = step(&clauses[at..], window, rows);
-            self.settle(mark, &mut stepped);
+            counted = self.settle(mark, &mut stepped);
             if end == 0 {
                 return stepped;
             }

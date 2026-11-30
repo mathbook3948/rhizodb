@@ -57,9 +57,15 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// recursive callers no error to carry, so their frames stay small.
     #[inline(never)]
     pub(crate) fn enter(&self, rows: &[Row]) -> Mark {
+        self.enter_counted(rows_bytes(rows))
+    }
+
+    /// [`Env::enter`] for rows that [`Env::settle`] already counted as the bytes it returned, so
+    /// a clause that reads the rows of the clause before it does not walk them again.
+    pub(crate) fn enter_counted(&self, input: usize) -> Mark {
         let mark = Mark {
             base: self.held.get(),
-            input: rows_bytes(rows),
+            input,
         };
         self.held.set(mark.base.saturating_add(mark.input));
         mark
@@ -70,15 +76,25 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// held it only while it ran. The rows the clause read are gone by then, since it took them
     /// and either gave them on, as a projection does once it sets its items in them, or dropped
     /// them, so the rows it gave count alone.
+    /// Says how many bytes the rows it gave count for, which [`Env::enter_counted`] takes for the
+    /// clause that reads them next, or nothing once the clause failed.
     #[inline(never)]
-    pub(crate) fn settle<A>(&self, mark: Mark, result: &mut Result<(Vec<Row>, A), Error>) {
+    pub(crate) fn settle<A>(
+        &self,
+        mark: Mark,
+        result: &mut Result<(Vec<Row>, A), Error>,
+    ) -> Option<usize> {
+        let mut counted = None;
         if let Ok((out, _)) = result {
             self.held.set(mark.base);
-            if let Err(error) = self.charge(rows_bytes(out)) {
-                *result = Err(error);
+            let bytes = rows_bytes(out);
+            match self.charge(bytes) {
+                Ok(()) => counted = Some(bytes),
+                Err(error) => *result = Err(error),
             }
         }
         self.held.set(mark.base);
+        counted
     }
 
     /// [`Env::settle`] for a clause that gives rows alone.
