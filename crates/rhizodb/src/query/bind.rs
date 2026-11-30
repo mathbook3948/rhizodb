@@ -1384,7 +1384,15 @@ impl Binder<'_> {
             && !admits(accepted, shape)
         {
             self.reject(Some(kind.unwrap_or(ErrorKind::InvalidArgumentType)), || {
-                format!("a {shape:?} cannot be used here; expected one of {accepted:?}")
+                format!(
+                    "{} cannot be used here; expected one of {}",
+                    shape.phrase(),
+                    accepted
+                        .iter()
+                        .map(|shape| shape.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             });
         }
     }
@@ -2014,7 +2022,11 @@ impl Binder<'_> {
         let bound_index = self.boxed(index, scope, mode)?;
         if let (Some(base), Some(index)) = (self.shape(base, scope), self.shape(index, scope)) {
             self.reject(index_error(base, index), || {
-                format!("a {base:?} cannot be indexed with a {index:?}")
+                format!(
+                    "{} cannot be indexed with {}",
+                    base.phrase(),
+                    index.phrase()
+                )
             });
         }
         Ok(Expr::Index(bound_base, bound_index))
@@ -2039,12 +2051,12 @@ impl Binder<'_> {
         };
         if let Some(shape) = self.shape(base, scope) {
             self.reject(slice_error(shape), || {
-                format!("a {shape:?} cannot be sliced")
+                format!("{} cannot be sliced", shape.phrase())
             });
             for bound in [from, to].into_iter().flatten() {
                 if let Some(bound) = self.shape(bound, scope) {
                     self.reject(slice_bound_error(bound), || {
-                        format!("a slice bound cannot be a {bound:?}")
+                        format!("a slice bound cannot be {}", bound.phrase())
                     });
                 }
             }
@@ -2062,7 +2074,7 @@ impl Binder<'_> {
         let bound = self.boxed(operand, scope, mode)?;
         if let Some(shape) = self.shape(operand, scope) {
             self.reject(label_test_error(shape), || {
-                format!("labels cannot be tested on a {shape:?}")
+                format!("labels cannot be tested on {}", shape.phrase())
             });
         }
         Ok(Expr::HasLabels(bound, labels.clone()))
@@ -2078,7 +2090,7 @@ impl Binder<'_> {
         let operand = self.boxed(ast_operand, scope, mode)?;
         if let Some(shape) = self.shape(ast_operand, scope) {
             self.reject(unary_error(op, shape), || {
-                format!("{op:?} cannot take a {shape:?}")
+                format!("{op:?} cannot take {}", shape.phrase())
             });
         }
         Ok(match op {
@@ -2100,7 +2112,11 @@ impl Binder<'_> {
         let bound_rhs = self.boxed(rhs, scope, mode)?;
         if let (Some(left), Some(right)) = (self.shape(lhs, scope), self.shape(rhs, scope)) {
             self.reject(binary_error(op, left, right), || {
-                format!("{op:?} cannot take a {left:?} and a {right:?}")
+                format!(
+                    "{op:?} cannot take {} and {}",
+                    left.phrase(),
+                    right.phrase()
+                )
             });
         }
         Ok(Expr::Binary(op, bound_lhs, bound_rhs))
@@ -2126,7 +2142,11 @@ impl Binder<'_> {
             let right = self.shape(operand, scope);
             if let (Some(left), Some(right)) = (left, right) {
                 self.reject(binary_error(*op, left, right), || {
-                    format!("{op:?} cannot take a {left:?} and a {right:?}")
+                    format!(
+                        "{op:?} cannot take {} and {}",
+                        left.phrase(),
+                        right.phrase()
+                    )
                 });
             }
             left = left

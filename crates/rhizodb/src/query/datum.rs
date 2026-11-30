@@ -16,6 +16,8 @@ use crate::temporal::Temporal;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 
+use super::shape::Shape;
+
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Datum {
@@ -171,30 +173,7 @@ impl Datum {
 
     /// The name of the value's type after its indefinite article, as error messages give it.
     pub(crate) fn type_phrase(&self) -> String {
-        let name = self.type_name();
-        let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
-            "an"
-        } else {
-            "a"
-        };
-        format!("{article} {name}")
-    }
-
-    pub(crate) fn type_name(&self) -> &'static str {
-        match self {
-            Datum::Null => "null",
-            Datum::Boolean(_) => "boolean",
-            Datum::Integer(_) => "integer",
-            Datum::Float(_) => "float",
-            Datum::String(_) => "string",
-            Datum::Bytes(_) => "bytes",
-            Datum::List(_) => "list",
-            Datum::Map(_) => "map",
-            Datum::Node(_) => "node",
-            Datum::Relationship(_) => "relationship",
-            Datum::Path(_) => "path",
-            Datum::Temporal(value) => value.type_name(),
-        }
+        Shape::of(self).map_or_else(|| "a null".to_owned(), Shape::phrase)
     }
 }
 
