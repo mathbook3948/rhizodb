@@ -7,7 +7,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::PoisonError;
-#[cfg(not(loom))]
+#[cfg(not(rhizodb_loom))]
 use std::sync::atomic::AtomicU64;
 use std::thread;
 use std::time::Duration;
@@ -231,10 +231,14 @@ struct OsSide {
 
 #[derive(Debug)]
 struct OsWords(
-    #[cfg_attr(loom, allow(dead_code, reason = "a loom build maps no side file"))] Mapping,
+    #[cfg_attr(
+        rhizodb_loom,
+        allow(dead_code, reason = "a loom build maps no side file")
+    )]
+    Mapping,
 );
 
-#[cfg(not(loom))]
+#[cfg(not(rhizodb_loom))]
 impl SideWords for OsWords {
     fn word(&self, index: usize) -> &AtomicU64 {
         &self.0.words()[index]
@@ -243,10 +247,10 @@ impl SideWords for OsWords {
 
 // ast-grep-ignore
 // A loom build models the side file's words in memory only, and never maps one.
-#[cfg(loom)]
+#[cfg(rhizodb_loom)]
 impl SideWords for OsWords {
     fn word(&self, _index: usize) -> &super::session::Word {
-        unreachable!("a build made with --cfg loom maps no side file")
+        unreachable!("a build made with --cfg rhizodb_loom maps no side file")
     }
 }
 
