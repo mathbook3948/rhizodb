@@ -1,5 +1,6 @@
 mod aggregate;
 mod bind;
+mod budget;
 mod builtin;
 mod cache;
 mod compare;
