@@ -74,6 +74,7 @@ A database that returns wrong results or loses data after a crash is worse than 
 - Random well-typed queries over a random graph are compared with a reference evaluator of the model, and with rewrites of the same query that must give the same answer.
 - Those queries also run inside a write transaction with uncommitted edits, with property indexes added and dropped, and on a reopened file.
 - Random reading and writing queries over random graphs with mixed property types, nulls, self-loops, and parallel relationships must give one answer in memory and on a file, with and without property indexes, on one thread and on four, before and after a compaction and a reopen, and inside the writing transaction and after its commit.
+- Random pairs of queries that the language defines to give the same rows, such as an `OPTIONAL MATCH` and the union of its matches and misses, must give one answer, and each first query and random writes must give one answer on one thread and on four, with property indexes, and after a dump and an import.
 - Live heap bytes, counted by a global allocator, must level off over long loops of work that keeps no new data.
 - A nightly soak kills a child process that writes large values, so the own engine checkpoints in the background, at random points for twenty minutes, and checks every reopened file against what the child reported.
 - Kuzu test files on the empty dataset are vendored unchanged with their license and upstream commit, and their cases run under a checked-in list of cases that must pass, by the TCK's rule.
