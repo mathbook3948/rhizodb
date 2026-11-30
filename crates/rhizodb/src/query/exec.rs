@@ -84,16 +84,35 @@ pub(crate) fn run_read<T: ReadTransaction>(
 /// in the directions of `order_by`, then by position, so rows with equal keys keep their order.
 pub(crate) fn rank(
     order_by: &[(Expr, SortDirection)],
-    a: (&[Datum], usize),
-    b: (&[Datum], usize),
+    a: (&[Datum], &[Datum], usize),
+    b: (&[Datum], &[Datum], usize),
 ) -> Ordering {
-    for ((x, y), (_, direction)) in a.0.iter().zip(b.0).zip(order_by) {
-        let ordering = sort_order(*direction, x, y);
+    for (at, (_, direction)) in order_by.iter().enumerate() {
+        let ordering = sort_order(
+            *direction,
+            sort_key(order_by, at, a.0, a.1),
+            sort_key(order_by, at, b.0, b.1),
+        );
         if ordering != Ordering::Equal {
             return ordering;
         }
     }
-    a.1.cmp(&b.1)
+    a.2.cmp(&b.2)
+}
+
+/// The key that the sort key at `at` of `order_by` gives a row: the row's own slot when the key
+/// only names one, so the row holds that value once, or else the key evaluated for the row in
+/// `keys`.
+pub(crate) fn sort_key<'a>(
+    order_by: &[(Expr, SortDirection)],
+    at: usize,
+    keys: &'a [Datum],
+    row: &'a [Datum],
+) -> &'a Datum {
+    match order_by.get(at) {
+        Some((Expr::Slot(slot), _)) => row.get(*slot).unwrap_or(&Datum::Null),
+        _ => keys.get(at).unwrap_or(&Datum::Null),
+    }
 }
 
 /// Runs a read-only program whose clauses `read` applies, as [`Env::read_clauses`] does, given
@@ -979,14 +998,17 @@ impl<T: ReadTransaction> Env<'_, T> {
         for (position, row) in rows.into_iter().enumerate() {
             let keys = order_by
                 .iter()
-                .map(|(expr, _)| self.eval(expr, &row))
+                .map(|(expr, _)| match expr {
+                    Expr::Slot(_) => Ok(Datum::Null),
+                    _ => self.eval(expr, &row),
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             self.hold(&keys)?;
             keyed.push((keys, position, row));
         }
-        let compare = |(a, a_position, _): &(Vec<Datum>, usize, Row),
-                       (b, b_position, _): &(Vec<Datum>, usize, Row)| {
-            rank(order_by, (a, *a_position), (b, *b_position))
+        let compare = |(a, a_position, a_row): &(Vec<Datum>, usize, Row),
+                       (b, b_position, b_row): &(Vec<Datum>, usize, Row)| {
+            rank(order_by, (a, a_row, *a_position), (b, b_row, *b_position))
         };
         if let Some(kept) = kept
             && kept < keyed.len()
