@@ -217,6 +217,41 @@ fn the_bounded_check_holds_no_more_parts_however_large_the_graph() {
 }
 
 #[test]
+fn the_bounded_check_decodes_each_chunk_once_per_batch_of_edges_in_any_order() {
+    const NODES: u64 = 100;
+    const RELATIONSHIPS: u64 = 4000;
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    write
+        .create_property_index("by_i", IndexTarget::Label("P"), "i")
+        .unwrap();
+    write.commit().unwrap();
+    run(
+        &graph,
+        &format!("UNWIND range(0, {}) AS i INSERT (:P {{i: i}})", NODES - 1),
+    );
+    run(
+        &graph,
+        &format!(
+            "UNWIND range(0, {}) AS i MATCH (a:P {{i: i % {NODES}}}), \
+             (b:P {{i: (i * 7) % {NODES}}}) INSERT (a)-[:R]->(b)",
+            RELATIONSHIPS - 1
+        ),
+    );
+    let chunks = RELATIONSHIPS.div_ceil(relationships::CHUNK_SLOTS as u64) as usize;
+    assert!(chunks > HELD_CHUNKS);
+    DECODED_CHUNKS.with(|decoded| decoded.set(0));
+    let (violations, _) = graph.read().unwrap().check_bounded().unwrap();
+    assert_eq!(violations, Vec::new());
+    let batches = (2 * RELATIONSHIPS as usize).div_ceil(HELD_EDGES);
+    let decoded = DECODED_CHUNKS.with(std::cell::Cell::get);
+    assert!(
+        decoded <= (1 + batches) * chunks,
+        "{decoded} chunk decodes for {chunks} chunks"
+    );
+}
+
+#[test]
 fn a_database_check_fails_on_a_stale_index_entry_its_pages_hide() {
     let db = crate::Database::in_memory().unwrap();
     db.create_keyword_index("notes", crate::IndexTarget::Label("Note"), &["body"])
