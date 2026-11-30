@@ -102,17 +102,31 @@ impl Store {
             model.len() as u64
         );
         let mut scanned = Vec::new();
+        let mut long = Vec::new();
         tree.scan::<StorageError>(
             TABLE,
             Bound::Unbounded,
             Bound::Unbounded,
             &mut |key, value| {
+                if let CellValue::External(blob) = value {
+                    long.push((key.to_vec(), blob));
+                }
                 scanned.push((key.to_vec(), loaded(&tree, value)));
                 Ok(())
             },
         )
         .unwrap();
         prop_assert_eq!(&scanned, &model.clone().into_iter().collect::<Vec<_>>());
+        let mut visited = Vec::new();
+        tree.scan_long_values::<StorageError>(TABLE, &mut |key, value| {
+            match value {
+                CellValue::External(blob) => visited.push((key.to_vec(), blob)),
+                CellValue::Inline(_) => panic!("a scan of long values met an inline value"),
+            }
+            Ok(())
+        })
+        .unwrap();
+        prop_assert_eq!(visited, long);
         for (key, value) in model.iter().step_by(model.len() / 50 + 1) {
             let found = tree.get(TABLE, key).unwrap();
             prop_assert_eq!(found.as_deref(), Some(value.as_slice()));
@@ -272,6 +286,26 @@ fn long_keys_and_values_live_in_runs_that_are_freed_with_them() {
         .collect();
     apply(&mut model, &rewritten);
     store.checkpoint(&rewritten);
+    store.verify(&model).unwrap();
+}
+
+#[test]
+fn a_scan_of_long_values_meets_each_value_stored_apart_and_no_other() {
+    let mut store = Store::new();
+    let mut model = Model::new();
+    let changes: BTreeMap<_, _> = (0..2000u32)
+        .map(|index| {
+            let mut key = index.to_be_bytes().to_vec();
+            if index % 13 == 0 {
+                key.extend(std::iter::repeat_n(b'x', 1100));
+            }
+            let length = if index % 3 == 2 { 8 } else { 1500 };
+            (key, Some(value(length, index as u8)))
+        })
+        .collect();
+    apply(&mut model, &changes);
+    store.checkpoint(&changes);
+    assert!(store.roots[&TABLE].level >= 1, "{:?}", store.roots[&TABLE]);
     store.verify(&model).unwrap();
 }
 

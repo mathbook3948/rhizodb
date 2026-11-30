@@ -146,6 +146,7 @@ fn ends_before(end: Bound<&[u8]>, key: &[u8]) -> bool {
 struct Range<'a> {
     start: Bound<&'a [u8]>,
     end: Bound<&'a [u8]>,
+    long_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -322,7 +323,36 @@ impl Tree {
         self.descend(
             table,
             root,
-            Range { start, end },
+            Range {
+                start,
+                end,
+                long_only: false,
+            },
+            visit,
+            &mut Vec::new(),
+            None,
+            &mut 0,
+        )
+    }
+
+    /// Visits every entry of `table` whose value is stored apart from its key, in key order,
+    /// without copying the key of any other entry.
+    pub(crate) fn scan_long_values<E: From<StorageError>>(
+        &self,
+        table: TableId,
+        visit: Visit<'_, E>,
+    ) -> Result<(), E> {
+        let Some(root) = self.roots.get(&table) else {
+            return Ok(());
+        };
+        self.descend(
+            table,
+            root,
+            Range {
+                start: Bound::Unbounded,
+                end: Bound::Unbounded,
+                long_only: true,
+            },
             visit,
             &mut Vec::new(),
             None,
@@ -349,7 +379,11 @@ impl Tree {
             return self.descend(
                 table,
                 root,
-                Range { start, end },
+                Range {
+                    start,
+                    end,
+                    long_only: false,
+                },
                 visit,
                 &mut key,
                 None,
@@ -365,7 +399,11 @@ impl Tree {
             .as_ref()
             .filter(|leaf| leaf.table == table && target.is_some_and(|t| leaf.bounds.covers(t)))
         {
-            let range = Range { start, end };
+            let range = Range {
+                start,
+                end,
+                long_only: false,
+            };
             if self.scan_page(
                 table, &leaf.page, 0, None, range, visit, &mut key, None, &mut read,
             )? == Flow::Done
@@ -382,7 +420,11 @@ impl Tree {
         let outcome = self.descend(
             table,
             root,
-            Range { start, end },
+            Range {
+                start,
+                end,
+                long_only: false,
+            },
             visit,
             &mut key,
             Some(&mut seek),
@@ -455,7 +497,11 @@ impl Tree {
         seek: Option<&mut Seek>,
         read: &mut u64,
     ) -> Result<Flow, E> {
-        let Range { start, end } = range;
+        let Range {
+            start,
+            end,
+            long_only,
+        } = range;
         let load = self.load_key();
         let node = Node::parse(&cached.header, &cached.bytes, table).map_err(lift)?;
         let first = match start {
@@ -467,6 +513,17 @@ impl Tree {
         if node.is_leaf() {
             if let Some(seek) = seek {
                 seek.leaf = Some(Arc::clone(cached));
+            }
+            if long_only {
+                for index in 0..node.cells() {
+                    let value = node.value(index).map_err(lift)?;
+                    if let CellValue::External(_) = value {
+                        key.clear();
+                        key.extend(node.key(index).map_err(lift)?.full(&load).map_err(lift)?);
+                        visit(key, value)?;
+                    }
+                }
+                return Ok(Flow::Continue);
             }
             for index in first..node.cells() {
                 let cell = node.key(index).map_err(lift)?;
@@ -507,6 +564,7 @@ impl Tree {
                     Bound::Unbounded
                 },
                 end,
+                long_only,
             };
             let mut child_seek = seek.take();
             if let Some(seek) = child_seek.as_deref_mut() {

@@ -192,6 +192,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - An open drops the free slots after the last extent in use from the extent table, so the work of finding free slots grows with the file and not with a count a damaged catalog records, and an extent that starts past the end of the file fails the open as corrupt data.
 - `compact` writes every commit into the file, then copies every table into new full pages twice, so the first copy empties every old extent and the second fills the lowest free slots.
 - Each copy of a table places the runs of all its long values largest first before it writes any, so the longest runs take empty extents and the shorter ones fill the room they leave.
+- To find those values, the copy walks the table's leaves once beforehand and builds the key of only the entries whose value lies in runs, so that walk adds no per-entry work for the entries it does not move.
 - After each checkpoint, a clean close's included, the engine compacts the file when it holds more than twice its live data plus one extent, and has grown by its live data since the last compaction, so a file that has lost most of its data gives the space back by the time it closes.
 - A clean close that compacted writes one more clean header, so the file it leaves needs no log.
 - The extent in that bound is the room of the open extent, which a compaction cannot give back, so a small file that compaction cannot shrink is not compacted at every open.
