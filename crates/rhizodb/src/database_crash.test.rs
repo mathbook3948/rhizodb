@@ -283,7 +283,7 @@ fn check_recovered(
 fn modes(seeds: u64, salt: u64) -> Vec<Crash> {
     let mut modes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
     modes.extend((0..seeds).map(|seed| Crash::Reorder {
-        seed: salt * 1_000 + seed,
+        seed: salt.wrapping_mul(1_000).wrapping_add(seed),
     }));
     modes
 }

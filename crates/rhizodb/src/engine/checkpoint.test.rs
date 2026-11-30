@@ -669,26 +669,56 @@ fn split_items_read_back_and_free_without_a_leak() {
 
 #[test]
 fn a_compaction_refuses_a_value_that_claims_more_bytes_than_the_file_holds() {
+    let error = rebuild_claiming(|_| vec![u64::MAX / 4]).unwrap_err();
+    assert!(error.is_corrupt(), "{error}");
+}
+
+#[test]
+fn a_compaction_refuses_values_that_together_claim_more_bytes_than_the_file_holds() {
+    for error in [
+        rebuild_claiming(|file| vec![file / 2 + 1; 64]).unwrap_err(),
+        rebuild_claiming(|_| vec![u64::MAX / 2 + 1; 2]).unwrap_err(),
+    ] {
+        assert!(error.is_corrupt(), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("claim more bytes than the file holds"),
+            "the claims are refused before any run is planned: {error}"
+        );
+    }
+}
+
+fn rebuild_claiming(lengths: impl Fn(u64) -> Vec<u64>) -> Result<Option<Root>, EngineError> {
     let store = Store::new();
     let mut writer = Checkpointer::new(&store.pages, ExtentTable::default(), 1, 2);
-    let pointer = BlobRef {
-        first: RunRef {
-            at: crate::engine::layout::BlockRef::new(ExtentId(1), 0).unwrap(),
-            blocks: EXTENT_BLOCKS,
-            lsn: 1,
-        },
-        length: u64::MAX / 4,
-        checksum: 0,
-    };
+    writer
+        .write_node(TABLE, 0, &Content::Leaf(Vec::new()))
+        .unwrap();
+    let file = store.pages.file_bytes().unwrap();
+    let entries: Vec<LeafEntry> = lengths(file)
+        .into_iter()
+        .enumerate()
+        .map(|(at, length)| LeafEntry {
+            key: Bytes::from(format!("k{at:03}").into_bytes()),
+            value: StoredValue::External(BlobRef {
+                first: RunRef {
+                    at: crate::engine::layout::BlockRef::new(ExtentId(1), 0).unwrap(),
+                    blocks: crate::engine::blob::run_blocks(
+                        usize::try_from(length)
+                            .unwrap()
+                            .min(crate::engine::blob::RUN_PAYLOAD_LIMIT),
+                    ),
+                    lsn: 1,
+                },
+                length,
+                checksum: 0,
+            }),
+        })
+        .collect();
+    let count = entries.len() as u64;
     let page = writer
-        .write_node(
-            TABLE,
-            0,
-            &Content::Leaf(vec![LeafEntry {
-                key: Bytes::from(&b"k"[..]),
-                value: StoredValue::External(pointer),
-            }]),
-        )
+        .write_node(TABLE, 0, &Content::Leaf(entries))
         .unwrap();
     let tree = Tree::new(
         2,
@@ -697,12 +727,11 @@ fn a_compaction_refuses_a_value_that_claims_more_bytes_than_the_file_holds() {
             Root {
                 page,
                 level: 0,
-                entries: 1,
+                entries: count,
             },
         )]),
         Arc::clone(&store.pages) as Arc<dyn PageSource>,
     );
     let mut compactor = Checkpointer::new(&store.pages, writer.extents.clone(), 2, 3);
-    let error = compactor.rebuild(TABLE, &tree).unwrap_err();
-    assert!(error.is_corrupt(), "{error}");
+    compactor.rebuild(TABLE, &tree)
 }

@@ -797,9 +797,12 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             },
         )?;
         let file = self.pages.file_bytes()?;
-        if long.iter().any(|(_, blob)| blob.length > file) {
+        let claimed = long
+            .iter()
+            .try_fold(0u64, |sum, (_, blob)| sum.checked_add(blob.length));
+        if claimed.is_none_or(|claimed| claimed > file) {
             return Err(EngineError::corrupt(
-                "a value claims more bytes than the file holds",
+                "the values of a table claim more bytes than the file holds",
             ));
         }
         let mut planned: Vec<Vec<RunRef>> = long
