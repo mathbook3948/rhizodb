@@ -215,6 +215,14 @@ proptest! {
         let mut long_keys = Vec::new();
         let page = sealed(&content, 0, &mut long_keys);
         prop_assert_eq!(decoded(&page, &long_keys, &Bytes::from(&[][..])).0, content);
+        let header = PageHeader::open(SEED, &page, at()).unwrap();
+        let node = Node::parse(&header, &page, TABLE).unwrap();
+        for (index, (_, value)) in entries.iter().enumerate() {
+            prop_assert_eq!(
+                node.stores_apart(index).unwrap(),
+                matches!(value, StoredValue::External(_))
+            );
+        }
     }
 
     #[test]
@@ -251,6 +259,7 @@ proptest! {
         for index in 0..node.cells() {
             let _ = node.key(index).and_then(|key| key.full(&load));
             let _ = node.value(index);
+            let _ = node.stores_apart(index);
             let _ = node.child(index);
         }
         let _ = node.search(b"a", &load);
@@ -452,4 +461,37 @@ fn a_run_pointer_that_claims_more_bytes_than_any_file_holds_is_corrupt_data() {
             .unwrap_err();
         assert!(error.is_corrupt(), "{length}: {error}");
     }
+}
+
+#[test]
+fn a_cell_stores_its_value_apart_exactly_when_its_value_is_a_run() {
+    let long = [b'k'; 1100];
+    let longer = [b'l'; 1200];
+    let content = leaf(&[
+        (b"", inline(b"v")),
+        (b"a", StoredValue::External(blob(0, 2000))),
+        (b"b", inline(&[3; 40])),
+        (&long, StoredValue::External(blob(1, 5000))),
+        (&longer, inline(b"x")),
+    ]);
+    let mut long_keys = Vec::new();
+    let page = sealed(&content, 0, &mut long_keys);
+    let header = PageHeader::open(SEED, &page, at()).unwrap();
+    let node = Node::parse(&header, &page, TABLE).unwrap();
+    let apart: Vec<bool> = (0..node.cells())
+        .map(|index| node.stores_apart(index).unwrap())
+        .collect();
+    assert_eq!(apart, [false, true, false, true, false]);
+    for (index, stored) in apart.into_iter().enumerate() {
+        assert_eq!(
+            matches!(node.value(index).unwrap(), CellValue::External(_)),
+            stored
+        );
+    }
+    let fixed = leaf(&[(b"a1", inline(&[1; 8])), (b"a2", inline(&[2; 8]))]);
+    let page = sealed(&fixed, 0, &mut Vec::new());
+    let header = PageHeader::open(SEED, &page, at()).unwrap();
+    assert_ne!(header.format, VARIABLE);
+    let node = Node::parse(&header, &page, TABLE).unwrap();
+    assert!(!node.stores_apart(0).unwrap() && !node.stores_apart(1).unwrap());
 }

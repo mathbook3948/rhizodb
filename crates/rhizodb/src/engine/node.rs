@@ -633,6 +633,30 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// Whether leaf cell `index` stores its value apart from the page. It reads only as much of
+    /// the cell as it takes to reach the kind of its value, so it checks less than
+    /// [`Node::value`], which reads the value of a cell it finds.
+    pub(crate) fn stores_apart(&self, index: usize) -> Result<bool, EngineError> {
+        let Layout::Variable { .. } = self.layout else {
+            return Ok(false);
+        };
+        if !self.is_leaf() {
+            return Err(bad(self.header));
+        }
+        let mut reader = self.cell(index)?;
+        let skip = match reader.u16()? {
+            EXTERNAL_KEY => LONG_KEY_CELL - 2,
+            word if word & EXTERNAL_KEY == 0 => usize::from(word),
+            _ => return Err(bad(self.header)),
+        };
+        reader.take(skip)?;
+        match reader.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(bad(self.header)),
+        }
+    }
+
     /// The value of leaf cell `index`.
     pub(crate) fn value(&self, index: usize) -> Result<CellValue<'a>, EngineError> {
         match self.layout {

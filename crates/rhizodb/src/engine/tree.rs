@@ -516,6 +516,9 @@ impl Tree {
             }
             if long_only {
                 for index in 0..node.cells() {
+                    if !node.stores_apart(index).map_err(lift)? {
+                        continue;
+                    }
                     let value = node.value(index).map_err(lift)?;
                     if let CellValue::External(_) = value {
                         key.clear();
