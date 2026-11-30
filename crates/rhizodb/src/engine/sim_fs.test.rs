@@ -132,6 +132,48 @@ fn a_file_keeps_working_after_its_name_is_removed() {
 }
 
 #[test]
+fn a_removed_file_is_freed_once_no_name_or_handle_reaches_it() {
+    let fs = SimFs::new();
+    let kept = synced_file(&fs, "db", &[page(3)]);
+    let base = fs.retained();
+    let file = synced_file(&fs, "log", &[page(1), page(2)]);
+    let both = fs.retained();
+    fs.remove("log").unwrap();
+    assert_eq!(fs.retained(), both, "the removal is not durable yet");
+    assert_eq!(
+        pages(&fs.crash(Crash::DropUnsynced), "log"),
+        [page(1), page(2)]
+    );
+    fs.sync_names().unwrap();
+    let mut read = [page(0)];
+    file.read(1, read.as_flattened_mut()).unwrap();
+    assert_eq!(
+        read,
+        [page(2)],
+        "an open handle still reads the removed file"
+    );
+    drop(file);
+    assert_eq!(fs.retained(), base);
+    assert_eq!(pages(&fs, "db"), [page(3)]);
+    let created = fs.create("tmp", size()).unwrap();
+    created.write(0, page(4).as_slice()).unwrap();
+    drop(created);
+    fs.remove("tmp").unwrap();
+    assert!(
+        fs.retained() > base,
+        "a creation whose name is not synced yet keeps its file for a power loss that applies it"
+    );
+    fs.sync_names().unwrap();
+    assert_eq!(fs.retained(), base);
+    drop(kept);
+    assert_eq!(
+        fs.retained(),
+        base,
+        "a named file stays after its handle closes"
+    );
+}
+
+#[test]
 fn two_handles_of_one_file_share_its_pages() {
     let fs = SimFs::new();
     let writer = fs.create("db", size()).unwrap();

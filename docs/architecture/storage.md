@@ -38,7 +38,7 @@ The graph layer needs ordered key-value tables that survive a crash. A storage t
 - A backup commits its copy in write transactions of a bounded size, so its memory does not grow with the database.
 - A backup takes no write lock, so writers carry on while it runs and their commits stay out of the copy.
 - A backup is written under a staging name that holds the target's file name, the process, and a counter, in the target's directory, synced, and renamed into place with a rename that fails when the target exists, so the target holds nothing or the whole copy, and never has two names.
-- A backup never replaces an existing file or directory, and fails as a storage error instead.
+- A backup never replaces an existing file or directory, and fails with `BackupTargetExists` instead.
 - On Windows that rename is `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, whose unsafe call lives in `rhizodb-shm`, since `std::fs::rename` replaces the target there, and it is atomic, not durable on return.
 - That call takes both paths absolute in the verbatim `\\?\` form, as `std::fs` passes a long path, so a path past `MAX_PATH` is renamed instead of falling back to a link.
 - A backup on a file system without such a rename is hard-linked into place and its staging name removed, and fails as a storage error where there are no hard links either.

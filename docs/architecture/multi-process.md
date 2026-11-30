@@ -54,6 +54,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows the registry is keyed by the volume serial number and the 128-bit file id of `FILE_ID_INFO`, since the 64-bit file index is not unique on ReFS.
 - The registry also holds the side file's one handle, so no other open in the process opens or closes a descriptor of it.
 - A session keeps its shared state in a side file named after the database file with `-shm`, which the first process of each session creates or resets in place and never truncates.
+- A process outside the session that truncates a live session's side file ends every process that maps it on Unix, where a load or store past the file's end raises `SIGBUS`, while Windows refuses to truncate a file that a process maps.
 - The side file holds the session's identity, a copy of the newest durable header, the end of the log, the acknowledged peers, the replication role, and one slot per process.
 - The session's identity is the side file's layout version, the engine format minor, the graph format version and the tokenizer fingerprint of the build, the database id, and the database file's identity, which is its device and inode on Unix and its volume serial number and 128-bit file id on Windows.
 - An open checks the side file's length and its layout's magic word before it maps or reads it, and a later process that finds a side file too short or of another layout fails to join without mapping it, since a mapping past a file's end raises `SIGBUS`.
@@ -142,7 +143,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A writer that adopts a header records the space it freed as a checkpoint of its own does, so space that a tree of the generation before still reaches stays held.
 - A checkpoint gives its header a generation above every header in the file, a stage's header that a dead process left included, so no later open chooses that stage's header over it.
 - A checkpoint that finds such a stage's header writes its process's last header again above it before it trims the file or reuses a block.
-- Before a read or write transaction begins, a process compares the log end the side file publishes with the last LSN it holds, and begins at once when they match.
+- Before a read or write transaction begins, a process compares the log end and the checkpoint header the side file publishes with the last LSN and the header it holds, and begins at once when both match.
 - When records are new, the process reads them from the log segments up to the published end, checks each record's checksum and chain hash, and applies it to its memtable, as an open replays the log.
 - A process never reads a record past the published end, so it never sees a record that is still being appended or that a dead writer tore.
 - A process reads no segment past the one the published tail names, and a writer that takes the tail over, its own included, removes the segment after it, since a writer that died once it started that segment leaves it named for an LSN that the next writer appends to the segment before it.
@@ -150,7 +151,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - `position` catches up first, so it reports the end the side file publishes.
 - Catching up with a configuration record updates the process's term history and its writer's term, as `apply` does through `note_config`, so `changes_since`, `position`, and the next commit use the newest term of the session.
 - Catching up sets the writer's chain hash, last LSN, and last HLC from the last record it replays, so the next commit in that process follows the newest commit of every process and takes an HLC above it whatever the wall clocks say.
-- A process that finds a newer whole checkpoint's header in the side file adopts it before it reads the log, by loading that header's catalog and extent table and pointing new readers at its tree.
+- A process that finds a newer whole checkpoint's header in the side file adopts it once it has read every commit up to that checkpoint's LSN from the log, by loading that header's catalog and extent table and pointing new readers at its tree, so its view moves through each commit in turn.
 - Adopting a whole checkpoint's header moves the process's view to at least the checkpoint's LSN, since its tree holds every commit up to that LSN.
 - Adopting a whole checkpoint's header gives new readers a memtable that holds only the commits after the checkpoint's LSN, and readers that began before keep the old memtable and tree until they end.
 - A process adopts only whole checkpoints' headers, which are the only ones the session publishes, so it never loads a stage's tree.
@@ -158,10 +159,10 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
 - A writer treats that refusal the same way, so on Windows a segment whose permissions deny this process reads as gone to followers and writers alike, rather than failing the open or the catch-up.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
-- A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
+- Every process of a session catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
 - Catching up with any record another process wrote drops the graph's cached counts of column deltas before a reader begins a snapshot that holds the record, and a reader whose snapshot is older trusts none of the counts kept after that.
 - Tokens and label sets need no refresh, since a committed one never changes and a miss reads it from the table.
-- A read-only process runs the same catch-up from a thread of its own every 100 milliseconds, so an idle process adopts each new checkpoint within a bounded time and does not hold an old tree.
+- Every process of a session runs the same catch-up from a thread of its own every 100 milliseconds, so an idle process adopts each new checkpoint within a bounded time and does not hold an old tree.
 - That thread first checks, without the follow gate, whether the session published a commit or a checkpoint this process lacks, so an idle poll stalls no reader, and a catch-up that fails there makes the next read of the process run it again and fail with its error.
 - Every catch-up, on any thread, changes what a new reader reads only under the follow gate held exclusively, and then raises a follow epoch.
 - A catch-up raises the follow epoch whenever it applied a record or adopted a header, and whenever it fails, so a failure after part of the log was applied still makes readers reload the index definitions and drop their cached counts.
@@ -208,6 +209,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A read-only last closer cannot checkpoint, so it leaves the log beside the file, one segment for each session whose writers all closed before it, holding their commits since the last checkpoint, which every read-only open replays until the next writer that ends a session, or the next writer open without `OpenOptions::multi_process`, checkpoints and removes them.
 - An automatic compaction that finds a slot below the durable generation marks itself due and runs once the checkpoint thread's poll finds every slot at the durable generation, as it defers for older trees in one process today.
 - `compact` shrinks the file only as far as the trees of other processes allow.
+- `compact` waits only for the other processes to adopt the checkpoints it writes, not for them to replay a commit made before it, so a copy that lands in new space while a process still replays such a commit is given back by the next compaction.
 - Each process keeps its own block cache.
 - A block that a durable header reaches is never written again, and a freed block is reused only once no slot holds a tree that reaches it, so a process's cache is right for every tree that process holds.
 - An extent in a reused slot has a new id, so the cached pages of the extent before it are never looked up again.
@@ -217,7 +219,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A first process that opened read-only replays the log into memory, and the first read-write process that joins later recovers the log under the write and checkpoint locks.
 - A read-only open that replays the log syncs every segment it replays before any reader sees a record of it, since a record the page cache holds alone is lost on a power loss, and this holds in phase 1 too.
 - On Unix a read-only open syncs the segments through descriptors opened only for reading.
-- On Windows, which syncs no file opened only for reading, a read-only open that must replay the log opens its segments for writing to sync them, and fails with its own error kind until a read-write open recovers the log when it may not write them.
+- On Windows, which syncs no file opened only for reading, a read-only open that must replay the log fails with `ReadOnly` until a read-write open recovers the log.
 - The other processes adopt the header that a late recovery writes as they adopt any checkpoint, since recovery's checkpoint places nothing in free blocks and cuts nothing off the file.
 - A process that dies leaves nothing to replay: the next writer zeroes and syncs the block after the published end before it writes, so no reader and no recovery reads a record it left there even when that writer's next record goes to a new segment, the next checkpoint publishes a header it left only after syncing it, and the next checkpoint clears its slot.
 - Every reader of the log, whether a follower, a joiner, `Database::changes_since`, or a recovery, reads no record of a segment at or past the first LSN of the next segment, so a record left past the end of a segment is never read in place of the one the next segment holds.
@@ -284,7 +286,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The simulation runs each process of a session as an engine in one test process, on the simulated file system and a simulated side file, and is deterministic for a seed.
 - A simulated kill drops a process's locks, memory, and slot owner, and keeps the files, the page cache, and the side file.
 - A simulated power loss also drops the side file and every write since the last sync.
-- Loom models run the session's own claim of a slot, hold of a generation, publish of a header, and search for the oldest generation over side-file words that a build made with `--cfg loom` takes from loom, so they explore orders that Shuttle's sequentially consistent interleavings never show.
+- Loom models run the session's own claim of a slot, hold of a generation, publish of a header, and search for the oldest generation over side-file words that a build made with `--cfg rhizodb_loom` takes from loom, so they explore orders that Shuttle's sequentially consistent interleavings never show.
 - Loom checks sequentially consistent accesses only as acquire-release, so a fence that a model needs guards against that weaker order, or against those accesses ever being weakened, and is not shown to be needed by the code's sequentially consistent accesses alone.
 - Shuttle models in the `interleavings` crate explore the election and the removal of the side file, the join against a checkpoint's reuse, catch-up and adoption, and the reclaim of a slot across interleavings of processes, each beside an order that would break it, which the model shows failing.
 - Kill tests spawn the test binary as child processes that write numbered commits and read snapshots, kill them at random points, and check that each snapshot every survivor read is a prefix of the reported commits, that the next writer goes on, that a dead process's slot is reclaimed, and that the file reopened alone passes `check` with every reported commit.

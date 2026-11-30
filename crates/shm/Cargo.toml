@@ -6,7 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-include = ["src/**/*", "LICENSE-*", "Cargo.toml"]
+readme = "README.md"
+include = ["src/**/*", "!src/**/*.test.rs", "LICENSE-*", "README.md", "Cargo.toml"]
 
 [lints]
 workspace = true

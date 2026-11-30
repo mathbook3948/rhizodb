@@ -31,10 +31,10 @@ run = [
   "cargo clippy --workspace --all-targets --features rhizodb/test-hooks -- -D warnings",
   "cargo clippy --package rhizodb --target-dir target/fuzzing --config \"build.rustflags = ['--cfg', 'fuzzing']\" -- -D warnings",
   "cargo clippy --package rhizodb --all-targets --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- -D warnings",
-  "cargo clippy --package rhizodb --all-targets --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" -- -D warnings",
+  "cargo clippy --package rhizodb --all-targets --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" -- -D warnings",
   "cargo rustdoc --package rhizodb -- -D warnings",
   "cargo test --workspace --features rhizodb/test-hooks",
-  "cargo test --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" -- engine::session::loom_models",
+  "cargo test --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" -- engine::session::loom_models",
   "cargo test --package rhizodb --test multi_writer --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- each_step between_its_stages",
   "cargo test --package rhizodb --test backup --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- killed_inside_its_copy",
   "cargo run --quiet --package rhizodb --example social",
@@ -52,9 +52,9 @@ env = { RHIZODB_TEST_SCALE = "100" }
 run = "cargo test --release --package rhizodb --lib -- storage:: engine:: database:: dump:: graph::meta graph::node_meta graph::columns graph::adjacency graph::relationships graph::upgrade graph::check graph::fuzz query::fuzz query::keys query::scan query::relationship_scan query::stream replication:: --include-ignored --skip engine::bench_tests::"
 
 [tasks.loom]
-description = "Run the loom models of the multi-process session's stores and fences over the real code, in a build made with --cfg loom"
+description = "Run the loom models of the multi-process session's stores and fences over the real code, in a build made with --cfg rhizodb_loom"
 env = { LOOM_MAX_PREEMPTIONS = "3" }
-run = "cargo test --release --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'loom']\" --config profile.release.debug-assertions=true -- engine::session::loom_models"
+run = "cargo test --release --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" --config profile.release.debug-assertions=true -- engine::session::loom_models"
 
 [tasks.random-deep]
 description = "Run the randomized integration tests (isolation history check, kill-and-reopen, replicas killed during apply, model of random transactions, damaged files, damaged files opened in every mode, snapshots checked against a model of the graph, concurrent writers and readers, large transactions, killed backups, query reference evaluator, queries on several setups of one graph, pairs of queries that mean the same, heap growth, snapshots held across checkpoints, threads racing to create one file, random reads on one thread and on four, writers in several processes killed at random and checked for isolation anomalies, multi-process writers and replicas killed during ship, apply, and handover, random graphs of every value and index exported and imported, shuttle schedules) with 100 times the cases that random runs, then every integration test with each read query that can split forced across four threads"

@@ -82,6 +82,7 @@ struct State {
     fault: Option<Fault>,
     capacity: Option<u64>,
     handles: u64,
+    open: BTreeMap<usize, usize>,
     locks: BTreeMap<usize, Held>,
     sessions: BTreeMap<usize, BTreeSet<u64>>,
     sides: BTreeMap<usize, Arc<SimSide>>,
@@ -234,8 +235,31 @@ impl State {
     }
 
     fn change_names(&mut self, change: NameChange) {
+        let dropped = match &change {
+            NameChange::Remove { name } | NameChange::Rename { to: name, .. } => {
+                self.live_names.get(name).copied()
+            }
+            NameChange::Create { .. } => None,
+        };
         Self::apply(&mut self.live_names, &change);
         self.pending_names.push(change);
+        self.forget_unreached(dropped);
+    }
+
+    // ast-grep-ignore
+    // As a file system frees a file once no name, durable or not, and no open handle reaches it, so a long test that keeps removing files holds only the files it can still reach.
+    fn forget_unreached(&mut self, inodes: impl IntoIterator<Item = usize>) {
+        for inode in inodes {
+            let reached = self.open.contains_key(&inode)
+                || self.live_names.values().any(|named| *named == inode)
+                || self.durable_names.values().any(|named| *named == inode)
+                || self.pending_names.iter().any(|change| {
+                    matches!(change, NameChange::Create { inode: created, .. } if *created == inode)
+                });
+            if !reached {
+                self.inodes[inode] = Inode::default();
+            }
+        }
     }
 }
 
@@ -322,8 +346,8 @@ impl SimFs {
             .sum()
     }
 
-    /// The bytes the simulation keeps for every file it ever made, removed ones included, with
-    /// the writes it keeps for a crash to replay or drop.
+    /// The bytes the simulation keeps for every file that a name, durable or not, or an open
+    /// handle still reaches, with the writes it keeps for a crash to replay or drop.
     pub(crate) fn retained(&self) -> u64 {
         let state = lock(&self.state);
         state
@@ -445,6 +469,7 @@ impl SimFs {
 
     fn file(&self, state: &mut State, inode: usize, size: BlockSize) -> SimFile {
         state.handles += 1;
+        *state.open.entry(inode).or_default() += 1;
         let handle = state.handles;
         SimFile {
             state: Arc::clone(&self.state),
@@ -656,8 +681,19 @@ impl FileSystem for SimFs {
             state.names_sync_failed = true;
             return Err(error);
         }
+        let mut before: Vec<usize> = state.durable_names.values().copied().collect();
+        before.extend(
+            state
+                .pending_names
+                .iter()
+                .filter_map(|change| match change {
+                    NameChange::Create { inode, .. } => Some(*inode),
+                    NameChange::Rename { .. } | NameChange::Remove { .. } => None,
+                }),
+        );
         state.durable_names = state.live_names.clone();
         state.pending_names.clear();
+        state.forget_unreached(before);
         Ok(())
     }
 }
@@ -682,6 +718,13 @@ impl Drop for SimFile {
                 state.sessions.remove(&self.inode);
             }
         }
+        if let Some(open) = state.open.get_mut(&self.inode) {
+            *open -= 1;
+            if *open == 0 {
+                state.open.remove(&self.inode);
+            }
+        }
+        state.forget_unreached([self.inode]);
     }
 }
 

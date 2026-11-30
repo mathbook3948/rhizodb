@@ -8,6 +8,9 @@
 //! of them. Elsewhere on Unix they are classic `fcntl` locks, which belong to the process: they
 //! never conflict with another lock of the same process, and closing any descriptor of the file
 //! drops every one of them, so the caller must keep one handle per file in a process.
+//!
+//! This crate is an implementation detail of `rhizodb`. Its API makes no stability promise
+//! beyond what `rhizodb` needs, and it may change in any release.
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 

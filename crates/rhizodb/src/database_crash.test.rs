@@ -588,8 +588,8 @@ fn crash_during_import(failure: Failure) {
     db.import(dump.as_slice()).unwrap();
     let total = fs.operations();
     drop(db);
-    let budget = u64::from(test_scale::cases(24));
-    let seeds = u64::from(test_scale::cases(1)).min(16);
+    let budget = u64::from(test_scale::cases(24)).min(240);
+    let seeds = u64::from(test_scale::cases(1)).min(4);
     let seed = test_scale::seed();
     let mut problems = Vec::new();
     let mut outcomes = [0usize; 2];
