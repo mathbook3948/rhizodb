@@ -771,7 +771,9 @@ impl Database {
     /// running, fails with [`ErrorKind::ImportIncomplete`], so it never becomes the writer of a
     /// partial graph. A term of 0, or a writer id that is empty or longer than 64 bytes, fails
     /// with [`ErrorKind::InvalidArgumentValue`], and a call on the thread that holds the open
-    /// write transaction fails with [`ErrorKind::WriteTransactionOnThisThread`].
+    /// write transaction fails with [`ErrorKind::WriteTransactionOnThisThread`]. A promotion
+    /// that another call, in this process or another of the session, overtakes by changing the
+    /// role while it runs fails with [`ErrorKind::WriterBusy`].
     pub fn promote(&self, term: u64, writer_id: &[u8]) -> Result<Position, Error> {
         check_epoch(term, writer_id)?;
         if term == 0 {

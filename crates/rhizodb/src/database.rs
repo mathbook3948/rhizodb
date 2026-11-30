@@ -766,7 +766,10 @@ impl Database {
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when a query with updating clauses runs on a thread that holds a write transaction.
+    /// when a query with updating clauses runs on a thread that holds a write transaction. A
+    /// query with updating clauses, like any write, fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     /// It fails with
     /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
@@ -840,7 +843,9 @@ impl Database {
     /// Fails with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
     /// on the thread that already holds the open write transaction, instead of waiting for
-    /// itself.
+    /// itself. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -916,6 +921,10 @@ impl Database {
     /// after its position, as [`OpenOptions::max_retained_bytes`] bounds, so the file and the log
     /// grow by what commits rewrite meanwhile. A database that serves as a replica takes
     /// snapshots the same way, so a replica can seed further replicas.
+    ///
+    /// On a database opened read-only it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) while a crash has left its last
+    /// checkpoint cut between its stages, until an open that writes finishes it.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -1000,7 +1009,8 @@ impl Database {
     /// Fails with [`ErrorKind::InvalidPeerId`](crate::ErrorKind::InvalidPeerId) for an empty
     /// peer id or one longer than 64 bytes, and with
     /// [`ErrorKind::TooManyPeers`](crate::ErrorKind::TooManyPeers) for a new peer when 32 are
-    /// kept.
+    /// kept. It fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only.
     pub fn acknowledge(&self, peer: &[u8], position: &Position) -> Result<(), Error> {
         let peer = peer_id(peer)?;
         let storage = self.graph.storage();
@@ -1016,7 +1026,8 @@ impl Database {
     /// any.
     ///
     /// Fails with [`ErrorKind::InvalidPeerId`](crate::ErrorKind::InvalidPeerId) for an empty
-    /// peer id or one longer than 64 bytes.
+    /// peer id or one longer than 64 bytes. It fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only.
     pub fn forget_peer(&self, peer: &[u8]) -> Result<bool, Error> {
         let peer = peer_id(peer)?;
         let storage = self.graph.storage();
@@ -1208,7 +1219,9 @@ impl Database {
     /// [`ErrorKind::InvalidIndexDefinition`](crate::ErrorKind::InvalidIndexDefinition) for an
     /// empty name or no properties, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     pub fn create_keyword_index(
         &self,
         name: &str,
@@ -1242,7 +1255,9 @@ impl Database {
     /// [`ErrorKind::InvalidIndexDefinition`](crate::ErrorKind::InvalidIndexDefinition) for an
     /// empty name or a dimension of zero or above `u32::MAX`, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -1313,7 +1328,9 @@ impl Database {
     /// [`ErrorKind::InvalidIndexDefinition`](crate::ErrorKind::InvalidIndexDefinition) for an
     /// empty name, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     pub fn create_property_index(
         &self,
         name: &str,
@@ -1340,7 +1357,8 @@ impl Database {
     ///
     /// Fails with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. It fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only.
     pub fn compact(&self) -> Result<(), Error> {
         Ok(self.graph.maintain(Maintenance::compact)??)
     }
@@ -1400,7 +1418,9 @@ impl Database {
     ///
     /// Fails with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     ///
     /// ```
     /// use rhizodb::Database;
