@@ -332,3 +332,60 @@ fn values_of_any_length_around_an_extent_pack_and_a_compaction_never_grows_the_f
         db.check().unwrap();
     }
 }
+
+#[test]
+fn a_compaction_over_a_log_of_overwrites_and_deletes_leaves_no_free_extent_below_its_data() {
+    let ops: &[(&str, i64, usize)] = &[
+        ("delete", 9, 0),
+        ("delete", 10, 0),
+        ("delete", 9, 0),
+        ("put", 4, 2_101_248),
+        ("put", 2, 6_291_456),
+        ("put", 8, 2_097_153),
+        ("put", 9, 4_194_304),
+        ("compact", 0, 0),
+        ("put", 10, 2_093_056),
+        ("compact", 0, 0),
+        ("delete", 3, 0),
+        ("compact", 0, 0),
+        ("put", 9, 3_145_728),
+        ("put", 2, 2_093_056),
+        ("delete", 8, 0),
+        ("compact", 0, 0),
+        ("put", 0, 2_101_248),
+        ("put", 3, 3_145_728),
+        ("delete", 1, 0),
+        ("put", 4, 3_145_728),
+        ("put", 8, 4_194_305),
+        ("compact", 0, 0),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().join("graph.rhizodb")).unwrap();
+    for (at, (op, key, size)) in ops.iter().enumerate() {
+        match *op {
+            "delete" => {
+                db.execute(
+                    "MATCH (b:Blob {i: $i}) DELETE b",
+                    &Parameters::new().with("i", *key),
+                )
+                .unwrap();
+            }
+            "put" => {
+                let value = format!("{at:06}{}", "x".repeat(size - 6));
+                db.execute(
+                    "MERGE (b:Blob {i: $i}) SET b.v = $v",
+                    &Parameters::new().with("i", *key).with("v", value),
+                )
+                .unwrap();
+            }
+            _ => db.compact().unwrap(),
+        }
+    }
+    let stats = db.stats().unwrap();
+    assert_eq!(
+        stats.free_extents, 0,
+        "the compaction left {} free extents beside {} live ones in a file of {} bytes",
+        stats.free_extents, stats.live_extents, stats.file_bytes
+    );
+    db.check().unwrap();
+}
