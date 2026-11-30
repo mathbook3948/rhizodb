@@ -31,10 +31,13 @@ assert_eq!(result.rows(), [vec![Value::String("Grace".to_owned())]]);
 [`Database::open`] opens a file and creates it when there is none. A new file is written under a
 staging name beside it, synced, and renamed into place, so a power loss during creation leaves
 either no file or a whole empty database. A file that is already open, in this process or
-another, fails to open with [`ErrorKind::DatabaseAlreadyOpen`], so two processes never write one
-file, unless every process that writes it opens it with [`OpenOptions::multi_process`], which
-lets the processes of one machine write one file in turn. The check needs file locks, so on a file system without them, such as some network
-mounts, a second open succeeds and the host must keep to one `Database` per file.
+another, fails to open with [`ErrorKind::DatabaseAlreadyOpen`], and a process holds one open of
+a file at a time, so share that one `Database` across its threads. Processes of one machine that
+each open the file with [`OpenOptions::multi_process`] write it in turn, which needs a local file
+system with byte-range locks and shared mappings and fails with [`ErrorKind::Storage`] elsewhere.
+The check between processes needs file locks, so on a file system without them, such as some
+network mounts, an open from another process succeeds and the host must keep to one `Database`
+per file.
 [`OpenOptions`] opens with other settings, such as failing with
 [`ErrorKind::DatabaseNotFound`] instead of creating a missing file.
 [`Database::in_memory`] makes a database that is gone when dropped.
@@ -159,12 +162,15 @@ The kinds a host may retry are these.
 - [`ErrorKind::TransactionAborted`]: a query failed earlier in the same write transaction. Begin
   a new transaction and run all of its queries again, after fixing what made the first query
   fail.
-- [`ErrorKind::Io`]: the reader or writer of an export or import failed.
-- [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file. Open it again once
-  that one is dropped, or open every `Database` of the file with
-  [`OpenOptions::multi_process`] to share it between processes.
+- [`ErrorKind::Io`]: the reader or writer of an export, an import, or a snapshot install failed.
+- [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file, in this process or
+  another, or processes of another build share it. Open it again once that one is dropped, or,
+  for another process of this build, open every `Database` that writes the file with
+  [`OpenOptions::multi_process`] to share it.
 - [`ErrorKind::TooManyProcesses`]: every slot of the file's multi-process session is taken by a
   process that has it open. Open it again once one of them closes it.
+- [`ErrorKind::WriterBusy`]: a demotion waited past its limit for an open write transaction, or
+  another call changed the role during a promotion. Call it again.
 
 [`ErrorKind::CorruptData`] means a page of the file fails its checksum or breaks an invariant
 the file records. Restore from a backup when opening the file again does not clear it.
@@ -400,19 +406,21 @@ is reused by later checkpoints. When the file holds more than twice its live dat
 start of the file and shortens the file. Reads and writes go on meanwhile, and a writer waits only when its commits
 outrun the compaction. [`Database::compact`] compacts at once, [`Database::stats`] reports the
 file's size, its live bytes, and its log's size, and [`Database::check`] reads every page and
-checks what the graph records against itself, and fails with [`ErrorKind::CorruptData`], which
-counts the checks that fail and names the first, when any does not hold.
+checks what the graph records against itself. It fails with [`ErrorKind::CorruptData`] at the
+first page or chunk that does not hold, or naming how many of the graph's invariants do not hold
+and the first.
 
 # Limits
 
 A query runs within 1 MiB of thread stack, whatever its input, so a host thread with a small
 stack still runs any query. A list or map value nests at most 128 levels inside a query and 64
 levels in a stored property, a value a query builds holds at most the list items and bytes of
-strings that [`OpenOptions::max_value_items`] and [`OpenOptions::max_value_bytes`] set, and a
-regular expression has a size cap, each failing with an error kind of its own instead of
-exhausting the host. A query holds at most the bytes of rows at once that
-[`OpenOptions::max_query_bytes`] sets, 1 GiB by default, and fails with
+strings and byte strings that [`OpenOptions::max_value_items`] and
+[`OpenOptions::max_value_bytes`] set, and a regular expression has a size cap, each failing
+with an error kind of its own instead of exhausting the host. A query holds at most the bytes
+of rows at once that [`OpenOptions::max_query_bytes`] sets, 1 GiB by default, and fails with
 [`ErrorKind::QueryMemoryExceeded`] once it would hold more, rolling back a write query. A
-query runs at most the time [`OpenOptions::max_query_time`] sets and fails with
-[`ErrorKind::QueryTimedOut`] past it, and [`Database::interrupt`] stops the queries running on
-a handle with [`ErrorKind::QueryInterrupted`], rolling back a write query either way.
+query that runs past the time [`OpenOptions::max_query_time`] sets fails with
+[`ErrorKind::QueryTimedOut`] at its next look at the clock, and [`Database::interrupt`] stops the
+queries running on a handle with [`ErrorKind::QueryInterrupted`], rolling back a write query
+either way, while a write query whose commit has begun commits.

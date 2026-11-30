@@ -55,6 +55,12 @@ impl<'db> ReadTransaction<'db> {
     /// type, or value error, and with
     /// [`ErrorKind::ReadOnlyTransaction`](crate::ErrorKind::ReadOnlyTransaction) for a query that
     /// updates the graph, before it reads data.
+    /// It fails with
+    /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
+    /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
+    /// [`ErrorKind::QueryInterrupted`](crate::ErrorKind::QueryInterrupted) when a limit of
+    /// [`OpenOptions`](crate::OpenOptions) or [`Database::interrupt`](crate::Database::interrupt)
+    /// stops it.
     pub fn execute(&self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         query::execute_read(&self.tx, &self.began, self.statements, query, parameters)
     }
@@ -126,6 +132,12 @@ impl<'db> WriteTransaction<'db> {
     /// type, or value error, and with
     /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) on every call
     /// after a query in the transaction has failed.
+    /// It fails with
+    /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
+    /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
+    /// [`ErrorKind::QueryInterrupted`](crate::ErrorKind::QueryInterrupted) when a limit of
+    /// [`OpenOptions`](crate::OpenOptions) or [`Database::interrupt`](crate::Database::interrupt)
+    /// stops it.
     pub fn execute(&mut self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         let mut tx = self.tx.take().ok_or_else(aborted)?;
         let result = query::execute_write(&mut tx, &self.began, self.statements, query, parameters);
