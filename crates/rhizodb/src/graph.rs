@@ -112,6 +112,10 @@ use upgrade::UpgradeStep;
 
 pub(crate) const FORMAT_VERSION: u32 = 17;
 
+/// The node and relationship counters never pass this, so every ID and next ID that a query
+/// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.
+pub(crate) const ELEMENT_ID_END: u64 = i64::MAX as u64;
+
 /// The graph format and keyword tokenizer of this build in one word, which every process of a
 /// multi-process session must share.
 pub(crate) fn build_identity() -> u64 {
@@ -2756,7 +2760,7 @@ impl<T: WriteTransaction> GraphTx<T> {
     }
 
     pub(crate) fn create_node(&mut self, record: NodeRecord) -> Result<NodeId, GraphError> {
-        let id = NodeId(self.next_counter(keys::NEXT_NODE_ID_KEY)?);
+        let id = NodeId(self.next_counter_below(keys::NEXT_NODE_ID_KEY, ELEMENT_ID_END)?);
         let set = self.intern_label_set(&record.labels)?;
         let (group, slot) = meta::locate(id);
         self.set_node_label_set(group, slot, Some(set))?;
@@ -2771,7 +2775,9 @@ impl<T: WriteTransaction> GraphTx<T> {
     ) -> Result<RelationshipId, GraphError> {
         self.require_node(record.source)?;
         self.require_node(record.target)?;
-        let id = RelationshipId(self.next_counter(keys::NEXT_RELATIONSHIP_ID_KEY)?);
+        let id = RelationshipId(
+            self.next_counter_below(keys::NEXT_RELATIONSHIP_ID_KEY, ELEMENT_ID_END)?,
+        );
         self.store_relationship(id, Some(record))?;
         for (side, node, other) in [
             (Side::Outgoing, record.source, record.target),
@@ -3061,6 +3067,10 @@ impl<T: WriteTransaction> GraphTx<T> {
     }
 
     fn next_counter(&mut self, key: &[u8]) -> Result<u64, GraphError> {
+        self.next_counter_below(key, u64::MAX)
+    }
+
+    fn next_counter_below(&mut self, key: &[u8], end: u64) -> Result<u64, GraphError> {
         let index = match self.counters.iter().position(|(held, _)| held == key) {
             Some(index) => index,
             None => {
@@ -3074,7 +3084,10 @@ impl<T: WriteTransaction> GraphTx<T> {
         };
         let held = &mut self.counters[index].1;
         let current = *held;
-        *held = current.checked_add(1).ok_or(GraphError::IdSpaceExhausted)?;
+        if current >= end {
+            return Err(GraphError::IdSpaceExhausted);
+        }
+        *held = current + 1;
         Ok(current)
     }
 }

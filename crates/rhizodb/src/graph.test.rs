@@ -1958,3 +1958,31 @@ fn writing_node_columns_before_commit_fails_a_debug_build() {
         .unwrap();
     _ = write.flush_columns();
 }
+
+#[test]
+fn the_node_and_relationship_counters_stop_at_the_signed_limit() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    write
+        .finish_import(ELEMENT_ID_END - 1, ELEMENT_ID_END - 1)
+        .unwrap();
+    let knows: Token<RelationshipType> = write.intern_token("KNOWS").unwrap();
+    let last = write.create_node(node_with(&[])).unwrap();
+    assert_eq!(last, NodeId(ELEMENT_ID_END - 1));
+    assert!(matches!(
+        write.create_node(node_with(&[])),
+        Err(GraphError::IdSpaceExhausted)
+    ));
+    let edge = write
+        .create_relationship(&relationship(knows, last, last))
+        .unwrap();
+    assert_eq!(edge, RelationshipId(ELEMENT_ID_END - 1));
+    assert!(matches!(
+        write.create_relationship(&relationship(knows, last, last)),
+        Err(GraphError::IdSpaceExhausted)
+    ));
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    assert_eq!(read.next_ids().unwrap(), (ELEMENT_ID_END, ELEMENT_ID_END));
+    assert!(read.check_integrity().unwrap().is_empty());
+}

@@ -1055,3 +1055,161 @@ fn a_write_from_another_thread_waits_for_the_whole_import() {
         Value::Integer(25000)
     );
 }
+
+#[test]
+fn a_process_of_the_session_writes_only_after_another_process_imported() {
+    let directory = tempfile::tempdir().unwrap();
+    let dump = directory.path().join("graph.jsonl");
+    let source = db();
+    run(
+        &source,
+        "UNWIND range(1, 100000) AS i INSERT (:N {i: i, s: 'a property that makes the dump long'})",
+    );
+    run(&source, "MATCH (n:N) WHERE id(n) % 2 = 1 DELETE n");
+    source
+        .export(std::fs::File::create(&dump).unwrap())
+        .unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let holder = Arc::new(
+        rhizodb::OpenOptions::new()
+            .multi_process(true)
+            .open(&path)
+            .unwrap(),
+    );
+    let paused = directory.path().join("paused");
+    let mut importer = paused_importer(&dump, &path, &paused);
+    let imported = Arc::new(AtomicBool::new(false));
+    let writer = {
+        let holder = Arc::clone(&holder);
+        let imported = Arc::clone(&imported);
+        std::thread::spawn(move || {
+            let mut ids = Vec::new();
+            while !imported.load(Ordering::SeqCst) {
+                ids.extend(ints(&run(&holder, "INSERT (n:Other) RETURN id(n)")));
+            }
+            ids
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    std::fs::remove_file(&paused).unwrap();
+    assert!(importer.wait().unwrap().success());
+    imported.store(true, Ordering::SeqCst);
+    let ids = writer.join().unwrap();
+    assert!(ids.iter().all(|id| *id >= 100000), "{ids:?}");
+    drop(holder);
+    let reopened = Database::open(&path).unwrap();
+    run(&reopened, "MATCH (n:Other) DELETE n");
+    assert_eq!(
+        exported(&reopened).lines().skip(1).collect::<Vec<_>>(),
+        std::fs::read_to_string(&dump)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_import_where_no_write_is_taken_fails_as_a_write_does() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = db();
+    run(&source, "INSERT (:A {x: 1})");
+    let dump = exported(&source);
+    let unread = || io::BufReader::new(io::Cursor::new(dump.clone().into_bytes()));
+    let path = directory.path().join("read-only.rhizodb");
+    drop(Database::open(&path).unwrap());
+    let read_only = rhizodb::OpenOptions::new()
+        .read_only(true)
+        .open(&path)
+        .unwrap();
+    assert_eq!(
+        read_only.import(unread()).unwrap_err().kind(),
+        ErrorKind::ReadOnly
+    );
+    let replica = rhizodb::OpenOptions::new()
+        .replica(true)
+        .open(directory.path().join("replica.rhizodb"))
+        .unwrap();
+    assert_eq!(
+        replica.import(unread()).unwrap_err().kind(),
+        ErrorKind::NotWriter
+    );
+    let path = directory.path().join("fenced.rhizodb");
+    Database::open(&path).unwrap().promote(1, b"w").unwrap();
+    let fenced = Database::open(&path).unwrap();
+    assert_eq!(
+        fenced.import(unread()).unwrap_err().kind(),
+        ErrorKind::NotWriter
+    );
+    fenced.promote(1, b"w").unwrap();
+    fenced.import(unread()).unwrap();
+    assert_eq!(exported(&fenced), dump);
+}
+
+fn header_only(next_node: &str, next_relationship: &str) -> String {
+    format!(
+        "{{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":1,\
+         \"next_node_id\":{next_node},\"next_relationship_id\":{next_relationship}}}\n\
+         {{\"type\":\"end\",\"nodes\":0,\"relationships\":0}}\n"
+    )
+}
+
+#[test]
+fn a_header_at_the_id_limit_imports_and_takes_no_new_element() {
+    let max = i64::MAX.to_string();
+    let db = imported(&header_only(&max, &max));
+    assert_eq!(
+        error_kind(&db, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+    let again = imported(&exported(&db));
+    assert_eq!(exported(&again), header_only(&max, &max));
+    assert_eq!(
+        error_kind(&again, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+}
+
+#[test]
+fn the_last_ids_below_the_limit_are_given_once_and_their_export_imports() {
+    let below = (i64::MAX - 1).to_string();
+    let db = imported(&header_only(&below, &below));
+    assert_eq!(ints(&run(&db, "INSERT (n) RETURN id(n)")), [i64::MAX - 1]);
+    assert_eq!(
+        error_kind(&db, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+    assert_eq!(
+        ints(&run(&db, "MATCH (n) INSERT (n)-[r:R]->(n) RETURN id(r)")),
+        [i64::MAX - 1]
+    );
+    assert_eq!(
+        error_kind(&db, "MATCH (n) INSERT (n)-[r:R]->(n) RETURN id(r)"),
+        ErrorKind::IdSpaceExhausted
+    );
+    assert_eq!(ints(&run(&db, "MATCH (n) RETURN count(n)")), [1]);
+    let dump = exported(&db);
+    let copy = imported(&dump);
+    assert_eq!(exported(&copy), dump);
+    assert_eq!(
+        ints(&run(&copy, "MATCH (n)-[r]->(n) RETURN id(r)")),
+        [i64::MAX - 1]
+    );
+    assert_eq!(
+        error_kind(&copy, "INSERT (n) RETURN id(n)"),
+        ErrorKind::IdSpaceExhausted
+    );
+}
+
+#[test]
+fn a_header_past_the_id_limit_fails_as_an_invalid_dump() {
+    let past = (i64::MAX as u64 + 1).to_string();
+    assert_eq!(
+        import_error(&header_only(&past, "0")),
+        ErrorKind::InvalidDump
+    );
+    assert_eq!(
+        import_error(&header_only("0", &past)),
+        ErrorKind::InvalidDump
+    );
+}

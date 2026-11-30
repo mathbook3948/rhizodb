@@ -543,6 +543,7 @@ impl Elected {
             checkpointing: AtomicBool::new(false),
             peering: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
+            importing: AtomicBool::new(false),
         })
     }
 }
@@ -805,6 +806,7 @@ pub(crate) struct Session {
     checkpointing: AtomicBool,
     peering: AtomicBool,
     leaving: AtomicBool,
+    importing: AtomicBool,
 }
 
 impl Session {
@@ -842,21 +844,48 @@ impl Session {
         }
     }
 
-    /// Takes the session's write lock, waiting while another process holds it. The caller holds
-    /// its process's writer mutex, so no other thread of the process holds the lock.
+    /// Takes the session's write lock, waiting while another process holds it or imports a dump,
+    /// since an import gives the lock up between its batches. The caller holds its process's
+    /// writer mutex, so no other thread of the process holds the lock.
     pub(crate) fn lock_write(&self) -> Result<(), EngineError> {
-        self.side.lock(SideLock::Write, Lock::Exclusive)?;
+        loop {
+            self.side.lock(SideLock::Write, Lock::Exclusive)?;
+            if !self.imported_by_another()? {
+                break;
+            }
+            self.side.unlock(SideLock::Write)?;
+            self.side.lock(SideLock::Import, Lock::Shared)?;
+            self.side.unlock(SideLock::Import)?;
+        }
         self.writing.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    /// Takes the session's write lock without waiting, and returns whether it got it.
+    /// Takes the session's write lock without waiting, and returns whether it got it, which it
+    /// does not while another process imports a dump.
     pub(crate) fn try_lock_write(&self) -> Result<bool, EngineError> {
         if !self.side.try_lock(SideLock::Write, Lock::Exclusive)? {
             return Ok(false);
         }
+        if self.imported_by_another()? {
+            self.side.unlock(SideLock::Write)?;
+            return Ok(false);
+        }
         self.writing.store(true, Ordering::SeqCst);
         Ok(true)
+    }
+
+    // ast-grep-ignore
+    // The importing process never asks the side file, since a lock it takes on the import byte would replace its own exclusive one where locks belong to the process.
+    fn imported_by_another(&self) -> Result<bool, EngineError> {
+        if self.importing.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        if !self.side.try_lock(SideLock::Import, Lock::Shared)? {
+            return Ok(true);
+        }
+        self.side.unlock(SideLock::Import)?;
+        Ok(false)
     }
 
     /// Gives up the session's write lock that [`Session::lock_write`] took.
@@ -914,9 +943,17 @@ impl Session {
     }
 
     /// Holds [`SideLock::Import`] while this process imports, waiting for another process's
-    /// import to end.
+    /// import to end, until [`Session::end_import`].
     pub(crate) fn hold_import(&self) -> Result<(), EngineError> {
-        Ok(self.side.lock(SideLock::Import, Lock::Exclusive)?)
+        self.side.lock(SideLock::Import, Lock::Exclusive)?;
+        self.importing.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    /// Gives up the [`SideLock::Import`] that [`Session::hold_import`] took.
+    pub(crate) fn end_import(&self) -> Result<(), EngineError> {
+        self.importing.store(false, Ordering::SeqCst);
+        self.release_import()
     }
 
     pub(crate) fn release_import(&self) -> Result<(), EngineError> {

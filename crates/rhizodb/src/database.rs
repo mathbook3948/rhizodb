@@ -951,8 +951,9 @@ impl Database {
     ///
     /// The import commits a batch of lines at a time, so its memory stays bounded by the batch
     /// and the longest line, however large the dump. [`OpenOptions::max_dump_line_bytes`]
-    /// bounds that line. Write transactions and writing queries on
-    /// other threads wait until the import ends, so none lands between two batches, while
+    /// bounds that line. Write transactions and writing queries on other threads, and in the
+    /// other processes of a multi-process session, wait until the import ends, so none lands
+    /// between two batches, while
     /// reads go on and see the batches committed so far. A failed import therefore leaves the
     /// batches before the failure committed. Import into a new file and delete it when the
     /// import fails, rather than into a database other code uses.
@@ -979,7 +980,9 @@ impl Database {
     /// written in a newer format version, with [`ErrorKind::Io`](crate::ErrorKind::Io) when
     /// reading `input` fails, and with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
-    /// when the calling thread holds a write transaction.
+    /// when the calling thread holds a write transaction. Like any write, it fails with
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only and
+    /// with [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) on a replica or a fenced writer.
     ///
     /// ```
     /// use std::io::BufReader;
@@ -1195,7 +1198,13 @@ impl Database {
 
     /// Writes every committed transaction into the database file, moves the live data into as
     /// little of the file as it needs, and shortens the file to fit. Reads go on while it runs,
-    /// and writing transactions wait for it.
+    /// and writing transactions wait for it. While a [`Snapshot`] or a read transaction of this
+    /// process holds an older state, the space that state reaches stays in use, so when the free
+    /// space it leaves cannot hold the live data, the move waits for a checkpoint after that
+    /// state is let go, rather than growing the file. It still returns `Ok(())` then, having
+    /// written every commit into the file and cut off the free space at its end, and
+    /// [`DatabaseStats::held_bytes`] above zero tells that such a state kept space from it, so
+    /// calling it again once that state is dropped gives the space back.
     ///
     /// Fails with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
@@ -1306,3 +1315,7 @@ mod upgrade_fault_tests;
 #[cfg(test)]
 #[path = "database_errors.test.rs"]
 mod error_tests;
+
+#[cfg(test)]
+#[path = "database_compaction.test.rs"]
+mod compaction_tests;
