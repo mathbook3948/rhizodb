@@ -761,27 +761,12 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Datum::List(items) => Ok(match function {
                     Function::Head => items.first().cloned().unwrap_or(Datum::Null),
                     Function::Last => items.last().cloned().unwrap_or(Datum::Null),
-                    _ => {
-                        let mut tail = Vec::with_capacity(items.len().saturating_sub(1));
-                        self.pour(&mut tail, items.iter().skip(1).cloned())?;
-                        Datum::list(tail)
-                    }
+                    _ => self.call_tail(&items)?,
                 }),
                 other => Err(invalid(&other)),
             },
-            Function::Reverse => match first {
-                Datum::List(items) => self.reversed_list(items),
-                Datum::String(text) => self.reversed_text(&text).map(Datum::String),
-                other => Err(invalid(&other)),
-            },
-            Function::Range => match range_span(first, second, third, self.limits)? {
-                Some(items) => {
-                    let mut built = Vec::with_capacity(items.size_hint().1.unwrap_or(0));
-                    self.pour(&mut built, items.map(Datum::Integer))?;
-                    Ok(Datum::list(built))
-                }
-                None => Ok(Datum::Null),
-            },
+            Function::Reverse => self.call_reverse(function, first),
+            Function::Range => self.call_range(first, second, third),
             Function::ToInteger => to_integer(first),
             Function::ToFloat => to_float(first),
             Function::ToString => to_string(first),
@@ -883,128 +868,206 @@ impl<T: ReadTransaction> Env<'_, T> {
                 )),
                 other => Err(invalid(&other)),
             },
-            Function::ToUpper | Function::ToLower => match first {
-                Datum::String(text) => {
-                    let cased = self.cased(&text, function == Function::ToUpper)?;
-                    self.limits.text(cased)
-                }
-                other => Err(invalid(&other)),
-            },
+            Function::ToUpper | Function::ToLower => self.call_case(function, first),
             Function::Trim | Function::BTrim | Function::LTrim | Function::RTrim => {
-                let text = string_argument(function, first)?;
-                let characters = match second {
-                    None => None,
-                    Some(Datum::Null) => return Ok(Datum::Null),
-                    Some(Datum::String(characters)) => Some(characters),
-                    Some(other) => return Err(invalid(&other)),
-                };
-                let strip = |c: char| match &characters {
-                    Some(characters) => characters.contains(c),
-                    None => c.is_whitespace(),
-                };
-                let (start, end) = self.trimmed(
-                    &text,
-                    function != Function::RTrim,
-                    function != Function::LTrim,
-                    strip,
-                )?;
-                let mut trimmed = String::new();
-                self.write(&mut trimmed, &text[start..end])?;
-                Ok(Datum::String(trimmed))
+                self.call_trim(function, first, second)
             }
-            Function::Substring => {
-                let text = string_argument(function, first)?;
-                let Some(start) = integer_argument(function, second)? else {
-                    return Ok(Datum::Null);
-                };
-                let length = match third {
-                    None => None,
-                    Some(length) => match integer_argument(function, Some(length))? {
-                        Some(length) => Some(length),
-                        None => return Ok(Datum::Null),
-                    },
-                };
-                let start = self.char_offset(&text, non_negative(start)?)?;
-                let end = match length {
-                    Some(length) => {
-                        start + self.char_offset(&text[start..], non_negative(length)?)?
-                    }
-                    None => text.len(),
-                };
-                let mut part = String::new();
-                self.write(&mut part, &text[start..end])?;
-                Ok(Datum::String(part))
-            }
-            Function::Left | Function::Right => {
-                let text = string_argument(function, first)?;
-                let Some(count) = integer_argument(function, second)? else {
-                    return Ok(Datum::Null);
-                };
-                let count = non_negative(count)?;
-                let part = if function == Function::Left {
-                    &text[..self.char_offset(&text, count)?]
-                } else {
-                    let skipped = self.char_count(&text)?.saturating_sub(count);
-                    &text[self.char_offset(&text, skipped)?..]
-                };
-                let mut kept = String::new();
-                self.write(&mut kept, part)?;
-                Ok(Datum::String(kept))
-            }
-            Function::Replace => {
-                let text = string_argument(function, first)?;
-                let (Some(Datum::String(from)), Some(Datum::String(to))) = (&second, &third) else {
-                    return match (second, third) {
-                        (Some(Datum::Null), _) | (_, Some(Datum::Null)) | (None, _) => {
-                            Ok(Datum::Null)
-                        }
-                        (Some(Datum::String(_)), Some(other)) | (Some(other), _) => {
-                            Err(invalid(&other))
-                        }
-                    };
-                };
-                if to.len() > from.len() {
-                    let matches = if from.is_empty() {
-                        self.char_count(&text)?.saturating_add(1)
-                    } else {
-                        self.occurrences(&text, from)?
-                    };
-                    self.limits.check_bytes(
-                        text.len()
-                            .saturating_add(matches.saturating_mul(to.len() - from.len())),
-                    )?;
-                }
-                self.replaced(&text, from, to).map(Datum::String)
-            }
+            Function::Substring => self.call_substring(function, first, second, third),
+            Function::Left | Function::Right => self.call_side(function, first, second),
+            Function::Replace => self.call_replace(function, first, second, third),
             Function::Temporal(temporal) => {
                 let args = std::iter::once(first).chain(second).chain(third);
                 self.call_temporal(temporal, args.take(count).collect())
             }
-            Function::Split => {
-                let text = string_argument(function, first)?;
-                self.limits.check_bytes(text.len())?;
-                let most = self.limits.items.saturating_add(1);
-                let mut parts = Vec::new();
-                match second {
-                    Some(Datum::String(delimiter)) if delimiter.is_empty() => self.pour(
-                        &mut parts,
-                        text.chars()
-                            .map(|char| Datum::String(char.to_string()))
-                            .take(most),
-                    )?,
-                    Some(Datum::String(delimiter)) => self.pour(
-                        &mut parts,
-                        text.split(delimiter.as_str())
-                            .map(|part| Datum::String(part.to_owned()))
-                            .take(most),
-                    )?,
-                    Some(Datum::Null) | None => return Ok(Datum::Null),
-                    Some(other) => return Err(invalid(&other)),
-                }
-                self.limits.check_items(parts.len())?;
-                Ok(Datum::list(parts))
-            }
+            Function::Split => self.call_split(function, first, second),
         }
+    }
+
+    #[inline(never)]
+    fn call_tail(&self, items: &[Datum]) -> Result<Datum, Error> {
+        let mut tail = Vec::with_capacity(items.len().saturating_sub(1));
+        self.pour(&mut tail, items.iter().skip(1).cloned())?;
+        Ok(Datum::list(tail))
+    }
+
+    #[inline(never)]
+    fn call_reverse(&self, function: Function, first: Datum) -> Result<Datum, Error> {
+        match first {
+            Datum::List(items) => self.reversed_list(items),
+            Datum::String(text) => self.reversed_text(&text).map(Datum::String),
+            other => Err(invalid_value(function, &other)),
+        }
+    }
+
+    #[inline(never)]
+    fn call_range(
+        &self,
+        first: Datum,
+        second: Option<Datum>,
+        third: Option<Datum>,
+    ) -> Result<Datum, Error> {
+        match range_span(first, second, third, self.limits)? {
+            Some(items) => {
+                let mut built = Vec::with_capacity(items.size_hint().1.unwrap_or(0));
+                self.pour(&mut built, items.map(Datum::Integer))?;
+                Ok(Datum::list(built))
+            }
+            None => Ok(Datum::Null),
+        }
+    }
+
+    #[inline(never)]
+    fn call_case(&self, function: Function, first: Datum) -> Result<Datum, Error> {
+        match first {
+            Datum::String(text) => {
+                let cased = self.cased(&text, function == Function::ToUpper)?;
+                self.limits.text(cased)
+            }
+            other => Err(invalid_value(function, &other)),
+        }
+    }
+
+    #[inline(never)]
+    fn call_trim(
+        &self,
+        function: Function,
+        first: Datum,
+        second: Option<Datum>,
+    ) -> Result<Datum, Error> {
+        let text = string_argument(function, first)?;
+        let characters = match second {
+            None => None,
+            Some(Datum::Null) => return Ok(Datum::Null),
+            Some(Datum::String(characters)) => Some(characters),
+            Some(other) => return Err(invalid_value(function, &other)),
+        };
+        let strip = |c: char| match &characters {
+            Some(characters) => characters.contains(c),
+            None => c.is_whitespace(),
+        };
+        let (start, end) = self.trimmed(
+            &text,
+            function != Function::RTrim,
+            function != Function::LTrim,
+            strip,
+        )?;
+        let mut trimmed = String::new();
+        self.write(&mut trimmed, &text[start..end])?;
+        Ok(Datum::String(trimmed))
+    }
+
+    #[inline(never)]
+    fn call_substring(
+        &self,
+        function: Function,
+        first: Datum,
+        second: Option<Datum>,
+        third: Option<Datum>,
+    ) -> Result<Datum, Error> {
+        let text = string_argument(function, first)?;
+        let Some(start) = integer_argument(function, second)? else {
+            return Ok(Datum::Null);
+        };
+        let length = match third {
+            None => None,
+            Some(length) => match integer_argument(function, Some(length))? {
+                Some(length) => Some(length),
+                None => return Ok(Datum::Null),
+            },
+        };
+        let start = self.char_offset(&text, non_negative(start)?)?;
+        let end = match length {
+            Some(length) => start + self.char_offset(&text[start..], non_negative(length)?)?,
+            None => text.len(),
+        };
+        let mut part = String::new();
+        self.write(&mut part, &text[start..end])?;
+        Ok(Datum::String(part))
+    }
+
+    #[inline(never)]
+    fn call_side(
+        &self,
+        function: Function,
+        first: Datum,
+        second: Option<Datum>,
+    ) -> Result<Datum, Error> {
+        let text = string_argument(function, first)?;
+        let Some(count) = integer_argument(function, second)? else {
+            return Ok(Datum::Null);
+        };
+        let count = non_negative(count)?;
+        let part = if function == Function::Left {
+            &text[..self.char_offset(&text, count)?]
+        } else {
+            let skipped = self.char_count(&text)?.saturating_sub(count);
+            &text[self.char_offset(&text, skipped)?..]
+        };
+        let mut kept = String::new();
+        self.write(&mut kept, part)?;
+        Ok(Datum::String(kept))
+    }
+
+    #[inline(never)]
+    fn call_replace(
+        &self,
+        function: Function,
+        first: Datum,
+        second: Option<Datum>,
+        third: Option<Datum>,
+    ) -> Result<Datum, Error> {
+        let text = string_argument(function, first)?;
+        let (Some(Datum::String(from)), Some(Datum::String(to))) = (&second, &third) else {
+            return match (second, third) {
+                (Some(Datum::Null), _) | (_, Some(Datum::Null)) | (None, _) => Ok(Datum::Null),
+                (Some(Datum::String(_)), Some(other)) | (Some(other), _) => {
+                    Err(invalid_value(function, &other))
+                }
+            };
+        };
+        if to.len() > from.len() {
+            let matches = if from.is_empty() {
+                self.char_count(&text)?.saturating_add(1)
+            } else {
+                self.occurrences(&text, from)?
+            };
+            self.limits.check_bytes(
+                text.len()
+                    .saturating_add(matches.saturating_mul(to.len() - from.len())),
+            )?;
+        }
+        self.replaced(&text, from, to).map(Datum::String)
+    }
+
+    #[inline(never)]
+    fn call_split(
+        &self,
+        function: Function,
+        first: Datum,
+        second: Option<Datum>,
+    ) -> Result<Datum, Error> {
+        let text = string_argument(function, first)?;
+        self.limits.check_bytes(text.len())?;
+        let most = self.limits.items.saturating_add(1);
+        let mut parts = Vec::new();
+        match second {
+            Some(Datum::String(delimiter)) if delimiter.is_empty() => self.pour(
+                &mut parts,
+                text.chars()
+                    .map(|char| Datum::String(char.to_string()))
+                    .take(most),
+            )?,
+            Some(Datum::String(delimiter)) => self.pour(
+                &mut parts,
+                text.split(delimiter.as_str())
+                    .map(|part| Datum::String(part.to_owned()))
+                    .take(most),
+            )?,
+            Some(Datum::Null) | None => return Ok(Datum::Null),
+            Some(other) => return Err(invalid_value(function, &other)),
+        }
+        self.limits.check_items(parts.len())?;
+        Ok(Datum::list(parts))
     }
 }
 
