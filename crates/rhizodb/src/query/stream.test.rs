@@ -710,3 +710,38 @@ fn a_query_stopped_at_any_step_fails_as_interrupted_and_leaves_the_graph_as_it_w
         "{stopped} queries stopped, {finished} finished"
     );
 }
+
+#[test]
+fn a_scan_projected_by_a_later_clause_streams_into_a_limit_or_an_aggregate() {
+    let nodes = 2_000;
+    for options in [
+        OpenOptions::new().threads(1),
+        OpenOptions::new().threads(4).parallel_threshold(2),
+    ] {
+        let db = options.max_query_bytes(64 << 10).in_memory().unwrap();
+        for start in (1..=nodes).step_by(100) {
+            db.execute(
+                "UNWIND range($start, $start + 99) AS i INSERT (:N {i: i})",
+                &Parameters::from([("start", start)]),
+            )
+            .unwrap();
+        }
+        for (text, expected) in [
+            ("MATCH (n:N) WITH n RETURN count(*)", Value::Integer(nodes)),
+            ("MATCH (n:N) WITH n RETURN n.i LIMIT 1", Value::Integer(1)),
+            (
+                "MATCH (n:N) WITH n.i AS i WITH i RETURN sum(i)",
+                Value::Integer(nodes * (nodes + 1) / 2),
+            ),
+            (
+                "MATCH (n:N) WITH n WHERE n.i > 0 RETURN count(*)",
+                Value::Integer(nodes),
+            ),
+        ] {
+            let result = db.execute(text, &none()).unwrap_or_else(|error| {
+                panic!("{text}: {error}");
+            });
+            assert_eq!(result.rows(), [vec![expected]], "{text}");
+        }
+    }
+}
