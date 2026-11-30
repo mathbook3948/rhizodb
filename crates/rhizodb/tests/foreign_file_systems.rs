@@ -1,5 +1,6 @@
 //! Opens database files on file systems the engine does not know to be local, such as a FUSE or
-//! an SMB mount, which the `foreign-file-systems` workflow mounts over a local directory, and
+//! an SMB mount, or an SMB share of the machine itself on Windows, which the
+//! `foreign-file-systems` workflow sets up over a local directory, and
 //! checks that multi-process access is refused there without leaving a side file behind, and
 //! that a read-only open opens alone or is refused as the mount's locks allow, but never beside a
 //! local writer.
@@ -28,19 +29,20 @@ struct Mount {
 
 fn mounts() -> Vec<Mount> {
     let listed = std::env::var(MOUNTS_ENV).unwrap_or_else(|_| {
-        panic!("{MOUNTS_ENV} lists no mounts as name=mounted:source:opens|refused;...")
+        panic!("{MOUNTS_ENV} lists no mounts as name=mounted|source|opens or refused;...")
     });
     let mounts: Vec<Mount> = listed
         .split(';')
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
-            let (name, paths) = entry
+            let (name, fields) = entry
                 .split_once('=')
-                .expect("name=mounted:source:opens|refused");
-            let (paths, alone) = paths
-                .rsplit_once(':')
-                .expect("mounted:source:opens|refused");
-            let (mounted, source) = paths.split_once(':').expect("mounted:source");
+                .expect("name=mounted|source|opens or refused");
+            let [mounted, source, alone] = fields
+                .split('|')
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap_or_else(|_| panic!("{name}: not mounted|source|opens or refused"));
             Mount {
                 name: name.to_owned(),
                 mounted: PathBuf::from(mounted),

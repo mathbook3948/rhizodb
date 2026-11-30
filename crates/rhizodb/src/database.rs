@@ -362,7 +362,8 @@ impl OpenOptions {
     /// How long a [`Snapshot`] may hold the pages of its checkpoint, which defaults to one hour.
     /// While a snapshot lives the file cannot reuse the space of pages that later commits
     /// rewrite, so the file grows by what they rewrite; [`DatabaseStats::held_bytes`] reports
-    /// that space. Past the limit the database releases the snapshot, and reading it fails with
+    /// that space. Past the limit the database may release the snapshot at any time, and does
+    /// so at the latest at its next checkpoint, after which reading it fails with
     /// [`ErrorKind::SnapshotExpired`](crate::ErrorKind::SnapshotExpired). Set it above the
     /// longest transfer the host expects. A limit past what the clock can reach, such as
     /// [`Duration::MAX`](std::time::Duration::MAX), never releases a snapshot.

@@ -25,9 +25,10 @@ use super::budget::rows_bytes;
 use super::compare::sort_order;
 use super::datum::Datum;
 use super::datum::Limits;
+use super::datum::Paced;
 use super::datum::PathIds;
 use super::datum::dismantle;
-use super::datum::from_parameter;
+use super::datum::from_parameter_until;
 use super::datum::heap_bytes;
 use super::datum::owned;
 use super::eval::Caches;
@@ -751,9 +752,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 return Err(Error::rejecting_type(
                     ErrorKind::InvalidArgumentValue,
                     format!(
-                        "parameter `{parameter}` of `{}` cannot take a {}",
+                        "parameter `{parameter}` of `{}` cannot take {}",
                         signature.name,
-                        value.type_name()
+                        value.type_phrase()
                     ),
                 ));
             }
@@ -812,14 +813,29 @@ impl<T: ReadTransaction> Env<'_, T> {
                 )
             })?
             .into_rows();
-        let rows: Result<Vec<Vec<Datum>>, Error> = results
-            .iter()
-            .map(|result| result.iter().map(from_parameter).collect())
-            .collect();
-        if rows.is_err() {
-            dismantle(results.into_iter().flatten().collect());
+        let mut rows = Vec::with_capacity(results.len());
+        let mut pace = Paced::new(|steps| self.stops(steps));
+        for result in &results {
+            let mut row = Vec::with_capacity(result.len());
+            for value in result {
+                match from_parameter_until(value, &mut pace) {
+                    Ok(Some(value)) => row.push(value),
+                    Ok(None) => {
+                        results.into_iter().for_each(dismantle);
+                        return self.stopped();
+                    }
+                    Err(error) => {
+                        results.into_iter().for_each(dismantle);
+                        return Err(error);
+                    }
+                }
+            }
+            rows.push(row);
         }
-        rows
+        if pace.finish() {
+            return self.stopped();
+        }
+        Ok(rows)
     }
 
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
@@ -1088,7 +1104,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Datum::Integer(value) => Ok(usize::try_from(value).unwrap_or(usize::MAX)),
             other => Err(Error::new(
                 ErrorKind::InvalidArgumentType,
-                format!("{clause} needs an integer, not a {}", other.type_name()),
+                format!("{clause} needs an integer, not {}", other.type_phrase()),
             )),
         }
     }

@@ -120,8 +120,8 @@ impl Total {
             }
             other => {
                 return Err(type_error(format!(
-                    "expected a number, got a {}",
-                    other.type_name()
+                    "expected a number, got {}",
+                    other.type_phrase()
                 )));
             }
         };
@@ -580,8 +580,8 @@ impl AggregateFunction {
     pub(crate) fn admit(self, value: &Datum) -> Result<(), Error> {
         match Shape::of(value) {
             Some(shape) if !admits(self.accepted(), shape) => Err(type_error(format!(
-                "{self:?} cannot take a {}",
-                value.type_name()
+                "{self:?} cannot take {}",
+                value.type_phrase()
             ))),
             _ => Ok(()),
         }
@@ -595,8 +595,8 @@ fn floats(values: &[Datum]) -> Result<Vec<f64>, Error> {
             Datum::Integer(value) => Ok(*value as f64),
             Datum::Float(value) => Ok(*value),
             other => Err(type_error(format!(
-                "expected a number, got a {}",
-                other.type_name()
+                "expected a number, got {}",
+                other.type_phrase()
             ))),
         })
         .collect()
@@ -613,8 +613,8 @@ fn percentile_of(
         Datum::Null => return Ok(Datum::Null),
         other => {
             return Err(type_error(format!(
-                "a percentile must be a number, not a {}",
-                other.type_name()
+                "a percentile must be a number, not {}",
+                other.type_phrase()
             )));
         }
     };

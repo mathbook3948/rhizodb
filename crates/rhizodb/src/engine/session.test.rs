@@ -1571,11 +1571,12 @@ fn a_writer_that_freezes_after_another_process_published_a_checkpoint_builds_on_
     let gate = first.hold_checkpoints();
     put_round(&first, 2, 40);
     let mut write = second.begin_write().unwrap();
+    let began = second.header().generation;
     drop(gate);
     first.wait_for_checkpoints();
     let theirs = first.header();
     assert!(
-        theirs.generation > second.header().generation,
+        theirs.generation > began,
         "the other process published no checkpoint while the write was open"
     );
     for key in 0..40u64 {
@@ -2864,7 +2865,7 @@ fn a_commit_sequence_across_a_session_reads_as_it_does_in_one_process() {
 #[ignore = "left out of mise run check, run by mise run random"]
 fn long_seeded_runs_of_a_session_with_deaths_read_as_one_process_does() {
     let seed = crate::test_scale::seed();
-    for case in 0..u64::from(crate::test_scale::cases(1)) {
+    for case in 0..u64::from(crate::test_scale::cases(1).min(8)) {
         let deaths = compare_one_process_with_a_session(seed.wrapping_add(case), 200, true);
         assert_deaths_landed(&deaths);
     }

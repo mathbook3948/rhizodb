@@ -45,6 +45,39 @@ pub(crate) fn admits(accepted: &[Shape], shape: Shape) -> bool {
 }
 
 impl Shape {
+    /// The name of the shape as error messages give it, the same as a value of it is named.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Shape::Node => "node",
+            Shape::Relationship => "relationship",
+            Shape::Path => "path",
+            Shape::List => "list",
+            Shape::Map => "map",
+            Shape::String => "string",
+            Shape::Integer => "integer",
+            Shape::Float => "float",
+            Shape::Boolean => "boolean",
+            Shape::Bytes => "byte string",
+            Shape::Date => "date",
+            Shape::LocalTime => "local time",
+            Shape::Time => "time",
+            Shape::LocalDateTime => "local datetime",
+            Shape::DateTime => "datetime",
+            Shape::Duration => "duration",
+        }
+    }
+
+    /// The name of the shape after its indefinite article, as error messages give it.
+    pub(crate) fn phrase(self) -> String {
+        let name = self.name();
+        let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {name}")
+    }
+
     /// The shape of a value, or `None` for null, which every position takes.
     pub(crate) fn of(value: &Datum) -> Option<Shape> {
         match value {

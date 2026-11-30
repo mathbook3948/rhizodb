@@ -72,7 +72,10 @@ pub enum ErrorKind {
     InvalidParameterUse,
     /// A `MERGE` pattern property evaluated to null, which can never match what the pattern creates.
     NullMergeProperty,
-    /// `DELETE` names something that is not a node, relationship, or path.
+    /// `DELETE` names a label expression, such as `DELETE n:Person`, instead of an element. A
+    /// target that is not an element fails with [`ErrorKind::InvalidArgumentType`] when the
+    /// query text shows it, and with [`ErrorKind::TypeMismatch`] when the data gives it; a
+    /// null target deletes nothing.
     InvalidDelete,
     /// One relationship variable appears twice in one pattern.
     RelationshipUniquenessViolation,

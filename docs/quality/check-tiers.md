@@ -26,6 +26,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - A nightly storage job uploads only the log of the step that failed or was cut off, so a step that passed never opens an issue.
 - The nightly storage job on Windows gets a longer timeout than on Linux and macOS, sized to how much slower its runners run the deep tests, and runs the same case counts.
 - A Linux workflow mounts a FUSE view that forwards locks and an SMB share of local directories over the loopback and runs the multi-process refusal tests through both, nightly, on demand, and on pull requests that change the code it tests.
+- The same workflow shares a local directory over SMB on Windows and runs those tests through the loopback path of the share.
 - That workflow installs bindfs, Samba, and cifs-utils from the runner's packages, since mise provides none of them, and a failed run on `main` reports as the nightly does.
 - The runs of every ignored test leave out the foreign file system tests, which fail without the mounts that workflow sets up.
 - A failure found on `main` is fixed in a new pull request.

@@ -207,3 +207,28 @@ fn a_replication_refusal_states_its_cause_once() {
     assert_eq!(error.kind(), ErrorKind::NotReplica);
     assert_eq!(chain(&error).len(), 1);
 }
+
+#[test]
+fn a_type_error_names_the_type_with_its_article() {
+    let db = Database::in_memory().unwrap();
+    let message = |query: &str| {
+        db.execute(query, &Parameters::new())
+            .unwrap_err()
+            .to_string()
+    };
+    let slice = message("UNWIND [1] AS x RETURN x[0..1]");
+    assert!(slice.contains("cannot slice an integer"), "{slice}");
+    let index = message("UNWIND [[1]] AS l UNWIND ['a'] AS i RETURN l[i]");
+    assert!(index.contains("not a string"), "{index}");
+    let bound = message("RETURN 1[0..1]");
+    assert!(bound.contains("an integer cannot be sliced"), "{bound}");
+    let mut bytes = Parameters::new();
+    bytes.insert("b".to_owned(), rhizodb::Value::Bytes(vec![0]));
+    let indexed = db.execute("RETURN $b[0]", &bytes).unwrap_err().to_string();
+    assert!(indexed.contains("cannot index a byte string"), "{indexed}");
+    let accepted = message("RETURN sum('a')");
+    assert!(
+        accepted.contains("a string cannot be used here; expected one of integer, float"),
+        "{accepted}"
+    );
+}

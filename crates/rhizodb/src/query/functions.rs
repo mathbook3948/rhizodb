@@ -547,7 +547,7 @@ impl Function {
 pub(crate) fn invalid_value(function: Function, value: &Datum) -> Error {
     Error::rejecting_type(
         ErrorKind::InvalidArgumentValue,
-        format!("{}() cannot take a {}", function.name(), value.type_name()),
+        format!("{}() cannot take {}", function.name(), value.type_phrase()),
     )
 }
 

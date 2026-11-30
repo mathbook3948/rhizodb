@@ -16,6 +16,8 @@ use crate::temporal::Temporal;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 
+use super::shape::Shape;
+
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Datum {
@@ -169,21 +171,9 @@ impl Datum {
         matches!(self, Datum::Null)
     }
 
-    pub(crate) fn type_name(&self) -> &'static str {
-        match self {
-            Datum::Null => "null",
-            Datum::Boolean(_) => "boolean",
-            Datum::Integer(_) => "integer",
-            Datum::Float(_) => "float",
-            Datum::String(_) => "string",
-            Datum::Bytes(_) => "bytes",
-            Datum::List(_) => "list",
-            Datum::Map(_) => "map",
-            Datum::Node(_) => "node",
-            Datum::Relationship(_) => "relationship",
-            Datum::Path(_) => "path",
-            Datum::Temporal(value) => value.type_name(),
-        }
+    /// The name of the value's type after its indefinite article, as error messages give it.
+    pub(crate) fn type_phrase(&self) -> String {
+        Shape::of(self).map_or_else(|| "a null".to_owned(), Shape::phrase)
     }
 }
 
@@ -607,7 +597,7 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         }
         other => Err(Error::new(
             ErrorKind::InvalidPropertyType,
-            format!("a {} cannot be stored as a property", other.type_name()),
+            format!("{} cannot be stored as a property", other.type_phrase()),
         )),
     }
 }
@@ -615,6 +605,65 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
 /// Turns a parameter into a runtime value, or fails when it nests too deeply. Graph elements are
 /// kept by ID.
 pub(crate) fn from_parameter(value: &Value) -> Result<Datum, Error> {
+    from_parameter_until(value, &mut Never).map(|converted| converted.unwrap_or(Datum::Null))
+}
+
+/// The values a conversion turns into the query's form between two looks at whether the query
+/// must stop.
+pub(crate) const PACE: u32 = 64;
+
+/// How a conversion looks at whether its query must stop.
+pub(crate) trait Pace {
+    /// Counts one value turned into the query's form, and says whether the query must stop.
+    fn step(&mut self) -> bool;
+}
+
+struct Never;
+
+impl Pace for Never {
+    #[inline(always)]
+    fn step(&mut self) -> bool {
+        false
+    }
+}
+
+/// A [`Pace`] that counts [`PACE`] steps at a time with `stops`, which says whether the query
+/// must stop.
+pub(crate) struct Paced<F> {
+    left: u32,
+    stops: F,
+}
+
+impl<F: FnMut(u32) -> bool> Paced<F> {
+    pub(crate) fn new(stops: F) -> Self {
+        Self { left: PACE, stops }
+    }
+
+    /// Counts the steps taken since the last whole pace, and says whether the query must stop.
+    pub(crate) fn finish(mut self) -> bool {
+        let taken = PACE - self.left;
+        taken > 0 && (self.stops)(taken)
+    }
+}
+
+impl<F: FnMut(u32) -> bool> Pace for Paced<F> {
+    #[inline]
+    fn step(&mut self) -> bool {
+        self.left -= 1;
+        if self.left > 0 {
+            return false;
+        }
+        self.left = PACE;
+        (self.stops)(PACE)
+    }
+}
+
+/// [`from_parameter`], counting each value it turns into the query's form with `pace`, and
+/// giving `None` as soon as `pace` says the query must stop.
+pub(crate) fn from_parameter_until(
+    value: &Value,
+    pace: &mut impl Pace,
+) -> Result<Option<Datum>, Error> {
     let mut open: Vec<Children<'_>> = Vec::new();
     let mut next = Some(value);
     loop {
@@ -641,7 +690,7 @@ pub(crate) fn from_parameter(value: &Value) -> Result<Datum, Error> {
             }
         }
     }
-    Ok(converted(value, &mut Vec::new()))
+    Ok(converted(value, &mut Vec::new(), pace))
 }
 
 enum Children<'a> {
@@ -661,11 +710,13 @@ impl<'a> Children<'a> {
 }
 
 /// Drops `values` one level at a time, so a value of any depth is dropped without recursing.
+/// Only values that hold other values are held for later, so dropping many plain values takes no
+/// more room.
 pub(crate) fn dismantle(mut values: Vec<Value>) {
     while let Some(value) = values.pop() {
         match value {
-            Value::List(items) => values.extend(items),
-            Value::Map(entries) => values.extend(entries.into_values()),
+            Value::List(items) => values.extend(items.into_iter().filter(holds_values)),
+            Value::Map(entries) => values.extend(entries.into_values().filter(holds_values)),
             Value::Node(node) => values.extend(node.properties.into_values()),
             Value::Relationship(relationship) => {
                 values.extend(relationship.properties.into_values());
@@ -680,8 +731,18 @@ pub(crate) fn dismantle(mut values: Vec<Value>) {
     }
 }
 
-fn converted(value: &Value, keys: &mut Vec<Arc<str>>) -> Datum {
-    match value {
+fn holds_values(value: &Value) -> bool {
+    matches!(
+        value,
+        Value::List(_) | Value::Map(_) | Value::Node(_) | Value::Relationship(_) | Value::Path(_)
+    )
+}
+
+fn converted(value: &Value, keys: &mut Vec<Arc<str>>, pace: &mut impl Pace) -> Option<Datum> {
+    if pace.step() {
+        return None;
+    }
+    Some(match value {
         Value::Null => Datum::Null,
         Value::Boolean(value) => Datum::Boolean(*value),
         Value::Integer(value) => Datum::Integer(*value),
@@ -689,11 +750,17 @@ fn converted(value: &Value, keys: &mut Vec<Arc<str>>) -> Datum {
         Value::String(value) => Datum::String(value.clone()),
         Value::Bytes(value) => Datum::Bytes(value.clone()),
         Value::Temporal(value) => Datum::Temporal(value.clone()),
-        Value::List(items) => Datum::list(items.iter().map(|item| converted(item, keys)).collect()),
+        Value::List(items) => {
+            let mut list = Vec::with_capacity(items.len());
+            for item in items {
+                list.push(converted(item, keys, pace)?);
+            }
+            Datum::list(list)
+        }
         Value::Map(entries) => {
             let mut map = BTreeMap::new();
             for (key, value) in entries {
-                map.insert(shared_key(keys, key), converted(value, keys));
+                map.insert(shared_key(keys, key), converted(value, keys, pace)?);
             }
             Datum::map(map)
         }
@@ -707,7 +774,7 @@ fn converted(value: &Value, keys: &mut Vec<Arc<str>>) -> Datum {
                 .map(|relationship| relationship.id)
                 .collect(),
         }),
-    }
+    })
 }
 
 fn shared_key(keys: &mut Vec<Arc<str>>, key: &str) -> Arc<str> {
