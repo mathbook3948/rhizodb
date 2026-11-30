@@ -2064,7 +2064,11 @@ fn a_compaction_beside_an_idle_peer_shrinks_the_file_as_far_as_one_alone() {
     }
     writer.compact().unwrap();
     let alone = file_bytes(&fs);
-    let peer = open();
+    let peer = Arc::new(open());
+    let adopting = Arc::clone(&peer);
+    writer.on_adoption_wait(Some(Arc::new(move || {
+        let _ = adopting.catch_up();
+    })));
     let mut left = Vec::new();
     for round in 40..60 {
         put(&writer, round);
@@ -2079,5 +2083,6 @@ fn a_compaction_beside_an_idle_peer_shrinks_the_file_as_far_as_one_alone() {
         Some(&alone),
         "compactions beside an idle peer left {left:?} bytes where one alone left {alone}"
     );
+    writer.on_adoption_wait(None);
     drop(peer);
 }

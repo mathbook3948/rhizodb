@@ -317,6 +317,8 @@ struct Shared<F: FileSystem> {
     // The writes a deferred open has yet to make, which keep every write and checkpoint out until finish_open makes them.
     opening: Mutex<Option<Opening>>,
     compaction_due: AtomicBool,
+    #[cfg(test)]
+    adoption_wait: Mutex<Option<AdoptionHook>>,
     session: Option<Session>,
     left_to_session: AtomicBool,
     follow: Mutex<replica::Cursor>,
@@ -662,6 +664,19 @@ enum Opening {
 const JOIN_TRIES: usize = 1000;
 
 type PublishedReplay<B> = (Loaded<B>, Arc<Layers>, Replayed);
+
+// ast-grep-ignore
+// What a unit test runs in place of each pause of a compaction that waits for the other processes to adopt its checkpoint.
+#[cfg(test)]
+#[derive(Clone)]
+struct AdoptionHook(Arc<dyn Fn() + Send + Sync>);
+
+#[cfg(test)]
+impl std::fmt::Debug for AdoptionHook {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("AdoptionHook")
+    }
+}
 
 #[cfg(not(test))]
 const FOLLOW_POLL: Duration = Duration::from_millis(100);
@@ -1667,6 +1682,8 @@ impl<F: FileSystem + 'static> Engine<F> {
             }),
             opening: Mutex::new(opening),
             compaction_due: AtomicBool::new(false),
+            #[cfg(test)]
+            adoption_wait: Mutex::new(None),
             session,
             left_to_session: AtomicBool::new(false),
             follow: Mutex::new(replica::Cursor::default()),
@@ -1913,6 +1930,13 @@ impl<F: FileSystem + 'static> Engine<F> {
             Some(session) => session.ready(),
             None => Ok(()),
         }
+    }
+
+    /// Runs `hook` in place of each pause of a compaction that waits for the other processes of
+    /// its session to adopt its newest checkpoint, or pauses again once `hook` is `None`.
+    #[cfg(test)]
+    pub(crate) fn on_adoption_wait(&self, hook: Option<Arc<dyn Fn() + Send + Sync>>) {
+        *lock(&self.shared.adoption_wait) = hook.map(AdoptionHook);
     }
 
     #[cfg(test)]
@@ -3553,12 +3577,28 @@ impl<F: FileSystem + 'static> Shared<F> {
             if moved.elapsed() > ADOPTION_WAIT / 2 {
                 return;
             }
-            thread::sleep(Duration::from_millis(1));
+            self.pause_for_adoption();
             let now = session.oldest_other_generation();
             if now != oldest {
                 oldest = now;
                 moved = Instant::now();
             }
+        }
+    }
+
+    #[cfg(not(test))]
+    fn pause_for_adoption(&self) {
+        thread::sleep(Duration::from_millis(1));
+    }
+
+    // ast-grep-ignore
+    // In a unit test, a hook may stand in for the pause, so a test decides whether the other processes adopt the checkpoint during the wait and need not race their follow threads.
+    #[cfg(test)]
+    fn pause_for_adoption(&self) {
+        let hook = lock(&self.adoption_wait).clone();
+        match hook {
+            Some(hook) => (hook.0)(),
+            None => thread::sleep(Duration::from_millis(1)),
         }
     }
 

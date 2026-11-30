@@ -3642,61 +3642,82 @@ fn a_session_writer_rolls_over_onto_a_number_a_file_already_holds() {
 // A tree an idle peer still reaches keeps every slot freed after it from reuse, so a copy of the live data then could free nothing and only grow the file, until the peer adopts the newer checkpoints.
 #[test]
 fn compactions_beside_a_peer_that_holds_an_older_tree_never_grow_the_file() {
-    let fs = SimFs::new();
-    let a = writer(&fs, EngineOptions::default()).unwrap();
-    let b = writer(&fs, EngineOptions::default()).unwrap();
-    let blocks = || {
+    let blocks = |fs: &SimFs| {
         fs.open(NAME, crate::engine::store::block_size().unwrap())
             .unwrap()
             .block_count()
             .unwrap()
     };
+    let alone = {
+        let fs = SimFs::new();
+        let a = writer(&fs, EngineOptions::default()).unwrap();
+        put_round(&a, 0, 4);
+        a.compact().unwrap();
+        blocks(&fs)
+    };
+    let extent = u64::from(crate::engine::layout::EXTENT_BLOCKS);
+    let fs = SimFs::new();
+    let a = writer(&fs, EngineOptions::default()).unwrap();
+    let b = Arc::new(writer(&fs, EngineOptions::default()).unwrap());
+    let peer = Arc::clone(&b);
+    let adopting: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let _ = peer.catch_up();
+    });
+    a.on_adoption_wait(Some(Arc::clone(&adopting)));
     put_round(&a, 0, 4);
     a.compact().unwrap();
-    let start = blocks();
+    let start = blocks(&fs);
+    assert!(
+        start <= alone + 64,
+        "a compaction beside a peer that adopts its checkpoints left {start} blocks, where one \
+         alone leaves {alone}"
+    );
     let read = b.begin_read().unwrap();
+    let mut held = Vec::new();
     for round in 1..=6 {
         put_round(&a, round, 4);
         a.compact().unwrap();
+        held.push(blocks(&fs));
     }
-    let held = blocks();
     assert!(
-        held <= start + 64,
-        "six compactions beside a peer's read grew the file from {start} to {held} blocks"
+        held.iter().all(|seen| *seen <= alone + 64),
+        "compactions beside a peer's read grew the file from {alone} blocks: {held:?}"
     );
     drop(read);
-    let again = b.begin_read().unwrap();
-    drop(again);
-    let extent = u64::from(crate::engine::layout::EXTENT_BLOCKS);
-    for round in 7..=9 {
+    a.on_adoption_wait(None);
+    let mut late = Vec::new();
+    for round in 7..=14 {
         put_round(&a, round, 4);
-        a.compact().unwrap();
-        assert!(
-            blocks() <= start + extent + 64,
-            "compactions beside a peer that read again grew the file past one extent from {start} to {} blocks",
-            blocks()
-        );
-    }
-    let mut seen = Vec::new();
-    for round in 10..=15 {
         b.catch_up().unwrap();
+        let unadopted = b.hold_catch_up();
         a.compact().unwrap();
-        seen.push(blocks());
-        b.catch_up().unwrap();
-        put_round(&a, round, 4);
-        a.checkpoint().unwrap();
-        seen.push(blocks());
+        drop(unadopted);
+        late.push(blocks(&fs));
     }
     assert!(
-        seen.iter().all(|seen| *seen <= start + extent + 64),
-        "compactions beside a peer that caught up grew the file past one extent from {start}: {seen:?}"
+        late.iter().all(|seen| *seen <= alone + 2 * extent + 64),
+        "compactions beside a peer that adopted nothing while they ran grew the file past two \
+         extents from {alone}: {late:?}"
     );
     assert!(
-        seen.iter().any(|seen| *seen <= start + 64),
-        "the file never gave its space back once the peer caught up, from {start}: {seen:?}"
+        late[4..].iter().max() <= late[..4].iter().max(),
+        "compactions beside a peer that adopted nothing while they ran kept growing the file: {late:?}"
+    );
+    a.on_adoption_wait(Some(adopting));
+    let mut prompt = Vec::new();
+    for round in 15..=20 {
+        put_round(&a, round, 4);
+        a.compact().unwrap();
+        prompt.push(blocks(&fs));
+    }
+    a.on_adoption_wait(None);
+    assert!(
+        prompt.iter().all(|seen| *seen <= alone + 64),
+        "compactions beside a peer that adopted each of their checkpoints kept more of the file \
+         than one alone, {alone} blocks: {prompt:?}"
     );
     b.catch_up().unwrap();
-    assert_eq!(round_seen(&b, 4), 15);
+    assert_eq!(round_seen(&b, 4), 20);
     a.check().unwrap();
 }
 
