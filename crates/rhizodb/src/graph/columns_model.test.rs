@@ -44,7 +44,7 @@ impl Model {
 /// float to the other zero. Two values are large enough that a segment holding several of them
 /// splits into parts.
 pub(super) fn value_at(pick: u8) -> PropertyValue {
-    match pick % 20 {
+    match pick % 18 {
         0 => PropertyValue::Integer(0),
         1 => PropertyValue::Integer(-3),
         2 => PropertyValue::Integer(i64::MAX),
@@ -65,17 +65,23 @@ pub(super) fn value_at(pick: u8) -> PropertyValue {
         ]),
         15 => PropertyValue::Bytes(vec![0, 255]),
         16 => PropertyValue::String("w".repeat(700)),
-        17 => PropertyValue::String("z".repeat(1500)),
-        18 => PropertyValue::List(
-            (0..150)
-                .map(|at| PropertyValue::Float(f64::from(at)))
-                .collect(),
-        ),
         _ => PropertyValue::List(
             (0..40)
                 .map(|at| PropertyValue::Float(f64::from(at)))
                 .collect(),
         ),
+    }
+}
+
+fn any_value_at(pick: u8) -> PropertyValue {
+    match pick % 20 {
+        18 => PropertyValue::String("z".repeat(1500)),
+        19 => PropertyValue::List(
+            (0..150)
+                .map(|at| PropertyValue::Float(f64::from(at)))
+                .collect(),
+        ),
+        _ => value_at(pick),
     }
 }
 
@@ -374,7 +380,7 @@ fn apply(
         }
         Op::Set(node, at, pick) => {
             if let Some(id) = model.pick(node) {
-                set(write, model, id, KEYS[at], Some(value_at(pick)));
+                set(write, model, id, KEYS[at], Some(any_value_at(pick)));
             }
         }
         Op::Remove(node, at) => {
@@ -385,7 +391,7 @@ fn apply(
         Op::SetEvery { stride, key, pick } => {
             let chosen: Vec<u64> = model.nodes.keys().copied().step_by(stride).collect();
             for id in chosen {
-                set(write, model, id, KEYS[key], Some(value_at(pick)));
+                set(write, model, id, KEYS[key], Some(any_value_at(pick)));
             }
         }
         Op::RemoveEvery { stride, key } => {
@@ -1527,4 +1533,63 @@ fn a_value_that_grows_past_a_part_or_shrinks_below_one_leaves_its_segment_canoni
     }
     drop(graph);
     check(&open(&fs).read().unwrap(), &model).unwrap();
+}
+
+#[test]
+fn deleting_the_last_node_of_a_group_after_its_large_value_shrank_checks_clean_before_it_commits() {
+    let fs = SimFs::new();
+    let graph = open(&fs);
+    let mut model = Model::default();
+    let mut write = graph.write().unwrap();
+    create(&mut write, &mut model, false, values_of(0));
+    write.skip_node_ids_to(GROUP);
+    model.next = GROUP;
+    write.commit().unwrap();
+    for value in [any_value_at(18), value_at(0)] {
+        let mut write = graph.write().unwrap();
+        set(&mut write, &mut model, 0, KEYS[0], Some(value));
+        write.commit().unwrap();
+        check(&graph.read().unwrap(), &model).unwrap();
+    }
+    let mut write = graph.write().unwrap();
+    delete(&mut write, &mut model, 0);
+    check(&write, &model).unwrap();
+    write.commit().unwrap();
+    assert_eq!(stored(&graph.read().unwrap()), Stored::default());
+    check(&graph.read().unwrap(), &model).unwrap();
+}
+
+#[test]
+fn deleting_the_last_node_of_a_group_whose_value_lies_in_a_segment_checks_clean_before_it_commits()
+{
+    let fs = SimFs::new();
+    let graph = open(&fs);
+    let mut model = Model::default();
+    let mut write = graph.write().unwrap();
+    for id in 0..=columns::MAX_DELTAS as u64 {
+        let values = match id {
+            0 => Values::from([("a", PropertyValue::Integer(7))]),
+            _ => Values::new(),
+        };
+        create(&mut write, &mut model, false, values);
+    }
+    write.skip_node_ids_to(GROUP);
+    model.next = GROUP;
+    write.commit().unwrap();
+    let mut write = graph.write().unwrap();
+    for id in 1..=columns::MAX_DELTAS as u64 {
+        delete(&mut write, &mut model, id);
+    }
+    write.commit().unwrap();
+    let layout = stored(&graph.read().unwrap());
+    assert!(
+        !layout.segments.is_empty() && layout.deltas.is_empty(),
+        "{layout:?}"
+    );
+    let mut write = graph.write().unwrap();
+    delete(&mut write, &mut model, 0);
+    check(&write, &model).unwrap();
+    write.commit().unwrap();
+    assert_eq!(stored(&graph.read().unwrap()), Stored::default());
+    check(&graph.read().unwrap(), &model).unwrap();
 }
