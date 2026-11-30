@@ -294,10 +294,10 @@ impl<T: ReadTransaction> GraphTx<T> {
         let mut pending: BTreeMap<LabelSetId, i64> = BTreeMap::new();
         for edit in self.meta.values() {
             let (_, references) = edit.clone().flush()?;
-            for set in references.after.difference(&references.before) {
+            for set in &references.added {
                 *pending.entry(*set).or_default() += 1;
             }
-            for set in references.before.difference(&references.after) {
+            for set in &references.removed {
                 *pending.entry(*set).or_default() -= 1;
             }
         }

@@ -826,3 +826,31 @@ fn one_node_commits_to_a_stored_group_keep_deltas_up_to_the_limit_then_rewrite_t
     let graph = open(&fs);
     check(&graph.read().unwrap(), &model).unwrap();
 }
+
+#[test]
+fn a_label_set_a_group_starts_and_stops_naming_in_its_deltas_is_counted_both_ways() {
+    let db = crate::Database::in_memory().unwrap();
+    let none = crate::Parameters::new();
+    db.execute("UNWIND range(1, 100) AS i CREATE (:A {i: i})", &none)
+        .unwrap();
+    db.compact().unwrap();
+    for (text, uses) in [
+        ("MATCH (n:A {i: 7}) SET n:B", 1),
+        ("MATCH (n:A {i: 8}) SET n:B", 2),
+        ("MATCH (n:A {i: 7}) REMOVE n:B", 1),
+        ("MATCH (n:A {i: 8}) REMOVE n:B", 0),
+        ("MATCH (n:A {i: 9}) SET n:C REMOVE n:A", 1),
+        ("MATCH (n:C) DETACH DELETE n", 0),
+    ] {
+        db.execute(text, &none).unwrap();
+        db.check().unwrap();
+        let named = db
+            .execute("MATCH (n) WHERE n:B OR n:C RETURN count(*) AS c", &none)
+            .unwrap();
+        assert_eq!(
+            named.rows()[0][0],
+            crate::Value::Integer(uses),
+            "after {text}"
+        );
+    }
+}

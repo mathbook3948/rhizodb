@@ -661,7 +661,7 @@ pub(crate) struct GroupEdit {
     chunk: Option<Box<[u8]>>,
     live: u64,
     stored_deltas: BTreeMap<usize, Slot>,
-    stored_after: BTreeMap<usize, Slot>,
+    stored_after: Vec<(usize, Slot)>,
     current: BTreeMap<usize, Slot>,
     touched: BTreeMap<usize, Slot>,
     fresh: usize,
@@ -670,12 +670,21 @@ pub(crate) struct GroupEdit {
     view: OnceLock<MetaEdit>,
 }
 
-/// The label sets one edited group names in its chunk's dictionary or its deltas, as stored and
-/// as its commit leaves it, so commit counts the groups that name each label set.
-#[derive(Debug)]
+/// The label sets one edited group starts and stops naming in its chunk's dictionary or its
+/// deltas at its commit, so commit counts the groups that name each label set.
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct References {
-    pub(crate) before: BTreeSet<LabelSetId>,
-    pub(crate) after: BTreeSet<LabelSetId>,
+    pub(crate) added: Vec<LabelSetId>,
+    pub(crate) removed: Vec<LabelSetId>,
+}
+
+impl References {
+    fn between(before: &BTreeSet<LabelSetId>, after: &BTreeSet<LabelSetId>) -> Self {
+        Self {
+            added: after.difference(before).copied().collect(),
+            removed: before.difference(after).copied().collect(),
+        }
+    }
 }
 
 /// What commit writes for one edited group.
@@ -720,7 +729,7 @@ impl GroupEdit {
             rewrite: chunk.is_none(),
             chunk,
             stored_deltas: BTreeMap::new(),
-            stored_after: BTreeMap::new(),
+            stored_after: Vec::new(),
             current: BTreeMap::new(),
             touched: BTreeMap::new(),
             fresh: 0,
@@ -736,9 +745,10 @@ impl GroupEdit {
             }
             edit.live = counted(edit.live, delta.before, delta.after)?;
             edit.stored_deltas.insert(delta.slot, delta.before);
-            edit.stored_after.insert(delta.slot, delta.after);
+            edit.stored_after.push((delta.slot, delta.after));
             edit.current.insert(delta.slot, delta.after);
         }
+        edit.stored_after.sort_unstable_by_key(|(slot, _)| *slot);
         Ok(edit)
     }
 
@@ -816,15 +826,15 @@ impl GroupEdit {
             Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
             None => BTreeSet::new(),
         };
-        sets.extend(self.stored_after.values().flatten());
+        sets.extend(self.stored_after.iter().filter_map(|(_, state)| *state));
         sets.remove(&LabelSetId::EMPTY);
         Ok(sets)
     }
 
     /// What commit writes for the group, with the label sets the group names before and after.
     pub(crate) fn flush(self) -> Result<(Flush, References), GraphError> {
-        let before = self.stored_references()?;
         if self.rewrite || self.chunk.is_none() || self.live == 0 {
+            let before = self.stored_references()?;
             let view = match (self.full, self.view.into_inner()) {
                 (Some(full), _) => full,
                 (None, Some(view)) => view,
@@ -837,7 +847,7 @@ impl GroupEdit {
                     view: Box::new(view),
                     stale: self.stored_deltas.into_keys().collect(),
                 },
-                References { before, after },
+                References::between(&before, &after),
             ));
         }
         let mut put = Vec::new();
@@ -854,18 +864,68 @@ impl GroupEdit {
                 delete.push(*slot);
             }
         }
-        let mut after: BTreeSet<LabelSetId> = match &self.chunk {
+        let references = self.delta_references(&put)?;
+        #[cfg(debug_assertions)]
+        {
+            let mut after: BTreeSet<LabelSetId> = match &self.chunk {
+                Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
+                None => BTreeSet::new(),
+            };
+            for (slot, state) in &self.stored_after {
+                if !self.touched.contains_key(slot) {
+                    after.extend(*state);
+                }
+            }
+            after.extend(put.iter().filter_map(|delta| delta.after));
+            after.remove(&LabelSetId::EMPTY);
+            debug_assert_eq!(
+                references,
+                References::between(&self.stored_references()?, &after),
+                "the label sets a group's deltas name change as a full comparison finds"
+            );
+        }
+        Ok((Flush::Deltas { put, delete }, references))
+    }
+
+    fn delta_references(&self, put: &[Delta]) -> Result<References, GraphError> {
+        let dictionary: Vec<LabelSetId> = match &self.chunk {
             Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
-            None => BTreeSet::new(),
+            None => Vec::new(),
         };
-        for (slot, state) in &self.stored_after {
-            if !self.touched.contains_key(slot) {
-                after.extend(*state);
+        let stored = |slot: &usize| {
+            self.stored_after
+                .binary_search_by_key(slot, |(held, _)| *held)
+                .ok()
+                .and_then(|at| self.stored_after.get(at))
+                .and_then(|(_, state)| *state)
+        };
+        let mut candidates: Vec<LabelSetId> = self
+            .touched
+            .keys()
+            .filter_map(stored)
+            .chain(put.iter().filter_map(|delta| delta.after))
+            .filter(|set| *set != LabelSetId::EMPTY && !dictionary.contains(set))
+            .collect();
+        candidates.sort_unstable();
+        candidates.dedup();
+        let mut references = References::default();
+        for set in candidates {
+            let before = self
+                .stored_after
+                .iter()
+                .any(|(_, state)| *state == Some(set));
+            let after = put.iter().any(|delta| delta.after == Some(set))
+                || self
+                    .stored_after
+                    .iter()
+                    .any(|(slot, state)| *state == Some(set) && !self.touched.contains_key(slot));
+            match (before, after) {
+                (false, true) => references.added.push(set),
+                (true, false) => references.removed.push(set),
+                _ => {}
             }
         }
-        after.extend(put.iter().filter_map(|delta| delta.after));
-        after.remove(&LabelSetId::EMPTY);
-        Ok((Flush::Deltas { put, delete }, References { before, after }))
+        Ok(references)
     }
 }
 

@@ -2331,10 +2331,10 @@ impl<T: WriteTransaction> GraphTx<T> {
         let mut changes: BTreeMap<LabelSetId, i64> = BTreeMap::new();
         for (group, edit) in std::mem::take(&mut self.meta) {
             let (flush, references) = edit.flush()?;
-            for set in references.after.difference(&references.before) {
+            for set in &references.added {
                 *changes.entry(*set).or_default() += 1;
             }
-            for set in references.before.difference(&references.after) {
+            for set in &references.removed {
                 *changes.entry(*set).or_default() -= 1;
             }
             match flush {
