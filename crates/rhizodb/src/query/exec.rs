@@ -127,6 +127,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
     limits: Limits,
     read: impl Fn(&Env<'_, T>, &[&ReadClause], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
 ) -> Result<QueryResult, Error> {
+    now.stop.check()?;
     let graveyard = Graveyard::default();
     let patterns = Patterns::default();
     let env = Env::new(
@@ -143,6 +144,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
     let rows = run(program, |clauses, rows| {
         read(&env, &clauses.iter().collect::<Vec<_>>(), rows)
     })?;
+    now.stop.check()?;
     materialize(&env, &graveyard, &program.columns, rows)
 }
 
@@ -154,6 +156,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
     now: &Clocks,
     limits: Limits,
 ) -> Result<QueryResult, Error> {
+    now.stop.check()?;
     let slots = program.slot_count;
     let mut graveyard = Graveyard::default();
     let patterns = Patterns::default();
@@ -176,6 +179,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
     for node in &graveyard.deleted_nodes {
         tx.ensure_detached(*node)?;
     }
+    now.stop.check()?;
     let env = Env::new(&*tx, slots, parameters, now, &graveyard, &patterns, limits);
     materialize(&env, &graveyard, &program.columns, rows)
 }
@@ -539,7 +543,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
         if let Some(groups) =
             self.relationship_groups(found, keys, aggregates, rows, |prepared| {
-                prepared.fold_all(self.tx)
+                prepared.fold_all(self.tx, &self.now.stop)
             })?
         {
             return Ok(groups);
@@ -603,6 +607,9 @@ impl<T: ReadTransaction> Env<'_, T> {
             for item in items.iter() {
                 let mut next = row.clone();
                 set(&mut next, slot, item.clone());
+                if self.stops(1) {
+                    return self.stopped();
+                }
                 self.hold(&next)?;
                 out.push(next);
             }
@@ -655,7 +662,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             let from = out.len();
             self.subquery_row(call, row, &mut out)?;
             if self.passes(&out[from..]) {
-                return Err(self.exceeded());
+                return self.exceeded();
             }
         }
         Ok(out)
@@ -729,6 +736,9 @@ impl<T: ReadTransaction> Env<'_, T> {
             return emit(row);
         }
         for result in results {
+            if self.stops(1) {
+                return self.stopped();
+            }
             if result.len() != signature.outputs.len() {
                 return Err(Error::new(
                     ErrorKind::ProcedureFailed,

@@ -126,9 +126,9 @@ jobs:
           fi
           rustup toolchain install "$toolchain" --profile minimal
           rustup default "$toolchain"
-      - name: Package the crate and build it from its packaged files
+      - name: Package the crates and build them from their packaged files
         shell: bash
-        run: cargo package --package rhizodb --locked
+        run: cargo package --package rhizodb-shm --package rhizodb --locked
 
   publish:
     needs: [tag, check, randomized, package]

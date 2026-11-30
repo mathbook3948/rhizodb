@@ -32,6 +32,8 @@ use crate::graph::Token;
 use crate::storage::ReadTransaction;
 use crate::temporal::Clocks;
 
+use super::build::STEPPED_ITEMS;
+use super::build::built_in_steps;
 use super::compare::Comparison;
 use super::compare::Key;
 use super::compare::compare;
@@ -98,12 +100,14 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     pub(crate) holds: &'a [Holds],
     /// How many stages the streamed runs this environment is inside hold, each of which keeps
     /// frames on the stack while a row passes through it.
-    pub(crate) streaming: Cell<usize>,
+    pub(crate) streaming: Cell<u32>,
     /// How many bytes of rows the clauses this environment is applying hold, as
     /// [`Env::hold`] counts them.
     pub(crate) held: Cell<usize>,
     /// Every byte [`Env::charge`] counted, which it never takes back.
     pub(crate) charged: Cell<usize>,
+    /// The steps of work until the query next looks at whether it must stop.
+    pub(crate) ticks: Cell<u32>,
 }
 
 impl<'a, T: ReadTransaction> Env<'a, T> {
@@ -194,6 +198,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             streaming: Cell::new(0),
             held: Cell::new(0),
             charged: Cell::new(0),
+            ticks: super::stop::first_steps(),
         }
     }
 }
@@ -824,7 +829,25 @@ impl<T: ReadTransaction> Env<'_, T> {
             ),
             other => other.flatten(),
         };
-        settle(slice(base, from.as_ref(), to.as_ref()), doubtful, taint)
+        self.sliced_datum(base, from, to, doubtful, taint)
+    }
+
+    #[inline(never)]
+    fn sliced_datum(
+        &self,
+        base: Datum,
+        from: Option<Datum>,
+        to: Option<Datum>,
+        doubtful: bool,
+        taint: Taint,
+    ) -> Result<(Datum, Taint), Error> {
+        let sliced = match base {
+            Datum::List(items) if items.len() >= STEPPED_ITEMS => {
+                self.sliced_list(&items, from.as_ref(), to.as_ref())
+            }
+            base => slice(base, from.as_ref(), to.as_ref()),
+        };
+        settle(sliced, doubtful, taint)
     }
 
     #[inline(never)]
@@ -903,17 +926,23 @@ impl<T: ReadTransaction> Env<'_, T> {
         row: &Row,
     ) -> Result<(Datum, Taint), Error> {
         let (rhs, rhs_taint) = self.tracked(rhs, row)?;
-        let result = match (op, &lhs, &rhs) {
-            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
-                self.patterns.matches(text, pattern).map(Datum::Boolean)
-            }
-            _ => binary(self.limits, op, lhs, rhs),
-        };
+        let result = self.combined(op, lhs, rhs);
         settle(
             result,
             lhs_taint.is_whole() || rhs_taint.is_whole(),
             Taint::when(lhs_taint.is_tainted() || rhs_taint.is_tainted()),
         )
+    }
+
+    #[inline(never)]
+    fn combined(&self, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
+        match (op, &lhs, &rhs) {
+            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
+                self.patterns.matches(text, pattern).map(Datum::Boolean)
+            }
+            _ if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
+            _ => binary(self.limits, op, lhs, rhs),
+        }
     }
 
     #[inline(never)]
@@ -1037,6 +1066,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut value_taints = Vec::new();
         let mut doubtful = false;
         for (item, taint) in items.into_iter().zip(taints) {
+            if self.stops(1) {
+                return self.stopped();
+            }
             set(&mut local, comprehension.slot, item.clone());
             let kept = self.bound(comprehension.slot, taint, || {
                 if let Some(filter) = &comprehension.filter {
@@ -1082,6 +1114,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut nulls = 0usize;
         let mut doubtful = false;
         for (item, taint) in items.into_iter().zip(taints) {
+            if self.stops(1) {
+                return self.stopped();
+            }
             set(&mut local, quantified.slot, item);
             let (truth, unsure) = self.bound(quantified.slot, taint, || {
                 self.condition(&quantified.predicate, &local)
@@ -1230,6 +1265,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         };
         let mut local = row.clone();
         for (item, taint) in items.into_iter().zip(source_taint.items()) {
+            if self.stops(1) {
+                return self.stopped();
+            }
             set(&mut local, reduce.accumulator, accumulator);
             set(&mut local, reduce.slot, item);
             let Some((op, rhs)) = extension else {
@@ -1246,7 +1284,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             let lhs = local
                 .get_mut(reduce.accumulator)
                 .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
-            let result = extended(self.limits, op, lhs, rhs);
+            let result = self.extended_by(op, lhs, rhs);
             (accumulator, accumulator_taint) = self.tolerated(settle(
                 result,
                 accumulator_taint.is_whole() || rhs_taint.is_whole(),
@@ -1254,6 +1292,15 @@ impl<T: ReadTransaction> Env<'_, T> {
             ))?;
         }
         Ok((accumulator, accumulator_taint))
+    }
+
+    #[inline(never)]
+    fn extended_by(&self, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
+        if built_in_steps(op, &lhs, &rhs) {
+            self.built(op, lhs, rhs)
+        } else {
+            extended(self.limits, op, lhs, rhs)
+        }
     }
 
     #[inline(never)]
@@ -1374,7 +1421,23 @@ fn sliced<T>(
     from: Option<&Datum>,
     to: Option<&Datum>,
 ) -> Result<Option<Vec<T>>, Error> {
-    let length = i64::try_from(items.len()).unwrap_or(i64::MAX);
+    Ok(slice_range(items.len(), from, to)?.map(|range| {
+        items
+            .into_iter()
+            .skip(range.start)
+            .take(range.len())
+            .collect()
+    }))
+}
+
+/// The positions a slice from `from` to `to` keeps of a list of `length` items, or `None` when
+/// a bound is null.
+pub(crate) fn slice_range(
+    length: usize,
+    from: Option<&Datum>,
+    to: Option<&Datum>,
+) -> Result<Option<std::ops::Range<usize>>, Error> {
+    let length = i64::try_from(length).unwrap_or(i64::MAX);
     let bound = |bound: Option<&Datum>, default: i64| -> Result<Option<i64>, Error> {
         match bound {
             None => Ok(Some(default)),
@@ -1392,12 +1455,9 @@ fn sliced<T>(
     let (Some(from), Some(to)) = (bound(from, 0)?, bound(to, length)?) else {
         return Ok(None);
     };
-    if from >= to {
-        return Ok(Some(Vec::new()));
-    }
     let from = usize::try_from(from).unwrap_or(0);
     let to = usize::try_from(to).unwrap_or(0);
-    Ok(Some(items.into_iter().skip(from).take(to - from).collect()))
+    Ok(Some(from..to.max(from)))
 }
 
 fn negate(operand: Datum) -> Result<Datum, Error> {
