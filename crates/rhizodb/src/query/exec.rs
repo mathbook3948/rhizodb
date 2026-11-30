@@ -27,6 +27,7 @@ use super::datum::Limits;
 use super::datum::PathIds;
 use super::datum::dismantle;
 use super::datum::from_parameter;
+use super::datum::heap_bytes;
 use super::datum::owned;
 use super::eval::Caches;
 use super::eval::Check;
@@ -429,8 +430,14 @@ impl<T: ReadTransaction> Env<'_, T> {
                 0 => None,
                 _ => streamed.map(|count| count - at),
             };
+            let in_place = matches!(clauses[at], ReadClause::Let(_) | ReadClause::Filter(_));
+            self.changed.set(None);
             let mut stepped = step(&clauses[at..], window, rows);
-            counted = self.settle(mark, &mut stepped);
+            let changed = self
+                .changed
+                .take()
+                .filter(|_| in_place && matches!(&stepped, Ok((_, applied)) if *applied == 1));
+            counted = self.settle(mark, &mut stepped, changed);
             if end == 0 {
                 return stepped;
             }
@@ -613,25 +620,38 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[inline(never)]
     fn filter_rows(&self, condition: &Expr, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut kept = Vec::new();
+        let mut dropped = 0usize;
         for row in rows {
             if self.predicate(condition, &row)? {
                 kept.push(row);
+            } else {
+                dropped = dropped.saturating_add(row_bytes(&row, false));
             }
         }
+        self.changed
+            .set(Some(0isize.saturating_sub_unsigned(dropped)));
         Ok(kept)
     }
 
     #[inline(never)]
     fn let_rows(&self, bindings: &[(Expr, Slot)], rows: Vec<Row>) -> Result<Vec<Row>, Error> {
-        rows.into_iter()
+        let mut changed = 0isize;
+        let rows = rows
+            .into_iter()
             .map(|mut row| {
                 for (expr, slot) in bindings {
                     let value = self.eval(expr, &row)?;
+                    let before = row.get(*slot).map_or(0, |held| heap_bytes(held, false));
+                    changed = changed
+                        .saturating_add_unsigned(heap_bytes(&value, false))
+                        .saturating_sub_unsigned(before);
                     set(&mut row, *slot, value);
                 }
                 Ok(row)
             })
-            .collect()
+            .collect::<Result<Vec<Row>, Error>>()?;
+        self.changed.set(Some(changed));
+        Ok(rows)
     }
 
     fn call_subquery(

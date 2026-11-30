@@ -104,6 +104,9 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     pub(crate) held: Cell<usize>,
     /// Every byte [`Env::charge`] counted, which it never takes back.
     pub(crate) charged: Cell<usize>,
+    /// How many bytes the last `LET` or filter added to or took from the rows it read, so the
+    /// next look at the query's rows adds that to what they held instead of counting them again.
+    pub(crate) changed: Cell<Option<isize>>,
 }
 
 impl<'a, T: ReadTransaction> Env<'a, T> {
@@ -194,6 +197,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             streaming: Cell::new(0),
             held: Cell::new(0),
             charged: Cell::new(0),
+            changed: Cell::new(None),
         }
     }
 }
