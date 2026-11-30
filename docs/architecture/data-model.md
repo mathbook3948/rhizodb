@@ -124,7 +124,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - The upgrade to graph format 17 folds each group whose deltas hold a value too large to share a part, so a file that earlier versions wrote keeps no such delta.
 - That step runs last, after the column entries of groups without nodes are gone, so it folds only groups that hold nodes, and a file that an earlier build left in the middle of its upgrade runs it too.
 - That step reads a delta stored apart from its key only when it is longer than a part, and folds a group only when one of its deltas holds a value too large to share a part, so a compaction of a file without such a delta commits nothing.
-- `Database::compact` folds such groups the same way, in commits of bounded size, before it takes the maintenance lock, so a file of graph format 17 that still holds such deltas loses them too.
+- `Database::compact` folds such groups the same way, in commits of bounded size, before it takes the maintenance lock, so a file of graph format 17 that still holds such deltas loses them too, and a graph that refuses writes, as a replica or a fenced writer does, leaves them to its writer.
 - A segment rewrite that keeps a value too large to share a part, in a segment whose positions already each have a part of their own, writes only the parts of the positions it changes and reads no other part.
 - A segment rewrite reads no stored part whose only position it replaces.
 - A node created in a transaction holds no stored value, so its delta is written without reading the segments, and only a value of it that goes straight to its segment rewrites one.

@@ -226,7 +226,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - After a power loss, or once every process of a session has died, the next session's first process recovers the log as an open does today.
 - A commit that a writer made durable but never reported before it died, and that the session's other processes then read as absent, may still come back once every process has died and the next one recovers the log, as a crash of a lone process leaves such a commit, unless a process of the session began a write after that death and so cleared its record, since every history of the session still has a serial order with that commit after every read that missed it.
 - A session's first process decides the replication role as an open decides it today, and every process of the session shares that role through the side file.
-- A writer therefore opens fenced after a restart of its whole session, and a process that joins a running session without `OpenOptions::replica` takes the session's role.
+- A writer that a promotion made therefore opens fenced after a restart of its whole session, and a process that joins a running session without `OpenOptions::replica` takes the session's role.
 - A process that joins with `OpenOptions::replica` takes the session's role when it is a replica, makes the session a replica under the write lock when the file holds no change and no history, and otherwise fails with `NotReplica`, as an open of such a file does today.
 - The seen term, the replica mark, and the incarnation live in one side-file record behind a sequence number, which only a holder of the session write lock writes.
 - The role and a fence counter share one atomic word beside that record, which changes only by a compare-and-swap and never under the record's sequence number, so a fencer that dies leaves no sequence odd forever.
@@ -276,8 +276,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The engine benchmarks of a single-process open must not regress at any phase.
 - The side file's mapping and the byte-range locks live in a small workspace crate of their own that allows audited unsafe code, over `windows-sys` on Windows and `nix` or `libc` on Unix.
 - That crate is `rhizodb-shm` in `crates/shm`, and `rhizodb` depends on it by version, so a release publishes it first.
-- That crate exposes only mapping a file, atomic access to the words of a mapping, locking, unlocking, downgrading, and testing a byte range, growing a file with its blocks reserved, reading a file's identity for the registry, and telling whether a file lies on a local file system.
-- That crate calls a safe crate where one covers a call, such as `rustix` for `fallocate` and `statfs`, so its own unsafe code is the mapping, the atomic view of it, and the lock and volume calls that no safe crate covers.
+- That crate exposes only mapping a file, atomic access to the words of a mapping, locking, unlocking, downgrading, and testing a byte range, growing a file with its blocks reserved, reading a file's identity for the registry and its count of hard links, telling whether a file lies on a local file system, and renaming a file without replacing one.
+- That crate calls a safe crate where one covers a call, such as `memmap2` for the mapping and `rustix` for `fallocate` and `statfs`, so its own unsafe code is the atomic view of the mapping and the lock calls, file-system queries, and rename that no safe crate covers.
 - Every unsafe block in that crate carries a `SAFETY` comment, which `clippy::undocumented_unsafe_blocks` enforces, and the crate denies `unsafe_op_in_unsafe_fn`.
 - A mapping in that crate is never handed out as a slice or reference to plain bytes, only as atomic words, since another process may store into it at any time.
 - `rhizodb` keeps `#![forbid(unsafe_code)]` and reaches the side file and its locks only through that crate.
@@ -313,8 +313,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 ## Open
 
 - How a read-only open joins a session whose side file it may only read, as another user's, or whether it reads a private copy of the shared state, as SQLite falls back to on read-only media.
-- Whether adopting a whole checkpoint copies the memtable's versions after its LSN or replays the log after it, which a benchmark of adoption under write load decides.
-- How many slots the side file holds, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
+- Whether the number of slots the side file holds and how often an idle process looks for a new checkpoint need retuning, which tests with many processes and frequent checkpoints decide.
 - Whether a journal of the extents each generation reused lets a process keep the rest of its block cache when it adopts a header, which a benchmark of reads after adoption under write load decides.
 - Whether a checkpoint may ignore a slot older than a time limit, as a snapshot pin expires, so a stopped process cannot keep the file from reusing space forever, at the cost of that process failing its reads as expired, which phase 3's tests with a stopped reader process decide by showing how far the file grows.
 - How the block cache budget is shared among the processes of a session, since each takes the default for itself, which a benchmark of a session of several processes against the machine's memory decides.

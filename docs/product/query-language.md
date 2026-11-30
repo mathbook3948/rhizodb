@@ -223,4 +223,3 @@ GQL is the reference language, but the only public conformance suite is the open
 
 - Whether a variable, alias, or `YIELD` name that is a reserved word fails where it is bound, as in Cypher, rather than where the query reads it back.
 - What `TRUE`, `FALSE`, `NULL`, `DISTINCT`, and `NOT` mean when bound as a variable, since reading one back now gives the literal, the modifier, or the operator instead of the variable.
-- Whether a query gets a memory budget of its own, since the rows of a query, such as those of two `UNWIND` clauses over large lists, are not bounded by the value limits.
