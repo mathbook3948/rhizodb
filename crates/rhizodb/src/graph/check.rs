@@ -1478,6 +1478,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     }
 
     fn check_unexpected_entries(&mut self) -> Result<(), GraphError> {
+        let ids: BTreeSet<u32> = self.indexes.iter().map(|index| index.id).collect();
+        let counted_once = ids.len() == self.indexes.len();
         for table in ENTRY_TABLES {
             let mut stored = 0u64;
             stopped(self.tx.transaction.visit_prefix_peek(table, &[], |_, _| {
@@ -1486,7 +1488,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             }))?;
             let expected = self.expected.get(&table).copied().unwrap_or_default();
             let missing = self.missing.get(&table).copied().unwrap_or_default();
-            if stored == expected - missing {
+            if counted_once && stored == expected - missing {
                 continue;
             }
             self.scan(table, &[], &mut |this, key, _| {

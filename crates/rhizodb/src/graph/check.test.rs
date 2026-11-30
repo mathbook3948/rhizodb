@@ -243,6 +243,42 @@ fn a_database_check_fails_on_a_stale_index_entry_its_pages_hide() {
     );
 }
 
+#[test]
+fn the_bounded_check_reports_postings_of_an_index_whose_id_another_index_took() {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    write
+        .create_keyword_index("words", IndexTarget::Label("B"), &["text"])
+        .unwrap();
+    write
+        .create_keyword_index("rel_words", IndexTarget::RelationshipType("S"), &["text"])
+        .unwrap();
+    write.commit().unwrap();
+    run(
+        &graph,
+        "CREATE (a:B {text: 'alpha beta'})-[:S {text: 'alpha beta'}]->(b:B {text: 'alpha'})",
+    );
+    let mut write = graph.storage().begin_write().unwrap();
+    let taken = Index::decode(&write.get(Table::Indexes, b"rel_words").unwrap().unwrap())
+        .unwrap()
+        .id;
+    let mut index = Index::decode(&write.get(Table::Indexes, b"words").unwrap().unwrap()).unwrap();
+    index.id = taken;
+    write
+        .put(Table::Indexes, b"words", &index.encode())
+        .unwrap();
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    let bounded = listed(&read.check_bounded().unwrap().0);
+    assert!(
+        bounded
+            .iter()
+            .any(|violation| violation.contains("UnexpectedIndexEntry { table: KeywordPostings")),
+        "{bounded:?}"
+    );
+    assert_eq!(bounded, listed(&read.check_integrity().unwrap()));
+}
+
 fn one_person() -> Graph<TestStorage> {
     let graph = Graph::open(test_engine::in_memory()).unwrap();
     run(&graph, "CREATE (:Person {name: 'Alice'})");
