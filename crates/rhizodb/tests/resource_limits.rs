@@ -594,6 +594,7 @@ fn nesting_just_inside_the_parser_limit_runs_on_a_small_stack() {
         .collect();
     on_stack(NESTING_STACK, || {
         for text in &texts {
+            eprintln!("{} bytes: {}", text.len(), &text[..text.len().min(60)]);
             if let Err(error) = db.execute(text, &Parameters::new()) {
                 assert_eq!(
                     error.kind(),
