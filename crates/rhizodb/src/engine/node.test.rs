@@ -438,3 +438,18 @@ fn a_fixed_leaf_of_the_first_minor_with_keys_beside_values_still_reads() {
     }
     assert_eq!(node.find(&[9, 9, 9], &load).unwrap(), (keys.len(), false));
 }
+
+#[test]
+fn a_run_pointer_that_claims_more_bytes_than_any_file_holds_is_corrupt_data() {
+    for length in [u64::MAX / 2, u64::MAX] {
+        let mut pointer = blob(0, 2000);
+        pointer.length = length;
+        let content = leaf(&[(b"a", StoredValue::External(pointer))]);
+        let page = sealed(&content, 0, &mut Vec::new());
+        let header = PageHeader::open(SEED, &page, at()).unwrap();
+        let error = Node::parse(&header, &page, TABLE)
+            .and_then(|node| node.value(0).map(|_| ()))
+            .unwrap_err();
+        assert!(error.is_corrupt(), "{length}: {error}");
+    }
+}

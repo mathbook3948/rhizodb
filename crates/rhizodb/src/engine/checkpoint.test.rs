@@ -10,6 +10,7 @@ use crate::engine::block_file::BlockSize;
 use crate::engine::block_file::FileSystem;
 use crate::engine::check::check;
 use crate::engine::header::Header;
+use crate::engine::layout::EXTENT_BLOCKS;
 use crate::engine::layout::ExtentId;
 use crate::engine::mem_fs::MemFile;
 use crate::engine::mem_fs::MemFs;
@@ -524,4 +525,213 @@ fn a_catalog_longer_than_an_extent_reads_back_from_the_header_alone() {
     assert_eq!(runs, store.catalog);
     assert_eq!(catalog.extents, store.extents);
     assert_eq!(catalog.roots, store.roots);
+}
+
+fn live_blocks(extents: &ExtentTable) -> u64 {
+    extents
+        .entries
+        .values()
+        .map(|entry| u64::from(entry.live()))
+        .sum()
+}
+
+type Link = dyn Fn(usize) -> Option<usize>;
+
+fn write_chain(
+    checkpointer: &mut Checkpointer<'_, MemFile>,
+    total: usize,
+    payloads: &[usize],
+    next_of: impl Fn(usize) -> Option<usize>,
+) -> BlobRef {
+    let bytes = value(total, 7);
+    let mut runs = Vec::new();
+    for &payload in payloads {
+        let blocks = run_blocks(payload);
+        let pages = checkpointer.pages;
+        let at = checkpointer
+            .extents
+            .place(blocks, |id, slot| pages.place_extent(id, slot))
+            .unwrap();
+        runs.push(RunRef {
+            at,
+            blocks,
+            lsn: checkpointer.lsn,
+        });
+    }
+    let mut offset = 0;
+    for (index, (run, &payload)) in runs.iter().zip(payloads).enumerate() {
+        let next = next_of(index).map(|to| runs[to]).unwrap_or_default();
+        let next_slot = if next.at.is_null() {
+            0
+        } else {
+            checkpointer.extents.entries[&next.at.extent()].slot
+        };
+        let end = (offset + payload).min(total);
+        let encoded = RunSpec {
+            role: Role::Value,
+            table: TABLE,
+            at: run.at,
+            lsn: checkpointer.lsn,
+            generation: checkpointer.generation,
+            total: total as u64,
+            next,
+            next_slot,
+            owner: b"owner",
+            payload: &bytes[offset.min(end)..end],
+        }
+        .encode(checkpointer.pages.seed())
+        .unwrap();
+        checkpointer.pages.write(run.at, &encoded).unwrap();
+        offset = end;
+    }
+    BlobRef {
+        first: runs[0],
+        length: total as u64,
+        checksum: item_checksum(&bytes),
+    }
+}
+
+#[test]
+fn freeing_an_item_follows_its_chain_and_refuses_one_that_loops_runs_long_or_ends_short() {
+    let store = Store::new();
+    let total = RUN_PAYLOAD_LIMIT + 1;
+    let cases: [(&str, Vec<usize>, Box<Link>); 3] = [
+        ("not live", vec![0, 0], Box::new(|index| Some(1 - index))),
+        (
+            "more runs",
+            vec![0; most_runs(total) + 1],
+            Box::new(move |index| (index < most_runs(total)).then_some(index + 1)),
+        ),
+        ("end before", vec![10], Box::new(|_| None)),
+    ];
+    for (name, payloads, next_of) in cases {
+        let mut checkpointer = Checkpointer::new(&store.pages, ExtentTable::default(), 1, 2);
+        let blob = write_chain(&mut checkpointer, total, &payloads, next_of);
+        let error = checkpointer.free_item(&blob, Role::Value).unwrap_err();
+        assert!(
+            error.is_corrupt() && error.to_string().contains(name),
+            "{name}: {error}"
+        );
+    }
+}
+
+#[test]
+fn items_written_as_whole_extents_and_a_rest_read_back_and_free_without_a_leak() {
+    let store = Store::new();
+    for total in [
+        (EXTENT_BLOCKS as usize / 2 + 1) * BLOCK,
+        3000 * 1024,
+        RUN_PAYLOAD_LIMIT - 1,
+        RUN_PAYLOAD_LIMIT + 3000 * 1024,
+    ] {
+        let mut checkpointer = Checkpointer::new(&store.pages, ExtentTable::default(), 1, 2);
+        let payloads = split_whole(total);
+        assert_ne!(payloads, split_runs(total));
+        let blob = write_chain(&mut checkpointer, total, &payloads, |index| {
+            (index + 1 < payloads.len()).then_some(index + 1)
+        });
+        assert!(crate::engine::blob::first_run_fits(
+            total,
+            blob.first.blocks
+        ));
+        let read = crate::engine::pages::load_blob(&*store.pages, &blob, Role::Value).unwrap();
+        assert_eq!(read, value(total, 7));
+        let live = live_blocks(&checkpointer.extents);
+        assert!(live > 0);
+        checkpointer.free_item(&blob, Role::Value).unwrap();
+        assert_eq!(live_blocks(&checkpointer.extents), 0, "{total}");
+        assert_eq!(checkpointer.freed(), live, "{total}");
+    }
+}
+
+#[test]
+fn split_items_read_back_and_free_without_a_leak() {
+    let store = Store::new();
+    for total in [
+        (EXTENT_BLOCKS as usize / 4) * BLOCK,
+        1500 * 1024,
+        3000 * 1024,
+        RUN_PAYLOAD_LIMIT + 3000 * 1024,
+    ] {
+        let mut checkpointer = Checkpointer::new(&store.pages, ExtentTable::default(), 1, 2);
+        let blob = checkpointer
+            .write_item(Role::Value, TABLE, b"owner", &value(total, 7))
+            .unwrap();
+        assert!(split_runs(total).len() > split_whole(total).len());
+        let read = crate::engine::pages::load_blob(&*store.pages, &blob, Role::Value).unwrap();
+        assert_eq!(read, value(total, 7));
+        let live = live_blocks(&checkpointer.extents);
+        checkpointer.free_item(&blob, Role::Value).unwrap();
+        assert_eq!(live_blocks(&checkpointer.extents), 0, "{total}");
+        assert_eq!(checkpointer.freed(), live, "{total}");
+    }
+}
+
+#[test]
+fn a_compaction_refuses_a_value_that_claims_more_bytes_than_the_file_holds() {
+    let error = rebuild_claiming(|_| vec![u64::MAX / 4]).unwrap_err();
+    assert!(error.is_corrupt(), "{error}");
+}
+
+#[test]
+fn a_compaction_refuses_values_that_together_claim_more_bytes_than_the_file_holds() {
+    for error in [
+        rebuild_claiming(|file| vec![file / 2 + 1; 64]).unwrap_err(),
+        rebuild_claiming(|_| vec![u64::MAX / 2 + 1; 2]).unwrap_err(),
+    ] {
+        assert!(error.is_corrupt(), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("claim more bytes than the file holds"),
+            "the claims are refused before any run is planned: {error}"
+        );
+    }
+}
+
+fn rebuild_claiming(lengths: impl Fn(u64) -> Vec<u64>) -> Result<Option<Root>, EngineError> {
+    let store = Store::new();
+    let mut writer = Checkpointer::new(&store.pages, ExtentTable::default(), 1, 2);
+    writer
+        .write_node(TABLE, 0, &Content::Leaf(Vec::new()))
+        .unwrap();
+    let file = store.pages.file_bytes().unwrap();
+    let entries: Vec<LeafEntry> = lengths(file)
+        .into_iter()
+        .enumerate()
+        .map(|(at, length)| LeafEntry {
+            key: Bytes::from(format!("k{at:03}").into_bytes()),
+            value: StoredValue::External(BlobRef {
+                first: RunRef {
+                    at: crate::engine::layout::BlockRef::new(ExtentId(1), 0).unwrap(),
+                    blocks: crate::engine::blob::run_blocks(
+                        usize::try_from(length)
+                            .unwrap()
+                            .min(crate::engine::blob::RUN_PAYLOAD_LIMIT),
+                    ),
+                    lsn: 1,
+                },
+                length,
+                checksum: 0,
+            }),
+        })
+        .collect();
+    let count = entries.len() as u64;
+    let page = writer
+        .write_node(TABLE, 0, &Content::Leaf(entries))
+        .unwrap();
+    let tree = Tree::new(
+        2,
+        BTreeMap::from([(
+            TABLE,
+            Root {
+                page,
+                level: 0,
+                entries: count,
+            },
+        )]),
+        Arc::clone(&store.pages) as Arc<dyn PageSource>,
+    );
+    let mut compactor = Checkpointer::new(&store.pages, writer.extents.clone(), 2, 3);
+    compactor.rebuild(TABLE, &tree)
 }

@@ -192,8 +192,9 @@ pub(crate) struct ExtentTable {
     /// extent in slot order. The engine fills it at the start of each checkpoint, and it is
     /// never stored.
     pub(crate) holes: Vec<(ExtentId, Blocks)>,
-    /// Extents this checkpoint opened and sealed, whose unwritten tails it may still append to,
-    /// since no older checkpoint reads past what they hold. It is never stored.
+    /// Extents this checkpoint sealed, whether it or an earlier checkpoint opened them, whose
+    /// unwritten tails it may still append to, since no durable header reads past the length
+    /// each had written when this checkpoint began. It is never stored.
     pub(crate) fresh: Vec<ExtentId>,
 }
 
