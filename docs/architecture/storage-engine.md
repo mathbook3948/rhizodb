@@ -158,7 +158,9 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A chained item is placed from its last run to its first, so the first run of a catalog lies in an open extent the header names.
 - A long key or value is split into whole extents of payload and then, when the rest is longer than a quarter of an extent less one block, runs of that size and a last run, so no run of it takes more than that and less than a whole extent, and runs of other items fill the room each one leaves.
 - The catalog keeps whole extents and one rest, since it is read from its first run before the extent table.
-- A file written before that split holds each key and value as whole extents and one rest, which reads and frees as before, so the split changes no format.
+- A file written before that split holds each key and value as whole extents and one rest, which reads and frees as before.
+- The split comes with engine format minor 5, so a build before it refuses a file that may hold split runs instead of reading them as damaged.
+- A pointer to an item, and a compaction that plans its runs, check its length against its first run and the file's size before they count its runs, so a damaged length fails as corrupt data.
 - Freeing an item follows its chain through the run headers, at most as many runs as its length allows under either split, and fails as corrupt data on a run that is not live, a chain longer than that, or one that ends before its length.
 - A run's header names its table, its role, and the first bytes, length, and hash of the key it belongs to.
 - Each page owns the runs of its long keys, which are rewritten with it, while a value's run stays until its entry changes.

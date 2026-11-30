@@ -666,3 +666,43 @@ fn split_items_read_back_and_free_without_a_leak() {
         assert_eq!(checkpointer.freed(), live, "{total}");
     }
 }
+
+#[test]
+fn a_compaction_refuses_a_value_that_claims_more_bytes_than_the_file_holds() {
+    let store = Store::new();
+    let mut writer = Checkpointer::new(&store.pages, ExtentTable::default(), 1, 2);
+    let pointer = BlobRef {
+        first: RunRef {
+            at: crate::engine::layout::BlockRef::new(ExtentId(1), 0).unwrap(),
+            blocks: EXTENT_BLOCKS,
+            lsn: 1,
+        },
+        length: u64::MAX / 4,
+        checksum: 0,
+    };
+    let page = writer
+        .write_node(
+            TABLE,
+            0,
+            &Content::Leaf(vec![LeafEntry {
+                key: Bytes::from(&b"k"[..]),
+                value: StoredValue::External(pointer),
+            }]),
+        )
+        .unwrap();
+    let tree = Tree::new(
+        2,
+        BTreeMap::from([(
+            TABLE,
+            Root {
+                page,
+                level: 0,
+                entries: 1,
+            },
+        )]),
+        Arc::clone(&store.pages) as Arc<dyn PageSource>,
+    );
+    let mut compactor = Checkpointer::new(&store.pages, writer.extents.clone(), 2, 3);
+    let error = compactor.rebuild(TABLE, &tree).unwrap_err();
+    assert!(error.is_corrupt(), "{error}");
+}

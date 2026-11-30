@@ -164,3 +164,30 @@ proptest! {
         let _ = decode_run(SEED, &blocks, run(1), Role::Value);
     }
 }
+
+#[test]
+fn the_first_run_of_any_length_is_found_without_building_its_runs() {
+    assert!(!first_run_fits(usize::MAX / 2, 1));
+    assert!(first_run_fits(usize::MAX / 2, EXTENT_BLOCKS));
+    assert!(!first_run_fits(usize::MAX, 0));
+    let mut lengths: Vec<usize> = (0..3 * RUN_PAYLOAD_LIMIT).step_by(997).collect();
+    lengths.extend([
+        PIECE_PAYLOAD,
+        PIECE_PAYLOAD + 1,
+        RUN_PAYLOAD_LIMIT - 1,
+        RUN_PAYLOAD_LIMIT,
+        RUN_PAYLOAD_LIMIT + 1,
+        2 * RUN_PAYLOAD_LIMIT,
+    ]);
+    for length in lengths {
+        let whole = run_blocks(split_whole(length)[0]);
+        let split = run_blocks(split_runs(length)[0]);
+        for blocks in 0..=EXTENT_BLOCKS + 1 {
+            assert_eq!(
+                first_run_fits(length, blocks),
+                blocks == whole || blocks == split,
+                "{length} bytes in {blocks} blocks"
+            );
+        }
+    }
+}

@@ -133,8 +133,12 @@ pub(crate) fn most_runs(length: usize) -> usize {
 /// Whether a pointer to an item of `length` bytes may name a first run of `blocks` blocks,
 /// under either split.
 pub(crate) fn first_run_fits(length: usize, blocks: u32) -> bool {
-    let whole = split_whole(length).first().copied().unwrap_or(0);
-    let split = split_runs(length).first().copied().unwrap_or(0);
+    let whole = length.min(RUN_PAYLOAD_LIMIT);
+    let split = if length > PIECE_PAYLOAD && length < RUN_PAYLOAD_LIMIT {
+        PIECE_PAYLOAD
+    } else {
+        whole
+    };
     blocks == run_blocks(whole) || blocks == run_blocks(split)
 }
 
