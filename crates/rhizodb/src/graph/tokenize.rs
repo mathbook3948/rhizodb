@@ -107,19 +107,20 @@ pub(crate) fn clauses(text: &str) -> Vec<Clause> {
     let text = nfkc(text);
     let mut clauses = Vec::new();
     for (index, piece) in text.split('"').enumerate() {
-        let scan = scan(piece, Purpose::Query);
+        let mut terms = Vec::new();
+        let starred = scan(piece, Purpose::Query, collect_into(&mut terms));
         if index % 2 == 0 {
-            for (position, term) in scan.terms.into_iter().enumerate() {
-                if scan.starred.contains(&position) {
+            for (position, term) in terms.into_iter().enumerate() {
+                if starred.contains(&position) {
                     clauses.push(Clause::Prefix(term.text));
                 } else {
                     clauses.push(Clause::Term(term.text));
                 }
             }
-        } else if let [term] = scan.terms.as_slice() {
+        } else if let [term] = terms.as_slice() {
             clauses.push(Clause::Term(term.text.clone()));
-        } else if !scan.terms.is_empty() {
-            clauses.push(Clause::Phrase(scan.terms));
+        } else if !terms.is_empty() {
+            clauses.push(Clause::Phrase(terms));
         }
     }
     clauses.sort();
@@ -147,7 +148,25 @@ pub(crate) fn clauses(text: &str) -> Vec<Clause> {
 /// several letters a reader types and searches one at a time. The same text always gives the
 /// same terms, in the same order, with positions counted from zero.
 pub(crate) fn terms(text: &str, purpose: Purpose) -> Vec<Term> {
-    scan(&nfkc(text), purpose).terms
+    let mut terms = Vec::new();
+    each_term(text, purpose, collect_into(&mut terms));
+    terms
+}
+
+/// Gives `emit` each term of `text` that [`terms`] returns, in the same order, with its
+/// position. The text a term borrows lives only until `emit` returns, so a caller that keeps a
+/// term copies it.
+pub(crate) fn each_term(text: &str, purpose: Purpose, emit: impl FnMut(&str, u32)) {
+    scan(&nfkc(text), purpose, emit);
+}
+
+fn collect_into(terms: &mut Vec<Term>) -> impl FnMut(&str, u32) + '_ {
+    |text, position| {
+        terms.push(Term {
+            text: text.to_owned(),
+            position,
+        });
+    }
 }
 
 fn nfkc(text: &str) -> std::borrow::Cow<'_, str> {
@@ -168,16 +187,25 @@ fn nfkc(text: &str) -> std::borrow::Cow<'_, str> {
     }
 }
 
-fn scan(text: &str, purpose: Purpose) -> Scan {
-    scan_by(text, purpose, str::is_ascii)
+fn scan(text: &str, purpose: Purpose, emit: impl FnMut(&str, u32)) -> Vec<usize> {
+    scan_by(text, purpose, str::is_ascii, emit)
 }
 
-fn scan_by(text: &str, purpose: Purpose, ascii: impl Fn(&str) -> bool) -> Scan {
+fn scan_by(
+    text: &str,
+    purpose: Purpose,
+    ascii: impl Fn(&str) -> bool,
+    emit: impl FnMut(&str, u32),
+) -> Vec<usize> {
     let mut scan = Scan {
         purpose,
-        terms: Vec::new(),
+        emit,
+        emitted: 0,
         starred: Vec::new(),
+        word: String::new(),
         run: String::new(),
+        units: Vec::new(),
+        lowered: String::new(),
         next: 0,
     };
     let mut segments = text.split_word_bounds().peekable();
@@ -187,7 +215,7 @@ fn scan_by(text: &str, purpose: Purpose, ascii: impl Fn(&str) -> bool) -> Scan {
             if scan.push_ascii_segment(segment)
                 && segments.peek().is_some_and(|next| next.starts_with('*'))
             {
-                scan.starred.push(scan.terms.len().saturating_sub(1));
+                scan.starred.push(scan.emitted.saturating_sub(1));
             }
             continue;
         }
@@ -195,55 +223,58 @@ fn scan_by(text: &str, purpose: Purpose, ascii: impl Fn(&str) -> bool) -> Scan {
             scan.flush_run();
             continue;
         }
-        let mut word = String::new();
         for cluster in segment.graphemes(true) {
             if has_no_base(cluster) || cluster.starts_with('"') {
-                scan.push_word(&mut word);
+                scan.push_word();
                 scan.flush_run();
                 continue;
             }
             let kept = cluster.chars().filter(|character| !character.is_control());
             if cluster.chars().next().is_some_and(starts_run) {
-                scan.push_word(&mut word);
+                scan.push_word();
                 scan.run.extend(kept);
             } else {
                 scan.flush_run();
-                word.extend(kept);
+                scan.word.extend(kept);
             }
         }
-        if scan.push_word(&mut word) && segments.peek().is_some_and(|next| next.starts_with('*')) {
-            scan.starred.push(scan.terms.len().saturating_sub(1));
+        if scan.push_word() && segments.peek().is_some_and(|next| next.starts_with('*')) {
+            scan.starred.push(scan.emitted.saturating_sub(1));
         }
     }
     scan.flush_run();
-    scan
+    scan.starred
 }
 
-struct Scan {
+struct Scan<F> {
     purpose: Purpose,
-    terms: Vec<Term>,
+    emit: F,
+    emitted: usize,
     starred: Vec<usize>,
+    word: String,
     run: String,
+    units: Vec<(usize, usize)>,
+    lowered: String,
     next: u32,
 }
 
-impl Scan {
-    fn at(&self, offset: usize) -> u32 {
-        self.next
-            .saturating_add(u32::try_from(offset).unwrap_or(u32::MAX))
-    }
-
-    fn push_word(&mut self, word: &mut String) -> bool {
-        let trimmed = between_alphanumeric_bases(word);
+impl<F: FnMut(&str, u32)> Scan<F> {
+    fn push_word(&mut self) -> bool {
+        let trimmed = between_alphanumeric_bases(&self.word);
         let pushed = !trimmed.is_empty();
         if pushed {
-            self.terms.push(Term {
-                text: trimmed.to_lowercase().nfkc().collect(),
-                position: self.next,
-            });
-            self.next = self.at(1);
+            self.lowered.clear();
+            if trimmed.contains('\u{3a3}') {
+                self.lowered.extend(trimmed.to_lowercase().nfkc());
+            } else {
+                self.lowered
+                    .extend(trimmed.chars().flat_map(char::to_lowercase).nfkc());
+            }
+            (self.emit)(&self.lowered, self.next);
+            self.emitted += 1;
+            self.next = after(self.next, 1);
         }
-        word.clear();
+        self.word.clear();
         pushed
     }
 
@@ -253,47 +284,58 @@ impl Scan {
             let trimmed = word.trim_matches(|character: char| !character.is_ascii_alphanumeric());
             pushed = !trimmed.is_empty();
             if pushed {
-                let text = trimmed
-                    .chars()
-                    .filter(|character| !character.is_control())
-                    .map(|character| character.to_ascii_lowercase())
-                    .collect();
-                self.terms.push(Term {
-                    text,
-                    position: self.next,
-                });
-                self.next = self.at(1);
+                if trimmed
+                    .bytes()
+                    .any(|byte| byte.is_ascii_uppercase() || byte.is_ascii_control())
+                {
+                    self.lowered.clear();
+                    self.lowered.extend(
+                        trimmed
+                            .chars()
+                            .filter(|character| !character.is_control())
+                            .map(|character| character.to_ascii_lowercase()),
+                    );
+                    (self.emit)(&self.lowered, self.next);
+                } else {
+                    (self.emit)(trimmed, self.next);
+                }
+                self.emitted += 1;
+                self.next = after(self.next, 1);
             }
         }
         pushed
     }
 
     fn flush_run(&mut self) {
-        let run = std::mem::take(&mut self.run);
-        let units: Vec<&str> = run.graphemes(true).flat_map(split_before_hangul).collect();
-        if let [single] = units.as_slice() {
-            self.terms.push(Term {
-                text: (*single).to_owned(),
-                position: self.next,
-            });
+        self.units.clear();
+        for (at, cluster) in self.run.grapheme_indices(true) {
+            split_before_hangul(at, cluster, &mut self.units);
+        }
+        let next = self.next;
+        if let [(start, end)] = self.units[..] {
+            (self.emit)(&self.run[start..end], next);
+            self.emitted += 1;
         } else {
-            for (offset, pair) in units.windows(2).enumerate() {
-                self.terms.push(Term {
-                    text: pair.concat(),
-                    position: self.at(offset),
-                });
+            for (offset, pair) in self.units.windows(2).enumerate() {
+                if let [(start, _), (_, end)] = *pair {
+                    (self.emit)(&self.run[start..end], after(next, offset));
+                    self.emitted += 1;
+                }
             }
             if self.purpose == Purpose::Document {
-                for (offset, unit) in units.iter().enumerate() {
-                    self.terms.push(Term {
-                        text: (*unit).to_owned(),
-                        position: self.at(offset),
-                    });
+                for (offset, &(start, end)) in self.units.iter().enumerate() {
+                    (self.emit)(&self.run[start..end], after(next, offset));
+                    self.emitted += 1;
                 }
             }
         }
-        self.next = self.at(units.len());
+        self.next = after(next, self.units.len());
+        self.run.clear();
     }
+}
+
+fn after(position: u32, offset: usize) -> u32 {
+    position.saturating_add(u32::try_from(offset).unwrap_or(u32::MAX))
 }
 
 fn between_alphanumeric_bases(word: &str) -> &str {
@@ -349,17 +391,15 @@ fn starts_run(character: char) -> bool {
     is_paired_script(character) && !character.is_numeric() && character.is_alphabetic()
 }
 
-fn split_before_hangul(cluster: &str) -> Vec<&str> {
-    let mut units = Vec::new();
+fn split_before_hangul(offset: usize, cluster: &str, units: &mut Vec<(usize, usize)>) {
     let mut start = 0;
     for (at, character) in cluster.char_indices().skip(1) {
         if is_hangul(character) {
-            units.extend(cluster.get(start..at));
+            units.push((offset + start, offset + at));
             start = at;
         }
     }
-    units.extend(cluster.get(start..));
-    units
+    units.push((offset + start, offset + cluster.len()));
 }
 
 fn is_hangul(character: char) -> bool {

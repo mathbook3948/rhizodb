@@ -65,7 +65,18 @@ impl<T> Measured<T> {
         self.measure.get().copied()
     }
 
-    fn remember(&mut self, measure: Measure) {
+    /// Whether this value's measure is known already.
+    pub(crate) fn is_measured(&self) -> bool {
+        self.measure.get().is_some()
+    }
+
+    /// Keeps `measure` without changing the value, which must be what measuring it would give.
+    pub(crate) fn learn(&self, measure: Measure) {
+        let _ = self.measure.set(measure);
+    }
+
+    /// Keeps `measure`, which must be what measuring this value would give.
+    pub(crate) fn remember(&mut self, measure: Measure) {
         self.measure = OnceLock::from(measure);
     }
 }
@@ -142,6 +153,13 @@ impl Datum {
         Datum::List(Arc::new(Measured::new(items)))
     }
 
+    /// The list of `items`, whose measure is `measure`.
+    pub(crate) fn measured_list(items: Vec<Datum>, measure: Measure) -> Self {
+        let mut list = Measured::new(items);
+        list.remember(measure);
+        Datum::List(Arc::new(list))
+    }
+
     /// The map of `entries`, not yet measured.
     pub(crate) fn map(entries: BTreeMap<Arc<str>, Datum>) -> Self {
         Datum::Map(Arc::new(Measured::new(entries)))
@@ -197,6 +215,7 @@ pub(crate) struct Limits {
     pub(crate) items: usize,
     pub(crate) bytes: usize,
     pub(crate) query_bytes: usize,
+    pub(crate) query_time: Option<std::time::Duration>,
 }
 
 impl Default for Limits {
@@ -205,6 +224,7 @@ impl Default for Limits {
             items: 10_000_000,
             bytes: 1 << 28,
             query_bytes: 1 << 30,
+            query_time: None,
         }
     }
 }
@@ -320,10 +340,7 @@ impl Limits {
         list: &mut Arc<Measured<Vec<Datum>>>,
         tail: Arc<Measured<Vec<Datum>>>,
     ) -> Result<(), Error> {
-        let mut grown = measure_list(list, MAX_NESTING)?;
-        let added = measure_list(&tail, MAX_NESTING)?;
-        grown.size = self.joined(grown.size, added.size)?;
-        grown.depth = grown.depth.max(added.depth);
+        let grown = self.with_items(list, &tail)?;
         let list = Arc::make_mut(list);
         match Arc::try_unwrap(tail) {
             Ok(tail) => list.extend(tail.into_inner()),
@@ -333,7 +350,27 @@ impl Limits {
         Ok(())
     }
 
-    fn with_item(self, list: &Measured<Vec<Datum>>, item: &Datum) -> Result<Measure, Error> {
+    /// The measure of `list` with the items of `tail` appended, or the error
+    /// [`Limits::extend`] gives when that would pass these limits.
+    pub(crate) fn with_items(
+        self,
+        list: &Measured<Vec<Datum>>,
+        tail: &Measured<Vec<Datum>>,
+    ) -> Result<Measure, Error> {
+        let mut grown = measure_list(list, MAX_NESTING)?;
+        let added = measure_list(tail, MAX_NESTING)?;
+        grown.size = self.joined(grown.size, added.size)?;
+        grown.depth = grown.depth.max(added.depth);
+        Ok(grown)
+    }
+
+    /// The measure of `list` with `item` added, or the error [`Limits::push`] gives when that
+    /// would pass these limits or nest too deeply.
+    pub(crate) fn with_item(
+        self,
+        list: &Measured<Vec<Datum>>,
+        item: &Datum,
+    ) -> Result<Measure, Error> {
         let mut grown = measure_list(list, MAX_NESTING)?;
         let added = measure(item, MAX_NESTING - 1)?;
         grown.size = self.joined(grown.size, item_size(added))?;
@@ -418,6 +455,30 @@ impl Measure {
     fn add(&mut self, size: Size, child_depth: usize) {
         self.size = self.size.plus(size);
         self.depth = self.depth.max(child_depth.saturating_add(1));
+    }
+
+    /// The measure of a list of `items`, which a query measures a part at a time when it
+    /// measures a long list.
+    pub(crate) fn of_items(items: &[Datum]) -> Result<Measure, Error> {
+        let children = MAX_NESTING - 1;
+        let mut total = Measure {
+            size: Size::default(),
+            depth: 1,
+        };
+        for item in items {
+            let child = measure(item, children)?;
+            total.add(item_size(child), child.depth);
+        }
+        Ok(total)
+    }
+
+    /// The measure of a list that holds the items of a list of this measure and then those of
+    /// a list of measure `other`.
+    pub(crate) fn then(self, other: Measure) -> Measure {
+        Measure {
+            size: self.size.plus(other.size),
+            depth: self.depth.max(other.depth),
+        }
     }
 }
 
@@ -664,6 +725,7 @@ fn shared_key(keys: &mut Vec<Arc<str>>, key: &str) -> Arc<str> {
 /// string, and the IDs of a path. A list or map counts every item and entry through each list
 /// and map nested in it when `deep` is set, and nothing otherwise, since rows share lists and
 /// maps without copying them.
+#[inline]
 pub(crate) fn heap_bytes(value: &Datum, deep: bool) -> usize {
     match value {
         Datum::String(text) => text.len(),

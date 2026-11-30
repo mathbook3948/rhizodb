@@ -32,6 +32,7 @@ use super::plan::ReadClause;
 use super::plan::Slot;
 use super::plan::UpdateClause;
 use super::seek;
+use super::stop::stopped;
 
 const MAX_STREAMED_STAGES: usize = 32;
 
@@ -88,7 +89,8 @@ pub(crate) struct Sorted<'c> {
     pub(crate) kept: usize,
     seen: Option<KeySet>,
     heap: BinaryHeap<Ranked<'c>>,
-    /// The sort keys of the row it reads, reused from row to row.
+    /// The sort keys of the row it reads, reused from row to row, with a null for each key that
+    /// only names a slot of the row, which ranks by the row's own slot instead of a copy of it.
     pub(crate) keys: Vec<Datum>,
     /// How many rows it ranked, which gives each the position that breaks ties.
     pub(crate) ranked: usize,
@@ -110,8 +112,8 @@ impl Ord for Ranked<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
         rank(
             self.order_by,
-            (&self.keys, self.position),
-            (&other.keys, other.position),
+            (&self.keys, &self.row, self.position),
+            (&other.keys, &other.row, other.position),
         )
     }
 }
@@ -146,8 +148,8 @@ impl<'c> Sorted<'c> {
         } else if let Some(mut last) = self.heap.peek_mut()
             && rank(
                 order_by,
-                (&self.keys, position),
-                (&last.keys, last.position),
+                (&self.keys, &row, position),
+                (&last.keys, &last.row, last.position),
             ) == Ordering::Less
         {
             std::mem::swap(&mut last.keys, &mut self.keys);
@@ -178,6 +180,20 @@ struct Stream<'s, 'e, T: ReadTransaction> {
     /// The stage the first error came from.
     pub(crate) failed: Option<usize>,
     sink: &'s mut dyn FnMut(Row) -> Result<bool, Error>,
+}
+
+impl<T: ReadTransaction> Stream<'_, '_, T> {
+    /// What a streamed run that failed with `error` gives: the error when applying the clauses in
+    /// turn raises it too or when the query was stopped, and otherwise a run that starts over in
+    /// turn. Kept out of [`Env::each_row`], whose frame stays on the stack while a subquery runs.
+    #[inline(never)]
+    pub(crate) fn after_error(&self, error: Error) -> Result<Streamed, Error> {
+        match self.failed {
+            Some(at) if self.exact(at) => Err(error),
+            _ if stopped(&error) => Err(error),
+            _ => Ok(Streamed::Redo),
+        }
+    }
 }
 
 impl<T: ReadTransaction> Env<'_, T> {
@@ -268,7 +284,10 @@ impl<T: ReadTransaction> Env<'_, T> {
         sink: &mut dyn FnMut(Row, bool) -> Result<bool, Error>,
     ) -> Result<Streamed, Error> {
         let outer = self.streaming.get();
-        if outer + clauses.len() > MAX_STREAMED_STAGES {
+        let nested = usize::try_from(outer)
+            .unwrap_or(usize::MAX)
+            .saturating_add(clauses.len());
+        if nested > MAX_STREAMED_STAGES {
             return Ok(Streamed::Redo);
         }
         let Some((stages, exact)) = self.stages(clauses, rows.len() == 1) else {
@@ -282,17 +301,15 @@ impl<T: ReadTransaction> Env<'_, T> {
             failed: None,
             sink: &mut sink,
         };
-        self.streaming.set(outer + clauses.len());
+        self.streaming
+            .set(u32::try_from(nested).unwrap_or(u32::MAX));
         let held = self.held.get();
         let ran = stream.run(rows);
         self.held.set(held);
         self.streaming.set(outer);
         match ran {
             Ok(()) => Ok(Streamed::Done),
-            Err(error) => match stream.failed {
-                Some(at) if stream.exact(at) => Err(error),
-                _ => Ok(Streamed::Redo),
-            },
+            Err(error) => stream.after_error(error),
         }
     }
 
@@ -540,6 +557,9 @@ impl<'s, T: ReadTransaction> Stream<'s, '_, T> {
             for item in range_items(args, env.limits)?.into_iter().flatten() {
                 let mut next = row.clone().into_owned();
                 set(&mut next, slot, Datum::Integer(item));
+                if env.stops(1) {
+                    return env.stopped();
+                }
                 if !self.push(at + 1, Cow::Owned(next))? {
                     return Ok(false);
                 }
@@ -554,6 +574,9 @@ impl<'s, T: ReadTransaction> Stream<'s, '_, T> {
         for item in items.iter() {
             let mut next = row.clone().into_owned();
             set(&mut next, slot, item.clone());
+            if env.stops(1) {
+                return env.stopped();
+            }
             if !self.push(at + 1, Cow::Owned(next))? {
                 return Ok(false);
             }
@@ -656,7 +679,7 @@ impl<'s, T: ReadTransaction> Stream<'s, '_, T> {
             match first_seen(env, seen, projection, &row) {
                 Seen::First => {}
                 Seen::Again => return Ok(true),
-                Seen::Over => return Err(env.exceeded()),
+                Seen::Over => return env.exceeded(),
             }
         }
         let index = plain.passed;
@@ -699,7 +722,11 @@ pub(crate) fn sort_row<'c, T: ReadTransaction>(
     }
     sorted.keys.clear();
     for (expr, _) in &projection.order_by {
-        match env.eval(expr, &row) {
+        let key = match expr {
+            Expr::Slot(_) => Ok(Datum::Null),
+            _ => env.eval(expr, &row),
+        };
+        match key {
             Ok(key) => sorted.keys.push(key),
             Err(error) => {
                 sorted.failed = Some(error);

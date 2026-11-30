@@ -17,6 +17,7 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 - Streaming results will come as a separate cursor type returned by new methods, whose rows can fail one by one, while `execute` keeps returning `QueryResult`.
 - New database settings go on `OpenOptions`, and `Database::open` stays the same as opening with the default options.
 - A query fails with `ErrorKind::QueryMemoryExceeded` instead of aborting the host once it would hold more bytes of rows at once than `OpenOptions::max_query_bytes` allows, so a hostile or mistaken query cannot take the host down by memory.
+- A host stops queries with `OpenOptions::max_query_time`, off by default, and `Database::interrupt`, which stops every query of that handle running when it is called, and each has an error kind of its own.
 - Procedures register through a shared reference at any time, so a database inside an `Arc` can still gain them.
 - `NodeId` and `RelationshipId` convert to and from `u64`, so a host can store an ID and compare it later.
 - Functions that only the fuzz targets call exist only under `cfg(fuzzing)`, which cargo-fuzz sets, so no cargo feature exposes them and they are not part of the API.

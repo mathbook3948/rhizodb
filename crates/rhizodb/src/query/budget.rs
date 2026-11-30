@@ -57,9 +57,15 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// recursive callers no error to carry, so their frames stay small.
     #[inline(never)]
     pub(crate) fn enter(&self, rows: &[Row]) -> Mark {
+        self.enter_counted(rows_bytes(rows))
+    }
+
+    /// [`Env::enter`] for rows that [`Env::settle`] already counted as the bytes it returned, so
+    /// a clause that reads the rows of the clause before it does not walk them again.
+    pub(crate) fn enter_counted(&self, input: usize) -> Mark {
         let mark = Mark {
             base: self.held.get(),
-            input: rows_bytes(rows),
+            input,
         };
         self.held.set(mark.base.saturating_add(mark.input));
         mark
@@ -67,23 +73,35 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     /// Counts the rows in `result` that a clause entered at `mark` gave, turning it into an error
     /// when they pass what the query may hold, and then forgets what the clause counted, since it
-    /// held it only while it ran.
+    /// held it only while it ran. The rows the clause read are gone by then, since it took them
+    /// and either gave them on, as a projection does once it sets its items in them, or dropped
+    /// them, so the rows it gave count alone.
+    /// Says how many bytes the rows it gave count for, which [`Env::enter_counted`] takes for the
+    /// clause that reads them next, or nothing once the clause failed.
     #[inline(never)]
-    pub(crate) fn settle<A>(&self, mark: Mark, result: &mut Result<(Vec<Row>, A), Error>) {
+    pub(crate) fn settle<A>(
+        &self,
+        mark: Mark,
+        result: &mut Result<(Vec<Row>, A), Error>,
+    ) -> Option<usize> {
+        let mut counted = None;
         if let Ok((out, _)) = result {
-            self.held.set(mark.base.saturating_add(mark.input));
-            if let Err(error) = self.charge(rows_bytes(out)) {
-                *result = Err(error);
+            self.held.set(mark.base);
+            let bytes = rows_bytes(out);
+            match self.charge(bytes) {
+                Ok(()) => counted = Some(bytes),
+                Err(error) => *result = Err(error),
             }
         }
         self.held.set(mark.base);
+        counted
     }
 
     /// [`Env::settle`] for a clause that gives rows alone.
     #[inline(never)]
     pub(crate) fn settle_rows(&self, mark: Mark, result: &mut Result<Vec<Row>, Error>) {
         if let Ok(out) = result {
-            self.held.set(mark.base.saturating_add(mark.input));
+            self.held.set(mark.base);
             if let Err(error) = self.charge(rows_bytes(out)) {
                 *result = Err(error);
             }
@@ -98,16 +116,17 @@ impl<T: ReadTransaction> Env<'_, T> {
         rows.iter().any(|row| self.hold(row).is_err())
     }
 
-    /// The error of a query that holds more than it may.
+    /// The error of a query that holds more than it may, as the whole result, which a caller
+    /// returns as it is without keeping an error of its own on the stack.
     #[cold]
     #[inline(never)]
-    pub(crate) fn exceeded(&self) -> Error {
-        check(self.limits, usize::MAX).err().unwrap_or_else(|| {
+    pub(crate) fn exceeded<R>(&self) -> Result<R, Error> {
+        Err(check(self.limits, usize::MAX).err().unwrap_or_else(|| {
             Error::new(
                 ErrorKind::QueryMemoryExceeded,
                 "a query held too many bytes of rows",
             )
-        })
+        }))
     }
 }
 
