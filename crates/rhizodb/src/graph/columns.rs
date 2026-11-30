@@ -236,6 +236,8 @@ impl Whole<'_> {
     }
 }
 
+const UNKNOWN_KEY: GraphError = GraphError::Corrupt("a property column key names no entry");
+
 const STRAY_CHUNK: GraphError =
     GraphError::Corrupt("a chunk of a property column part lies apart from the rest of its part");
 
@@ -247,7 +249,22 @@ impl Chunks {
         key: &'e [u8],
         bytes: &'e [u8],
     ) -> Result<Option<Whole<'e>>, GraphError> {
-        if let Ok(ColumnKey::Chunk { chunk, .. }) = parse_key(key) {
+        let chunk = match parse_key(key) {
+            Ok(ColumnKey::Chunk { chunk, .. }) => Some(chunk),
+            _ => None,
+        };
+        self.take_parsed(chunk, key, bytes)
+    }
+
+    /// [`Chunks::take`] for an entry whose key the caller has parsed: `chunk` is the chunk
+    /// number the key names, if it names one.
+    pub(crate) fn take_parsed<'e>(
+        &mut self,
+        chunk: Option<usize>,
+        key: &'e [u8],
+        bytes: &'e [u8],
+    ) -> Result<Option<Whole<'e>>, GraphError> {
+        if let Some(chunk) = chunk {
             let Some(gathered) = self.pending.as_mut() else {
                 return Err(STRAY_CHUNK);
             };
@@ -414,25 +431,27 @@ fn parse_segment_key(key: &[u8]) -> Option<ColumnKey> {
 
 /// The entry a column key names.
 pub(crate) fn parse_key(key: &[u8]) -> Result<ColumnKey, GraphError> {
-    let unknown = GraphError::Corrupt("a property column key names no entry");
     let group = |key: &[u8]| {
         let mut group = [0u8; 8];
         group.copy_from_slice(&key[1..9]);
         u64::from_be_bytes(group)
     };
     match (key.first(), key.len()) {
-        (Some(&SEGMENT_KIND), _) => parse_segment_key(key).ok_or(unknown),
+        (Some(&SEGMENT_KIND), _) => match parse_segment_key(key) {
+            Some(parsed) => Ok(parsed),
+            None => Err(UNKNOWN_KEY),
+        },
         (Some(&DELTA_KIND), DELTA_KEY) => {
             let slot = usize::from(u16::from_be_bytes([key[9], key[10]]));
             if slot >= SLOTS {
-                return Err(unknown);
+                return Err(UNKNOWN_KEY);
             }
             Ok(ColumnKey::Delta {
                 group: group(key),
                 slot,
             })
         }
-        _ => Err(unknown),
+        _ => Err(UNKNOWN_KEY),
     }
 }
 
@@ -1075,9 +1094,10 @@ impl<'a> SegmentRef<'a> {
                     0 => 0,
                     index => self.end_of(index - 1),
                 };
-                let value = bytes
-                    .get(layout.heap + start..layout.heap + self.end_of(index))
-                    .ok_or(VALUE_OUTSIDE)?;
+                let Some(value) = bytes.get(layout.heap + start..layout.heap + self.end_of(index))
+                else {
+                    return Err(VALUE_OUTSIDE);
+                };
                 if layout.kind == Kind::Str {
                     Cell::Str(Text(value))
                 } else {

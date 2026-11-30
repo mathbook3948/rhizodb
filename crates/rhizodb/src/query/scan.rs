@@ -1261,7 +1261,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                         None => Ok(Datum::Null),
                     }
                 })?;
-                self.charge(groups.take_retained())?;
+                let kept = groups.take_retained();
+                if kept > 0 {
+                    self.charge(kept)?;
+                }
                 Ok(true)
             })?;
         }
@@ -1416,7 +1419,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                             None => Ok(Datum::Null),
                         }
                     })?;
-                    self.charge(groups.take_retained())?;
+                    let kept = groups.take_retained();
+                    if kept > 0 {
+                        self.charge(kept)?;
+                    }
                 }
                 Ok(true)
             },

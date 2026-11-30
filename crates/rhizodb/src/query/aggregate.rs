@@ -107,6 +107,7 @@ impl Default for Total {
 }
 
 impl Total {
+    #[inline]
     fn add(&mut self, value: &Datum) -> Result<(), Error> {
         let number = match value {
             Datum::Integer(value) => {
@@ -410,34 +411,40 @@ impl Accumulator {
         let mut kept: usize = 0;
         if !value.is_null() {
             function.admit(&value)?;
-            let bytes = size_of::<Datum>().saturating_add(heap_bytes(&value, true));
-            let ranked = matches!(function, AggregateFunction::Min | AggregateFunction::Max);
-            let fresh = ranked || !aggregate.distinct || self.seen.insert(&value);
-            if fresh && aggregate.distinct && !ranked {
-                kept = kept.saturating_add(bytes);
-            }
-            if fresh {
-                match function {
-                    AggregateFunction::Min | AggregateFunction::Max => {
-                        self.offer(aggregate, value);
+            match function {
+                AggregateFunction::Min | AggregateFunction::Max => {
+                    self.offer(aggregate, value);
+                }
+                AggregateFunction::Count if !aggregate.distinct => self.counted += 1,
+                AggregateFunction::Sum | AggregateFunction::Avg
+                    if !aggregate.distinct && !partial =>
+                {
+                    self.total.add(&value)?;
+                }
+                _ if aggregate.distinct && !self.seen.insert(&value) => {}
+                _ => {
+                    let held = match function {
+                        AggregateFunction::Count => partial && aggregate.distinct,
+                        AggregateFunction::Sum | AggregateFunction::Avg => partial,
+                        _ => true,
+                    };
+                    let copies = usize::from(aggregate.distinct) + usize::from(held);
+                    if copies > 0 {
+                        kept = size_of::<Datum>()
+                            .saturating_add(heap_bytes(&value, true))
+                            .saturating_mul(copies);
                     }
-                    AggregateFunction::Count if partial && aggregate.distinct => {
-                        kept = kept.saturating_add(bytes);
-                        self.values.push(value);
-                    }
-                    AggregateFunction::Count => self.counted += 1,
-                    AggregateFunction::Sum | AggregateFunction::Avg if partial => {
-                        kept = kept.saturating_add(bytes);
-                        self.values.push(value);
-                    }
-                    AggregateFunction::Sum | AggregateFunction::Avg => self.total.add(&value)?,
-                    AggregateFunction::Collect => {
-                        kept = kept.saturating_add(bytes);
-                        self.list.push(value)?;
-                    }
-                    _ => {
-                        kept = kept.saturating_add(bytes);
-                        self.values.push(value);
+                    match function {
+                        AggregateFunction::Count if held => self.values.push(value),
+                        AggregateFunction::Count => self.counted += 1,
+                        AggregateFunction::Sum | AggregateFunction::Avg if held => {
+                            self.values.push(value);
+                        }
+                        AggregateFunction::Sum | AggregateFunction::Avg => {
+                            self.total.add(&value)?;
+                        }
+                        AggregateFunction::Collect => self.list.push(value)?,
+                        _ => self.values.push(value),
                     }
                 }
             }
@@ -638,3 +645,7 @@ fn percentile_of(
         numbers[lower] + (numbers[upper.min(last)] - numbers[lower]) * fraction,
     ))
 }
+
+#[cfg(test)]
+#[path = "aggregate.test.rs"]
+mod tests;
