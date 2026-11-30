@@ -156,6 +156,12 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A key longer than 1 KiB lives in a run too, and its cell keeps its first 64 bytes after the page prefix, so most comparisons read no run.
 - An item larger than an extent is a chain of runs, each naming the next run and the slot of its extent.
 - A chained item is placed from its last run to its first, so the first run of a catalog lies in an open extent the header names.
+- A long key or value is split into whole extents of payload and then, when the rest is longer than a quarter of an extent less one block, runs of that size and a last run, so no run of it takes more than that and less than a whole extent, and runs of other items fill the room each one leaves.
+- The catalog keeps whole extents and one rest, since it is read from its first run before the extent table.
+- A file written before that split holds each key and value as whole extents and one rest, which reads and frees as before.
+- The split comes with engine format minor 5, so a build before it refuses a file that may hold split runs instead of reading them as damaged.
+- A pointer to an item checks its length against its first run before it counts its runs, and a compaction checks that the lengths of all of a table's long values together fit the file before it plans their runs, since valid values never share a byte, so damaged lengths fail as corrupt data.
+- Freeing an item follows its chain through the run headers, at most as many runs as its length allows under either split, and fails as corrupt data on a run that is not live, a chain longer than that, or one that ends before its length.
 - A run's header names its table, its role, and the first bytes, length, and hash of the key it belongs to.
 - Each page owns the runs of its long keys, which are rewritten with it, while a value's run stays until its entry changes.
 - A checkpoint packs cells greedily on the rightmost path of a table, so appends leave full pages, and spreads cells evenly elsewhere.
@@ -185,6 +191,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A checkpoint cuts the file after the last written block of the last extent in use when the slots after it are free and unread, both before it writes and once its header is durable.
 - An open drops the free slots after the last extent in use from the extent table, so the work of finding free slots grows with the file and not with a count a damaged catalog records, and an extent that starts past the end of the file fails the open as corrupt data.
 - `compact` writes every commit into the file, then copies every table into new full pages twice, so the first copy empties every old extent and the second fills the lowest free slots.
+- Each copy of a table places the runs of all its long values largest first before it writes any, so the longest runs take empty extents and the shorter ones fill the room they leave.
 - After each checkpoint, a clean close's included, the engine compacts the file when it holds more than twice its live data plus one extent, and has grown by its live data since the last compaction, so a file that has lost most of its data gives the space back by the time it closes.
 - A clean close that compacted writes one more clean header, so the file it leaves needs no log.
 - The extent in that bound is the room of the open extent, which a compaction cannot give back, so a small file that compaction cannot shrink is not compacted at every open.
@@ -192,7 +199,8 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - An automatic compaction waits while a snapshot or a write holds a tree older than the durable one, since its second copy could reuse no slot its first copy empties, and the background thread starts it once those trees are gone, while inline checkpoints try again at the next checkpoint.
 - A commit holds no tree of its own while it starts a checkpoint, so an inline compaction can reuse every slot it empties.
 - Each copy of a compaction, `compact`'s included, is left out while a snapshot or a read of any process of the file holds a tree older than the durable one and the slots the copy may reuse cannot hold the live data, since the copy could free no slot before that tree goes and would only grow the file, and the compaction is then due again once that tree is gone.
-- In a session, each copy first waits up to two polls of the other processes' follow threads for every other process to adopt the newest checkpoint, since an idle process adopts it within a poll and until it does the slots that checkpoint freed stay out of reuse, so without the wait a compaction's second copy could never reuse what its first emptied.
+- In a session, each copy, and the trim after the last one, first waits up to three polls of the other processes' follow threads for every other process to adopt the newest checkpoint, since an idle process adopts it within a poll and until it does the slots that checkpoint freed stay out of reuse, so without the wait a compaction's second copy could never reuse what its first emptied, nor its trim cut off what its last copy emptied.
+- The wait stops once half of it, a poll and a half outside unit tests, passed with no other process moving, since an idle process whose poll falls late in the wait still adopts within that half, while a process that holds an older tree for a read of its own adopts nothing that frees it.
 - A checkpoint freezes the memtable under the writer lock, writes the frozen versions into the file, syncs it, and writes and syncs the other header slot.
 - A checkpoint makes its work durable in stages: once a stage has freed an eighth of the file's live blocks, and at least 256, it syncs the file and writes a header, so the next stage reuses the blocks it freed and a rewrite of most of the file does not double it.
 - A table's changes are cut into parts of at most a stage's blocks, in keys and in bytes, only when its tree already holds entries, so a load into empty tables writes no extra pages.

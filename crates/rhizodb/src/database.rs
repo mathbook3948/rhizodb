@@ -436,6 +436,33 @@ impl OpenOptions {
         self
     }
 
+    /// How long one query may run, counted from when it starts to run, which is not limited by
+    /// default. A query still running then fails with
+    /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut) at its next look at the
+    /// clock, which comes at least every few thousand steps of its work, such as the
+    /// relationships a match follows, the rows a scan reads, and the items `UNWIND` or a list
+    /// expression goes through. A query that updates the graph then rolls back as any failed
+    /// query does. A sort, a commit, and the body of a host procedure run to their end before
+    /// the query looks again, and a query that must stop by then still fails rather than return
+    /// its rows. A zero time fails every query before it reads anything.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::OpenOptions;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = OpenOptions::new().max_query_time(Duration::ZERO).in_memory()?;
+    /// let error = db.execute("RETURN 1", &Parameters::new()).unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::QueryTimedOut);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn max_query_time(mut self, time: std::time::Duration) -> Self {
+        self.limits.query_time = Some(time);
+        self
+    }
+
     /// How many bytes one line of a dump may hold for [`Database::import`], counting a carriage
     /// return before its line feed but not the line feed, which is not limited by default. A
     /// line that passes it fails with [`ErrorKind::InvalidDump`](crate::ErrorKind::InvalidDump)
@@ -718,6 +745,27 @@ impl Database {
     /// ```
     pub fn execute(&self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         query::execute(&self.graph, &self.statements, query, parameters)
+    }
+
+    /// Stops every query running on this handle when it is called, in any thread and
+    /// transaction: each fails with
+    /// [`ErrorKind::QueryInterrupted`](crate::ErrorKind::QueryInterrupted) at its next look,
+    /// which [`OpenOptions::max_query_time`] describes, and a query that updates the graph rolls
+    /// back as any failed query does. A query that starts after the call runs as usual. It
+    /// reaches only the queries of this `Database` in this process, not those of other processes
+    /// that share the file, and it does not stop a commit or the body of a host procedure.
+    pub fn interrupt(&self) {
+        self.statements.interrupt();
+    }
+
+    /// Makes the queries that start from now on stop after `steps` steps of work, or never with
+    /// `None`, and gives the steps left, which every step of every query counts down.
+    #[cfg(test)]
+    pub(crate) fn interrupt_after(
+        &self,
+        steps: Option<i64>,
+    ) -> Option<std::sync::Arc<std::sync::atomic::AtomicI64>> {
+        self.statements.interrupt_after(steps)
     }
 
     /// Begins a read transaction, which sees the graph as it was committed at this moment for as
@@ -1237,7 +1285,7 @@ impl Database {
     /// process, or of another process of its [multi-process](OpenOptions::multi_process)
     /// session, holds an older state, the space that state reaches stays in use, so when the free
     /// space it leaves cannot hold the live data, the move waits for a checkpoint after that
-    /// state is let go, rather than growing the file. In a session it first waits up to 200 ms
+    /// state is let go, rather than growing the file. In a session it first waits up to 300 ms
     /// for the other processes to adopt its checkpoints, which an idle process does within that
     /// time. It still returns `Ok(())` then, having
     /// written every commit into the file and cut off the free space at its end, and

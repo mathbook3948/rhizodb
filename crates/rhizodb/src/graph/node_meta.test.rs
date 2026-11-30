@@ -268,7 +268,35 @@ fn check_label_sets(
             "a label set is stored twice"
         );
     }
-    prop_assert_eq!(&sets, &model.label_sets, "stored label sets");
+    let mut by_labels = 0;
+    for (_, value) in read
+        .transaction
+        .scan_prefix(Table::LabelSetByTokens, &[])
+        .unwrap()
+    {
+        let (set, groups) = meta::parse_set_uses(&value).unwrap();
+        prop_assert!(groups > 0, "label set {} is kept for no row group", set.0);
+        by_labels += 1;
+    }
+    prop_assert_eq!(by_labels, stored.len(), "label sets by labels and by ID");
+    let live: BTreeSet<Labels> = model
+        .nodes
+        .values()
+        .map(|(labels, _)| labels.clone())
+        .filter(|labels| !labels.is_empty())
+        .collect();
+    prop_assert!(
+        live.is_subset(&sets),
+        "stored label sets {:?} miss a live one of {:?}",
+        sets,
+        live
+    );
+    prop_assert!(
+        sets.is_subset(&model.label_sets),
+        "stored label sets {:?} hold one no committed node had of {:?}",
+        sets,
+        model.label_sets
+    );
     Ok(())
 }
 
@@ -435,6 +463,50 @@ proptest! {
     ) {
         run(&ops)?;
     }
+}
+
+#[test]
+fn a_label_set_no_node_holds_once_committed_is_no_longer_stored() {
+    run(&[
+        Op::Create {
+            labels: 1,
+            value: None,
+        },
+        Op::Commit,
+        Op::Delete(0),
+        Op::SetValue(160, -66),
+        Op::Commit,
+        Op::Reopen,
+        Op::Create {
+            labels: 1,
+            value: Some(3),
+        },
+        Op::Check,
+        Op::Crash(7),
+        Op::Check,
+    ])
+    .unwrap();
+    run(&[
+        Op::Create {
+            labels: 0,
+            value: None,
+        },
+        Op::Create {
+            labels: 14,
+            value: None,
+        },
+        Op::Commit,
+        Op::RemoveLabel(4006683081155633135, 1),
+        Op::CreateMany {
+            count: 64,
+            labels: 0,
+        },
+        Op::Commit,
+        Op::Reopen,
+        Op::AddLabel(1, 1),
+        Op::Check,
+    ])
+    .unwrap();
 }
 
 fn single_commits(rounds: usize, seed: u64) -> Result<(), TestCaseError> {

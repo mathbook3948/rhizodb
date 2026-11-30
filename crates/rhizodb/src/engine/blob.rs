@@ -91,14 +91,55 @@ pub(crate) fn run_blocks(payload: usize) -> u32 {
     (RUN_HEADER + payload).div_ceil(BLOCK) as u32
 }
 
-/// The payload of each run of an item of `length` bytes: whole extents of payload, then the
+/// The most payload a run one block short of a quarter of an extent holds, so four such runs and
+/// the last runs of their items fill an extent.
+pub(crate) const PIECE_PAYLOAD: usize = (EXTENT_BLOCKS / 4 - 1) as usize * BLOCK - RUN_HEADER;
+
+/// The payload of each run of a catalog of `length` bytes: whole extents of payload, then the
 /// rest.
-pub(crate) fn split_runs(length: usize) -> Vec<usize> {
+pub(crate) fn split_whole(length: usize) -> Vec<usize> {
     let mut runs = vec![RUN_PAYLOAD_LIMIT; length / RUN_PAYLOAD_LIMIT];
     if !length.is_multiple_of(RUN_PAYLOAD_LIMIT) || runs.is_empty() {
         runs.push(length % RUN_PAYLOAD_LIMIT);
     }
     runs
+}
+
+/// The payload of each run of a key or value of `length` bytes: whole extents of payload, then
+/// the rest, which a rest longer than [`PIECE_PAYLOAD`] splits into runs of that payload and the
+/// rest after them, so no run takes more than a quarter of an extent but less than all of one,
+/// which would leave the rest of its extent to runs shorter than itself.
+pub(crate) fn split_runs(length: usize) -> Vec<usize> {
+    let mut runs = split_whole(length);
+    if let Some(rest) = runs.pop() {
+        if rest > PIECE_PAYLOAD && rest < RUN_PAYLOAD_LIMIT {
+            runs.extend(std::iter::repeat_n(PIECE_PAYLOAD, rest / PIECE_PAYLOAD));
+            if !rest.is_multiple_of(PIECE_PAYLOAD) {
+                runs.push(rest % PIECE_PAYLOAD);
+            }
+        } else {
+            runs.push(rest);
+        }
+    }
+    runs
+}
+
+/// The most runs an item of `length` bytes takes, under [`split_runs`] or [`split_whole`], as
+/// files written before [`split_runs`] cut a rest in two hold items of the latter.
+pub(crate) fn most_runs(length: usize) -> usize {
+    length / RUN_PAYLOAD_LIMIT + RUN_PAYLOAD_LIMIT / PIECE_PAYLOAD + 2
+}
+
+/// Whether a pointer to an item of `length` bytes may name a first run of `blocks` blocks,
+/// under either split.
+pub(crate) fn first_run_fits(length: usize, blocks: u32) -> bool {
+    let whole = length.min(RUN_PAYLOAD_LIMIT);
+    let split = if length > PIECE_PAYLOAD && length < RUN_PAYLOAD_LIMIT {
+        PIECE_PAYLOAD
+    } else {
+        whole
+    };
+    blocks == run_blocks(whole) || blocks == run_blocks(split)
 }
 
 /// The owner fields of a run: the key's length, its first bytes, and its hash.

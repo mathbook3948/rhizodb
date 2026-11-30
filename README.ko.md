@@ -44,7 +44,7 @@ fn main() -> Result<(), rhizodb::Error> {
 
 아직 1.0 이전의 초기 개발 단계입니다. SQLite로 관계형 데이터베이스를 애플리케이션에 내장하듯, 그래프 데이터베이스를 내장하고 싶은 Rust 애플리케이션을 위해 만들고 있습니다.
 API나 디스크 포맷이 호환되지 않게 바뀌면 마이너 버전을 올리고 [CHANGELOG.md](https://github.com/mathbook3948/rhizodb/blob/main/CHANGELOG.md)에 기록합니다.
-이전 버전에서 만든 데이터베이스는 열 때 해당 파일이 그 자리에서 새 포맷으로 업그레이드됩니다.
+이전 버전에서 만든 데이터베이스는 이 버전이 처음 쓰기 모드로 열 때 그 자리에서 새 포맷으로 업그레이드됩니다.
 업그레이드가 백업에 어떤 영향을 주는지는 [업그레이드 안내](https://docs.rs/rhizodb/latest/rhizodb/#upgrades)를 참고하세요.
 Rust 1.100 이상이 필요합니다.
 

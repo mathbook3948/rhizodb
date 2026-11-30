@@ -1,6 +1,7 @@
 mod aggregate;
 mod bind;
 mod budget;
+mod build;
 mod builtin;
 mod cache;
 mod compare;
@@ -21,6 +22,7 @@ mod scalars;
 mod scan;
 mod seek;
 mod shape;
+pub(crate) mod stop;
 mod stream;
 mod taint;
 mod temporals;
@@ -55,6 +57,7 @@ pub(crate) use self::eval::float_text;
 pub(crate) use self::parallel::Parallelism;
 use self::parallel::Workers;
 use self::plan::Plan;
+use self::stop::Interrupts;
 
 /// The procedures that `CALL` reaches, the plans of the queries bound against them, and how many
 /// threads a read query may run on, which a database shares with its transactions. A plan is looked up, or bound and cached, while the
@@ -67,6 +70,7 @@ pub(crate) struct Statements {
     parallelism: Parallelism,
     limits: Limits,
     workers: Workers,
+    interrupts: Interrupts,
 }
 
 impl Statements {
@@ -76,6 +80,31 @@ impl Statements {
             limits,
             ..Self::default()
         }
+    }
+
+    /// Stops every query that started before this call.
+    pub(crate) fn interrupt(&self) {
+        self.interrupts.interrupt();
+    }
+
+    /// Makes the queries that start from now on stop after `steps` steps of work, or never with
+    /// `None`, to test where queries look at whether they must stop.
+    #[cfg(test)]
+    pub(crate) fn interrupt_after(
+        &self,
+        steps: Option<i64>,
+    ) -> Option<Arc<std::sync::atomic::AtomicI64>> {
+        let hook = steps.map(|steps| Arc::new(std::sync::atomic::AtomicI64::new(steps)));
+        *self
+            .interrupts
+            .hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = hook.clone();
+        hook
+    }
+
+    fn stop(&self) -> stop::Stop {
+        self.interrupts.stop(self.limits.query_time)
     }
 
     /// Makes `procedure` callable by its name, replacing any procedure of that name, and forgets
@@ -138,7 +167,7 @@ where
             &graph.read()?,
             program,
             &values,
-            &Clocks::for_own_transaction(),
+            &Clocks::for_own_transaction().stopping(statements.stop()),
             statements.limits,
             statements.parallelism,
             &statements.workers,
@@ -149,7 +178,7 @@ where
                 &mut tx,
                 program,
                 &values,
-                &Clocks::for_own_transaction(),
+                &Clocks::for_own_transaction().stopping(statements.stop()),
                 statements.limits,
             )?;
             tx.commit()?;
@@ -175,7 +204,7 @@ where
             tx,
             program,
             &values,
-            &Clocks::within(began),
+            &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
             statements.parallelism,
             &statements.workers,
@@ -202,14 +231,14 @@ pub(crate) fn execute_write<W: WriteTransaction>(
             tx,
             program,
             &values,
-            &Clocks::within(began),
+            &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
         ),
         Plan::Updating(program) => exec::run_write(
             tx,
             program,
             &values,
-            &Clocks::within(began),
+            &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
         ),
     }

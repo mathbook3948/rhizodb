@@ -25,6 +25,8 @@ use super::plan::MatchClause;
 use super::plan::NodePattern;
 use super::plan::Slot;
 use super::scan::row_at_a_time;
+use super::stop::Stop;
+use super::stop::first_steps;
 
 const MAGNITUDE_NO_SUM_ORDER_OVERFLOWS: u128 = i64::MAX as u128;
 const MAGNITUDE_EVERY_FLOAT_SUM_IS_EXACT: u128 = 1 << f64::MANTISSA_DIGITS;
@@ -204,8 +206,10 @@ impl Prepared {
     pub(crate) fn fold<T: ReadTransaction>(
         &self,
         tx: &GraphTx<T>,
+        stop: &Stop,
         chunks: Option<(Option<u64>, Option<u64>)>,
     ) -> Result<Partial, Halt> {
+        let ticks = first_steps();
         let target = match self.same {
             true => &self.source,
             false => &self.target,
@@ -218,6 +222,8 @@ impl Prepared {
         };
         let visit = |batch: &RelationshipBatch| {
             let present = batch.present;
+            stop.tick(&ticks, present.count_ones())
+                .map_err(Halt::Failed)?;
             let kept = match (&self.source, target) {
                 (Some(source), Some(target)) => fitting(present, |slot| {
                     source.holds(NodeId(batch.sources[slot]))
@@ -255,8 +261,9 @@ impl Prepared {
     pub(crate) fn fold_all<T: ReadTransaction>(
         &self,
         tx: &GraphTx<T>,
+        stop: &Stop,
     ) -> Result<Option<Partial>, Error> {
-        match self.fold(tx, None) {
+        match self.fold(tx, stop, None) {
             Ok(partial) => Ok(Some(partial)),
             Err(Halt::Unordered) => Ok(None),
             Err(Halt::Failed(error)) => Err(error),

@@ -185,3 +185,96 @@ fn what_the_aggregates_of_a_group_keep_counts_toward_the_budget() {
         assert_eq!(rows.rows().len(), 1);
     }
 }
+
+fn strings(db: &Database, text: &str, n: i64) -> Result<usize, ErrorKind> {
+    let parameters = Parameters::new()
+        .with("n", n)
+        .with("s", rhizodb::Value::String("x".repeat(1 << 20)));
+    db.execute(text, &parameters)
+        .map(|result| result.rows().len())
+        .map_err(|error| error.kind())
+}
+
+#[test]
+fn the_result_counts_each_string_of_its_rows_once() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(10 << 20)
+            .in_memory()
+            .unwrap();
+        let text = "UNWIND range(1, $n) AS i RETURN $s + toString(i)";
+        assert_eq!(strings(&db, text, 8), Ok(8), "{threads} threads");
+        assert_eq!(
+            strings(&db, text, 12),
+            Err(ErrorKind::QueryMemoryExceeded),
+            "{threads} threads"
+        );
+    }
+}
+
+#[test]
+fn a_clause_counts_the_rows_it_gives_once_the_rows_it_read_are_gone() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(10 << 20)
+            .in_memory()
+            .unwrap();
+        for text in [
+            "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v RETURN size(v)",
+            "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v ORDER BY v RETURN size(v)",
+        ] {
+            assert_eq!(strings(&db, text, 8), Ok(8), "{text} on {threads} threads");
+            assert_eq!(
+                strings(&db, text, 12),
+                Err(ErrorKind::QueryMemoryExceeded),
+                "{text} on {threads} threads"
+            );
+        }
+        assert_eq!(
+            strings(
+                &db,
+                "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v WITH v + 'k' AS w RETURN size(w)",
+                7
+            ),
+            Err(ErrorKind::QueryMemoryExceeded),
+            "a projection that copies each string holds both, on {threads} threads"
+        );
+    }
+}
+
+#[test]
+fn a_sort_counts_a_key_that_names_a_column_of_its_rows_once() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(10 << 20)
+            .in_memory()
+            .unwrap();
+        let text = "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v ORDER BY v DESC LIMIT 100 RETURN size(v)";
+        assert_eq!(strings(&db, text, 8), Ok(8), "{threads} threads");
+        assert_eq!(
+            strings(&db, text, 12),
+            Err(ErrorKind::QueryMemoryExceeded),
+            "{threads} threads"
+        );
+        for (text, expected) in [
+            (
+                "UNWIND [3, 1, 2] AS i WITH i, 'k' + toString(i) AS v ORDER BY v DESC RETURN i",
+                "[[Integer(3)], [Integer(2)], [Integer(1)]]",
+            ),
+            (
+                "UNWIND [3, 1, 2, 3] AS i WITH i, 'k' + toString(i) AS v ORDER BY v, i DESC LIMIT 3 RETURN i",
+                "[[Integer(1)], [Integer(2)], [Integer(3)]]",
+            ),
+            (
+                "UNWIND [2, 1, 3] AS i WITH i AS v ORDER BY -v RETURN v",
+                "[[Integer(3)], [Integer(2)], [Integer(1)]]",
+            ),
+        ] {
+            let ordered = db.execute(text, &none()).unwrap();
+            assert_eq!(format!("{:?}", ordered.rows()), expected, "{text}");
+        }
+    }
+}

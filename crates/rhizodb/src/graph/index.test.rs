@@ -413,7 +413,11 @@ fn opening_a_database_from_another_tokenizer_rebuilds_its_keyword_indexes() {
                 },
             },
         };
-        let old_output = Entry::Keyword(Document::from([("stale".to_owned(), vec![0, 1, 2])]));
+        let mut stale_terms = Occurrences::default();
+        for position in 0..3 {
+            stale_terms.push("stale", position);
+        }
+        let old_output = Entry::Keyword(stale_terms.finish());
         for (table, key, value) in index.rows(0, &old_output) {
             stale.put(table, &key, &value).unwrap();
         }
@@ -1821,5 +1825,116 @@ fn a_search_whose_index_names_a_node_that_does_not_exist_fails_as_corrupt_data()
             crate::error::ErrorKind::CorruptData,
             "{query}"
         );
+    }
+}
+
+#[test]
+fn keyword_index_rows_hold_the_bytes_they_always_held() {
+    use std::hash::Hasher as _;
+    let texts = [
+        "graph store graph",
+        "STRAßE ΟΔΟΣ İstanbul ǅemal ﬁne Ｘ²",
+        "서울에서 만나요 東京都に行く ภาษาไทย ㅋㅋㅋ",
+        "Hello, World!!! foo--bar...baz e-mail_me don't 3.14",
+        "Cafe\u{301} café a\u{0}b Ver\u{ad}si\u{2060}cherung",
+        "",
+        "!!!",
+    ];
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    let label = write.intern_token("Doc").unwrap();
+    let text = write.intern_token("text").unwrap();
+    let tags = write.intern_token("tags").unwrap();
+    let create = |write: &mut GraphTx<_>, at: usize| {
+        let mut properties = Properties::from([(
+            text,
+            PropertyValue::String(format!("{} w{}", texts[at % texts.len()], at % 37)),
+        )]);
+        if at.is_multiple_of(3) {
+            properties.insert(
+                tags,
+                PropertyValue::List(vec![
+                    PropertyValue::String(texts[(at + 1) % texts.len()].to_owned()),
+                    PropertyValue::Integer(7),
+                    PropertyValue::String(format!("tag{}", at % 5)),
+                ]),
+            );
+        }
+        write
+            .create_node(NodeRecord {
+                labels: [label].into(),
+                properties,
+            })
+            .unwrap()
+    };
+    let mut nodes: Vec<NodeId> = (0..300).map(|at| create(&mut write, at)).collect();
+    write
+        .create_keyword_index("words", IndexTarget::Label("Doc"), &["text", "tags"])
+        .unwrap();
+    write.commit().unwrap();
+    let mut write = graph.write().unwrap();
+    nodes.extend((300..420).map(|at| create(&mut write, at)));
+    for (at, node) in nodes.iter().enumerate().step_by(7) {
+        write
+            .set_node_property(
+                *node,
+                text,
+                PropertyValue::String(texts[(at + 2) % texts.len()].to_owned()),
+            )
+            .unwrap();
+    }
+    for node in nodes.iter().skip(5).step_by(11) {
+        write.delete_node(*node).unwrap();
+    }
+    write.commit().unwrap();
+    let read = graph.storage().begin_read().unwrap();
+    let mut hash = twox_hash::XxHash3_64::with_seed(0);
+    let mut rows = Vec::new();
+    for table in [
+        Table::KeywordDocuments,
+        Table::KeywordPostings,
+        Table::KeywordTotals,
+    ] {
+        let scanned = read.scan_prefix(table, &[]).unwrap();
+        rows.push(scanned.len());
+        for (key, value) in scanned {
+            for part in [key.as_slice(), value.as_slice()] {
+                hash.write(&part.len().to_be_bytes());
+                hash.write(part);
+            }
+        }
+    }
+    assert_eq!(rows, [382, 387, 1]);
+    assert_eq!(hash.finish(), 0x32bc_77ef_5618_bf3f);
+}
+
+proptest! {
+    #[test]
+    fn a_document_holds_each_term_once_with_its_positions_in_byte_order(
+        found in prop::collection::vec(
+            (
+                prop::collection::vec(prop::sample::select(&['a', 'b', '\u{0}', 'é', '가'][..]), 0..12),
+                0u32..6,
+            ),
+            0..40,
+        ),
+    ) {
+        let mut occurrences = Occurrences::default();
+        let mut expected: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+        for (characters, position) in &found {
+            let term: String = characters.iter().collect();
+            occurrences.push(&term, *position);
+            expected.entry(term).or_default().push(*position);
+        }
+        for positions in expected.values_mut() {
+            positions.sort_unstable();
+        }
+        let document = occurrences.finish();
+        let held: Vec<(String, Vec<u32>)> = document
+            .iter()
+            .map(|(term, positions)| (term.to_owned(), positions.to_vec()))
+            .collect();
+        prop_assert_eq!(document.len(), expected.len());
+        prop_assert_eq!(held, expected.into_iter().collect::<Vec<_>>());
     }
 }

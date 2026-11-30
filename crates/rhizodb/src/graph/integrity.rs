@@ -595,7 +595,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     let terms = document_length(document);
                     length += u64::from(terms);
                     let block = postings::block_of(element);
-                    for (term, positions) in document {
+                    for (term, positions) in document.iter() {
                         blocks
                             .entry(keys::posting_key(index.id, term, block))
                             .or_default()

@@ -107,6 +107,40 @@ fn items_split_into_runs_of_whole_extents() {
     assert_eq!(run_blocks(0), 1);
 }
 
+#[test]
+fn a_rest_longer_than_a_quarter_extent_splits_into_quarter_runs_and_a_last_run() {
+    let quarter = EXTENT_BLOCKS / 4 - 1;
+    assert_eq!(run_blocks(PIECE_PAYLOAD), quarter);
+    assert_eq!(split_runs(PIECE_PAYLOAD), [PIECE_PAYLOAD]);
+    assert_eq!(split_runs(PIECE_PAYLOAD + 1), [PIECE_PAYLOAD, 1]);
+    assert_eq!(split_runs(3 * PIECE_PAYLOAD), [PIECE_PAYLOAD; 3]);
+    assert_eq!(
+        split_runs(RUN_PAYLOAD_LIMIT + 2 * PIECE_PAYLOAD + 5),
+        [RUN_PAYLOAD_LIMIT, PIECE_PAYLOAD, PIECE_PAYLOAD, 5]
+    );
+    assert_eq!(split_whole(3 * PIECE_PAYLOAD), [3 * PIECE_PAYLOAD]);
+    for length in [
+        0,
+        PIECE_PAYLOAD + 1,
+        RUN_PAYLOAD_LIMIT - 1,
+        RUN_PAYLOAD_LIMIT,
+        3 * RUN_PAYLOAD_LIMIT - 1,
+    ] {
+        let runs = split_runs(length);
+        assert_eq!(runs.iter().sum::<usize>(), length);
+        assert!(runs.len() <= most_runs(length) && split_whole(length).len() <= most_runs(length));
+        assert!(
+            runs.iter()
+                .all(|&run| run <= PIECE_PAYLOAD || run == RUN_PAYLOAD_LIMIT),
+            "{length}: {runs:?}"
+        );
+        let first = |runs: &[usize]| run_blocks(runs[0]);
+        assert!(first_run_fits(length, first(&runs)));
+        assert!(first_run_fits(length, first(&split_whole(length))));
+    }
+    assert!(!first_run_fits(3 * PIECE_PAYLOAD, quarter + 1));
+}
+
 proptest! {
     #[test]
     #[ignore = "left out of mise run check, run by mise run random"]
@@ -128,5 +162,32 @@ proptest! {
         };
         header.seal(SEED, &mut blocks).unwrap();
         let _ = decode_run(SEED, &blocks, run(1), Role::Value);
+    }
+}
+
+#[test]
+fn the_first_run_of_any_length_is_found_without_building_its_runs() {
+    assert!(!first_run_fits(usize::MAX / 2, 1));
+    assert!(first_run_fits(usize::MAX / 2, EXTENT_BLOCKS));
+    assert!(!first_run_fits(usize::MAX, 0));
+    let mut lengths: Vec<usize> = (0..3 * RUN_PAYLOAD_LIMIT).step_by(997).collect();
+    lengths.extend([
+        PIECE_PAYLOAD,
+        PIECE_PAYLOAD + 1,
+        RUN_PAYLOAD_LIMIT - 1,
+        RUN_PAYLOAD_LIMIT,
+        RUN_PAYLOAD_LIMIT + 1,
+        2 * RUN_PAYLOAD_LIMIT,
+    ]);
+    for length in lengths {
+        let whole = run_blocks(split_whole(length)[0]);
+        let split = run_blocks(split_runs(length)[0]);
+        for blocks in 0..=EXTENT_BLOCKS + 1 {
+            assert_eq!(
+                first_run_fits(length, blocks),
+                blocks == whole || blocks == split,
+                "{length} bytes in {blocks} blocks"
+            );
+        }
     }
 }

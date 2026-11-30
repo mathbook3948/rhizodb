@@ -296,9 +296,17 @@ fn long_values(db: &Database, bytes: usize, count: i64, round: i64) {
 fn values_of_any_length_around_an_extent_pack_and_a_compaction_never_grows_the_file() {
     const MIB: usize = 1 << 20;
     const EXTENT: u64 = 4 << 20;
-    let packed = [1000 << 10, 4 * MIB, 4 * MIB + 1, 8 * MIB];
+    let packed = |stats: &rhizodb::DatabaseStats, bytes: usize, when: &str| {
+        assert!(
+            stats.file_bytes * 100 <= stats.live_bytes * 115 + EXTENT * 100,
+            "{bytes} bytes {when}: a file of {} for {} live",
+            stats.file_bytes,
+            stats.live_bytes
+        );
+    };
     for bytes in [
         1000 << 10,
+        1500 << 10,
         2 * MIB,
         2 * MIB + 1,
         3000 << 10,
@@ -310,23 +318,74 @@ fn values_of_any_length_around_an_extent_pack_and_a_compaction_never_grows_the_f
         let count = (16 * MIB / bytes).max(4) as i64;
         long_values(&db, bytes, count, 0);
         db.compact().unwrap();
-        let loaded = db.stats().unwrap();
-        if packed.contains(&bytes) {
-            assert!(
-                loaded.file_bytes * 100 <= loaded.live_bytes * 115 + EXTENT * 100,
-                "{bytes} bytes: a file of {} for {} live",
-                loaded.file_bytes,
-                loaded.live_bytes
-            );
-        }
+        packed(&db.stats().unwrap(), bytes, "after a load");
         long_values(&db, bytes, count, 1);
         let before = db.stats().unwrap().file_bytes;
         db.compact().unwrap();
-        let after = db.stats().unwrap().file_bytes;
+        let rewritten = db.stats().unwrap();
         assert!(
-            after <= before,
-            "{bytes} bytes: compacting grew the file from {before} to {after}"
+            rewritten.file_bytes <= before,
+            "{bytes} bytes: compacting grew the file from {before} to {}",
+            rewritten.file_bytes
         );
+        packed(&rewritten, bytes, "after a rewrite");
         db.check().unwrap();
     }
+}
+
+#[test]
+fn a_compaction_over_a_log_of_overwrites_and_deletes_leaves_no_free_extent_below_its_data() {
+    let ops: &[(&str, i64, usize)] = &[
+        ("delete", 9, 0),
+        ("delete", 10, 0),
+        ("delete", 9, 0),
+        ("put", 4, 2_101_248),
+        ("put", 2, 6_291_456),
+        ("put", 8, 2_097_153),
+        ("put", 9, 4_194_304),
+        ("compact", 0, 0),
+        ("put", 10, 2_093_056),
+        ("compact", 0, 0),
+        ("delete", 3, 0),
+        ("compact", 0, 0),
+        ("put", 9, 3_145_728),
+        ("put", 2, 2_093_056),
+        ("delete", 8, 0),
+        ("compact", 0, 0),
+        ("put", 0, 2_101_248),
+        ("put", 3, 3_145_728),
+        ("delete", 1, 0),
+        ("put", 4, 3_145_728),
+        ("put", 8, 4_194_305),
+        ("compact", 0, 0),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().join("graph.rhizodb")).unwrap();
+    for (at, (op, key, size)) in ops.iter().enumerate() {
+        match *op {
+            "delete" => {
+                db.execute(
+                    "MATCH (b:Blob {i: $i}) DELETE b",
+                    &Parameters::new().with("i", *key),
+                )
+                .unwrap();
+            }
+            "put" => {
+                let value = format!("{at:06}{}", "x".repeat(size - 6));
+                db.execute(
+                    "MERGE (b:Blob {i: $i}) SET b.v = $v",
+                    &Parameters::new().with("i", *key).with("v", value),
+                )
+                .unwrap();
+            }
+            _ => db.compact().unwrap(),
+        }
+    }
+    let stats = db.stats().unwrap();
+    assert_eq!(
+        stats.free_extents, 0,
+        "the compaction left {} free extents beside {} live ones in a file of {} bytes",
+        stats.free_extents, stats.live_extents, stats.file_bytes
+    );
+    db.check().unwrap();
 }

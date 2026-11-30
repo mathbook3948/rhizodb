@@ -458,8 +458,101 @@ pub(crate) struct Index {
 }
 
 /// A keyword document: the positions, in ascending order, at which each term occurs in the
-/// indexed properties of one element. How often a term occurs is how many positions it has.
-pub(crate) type Document = BTreeMap<String, Vec<u32>>;
+/// indexed properties of one element, with the terms in byte order. How often a term occurs is
+/// how many positions it has. Every term lives in one string and every position in one list,
+/// so a document takes the same few allocations however many terms it holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Document {
+    text: String,
+    ends: Vec<(usize, usize)>,
+    positions: Vec<u32>,
+}
+
+impl Document {
+    /// Each term with its positions, in byte order of the terms.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&str, &[u32])> {
+        let mut starts = (0, 0);
+        self.ends.iter().map(move |&(text_end, positions_end)| {
+            let (text_start, positions_start) =
+                std::mem::replace(&mut starts, (text_end, positions_end));
+            (
+                &self.text[text_start..text_end],
+                &self.positions[positions_start..positions_end],
+            )
+        })
+    }
+
+    /// The positions of `term`, or `None` when the document does not hold it.
+    pub(crate) fn get(&self, term: &str) -> Option<&[u32]> {
+        self.iter()
+            .find_map(|(held, positions)| (held == term).then_some(positions))
+    }
+
+    /// How many distinct terms the document holds.
+    pub(crate) fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    /// Whether the document holds no term.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.ends.is_empty()
+    }
+}
+
+/// The terms of a document as they are read, each a range of one string and a position, before
+/// [`Occurrences::finish`] sorts them into a [`Document`]. Each also keeps its first eight bytes
+/// as a big-endian integer padded with zeros. Two terms whose integers differ order as those
+/// integers do, so the sort compares whole terms only where the integers tie.
+#[derive(Default)]
+pub(crate) struct Occurrences {
+    text: String,
+    found: Vec<(u64, usize, usize, u32)>,
+}
+
+impl Occurrences {
+    /// Records that `term` occurs at `position`.
+    pub(crate) fn push(&mut self, term: &str, position: u32) {
+        let start = self.text.len();
+        self.text.push_str(term);
+        let mut prefix = [0; 8];
+        let head = term.len().min(8);
+        prefix[..head].copy_from_slice(&term.as_bytes()[..head]);
+        self.found
+            .push((u64::from_be_bytes(prefix), start, self.text.len(), position));
+    }
+
+    /// The document of every occurrence recorded.
+    pub(crate) fn finish(mut self) -> Document {
+        let text = &self.text;
+        self.found.sort_unstable_by(|left, right| {
+            left.0
+                .cmp(&right.0)
+                .then_with(|| text[left.1..left.2].cmp(&text[right.1..right.2]))
+                .then(left.3.cmp(&right.3))
+        });
+        let mut document = Document {
+            positions: Vec::with_capacity(self.found.len()),
+            ..Document::default()
+        };
+        let mut last = None;
+        for &(_, start, end, position) in &self.found {
+            let term = &text[start..end];
+            document.positions.push(position);
+            if last == Some(term) {
+                if let Some(ends) = document.ends.last_mut() {
+                    ends.1 = document.positions.len();
+                }
+            } else {
+                document.text.push_str(term);
+                document
+                    .ends
+                    .push((document.text.len(), document.positions.len()));
+                last = Some(term);
+            }
+        }
+        document
+    }
+}
 
 /// What one element contributes to one index.
 #[derive(Clone, Debug, PartialEq)]
@@ -605,19 +698,17 @@ impl IndexKind {
     fn entry(&self, values: &Properties) -> Option<Entry> {
         match self {
             IndexKind::Keyword { properties } => {
-                let mut document = Document::new();
+                let mut occurrences = Occurrences::default();
                 let mut start = 0u32;
                 let mut add = |text: &str| {
-                    let terms = tokenize::terms(text, Purpose::Document);
-                    let Some(last) = terms.iter().map(|term| term.position).max() else {
+                    let mut last = None;
+                    tokenize::each_term(text, Purpose::Document, |term, position| {
+                        last = last.max(Some(position));
+                        occurrences.push(term, start.saturating_add(position));
+                    });
+                    let Some(last) = last else {
                         return;
                     };
-                    for term in terms {
-                        document
-                            .entry(term.text)
-                            .or_default()
-                            .push(start.saturating_add(term.position));
-                    }
                     start = start.saturating_add(last).saturating_add(VALUE_DISTANCE);
                 };
                 for property in properties {
@@ -633,9 +724,7 @@ impl IndexKind {
                         _ => {}
                     }
                 }
-                for positions in document.values_mut() {
-                    positions.sort_unstable();
-                }
+                let document = occurrences.finish();
                 (!document.is_empty()).then_some(Entry::Keyword(document))
             }
             IndexKind::Vector {
@@ -668,7 +757,7 @@ impl IndexKind {
 
 /// The number of terms in a document, counting repeats.
 pub(crate) fn document_length(document: &Document) -> u32 {
-    document.values().fold(0u32, |total, positions| {
+    document.iter().fold(0u32, |total, (_, positions)| {
         total.saturating_add(frequency(positions))
     })
 }
@@ -694,7 +783,7 @@ fn decode_totals(bytes: &[u8]) -> Result<(u64, u64), DecodeError> {
 fn encode_document(document: &Document) -> Vec<u8> {
     let mut out = Vec::new();
     put_varint(&mut out, document.len());
-    for (term, positions) in document {
+    for (term, positions) in document.iter() {
         put_varint(&mut out, term.len());
         out.extend_from_slice(term.as_bytes());
         out.extend_from_slice(&frequency(positions).to_be_bytes());
@@ -1728,7 +1817,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             let length = document_length(document);
             let block = postings::block_of(element);
             let mut key = Vec::new();
-            for (term, positions) in document {
+            for (term, positions) in document.iter() {
                 keys::put_posting_key(&mut key, index.id, term, block);
                 let grown = self.edit_posting_block(&key, block, |held| {
                     held.insert(block, element, positions, length)

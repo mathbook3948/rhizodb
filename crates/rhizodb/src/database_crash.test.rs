@@ -638,3 +638,218 @@ fn a_power_loss_at_any_point_of_an_import_leaves_a_new_file_a_refused_one_or_the
 fn one_failed_write_or_sync_in_an_import_leaves_a_new_file_a_refused_one_or_the_whole_dump() {
     crash_during_import(Failure::Once);
 }
+
+const MIB: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug)]
+enum BlobStep {
+    Put(i64, usize, u8),
+    Delete(i64),
+}
+
+fn blob_steps() -> Vec<BlobStep> {
+    let sizes = [
+        2 * MIB - 8192,
+        2 * MIB - 1,
+        2 * MIB,
+        2 * MIB + 1,
+        2 * MIB + 4096,
+        3 * MIB,
+        4 * MIB - 4096,
+        4 * MIB - 1,
+        4 * MIB,
+        4 * MIB + 1,
+        300 << 10,
+        10 << 10,
+    ];
+    let mut steps = Vec::new();
+    for (at, size) in sizes.iter().enumerate() {
+        steps.push(BlobStep::Put(at as i64, *size, at as u8));
+        if at % 3 == 2 {
+            steps.push(BlobStep::Delete(at as i64 - 2));
+        }
+        if at % 4 == 3 {
+            steps.push(BlobStep::Put(
+                at as i64 - 1,
+                sizes[(at + 5) % sizes.len()],
+                100 + at as u8,
+            ));
+        }
+    }
+    steps.push(BlobStep::Put(0, 2 * MIB + 1, 200));
+    steps.push(BlobStep::Delete(5));
+    steps.push(BlobStep::Put(20, 2 * MIB - 1, 201));
+    steps
+}
+
+fn blob_value(size: usize, tag: u8) -> String {
+    let mut text = format!("{tag:03}");
+    text.extend(std::iter::repeat_n(char::from(b'a' + tag % 26), size - 3));
+    text
+}
+
+fn apply_blob(db: &Database, step: BlobStep) -> Result<(), Error> {
+    match step {
+        BlobStep::Put(i, size, tag) => db
+            .execute(
+                "MERGE (b:Blob {i: $i}) SET b.v = $v",
+                &Parameters::from([
+                    ("i".to_owned(), Value::Integer(i)),
+                    ("v".to_owned(), Value::String(blob_value(size, tag))),
+                ]),
+            )
+            .map(drop),
+        BlobStep::Delete(i) => db
+            .execute(
+                "MATCH (b:Blob {i: $i}) DELETE b",
+                &Parameters::from([("i".to_owned(), Value::Integer(i))]),
+            )
+            .map(drop),
+    }
+}
+
+fn blob_model(steps: &[BlobStep]) -> BTreeMap<i64, (usize, u8)> {
+    let mut model = BTreeMap::new();
+    for step in steps {
+        match *step {
+            BlobStep::Put(i, size, tag) => {
+                model.insert(i, (size, tag));
+            }
+            BlobStep::Delete(i) => {
+                model.remove(&i);
+            }
+        }
+    }
+    model
+}
+
+fn blob_state(db: &Database) -> Result<BTreeMap<i64, (usize, u8)>, String> {
+    let rows = db
+        .execute(
+            "MATCH (b:Blob) RETURN b.i, size(b.v), b.v",
+            &Parameters::new(),
+        )
+        .map_err(|error| error.to_string())?;
+    let mut state = BTreeMap::new();
+    for row in rows.rows() {
+        let (Value::Integer(i), Value::Integer(size), Value::String(text)) =
+            (&row[0], &row[1], &row[2])
+        else {
+            return Err(format!("unexpected row {row:?}"));
+        };
+        let tag: u8 = text[..3]
+            .parse()
+            .map_err(|_| "a value lost its tag".to_owned())?;
+        if *text != blob_value(text.len(), tag) {
+            return Err(format!(
+                "blob {i} of {size} bytes holds other bytes than it was given"
+            ));
+        }
+        state.insert(*i, (usize::try_from(*size).unwrap(), tag));
+    }
+    Ok(state)
+}
+
+fn blob_crash_sweep(failure: Failure) {
+    let steps = blob_steps();
+    let fs = SimFs::new();
+    let db = open(&fs, FEW_PAGES).unwrap();
+    let opened = fs.operations();
+    for step in &steps {
+        apply_blob(&db, *step).unwrap();
+    }
+    db.compact().unwrap();
+    let total = fs.operations();
+    drop(db);
+    let budget = u64::from(test_scale::cases(30));
+    let seed = test_scale::seed();
+    let mut problems = Vec::new();
+    for at in points(opened, total, budget, seed) {
+        let fs = SimFs::new();
+        let db = open(&fs, FEW_PAGES).unwrap();
+        fs.fail_after(at - opened, failure);
+        let mut acknowledged = 0;
+        let mut outcomes = Vec::new();
+        for step in &steps {
+            match apply_blob(&db, *step) {
+                Ok(()) => {
+                    acknowledged += 1;
+                    outcomes.push(true);
+                }
+                Err(_) if failure == Failure::FromThenOn => break,
+                Err(_) => outcomes.push(false),
+            }
+        }
+        let failed: Vec<usize> = (0..outcomes.len()).filter(|at| !outcomes[*at]).collect();
+        let candidates: Vec<BTreeMap<i64, (usize, u8)>> = if failure == Failure::FromThenOn {
+            (acknowledged..=steps.len())
+                .map(|done| blob_model(&steps[..done]))
+                .collect()
+        } else {
+            (0..1u32 << failed.len().min(10))
+                .map(|mask| {
+                    let kept: Vec<BlobStep> = (0..outcomes.len())
+                        .filter(|at| {
+                            outcomes[*at]
+                                || failed
+                                    .iter()
+                                    .position(|failed| failed == at)
+                                    .is_some_and(|bit| mask & (1 << bit) != 0)
+                        })
+                        .map(|at| steps[at])
+                        .collect();
+                    blob_model(&kept)
+                })
+                .collect()
+        };
+        let compacted = db.compact().is_ok();
+        drop(db);
+        for mode in modes(u64::from(test_scale::cases(1)).min(4), at) {
+            let recovered = fs.crash(mode);
+            let case = format!("{failure:?} at {at} of {total}, {mode:?}");
+            let db = match open(&recovered, FEW_PAGES) {
+                Ok(db) => db,
+                Err(error) => {
+                    problems.push(format!("{case}: reopen failed: {error}"));
+                    continue;
+                }
+            };
+            if let Err(problem) = consistent(&db) {
+                problems.push(format!("{case}: {problem}"));
+                continue;
+            }
+            let state = match blob_state(&db) {
+                Ok(state) => state,
+                Err(problem) => {
+                    problems.push(format!("{case}: {problem}"));
+                    continue;
+                }
+            };
+            if !candidates.contains(&state) {
+                problems.push(format!(
+                    "{case}: the recovered blobs {state:?} match no state of the {acknowledged} acknowledged steps, failed steps {failed:?} applied or not (compacted {compacted})"
+                ));
+            }
+            if let Err(error) = db.check() {
+                problems.push(format!("{case}: check: {error}"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "replay with RHIZODB_TEST_SEED={seed}\n{}",
+        problems.join("\n")
+    );
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_power_loss_while_values_around_half_an_extent_are_placed_recovers_a_prefix() {
+    blob_crash_sweep(Failure::FromThenOn);
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_failed_write_while_values_around_half_an_extent_are_placed_recovers_a_prefix() {
+    blob_crash_sweep(Failure::Once);
+}

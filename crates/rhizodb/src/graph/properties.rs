@@ -826,7 +826,13 @@ impl<T: ReadTransaction> GraphTx<T> {
         let alone = match stored.first() {
             Some(first) if columns::part_of_key(&first.key) == 0 => match &first.bytes {
                 Some(bytes) => SegmentRef::parse(&first.key, bytes)?.span() == 1,
-                None => true,
+                None if first.length > PART_BYTES => true,
+                None => self
+                    .transaction
+                    .get_with(Table::NodeColumns, &first.key, |bytes| {
+                        Ok::<bool, GraphError>(SegmentRef::parse(&first.key, bytes)?.span() == 1)
+                    })?
+                    .ok_or(GraphError::Corrupt("a property column part vanished"))?,
             },
             _ => false,
         };
