@@ -52,6 +52,12 @@ use super::plan::Slot;
 use super::plan::Step;
 use super::stream::Sure;
 
+const SCAN_STEPS: usize = 256;
+
+fn steps<N>(chunk: &[N]) -> u32 {
+    u32::try_from(chunk.len()).unwrap_or(u32::MAX)
+}
+
 /// `MATCH (n)` or `MATCH (n:Label)` with no other pattern element: every live node, or every
 /// live node with the label, in ascending ID order.
 #[derive(Clone, Copy, Debug)]
@@ -400,7 +406,7 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn leaf_pred(&mut self, expr: &Expr) -> Result<Option<Pred>, Error> {
         Ok(Some(match expr {
             Expr::Constant(Datum::Boolean(value)) => Pred::Fixed(Some(*value)),
@@ -440,12 +446,12 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
     }
 }
 
-#[inline(never)]
+#[cfg_attr(debug_assertions, inline(never))]
 fn not(operand: Result<Option<Pred>, Error>) -> Result<Option<Pred>, Error> {
     Ok(operand?.map(|operand| Pred::Not(Box::new(operand))))
 }
 
-#[inline(never)]
+#[cfg_attr(debug_assertions, inline(never))]
 fn logic(
     op: BinaryOp,
     lhs: Option<Pred>,
@@ -457,7 +463,7 @@ fn logic(
     Ok(Some(Pred::Logic(op, Box::new(lhs), Box::new(rhs))))
 }
 
-#[inline(never)]
+#[cfg_attr(debug_assertions, inline(never))]
 fn combine(
     op: BinaryOp,
     lhs: Option<bool>,
@@ -739,7 +745,7 @@ impl At<'_, '_> {
         }
     }
 
-    #[inline(never)]
+    #[cfg_attr(debug_assertions, inline(never))]
     fn leaf(&self, pred: &Pred) -> Result<Option<bool>, Error> {
         Ok(match pred {
             Pred::Fixed(value) => *value,
@@ -1022,20 +1028,22 @@ impl<T: ReadTransaction> Env<'_, T> {
                     return Ok(true);
                 };
                 let group = self.tx.scan_group(*first, tokens)?;
-                for node in ids {
-                    if self.stops(1) {
+                for chunk in ids.chunks(SCAN_STEPS) {
+                    if self.stops(steps(chunk)) {
                         return self.stopped();
                     }
-                    let at = At {
-                        group: &group,
-                        node: *node,
-                        row,
-                    };
-                    if at.keeps(filter)? {
-                        #[cfg(test)]
-                        super::stream::produced();
-                        if !visit(&at, 0)? {
-                            return Ok(false);
+                    for node in chunk {
+                        let at = At {
+                            group: &group,
+                            node: *node,
+                            row,
+                        };
+                        if at.keeps(filter)? {
+                            #[cfg(test)]
+                            super::stream::produced();
+                            if !visit(&at, 0)? {
+                                return Ok(false);
+                            }
                         }
                     }
                 }
@@ -1070,20 +1078,22 @@ impl<T: ReadTransaction> Env<'_, T> {
                 let Some((group, end)) = groups.get(held) else {
                     break;
                 };
-                for node in &ids[start..*end] {
-                    if self.stops(1) {
+                for chunk in ids[start..*end].chunks(SCAN_STEPS) {
+                    if self.stops(steps(chunk)) {
                         return self.stopped();
                     }
-                    let at = At {
-                        group,
-                        node: *node,
-                        row,
-                    };
-                    if at.keeps(filter)? {
-                        #[cfg(test)]
-                        super::stream::produced();
-                        if !visit(&at, input)? {
-                            return Ok(());
+                    for node in chunk {
+                        let at = At {
+                            group,
+                            node: *node,
+                            row,
+                        };
+                        if at.keeps(filter)? {
+                            #[cfg(test)]
+                            super::stream::produced();
+                            if !visit(&at, input)? {
+                                return Ok(());
+                            }
                         }
                     }
                 }
