@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use crate::error::Error;
@@ -195,13 +197,31 @@ fn run<C>(
         if part.output.is_empty() {
             continue;
         }
-        for row in rows {
-            part_rows.push(
-                part.output
-                    .iter()
-                    .map(|slot| row.get(*slot).cloned().unwrap_or(Datum::Null))
-                    .collect(),
-            );
+        let mut first = HashMap::with_capacity(part.output.len());
+        let earlier: Vec<Option<usize>> = part
+            .output
+            .iter()
+            .enumerate()
+            .map(|(at, slot)| match first.entry(*slot) {
+                Entry::Occupied(seen) => Some(*seen.get()),
+                Entry::Vacant(free) => {
+                    free.insert(at);
+                    None
+                }
+            })
+            .collect();
+        for mut row in rows {
+            let mut values: Vec<Datum> = Vec::with_capacity(part.output.len());
+            for (slot, earlier) in part.output.iter().zip(&earlier) {
+                let value = match earlier {
+                    Some(earlier) => values[*earlier].clone(),
+                    None => row
+                        .get_mut(*slot)
+                        .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null)),
+                };
+                values.push(value);
+            }
+            part_rows.push(values);
         }
         results.push(part_rows);
     }
