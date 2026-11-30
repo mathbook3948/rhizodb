@@ -21,6 +21,7 @@ use crate::temporal::Clocks;
 
 use super::aggregate::Groups;
 use super::budget::row_bytes;
+use super::budget::rows_bytes;
 use super::compare::sort_order;
 use super::datum::Datum;
 use super::datum::Limits;
@@ -430,7 +431,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                 0 => None,
                 _ => streamed.map(|count| count - at),
             };
-            let in_place = matches!(clauses[at], ReadClause::Let(_) | ReadClause::Filter(_));
+            let in_place = matches!(
+                clauses[at],
+                ReadClause::Let(_) | ReadClause::Filter(_) | ReadClause::Project(_)
+            );
             self.changed.set(None);
             let mut stepped = step(&clauses[at..], window, rows);
             let changed = self
@@ -897,6 +901,25 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     fn project(&self, projection: &Projection, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let rows = match &projection.items {
+            Items::Plain(items) if !projection.distinct && projection.order_by.is_empty() => {
+                let mut rows = rows;
+                let mut changed = 0isize;
+                for row in &mut rows {
+                    for (expr, slot) in items {
+                        let value = self.eval(expr, row)?;
+                        let before = row.get(*slot).map_or(0, |held| heap_bytes(held, false));
+                        changed = changed
+                            .saturating_add_unsigned(heap_bytes(&value, false))
+                            .saturating_sub_unsigned(before);
+                        set(row, *slot, value);
+                    }
+                }
+                let (skip, limit) = self.window(projection)?;
+                let (rows, dropped) = self.page_counted(projection, rows, skip, limit)?;
+                self.changed
+                    .set(Some(changed.saturating_sub_unsigned(dropped)));
+                return Ok(rows);
+            }
             Items::Plain(items) => {
                 let mut rows = rows;
                 for row in &mut rows {
@@ -913,7 +936,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 finals,
             } => self.aggregate(rows, keys, aggregates, finals)?,
         };
-        self.arrange(projection, rows)
+        let rows = self.arrange(projection, rows);
+        self.changed.set(None);
+        rows
     }
 
     pub(crate) fn arrange(
@@ -950,14 +975,31 @@ impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn page(
         &self,
         projection: &Projection,
-        mut rows: Vec<Row>,
+        rows: Vec<Row>,
         skip: usize,
         limit: Option<usize>,
     ) -> Result<Vec<Row>, Error> {
+        self.page_counted(projection, rows, skip, limit)
+            .map(|(rows, _)| rows)
+    }
+
+    fn page_counted(
+        &self,
+        projection: &Projection,
+        mut rows: Vec<Row>,
+        skip: usize,
+        limit: Option<usize>,
+    ) -> Result<(Vec<Row>, usize), Error> {
+        let mut dropped = 0usize;
         if skip > 0 {
-            rows = rows.into_iter().skip(skip).collect();
+            let kept = rows.split_off(skip.min(rows.len()));
+            dropped = rows_bytes(&rows);
+            rows = kept;
         }
-        if let Some(limit) = limit {
+        if let Some(limit) = limit
+            && limit < rows.len()
+        {
+            dropped = dropped.saturating_add(rows_bytes(&rows[limit..]));
             rows.truncate(limit);
         }
         if let Some(filter) = &projection.filter {
@@ -965,11 +1007,13 @@ impl<T: ReadTransaction> Env<'_, T> {
             for row in rows {
                 if self.predicate(filter, &row)? {
                     kept.push(row);
+                } else {
+                    dropped = dropped.saturating_add(row_bytes(&row, false));
                 }
             }
             rows = kept;
         }
-        Ok(rows)
+        Ok((rows, dropped))
     }
 
     fn check_closed(&self, closed: &[Expr]) -> Result<(), Error> {

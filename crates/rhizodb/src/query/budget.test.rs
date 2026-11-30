@@ -38,8 +38,23 @@ fn a_chain_of_let_clauses_counts_its_rows_in_time_linear_in_its_length() {
     );
 }
 
+fn withs(count: usize) -> String {
+    let chain = " WITH x WHERE x = 'a'".repeat(count);
+    format!("UNWIND ['a', 'b'] AS x{chain} RETURN x")
+}
+
 #[test]
-fn rows_a_let_or_a_filter_changed_count_what_they_hold() {
+fn a_chain_of_with_clauses_counts_its_rows_in_time_linear_in_its_length() {
+    let small = slots_visited(&withs(250));
+    let large = slots_visited(&withs(2000));
+    assert!(
+        large < small * 16,
+        "the budget walked {small} slots for 250 WITH clauses but {large} for 2000"
+    );
+}
+
+#[test]
+fn rows_a_let_a_filter_or_a_projection_changed_count_what_they_hold() {
     let db = OpenOptions::new().threads(1).in_memory().unwrap();
     for text in [
         "UNWIND range(1, 50) AS i LET s = 'x' + toString(i) LET t = s + s WITH * WHERE i % 3 = 0 \
@@ -47,6 +62,12 @@ fn rows_a_let_or_a_filter_changed_count_what_they_hold() {
         "UNWIND ['a', 'bb', 'ccc'] AS s WITH * WHERE size(s) > 1 LET u = s + 'z' WITH * WHERE \
          u <> 'bbz' RETURN u",
         "UNWIND range(1, 10) AS i LET l = [i, toString(i)] WITH * WHERE i > 20 RETURN l",
+        "UNWIND range(1, 30) AS i WITH i, toString(i) + 'abc' AS s SKIP 4 LIMIT 20 WITH s, [s, s] \
+         AS l WHERE i % 2 = 0 WITH l SKIP 50 RETURN l",
+        "UNWIND ['a', 'bb', 'ccc'] AS s WITH s + s AS s WITH s, s + 'x' AS t LIMIT 2 WITH t AS s \
+         RETURN s",
+        "UNWIND range(1, 20) AS i WITH DISTINCT i % 4 AS k WITH k ORDER BY k DESC WITH k, \
+         count(*) AS n RETURN k, n",
     ] {
         db.execute(text, &Parameters::new()).unwrap();
     }
