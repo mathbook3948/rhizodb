@@ -134,6 +134,56 @@ fn an_interrupt_stops_a_host_procedure_between_the_rows_it_returns() {
 }
 
 #[test]
+fn a_query_interrupted_in_a_step_that_runs_to_its_end_fails_before_it_returns() {
+    let db = Database::in_memory().unwrap();
+    let gate = std::sync::Arc::new((std::sync::Mutex::new(0), std::sync::Condvar::new()));
+    let inside = std::sync::Arc::clone(&gate);
+    db.register_procedure(
+        Procedure::new("test.held", move |_| {
+            let (state, changed) = &*inside;
+            let mut state = state.lock().unwrap();
+            *state = 1;
+            changed.notify_all();
+            while *state != 2 {
+                state = changed.wait(state).unwrap();
+            }
+            Ok((0..3)
+                .map(|i| vec![Value::Integer(i)])
+                .collect::<ProcedureOutput>())
+        })
+        .output("i"),
+    )
+    .unwrap();
+    for text in [
+        "CALL test.held() YIELD i RETURN i ORDER BY i DESC",
+        "CALL test.held() YIELD i CREATE (:Held {i: i}) RETURN i",
+    ] {
+        std::thread::scope(|scope| {
+            let running = scope.spawn(|| kind(&db, text));
+            let (state, changed) = &*gate;
+            let mut state = state.lock().unwrap();
+            while *state != 1 {
+                state = changed.wait(state).unwrap();
+            }
+            db.interrupt();
+            *state = 2;
+            changed.notify_all();
+            drop(state);
+            assert_eq!(
+                running.join().unwrap(),
+                Some(ErrorKind::QueryInterrupted),
+                "{text}"
+            );
+        });
+        *gate.0.lock().unwrap() = 0;
+    }
+    let count = db
+        .execute("MATCH (h:Held) RETURN count(*)", &none())
+        .unwrap();
+    assert_eq!(count.rows(), [vec![Value::Integer(0)]]);
+}
+
+#[test]
 fn every_kind_of_unbounded_loop_counts_its_steps() {
     let db = Database::in_memory().unwrap();
     db.execute(

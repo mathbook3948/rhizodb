@@ -41,7 +41,7 @@ The executor applied each clause to every row before the next clause began, so `
 - `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
-- A sort, a commit, and the body of a host procedure run to their end before the query looks again.
+- A sort, a commit, and the body of a host procedure run to their end before the query looks again, and the query looks once more before it returns its rows, so a stop during the last of them still fails the query.
 - Tests stop queries after a set number of steps instead of a time, so where a query stops is the same on every run.
 - Tests compare streamed runs with every clause applied in turn, on one thread and split across threads, over random graphs and queries that include failing expressions, and count the matches a run produces to check where it stops.
 

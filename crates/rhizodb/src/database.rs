@@ -443,7 +443,8 @@ impl OpenOptions {
     /// relationships a match follows, the rows a scan reads, and the items `UNWIND` or a list
     /// expression goes through. A query that updates the graph then rolls back as any failed
     /// query does. A sort, a commit, and the body of a host procedure run to their end before
-    /// the query looks again, and a zero time fails every query before it reads anything.
+    /// the query looks again, and a query that must stop by then still fails rather than return
+    /// its rows. A zero time fails every query before it reads anything.
     ///
     /// ```
     /// use std::time::Duration;

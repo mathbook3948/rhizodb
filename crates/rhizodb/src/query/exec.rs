@@ -123,6 +123,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
     let rows = run(program, |clauses, rows| {
         read(&env, &clauses.iter().collect::<Vec<_>>(), rows)
     })?;
+    now.stop.check()?;
     materialize(&env, &graveyard, &program.columns, rows)
 }
 
@@ -157,6 +158,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
     for node in &graveyard.deleted_nodes {
         tx.ensure_detached(*node)?;
     }
+    now.stop.check()?;
     let env = Env::new(&*tx, slots, parameters, now, &graveyard, &patterns, limits);
     materialize(&env, &graveyard, &program.columns, rows)
 }
