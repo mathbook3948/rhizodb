@@ -131,6 +131,19 @@ fn answered(db: &Database, expected: &[(String, String)]) -> Result<(), String> 
             return Err(format!("{query} answers {rows}, not {answer}"));
         }
     }
+    let unused = db
+        .graph
+        .read()
+        .and_then(|read| read.label_set_uses())
+        .map_err(|error| format!("label sets: {error}"))?
+        .into_iter()
+        .filter(|(_, uses)| *uses == 0)
+        .count();
+    if unused > 0 {
+        return Err(format!(
+            "{unused} label sets that no row group names are left"
+        ));
+    }
     db.check().map_err(|error| format!("check: {error}"))
 }
 
@@ -312,6 +325,31 @@ fn every_fault_of_the_upgrade_of_a_crashed_release_zero_one_leaves_a_file_the_ne
             ),
         ],
         "release-0-1-0-crashed.answers",
+    );
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn every_fault_of_the_upgrade_from_release_zero_two_one_leaves_a_file_the_next_writer_upgrades() {
+    upgrades_through_every_fault(
+        &[("release-0-2-1-clean.rhizodb", NAME)],
+        "release-0-2-1-clean.answers",
+    );
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn every_fault_of_the_upgrade_of_a_crashed_release_zero_two_one_leaves_a_file_the_next_writer_upgrades()
+ {
+    upgrades_through_every_fault(
+        &[
+            ("release-0-2-1-crashed.rhizodb", NAME),
+            (
+                "release-0-2-1-crashed.rhizodb-wal-0000000000000001",
+                "graph.rhizodb-wal-0000000000000001",
+            ),
+        ],
+        "release-0-2-1-crashed.answers",
     );
 }
 

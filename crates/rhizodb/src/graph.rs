@@ -1286,6 +1286,16 @@ fn decode_u64(bytes: &[u8]) -> Result<u64, DecodeError> {
 
 impl<T: ReadTransaction> GraphTx<T> {
     #[cfg(test)]
+    /// How many row groups each stored label set counts, by label set ID.
+    pub(crate) fn label_set_uses(&self) -> Result<Vec<(u32, u64)>, GraphError> {
+        self.transaction
+            .scan_prefix(Table::LabelSetByTokens, &[])?
+            .into_iter()
+            .map(|(_, value)| meta::parse_set_uses(&value).map(|(set, uses)| (set.0, uses)))
+            .collect()
+    }
+
+    #[cfg(test)]
     /// The stored graph format version this transaction sees.
     pub(crate) fn stored_format_version(&self) -> Option<Vec<u8>> {
         self.transaction

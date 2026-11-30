@@ -347,6 +347,10 @@ fn assert_takes_relationship_writes_after_the_upgrade(fixture: &str) {
 /// The databases that release 0.1.0 wrote, one closed and one aborted after its last commit.
 const RELEASE_ZERO_ONE: [&str; 2] = ["release-0-1-0-clean", "release-0-1-0-crashed"];
 
+/// The databases that release 0.2.1 wrote, one closed and one aborted after its last commit,
+/// which also hold label sets no node has and the property columns of an empty row group.
+const RELEASE_ZERO_TWO_ONE: [&str; 2] = ["release-0-2-1-clean", "release-0-2-1-crashed"];
+
 /// Copies the database file of a release fixture and its log segments, under their own names,
 /// into `directory`, and returns the path of the database file.
 fn copy_of_release_fixture(fixture: &str, directory: &Path) -> PathBuf {
@@ -403,12 +407,21 @@ fn the_crashed_release_fixture_needs_its_log_and_replays_it_after_the_upgrade() 
 
 #[test]
 fn a_database_of_release_zero_one_keeps_every_element_and_index_answer_after_the_upgrade() {
-    for fixture in RELEASE_ZERO_ONE {
+    keeps_every_element_and_index_answer_after_the_upgrade(&RELEASE_ZERO_ONE, 14);
+}
+
+#[test]
+fn a_database_of_release_zero_two_one_keeps_every_element_and_index_answer_after_the_upgrade() {
+    keeps_every_element_and_index_answer_after_the_upgrade(&RELEASE_ZERO_TWO_ONE, 17);
+}
+
+fn keeps_every_element_and_index_answer_after_the_upgrade(fixtures: &[&str], queries: usize) {
+    for fixture in fixtures {
         let directory = tempfile::tempdir().unwrap();
         let path = copy_of_release_fixture(fixture, directory.path());
         let dump = release_dump(fixture);
         let answers = answers_in(&format!("{fixture}.answers"));
-        assert_eq!(answers.len(), 14);
+        assert_eq!(answers.len(), queries, "{fixture}");
         for _ in 0..2 {
             let db = Database::open(&path).unwrap();
             db.check().unwrap();
