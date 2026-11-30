@@ -388,6 +388,20 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
     }
 
     fn pred(&mut self, expr: &Expr) -> Result<Option<Pred>, Error> {
+        match expr {
+            Expr::Not(operand) => not(self.pred(operand)),
+            Expr::Binary(op @ (BinaryOp::And | BinaryOp::Or | BinaryOp::Xor), lhs, rhs) => {
+                match self.pred(lhs) {
+                    Ok(lhs) => logic(*op, lhs, self.pred(rhs)),
+                    Err(error) => Err(error),
+                }
+            }
+            _ => self.leaf_pred(expr),
+        }
+    }
+
+    #[inline(never)]
+    fn leaf_pred(&mut self, expr: &Expr) -> Result<Option<Pred>, Error> {
         Ok(Some(match expr {
             Expr::Constant(Datum::Boolean(value)) => Pred::Fixed(Some(*value)),
             Expr::Constant(Datum::Null) => Pred::Fixed(None),
@@ -396,16 +410,6 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
                 Some(operand) => Pred::IsNull(operand, *negated),
                 None => return Ok(None),
             },
-            Expr::Not(operand) => match self.pred(operand)? {
-                Some(operand) => Pred::Not(Box::new(operand)),
-                None => return Ok(None),
-            },
-            Expr::Binary(op @ (BinaryOp::And | BinaryOp::Or | BinaryOp::Xor), lhs, rhs) => {
-                let (Some(lhs), Some(rhs)) = (self.pred(lhs)?, self.pred(rhs)?) else {
-                    return Ok(None);
-                };
-                Pred::Logic(*op, Box::new(lhs), Box::new(rhs))
-            }
             Expr::Binary(
                 op @ (BinaryOp::StartsWith | BinaryOp::EndsWith | BinaryOp::Contains),
                 lhs,
@@ -434,6 +438,37 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
             _ => return Ok(None),
         }))
     }
+}
+
+#[inline(never)]
+fn not(operand: Result<Option<Pred>, Error>) -> Result<Option<Pred>, Error> {
+    Ok(operand?.map(|operand| Pred::Not(Box::new(operand))))
+}
+
+#[inline(never)]
+fn logic(
+    op: BinaryOp,
+    lhs: Option<Pred>,
+    rhs: Result<Option<Pred>, Error>,
+) -> Result<Option<Pred>, Error> {
+    let (Some(lhs), Some(rhs)) = (lhs, rhs?) else {
+        return Ok(None);
+    };
+    Ok(Some(Pred::Logic(op, Box::new(lhs), Box::new(rhs))))
+}
+
+#[inline(never)]
+fn combine(
+    op: BinaryOp,
+    lhs: Option<bool>,
+    rhs: Result<Option<bool>, Error>,
+) -> Result<Option<bool>, Error> {
+    let rhs = rhs?;
+    Ok(match op {
+        BinaryOp::And => and(lhs, rhs),
+        BinaryOp::Or => or(lhs, rhs),
+        _ => lhs.zip(rhs).map(|(a, b)| a != b),
+    })
 }
 
 #[derive(Debug)]
@@ -689,6 +724,23 @@ impl At<'_, '_> {
 
     #[inline(never)]
     fn evaluate(&self, pred: &Pred) -> Result<Option<bool>, Error> {
+        match pred {
+            Pred::Not(operand) => Ok(self.holds(operand)?.map(|value| !value)),
+            Pred::Logic(op, lhs, rhs) => match self.holds(lhs) {
+                Ok(lhs) => combine(*op, lhs, self.holds(rhs)),
+                Err(error) => Err(error),
+            },
+            Pred::Then(first, second) => match self.holds(first) {
+                Ok(Some(true)) => self.holds(second),
+                Ok(_) => Ok(Some(false)),
+                Err(error) => Err(error),
+            },
+            leaf => self.leaf(leaf),
+        }
+    }
+
+    #[inline(never)]
+    fn leaf(&self, pred: &Pred) -> Result<Option<bool>, Error> {
         Ok(match pred {
             Pred::Fixed(value) => *value,
             Pred::Against {
@@ -727,19 +779,7 @@ impl At<'_, '_> {
                 .text()
                 .map(|text| finder.find(text).is_some()),
             Pred::In(needle, items) => member(&self.arg(needle)?, items.as_deref())?,
-            Pred::Not(operand) => self.holds(operand)?.map(|value| !value),
-            Pred::Logic(op, lhs, rhs) => {
-                let (lhs, rhs) = (self.holds(lhs)?, self.holds(rhs)?);
-                match op {
-                    BinaryOp::And => and(lhs, rhs),
-                    BinaryOp::Or => or(lhs, rhs),
-                    _ => lhs.zip(rhs).map(|(a, b)| a != b),
-                }
-            }
-            Pred::Then(first, second) => match self.holds(first)? {
-                Some(true) => self.holds(second)?,
-                _ => Some(false),
-            },
+            Pred::Not(_) | Pred::Logic(..) | Pred::Then(..) => self.evaluate(pred)?,
         })
     }
 
