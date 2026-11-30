@@ -101,7 +101,7 @@ jobs:
         shell: bash
         run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
         env:
-          RHIZODB_FOREIGN_MOUNTS: smb=\\localhost\rhizodb|${{ runner.temp }}\smb-source|refused
+          RHIZODB_FOREIGN_MOUNTS: smb=\\localhost\rhizodb|${{ runner.temp }}\smb-source|opens
       - if: failure()
         shell: pwsh
         run: Get-SmbOpenFile | Format-List
