@@ -185,15 +185,33 @@ impl<'p> Groups<'p> {
         row: &Row,
     ) -> Result<(), Error> {
         let groups = self.groups.len();
-        self.add_with(|_, expr| env.eval(expr, row))?;
-        if let Some((keys, accumulators)) = self.groups.get(groups) {
-            env.charge(
-                row_bytes(keys, false)
-                    .saturating_mul(2)
-                    .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>())),
-            )?;
+        let mut added = self.add_with(|_, expr| env.eval(expr, row));
+        self.charge_added(env, groups, &mut added);
+        added
+    }
+
+    /// Counts what the row just added kept toward what the query may hold: a new group after the
+    /// first `groups`, and the values its aggregates kept, turning `added` into an error when they
+    /// pass it. Kept out of [`Groups::add`], whose frame stays on the stack while the row's keys
+    /// and arguments are evaluated.
+    #[inline(never)]
+    pub(crate) fn charge_added<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        groups: usize,
+        added: &mut Result<(), Error>,
+    ) {
+        if added.is_err() {
+            return;
         }
-        env.charge(self.take_retained())
+        let group = self.groups.get(groups).map_or(0, |(keys, accumulators)| {
+            row_bytes(keys, false)
+                .saturating_mul(2)
+                .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>()))
+        });
+        if let Err(error) = env.charge(group.saturating_add(self.take_retained())) {
+            *added = Err(error);
+        }
     }
 
     /// The bytes of argument values the aggregates kept since the last call, such as the items

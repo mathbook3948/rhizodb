@@ -283,7 +283,9 @@ impl<T: ReadTransaction> Env<'_, T> {
             sink: &mut sink,
         };
         self.streaming.set(outer + clauses.len());
-        let ran = self.scoped(|| stream.run(rows));
+        let held = self.held.get();
+        let ran = stream.run(rows);
+        self.held.set(held);
         self.streaming.set(outer);
         match ran {
             Ok(()) => Ok(Streamed::Done),
@@ -651,15 +653,11 @@ impl<'s, T: ReadTransaction> Stream<'s, '_, T> {
         plain.evaluated = true;
         evaluate(&mut row)?;
         if let Some(seen) = &mut plain.seen {
-            let outputs: Vec<Datum> = projection
-                .outputs
-                .iter()
-                .map(|slot| row.get(*slot).cloned().unwrap_or(Datum::Null))
-                .collect();
-            if !seen.insert(&outputs) {
-                return Ok(true);
+            match first_seen(env, seen, projection, &row) {
+                Seen::First => {}
+                Seen::Again => return Ok(true),
+                Seen::Over => return Err(env.exceeded()),
             }
-            env.hold(&outputs)?;
         }
         let index = plain.passed;
         plain.passed += 1;
@@ -710,14 +708,59 @@ pub(crate) fn sort_row<'c, T: ReadTransaction>(
             }
         }
     }
-    if sorted.heap.len() < sorted.kept
-        && let Err(error) = env.hold(&row).and_then(|()| env.hold(&sorted.keys))
-    {
-        sorted.failed = Some(error);
-        sorted.heap.clear();
+    if sorted.heap.len() < sorted.kept && !held_to_sort(env, sorted, &row) {
         return;
     }
     sorted.offer(&projection.order_by, row);
+}
+
+/// Whether `row` is the first with its outputs that `seen` meets, counting the outputs it keeps
+/// toward what the query may hold. Kept out of the streamed stages, whose frames stay on the stack
+/// while a subquery runs.
+#[inline(never)]
+pub(crate) fn first_seen<T: ReadTransaction>(
+    env: &Env<'_, T>,
+    seen: &mut KeySet,
+    projection: &Projection,
+    row: &Row,
+) -> Seen {
+    let outputs: Vec<Datum> = projection
+        .outputs
+        .iter()
+        .map(|slot| row.get(*slot).cloned().unwrap_or(Datum::Null))
+        .collect();
+    if !seen.insert(&outputs) {
+        return Seen::Again;
+    }
+    match env.hold(&outputs) {
+        Ok(()) => Seen::First,
+        Err(_) => Seen::Over,
+    }
+}
+
+/// What [`first_seen`] found.
+pub(crate) enum Seen {
+    First,
+    Again,
+    Over,
+}
+
+/// Counts `row` and its sort keys toward what the query may hold, or, when they pass it, keeps the
+/// error for the end of the input as a sort key error is kept, and says whether it counted them.
+#[inline(never)]
+pub(crate) fn held_to_sort<T: ReadTransaction>(
+    env: &Env<'_, T>,
+    sorted: &mut Sorted<'_>,
+    row: &Row,
+) -> bool {
+    match env.hold(row).and_then(|()| env.hold(&sorted.keys)) {
+        Ok(()) => true,
+        Err(error) => {
+            sorted.failed = Some(error);
+            sorted.heap.clear();
+            false
+        }
+    }
 }
 
 /// The kind of number an expression gives on every row, or null.

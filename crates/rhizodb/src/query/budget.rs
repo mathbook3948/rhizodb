@@ -25,11 +25,6 @@ pub(crate) fn rows_bytes(rows: &[Row]) -> usize {
         .fold(0, |bytes, row| bytes.saturating_add(row_bytes(row, false)))
 }
 
-/// Fails unless `rows` fit in what one query may hold.
-pub(crate) fn check_rows(limits: Limits, rows: &[Row]) -> Result<(), Error> {
-    check(limits, rows_bytes(rows))
-}
-
 fn check(limits: Limits, held: usize) -> Result<(), Error> {
     if held > limits.query_bytes {
         return Err(Error::new(
@@ -57,29 +52,68 @@ impl<T: ReadTransaction> Env<'_, T> {
         self.charge(row_bytes(row, false))
     }
 
-    /// Runs `run` and then forgets what it counted, since what it held is gone once it returns.
-    pub(crate) fn scoped<R>(&self, run: impl FnOnce() -> R) -> R {
-        let base = self.held.get();
-        let result = run();
-        self.held.set(base);
-        result
+    /// Counts `rows`, which a clause is about to read, and says where to settle once it
+    /// returns. It fails nothing, since the rows were counted as they were given, and leaves the
+    /// recursive callers no error to carry, so their frames stay small.
+    #[inline(never)]
+    pub(crate) fn enter(&self, rows: &[Row]) -> Mark {
+        let mark = Mark {
+            base: self.held.get(),
+            input: rows_bytes(rows),
+        };
+        self.held.set(mark.base.saturating_add(mark.input));
+        mark
     }
 
-    /// Applies `apply` to `rows`, counting `rows` while it runs and the rows it gives once it
-    /// returns, beside what [`Env::hold`] counts as it gives them.
-    pub(crate) fn counting<A>(
-        &self,
-        rows: Vec<Row>,
-        apply: impl FnOnce(Vec<Row>) -> Result<(Vec<Row>, A), Error>,
-    ) -> Result<(Vec<Row>, A), Error> {
-        self.scoped(|| {
-            let base = self.held.get();
-            let input = rows_bytes(&rows);
-            self.charge(input)?;
-            let (out, applied) = apply(rows)?;
-            self.held.set(base.saturating_add(input));
-            self.charge(rows_bytes(&out))?;
-            Ok((out, applied))
+    /// Counts the rows in `result` that a clause entered at `mark` gave, turning it into an error
+    /// when they pass what the query may hold, and then forgets what the clause counted, since it
+    /// held it only while it ran.
+    #[inline(never)]
+    pub(crate) fn settle<A>(&self, mark: Mark, result: &mut Result<(Vec<Row>, A), Error>) {
+        if let Ok((out, _)) = result {
+            self.held.set(mark.base.saturating_add(mark.input));
+            if let Err(error) = self.charge(rows_bytes(out)) {
+                *result = Err(error);
+            }
+        }
+        self.held.set(mark.base);
+    }
+
+    /// [`Env::settle`] for a clause that gives rows alone.
+    #[inline(never)]
+    pub(crate) fn settle_rows(&self, mark: Mark, result: &mut Result<Vec<Row>, Error>) {
+        if let Ok(out) = result {
+            self.held.set(mark.base.saturating_add(mark.input));
+            if let Err(error) = self.charge(rows_bytes(out)) {
+                *result = Err(error);
+            }
+        }
+        self.held.set(mark.base);
+    }
+
+    /// Counts every one of `rows`, as [`Env::hold`] does, and says whether they pass what the
+    /// query may hold, which [`Env::exceeded`] then reports.
+    #[inline(never)]
+    pub(crate) fn passes(&self, rows: &[Row]) -> bool {
+        rows.iter().any(|row| self.hold(row).is_err())
+    }
+
+    /// The error of a query that holds more than it may.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn exceeded(&self) -> Error {
+        check(self.limits, usize::MAX).err().unwrap_or_else(|| {
+            Error::new(
+                ErrorKind::QueryMemoryExceeded,
+                "a query held too many bytes of rows",
+            )
         })
     }
+}
+
+/// What a query held before a clause began, and what the rows the clause reads add to it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Mark {
+    base: usize,
+    input: usize,
 }

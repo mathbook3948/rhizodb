@@ -236,7 +236,7 @@ where
                     return Ok(done);
                 }
                 match split(env, parallelism, workers, clauses, streamed, &rows) {
-                    Some(read) => match env.scoped(|| read.run(env)) {
+                    Some(read) => match forgetting(env, read) {
                         Some(done) => Ok(done),
                         None => env.read_clauses_at(clauses, streamed, rows),
                     },
@@ -251,6 +251,21 @@ where
         }
         split => split,
     }
+}
+
+// ast-grep-ignore
+// A split that falls back leaves nothing it counted on the calling thread, which then runs the clause itself.
+fn forgetting<'q, T: ReadTransaction>(
+    env: &Env<'_, T>,
+    read: Split<'q, '_>,
+) -> Option<(Vec<Row>, usize)>
+where
+    GraphTx<T>: Sync,
+{
+    let base = env.held.get();
+    let done = read.run(env);
+    env.held.set(base);
+    done
 }
 
 fn split_relationships<T: ReadTransaction>(

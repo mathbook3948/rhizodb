@@ -24,7 +24,6 @@ use crate::graph::TokenKind;
 use crate::storage::WriteTransaction;
 use crate::temporal::Clocks;
 
-use super::budget::check_rows;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::datum::PathIds;
@@ -173,11 +172,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     env.read_clauses_at(clauses, streamed, rows)
                 })
             }
-            [Clause::Update(clause), ..] => {
-                let rows = self.apply(clause, rows)?;
-                check_rows(self.limits, &rows)?;
-                Ok((rows, 1))
-            }
+            [Clause::Update(clause), ..] => Ok((self.apply(clause, rows)?, 1)),
             [] => Ok((rows, 0)),
         }
     }

@@ -379,18 +379,25 @@ impl<T: ReadTransaction> Env<'_, T> {
                 .position(|clause| matches!(clause, ReadClause::CallSubquery(call) if call.table))
                 .unwrap_or(clauses.len())
         });
-        if end == 0 {
-            return self.counting(rows, |rows| step(clauses, None, rows));
-        }
         let mut at = 0;
-        while at < end {
-            let (next, applied) = self.counting(rows, |rows| {
-                step(&clauses[at..], streamed.map(|count| count - at), rows)
-            })?;
+        loop {
+            let mark = self.enter(&rows);
+            let window = match end {
+                0 => None,
+                _ => streamed.map(|count| count - at),
+            };
+            let mut stepped = step(&clauses[at..], window, rows);
+            self.settle(mark, &mut stepped);
+            if end == 0 {
+                return stepped;
+            }
+            let (next, applied) = stepped?;
             rows = next;
             at += applied.max(1);
+            if at >= end {
+                return Ok((rows, at));
+            }
         }
-        Ok((rows, at))
     }
 
     /// [`Env::read_clauses`], given what [`Env::streamed`] gives for `clauses`.
@@ -523,53 +530,65 @@ impl<T: ReadTransaction> Env<'_, T> {
         clause: &ReadClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
-        self.counting(rows, |rows| Ok((self.apply_read(clause, rows)?, ())))
-            .map(|(rows, ())| rows)
+        let mark = self.enter(&rows);
+        let mut applied = self.apply_read(clause, rows);
+        self.settle_rows(mark, &mut applied);
+        applied
     }
 
     fn apply_read(&self, clause: &ReadClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         match clause {
             ReadClause::Match(found) => self.match_clause(found, rows),
-            ReadClause::Unwind { expr, slot } => {
-                let mut out = Vec::new();
-                for row in rows {
-                    let items = match self.eval(expr, &row)? {
-                        Datum::Null => Arc::default(),
-                        Datum::List(items) => items,
-                        other => Arc::new(vec![other].into()),
-                    };
-                    for item in items.iter() {
-                        let mut next = row.clone();
-                        set(&mut next, *slot, item.clone());
-                        self.hold(&next)?;
-                        out.push(next);
-                    }
-                }
-                Ok(out)
-            }
+            ReadClause::Unwind { expr, slot } => self.unwind_rows(expr, *slot, rows),
             ReadClause::Project(projection) => self.project(projection, rows),
             ReadClause::Call(call) => self.call_procedure(call, rows),
-            ReadClause::Filter(condition) => {
-                let mut kept = Vec::new();
-                for row in rows {
-                    if self.predicate(condition, &row)? {
-                        kept.push(row);
-                    }
-                }
-                Ok(kept)
-            }
+            ReadClause::Filter(condition) => self.filter_rows(condition, rows),
             ReadClause::CallSubquery(call) => self.call_subquery(call, rows),
-            ReadClause::Let(bindings) => rows
-                .into_iter()
-                .map(|mut row| {
-                    for (expr, slot) in bindings {
-                        let value = self.eval(expr, &row)?;
-                        set(&mut row, *slot, value);
-                    }
-                    Ok(row)
-                })
-                .collect(),
+            ReadClause::Let(bindings) => self.let_rows(bindings, rows),
         }
+    }
+
+    #[inline(never)]
+    fn unwind_rows(&self, expr: &Expr, slot: Slot, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        let mut out = Vec::new();
+        for row in rows {
+            let items = match self.eval(expr, &row)? {
+                Datum::Null => Arc::default(),
+                Datum::List(items) => items,
+                other => Arc::new(vec![other].into()),
+            };
+            for item in items.iter() {
+                let mut next = row.clone();
+                set(&mut next, slot, item.clone());
+                self.hold(&next)?;
+                out.push(next);
+            }
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn filter_rows(&self, condition: &Expr, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        let mut kept = Vec::new();
+        for row in rows {
+            if self.predicate(condition, &row)? {
+                kept.push(row);
+            }
+        }
+        Ok(kept)
+    }
+
+    #[inline(never)]
+    fn let_rows(&self, bindings: &[(Expr, Slot)], rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        rows.into_iter()
+            .map(|mut row| {
+                for (expr, slot) in bindings {
+                    let value = self.eval(expr, &row)?;
+                    set(&mut row, *slot, value);
+                }
+                Ok(row)
+            })
+            .collect()
     }
 
     fn call_subquery(
@@ -592,8 +611,8 @@ impl<T: ReadTransaction> Env<'_, T> {
         for row in rows {
             let from = out.len();
             self.subquery_row(call, row, &mut out)?;
-            for added in &out[from..] {
-                self.hold(added)?;
+            if self.passes(&out[from..]) {
+                return Err(self.exceeded());
             }
         }
         Ok(out)
