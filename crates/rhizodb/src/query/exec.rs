@@ -427,6 +427,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut at = 0;
         let mut counted = None;
         loop {
+            if self.stops(1) {
+                return self.stopped();
+            }
             let mark = match counted.take() {
                 Some(bytes) => self.enter_counted(bytes),
                 None => self.enter(&rows),

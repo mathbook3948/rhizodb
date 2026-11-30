@@ -204,11 +204,33 @@ fn every_kind_of_unbounded_loop_counts_its_steps() {
             1000,
         ),
         ("RETURN any(x IN range(1, 1000) WHERE x < 0) AS b", 1000),
+        (lets(2000).as_str(), 2000),
     ] {
         let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
         db.execute(text, &none()).unwrap();
         let taken = i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed);
         assert!(taken >= at_least, "{text} took {taken} steps");
     }
+    db.interrupt_after(None);
+}
+
+fn lets(count: usize) -> String {
+    let chain: String = (1..count)
+        .map(|i| format!(" LET x{i} = x{} + 1", i - 1))
+        .collect();
+    format!("UNWIND [0] AS x0{chain} RETURN x{}", count - 1)
+}
+
+#[test]
+fn an_interrupt_stops_a_long_chain_of_clauses_over_one_row_between_its_clauses() {
+    let db = Database::in_memory().unwrap();
+    let steps = db.interrupt_after(Some(100)).unwrap();
+    assert_eq!(kind(&db, &lets(16_000)), Some(ErrorKind::QueryInterrupted));
+    let left = steps.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        (-1..=0).contains(&left),
+        "the chain went on for {} steps past the interrupt",
+        -left
+    );
     db.interrupt_after(None);
 }
