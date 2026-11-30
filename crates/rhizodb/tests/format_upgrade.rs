@@ -569,7 +569,7 @@ fn release_fixture_files(fixture: &str) -> Vec<(String, Vec<u8>)> {
 }
 
 #[test]
-fn a_database_of_release_zero_one_moves_to_engine_minor_four_and_the_current_graph_format() {
+fn a_database_of_release_zero_one_moves_to_engine_minor_five_and_the_current_graph_format() {
     for fixture in RELEASE_ZERO_ONE {
         let originals = release_fixture_files(fixture);
         let directory = tempfile::tempdir().unwrap();
@@ -585,7 +585,7 @@ fn a_database_of_release_zero_one_moves_to_engine_minor_four_and_the_current_gra
         db.check().unwrap();
         drop(db);
         let formats = engine_formats(&path);
-        assert_eq!(formats, [(1, 4), (1, 4)], "{fixture}");
+        assert_eq!(formats, [(1, 5), (1, 5)], "{fixture}");
         assert!(
             formats
                 .iter()
@@ -614,7 +614,7 @@ fn a_database_of_release_zero_one_moves_to_engine_minor_four_and_the_current_gra
         );
         drop(snapshot);
         drop(db);
-        assert_eq!(engine_formats(&path), [(1, 4), (1, 4)], "{fixture}");
+        assert_eq!(engine_formats(&path), [(1, 5), (1, 5)], "{fixture}");
 
         let original = &originals
             .iter()

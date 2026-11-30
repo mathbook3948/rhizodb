@@ -881,6 +881,26 @@ fn fail_each_operation_of(
     start: usize,
     step: &dyn Fn(&Engine<SimFs>) -> (usize, bool),
 ) -> usize {
+    fail_each_operation_with(
+        base,
+        options,
+        seeds,
+        states,
+        start,
+        Failure::FromThenOn,
+        step,
+    )
+}
+
+fn fail_each_operation_with(
+    base: &SimFs,
+    options: EngineOptions,
+    seeds: u64,
+    states: &[State],
+    start: usize,
+    failure: Failure,
+    step: &dyn Fn(&Engine<SimFs>) -> (usize, bool),
+) -> usize {
     let total = {
         let copy = base.crash(Crash::KeepUnsynced);
         let engine = open(&copy, options).unwrap();
@@ -893,7 +913,7 @@ fn fail_each_operation_of(
     for fail_at in 0..=total {
         let copy = base.crash(Crash::KeepUnsynced);
         let engine = open(&copy, options).unwrap();
-        copy.fail_after(fail_at, Failure::FromThenOn);
+        copy.fail_after(fail_at, failure);
         let (acknowledged, in_flight) = step(&engine);
         drop(engine);
         for crash in crashes(seeds) {
@@ -913,6 +933,52 @@ fn fail_each_operation_of(
         }
     }
     staged
+}
+
+with_each_cache!(
+    fail_and_lose_power_while_split_values_are_written_and_freed:
+    every_failure_then_power_loss_while_split_values_are_written_and_freed_keeps_the_database_whole,
+    every_failure_then_power_loss_while_split_values_are_written_and_freed_with_values_in_the_cache_keeps_the_database_whole
+);
+
+fn fail_and_lose_power_while_split_values_are_written_and_freed(chosen: EngineOptions) {
+    let value = |length: usize, seed: u8| -> Vec<u8> {
+        (0..length)
+            .map(|index| seed.wrapping_add((index / BLOCK) as u8))
+            .collect()
+    };
+    let put = |key: u8, length: usize, seed: u8| {
+        Write::Put(Table::NodeColumns, vec![key], value(length, seed))
+    };
+    let transactions = vec![
+        vec![put(1, 1500 * 1024, 1), put(2, 3000 * 1024, 2)],
+        vec![
+            Write::Delete(Table::NodeColumns, vec![1]),
+            put(2, 3000 * 1024 + 1, 3),
+            put(3, 1500 * 1024, 4),
+        ],
+    ];
+    let states = states(&transactions);
+    let step = |engine: &Engine<SimFs>| {
+        for (index, writes) in transactions.iter().enumerate() {
+            if commit(engine, writes).is_err() {
+                return (index, true);
+            }
+            let _ = engine.checkpoint();
+        }
+        (transactions.len(), false)
+    };
+    for failure in [Failure::Once, Failure::FromThenOn] {
+        fail_each_operation_with(
+            &SimFs::new(),
+            by_hand(chosen),
+            1,
+            &states,
+            0,
+            failure,
+            &step,
+        );
+    }
 }
 
 fn commit_then_checkpoint(engine: &Engine<SimFs>, transactions: &[Vec<Write>]) -> (usize, bool) {

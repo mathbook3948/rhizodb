@@ -12,6 +12,7 @@ use super::blob::Role;
 use super::blob::RunRef;
 use super::blob::decode_run;
 use super::blob::item_checksum;
+use super::blob::most_runs;
 use super::block_file::BlockFile;
 use super::cache::Access;
 use super::cache::Cache;
@@ -49,7 +50,7 @@ pub(crate) fn load_blob(
     let length = usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)?;
     let mut bytes = Vec::with_capacity(length.min(RUN_PAYLOAD_LIMIT));
     let mut run = blob.first;
-    let most_runs = length / RUN_PAYLOAD_LIMIT + 1;
+    let most_runs = most_runs(length);
     for _ in 0..most_runs {
         let blocks = source.run_bytes(run)?;
         let (_, decoded) = decode_run(source.seed(), &blocks, run, role)?;
