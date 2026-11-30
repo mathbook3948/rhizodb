@@ -335,6 +335,11 @@ pub(crate) fn deltas_prefix(group: u64) -> [u8; 9] {
     prefix
 }
 
+/// The start, inclusive, and the end, exclusive, of the delta keys of every group.
+pub(crate) fn all_deltas_range() -> ([u8; 1], [u8; 1]) {
+    ([DELTA_KIND], [DELTA_KIND + 1])
+}
+
 /// The start, inclusive, and the end, exclusive, of the delta keys of one group.
 pub(crate) fn deltas_range(group: u64) -> ([u8; DELTA_KEY], [u8; DELTA_KEY]) {
     (delta_key(group, 0), delta_key(group, SLOTS))

@@ -37,6 +37,8 @@ use super::ids::PropertyKey;
 use super::ids::Token;
 use super::lock;
 use super::meta;
+use super::upgrade;
+use super::upgrade::UpgradeBudget;
 
 enum Visit {
     Stop,
@@ -141,6 +143,63 @@ impl ScanGroup<'_> {
 }
 
 impl<T: ReadTransaction> GraphTx<T> {
+    /// The row groups, from the delta key `cursor` on, whose deltas hold a value too large to
+    /// share a part, found by the length or the bytes the store holds at hand for each delta,
+    /// never by reading a value stored apart, as many as `budget` allows by the bytes of their
+    /// deltas, and the key to go on from when it stopped early.
+    pub(crate) fn large_delta_groups(
+        &self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<(Vec<u64>, Option<Vec<u8>>), GraphError> {
+        let (start, end) = columns::all_deltas_range();
+        let mut groups: Vec<u64> = Vec::new();
+        let mut next = None;
+        let complete = upgrade::finished(self.transaction.visit_range_peek(
+            Table::NodeColumns,
+            cursor.unwrap_or(&start),
+            &end,
+            |key, peek| {
+                let ColumnKey::Delta { group, .. } = columns::parse_key(key)? else {
+                    return Err(
+                        GraphError::Corrupt("a property column segment lies among deltas").into(),
+                    );
+                };
+                let length = match peek {
+                    Peek::Apart(length) => length,
+                    Peek::Bytes(bytes) => bytes.len(),
+                };
+                if groups.last() == Some(&group) {
+                    budget.spend(length);
+                    return Ok(());
+                }
+                let large = match peek {
+                    Peek::Apart(length) if length <= PART_BYTES => false,
+                    Peek::Apart(_) => match self.transaction.get(Table::NodeColumns, key) {
+                        Ok(Some(bytes)) => holds_alone(DeltaRef::parse(key, &bytes)?)?,
+                        Ok(None) => {
+                            return Err(
+                                GraphError::Corrupt("a delta vanished as it was read").into()
+                            );
+                        }
+                        Err(error) => return Err(GraphError::from(error).into()),
+                    },
+                    Peek::Bytes(bytes) => holds_alone(DeltaRef::parse(key, bytes)?)?,
+                };
+                if large {
+                    if budget.full() {
+                        next = Some(columns::delta_key(group, 0).to_vec());
+                        return Err(upgrade::Scan::Full);
+                    }
+                    budget.spend(length);
+                    groups.push(group);
+                }
+                Ok(())
+            },
+        ))?;
+        Ok((groups, if complete { None } else { next }))
+    }
+
     fn load_column(&self, (group, token): ColumnId) -> Result<Column, GraphError> {
         self.load_segments((group, token), 0, columns::SEGMENTS)
     }
@@ -707,10 +766,25 @@ impl<T: ReadTransaction> GraphTx<T> {
                     })
                 }
                 None if edit.fresh => match edit.created(&heap) {
-                    Some(created) if edit.values.is_empty() => SlotChanges::Packed(created),
+                    Some(created)
+                        if edit.values.is_empty() && (folds || !holds_alone(created)?) =>
+                    {
+                        SlotChanges::Packed(created)
+                    }
                     _ => {
                         let mut values = edit.into_changes(&heap)?;
                         values.retain(|(_, value)| value.is_some());
+                        if !folds {
+                            values.retain(|(token, value)| {
+                                let alone = value
+                                    .as_ref()
+                                    .is_some_and(|value| columns::stands_alone(&Cell::of(value)));
+                                if alone {
+                                    direct.push((slot, *token, value.clone()));
+                                }
+                                !alone
+                            });
+                        }
                         SlotChanges::Owned(values)
                     }
                 },
@@ -1154,6 +1228,44 @@ impl SlotChanges<'_> {
 }
 
 impl<T: WriteTransaction> GraphTx<T> {
+    /// Folds every delta of each row group, from the delta key `cursor` on, whose deltas hold a
+    /// value too large to share a part into its segments, as many groups as `budget` allows, so
+    /// no read of their deltas loads such a value, and gives the key to go on from.
+    pub(crate) fn fold_large_deltas_from(
+        &mut self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<Option<Vec<u8>>, GraphError> {
+        let (groups, next) = self.large_delta_groups(cursor, budget)?;
+        for group in groups {
+            self.fold_group_columns(group)?;
+        }
+        Ok(next)
+    }
+
+    fn fold_group_columns(&mut self, group: u64) -> Result<(), GraphError> {
+        if self.columns.contains_key(&group) {
+            return Err(GraphError::Corrupt(
+                "a fold of a group's deltas met changes of its own transaction",
+            ));
+        }
+        for write in self.fold(group, Vec::new())? {
+            match write {
+                ColumnWrite::Put(key, value) => {
+                    self.transaction.put(Table::NodeColumns, &key, &value)?;
+                }
+                ColumnWrite::Delete(key) => self.transaction.delete(Table::NodeColumns, &key)?,
+                ColumnWrite::DeleteDeltas(group) => {
+                    let (start, end) = columns::deltas_range(group);
+                    self.transaction
+                        .delete_range(Table::NodeColumns, &start, &end)?;
+                }
+            }
+        }
+        self.own_column_deltas.insert(group, 0);
+        Ok(())
+    }
+
     fn columns_edit(&mut self, group: u64) -> Result<&mut ColumnsEdit, GraphError> {
         if !self.columns.contains_key(&group) {
             let cached = self
@@ -1267,4 +1379,14 @@ impl<T: WriteTransaction> GraphTx<T> {
         }
         Ok(())
     }
+}
+
+fn holds_alone(created: DeltaRef<'_>) -> Result<bool, GraphError> {
+    for entry in created.entries() {
+        let (_, cell) = entry?;
+        if cell.as_ref().is_some_and(columns::stands_alone) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

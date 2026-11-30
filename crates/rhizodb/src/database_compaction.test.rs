@@ -19,9 +19,9 @@ const NAME: &str = "compaction.rhizodb";
 
 const FEW_PAGES: usize = 64 * crate::engine::layout::BLOCK;
 
-const KEEP: u64 = 300;
+const KEEP: u64 = 380;
 
-const BASE: u64 = 420;
+const BASE: u64 = 440;
 
 const EXTENT_BYTES: u64 =
     crate::engine::layout::EXTENT_BLOCKS as u64 * crate::engine::layout::BLOCK as u64;
@@ -247,8 +247,8 @@ fn base() -> SimFs {
     db.compact().unwrap();
     let stats = db.stats().unwrap();
     assert!(
-        stats.live_bytes > 3 * FEW_PAGES as u64,
-        "the graph holds {} live bytes, not enough to outgrow a cache of {FEW_PAGES}",
+        stats.live_bytes > (3 * FEW_PAGES + FEW_PAGES / 4) as u64,
+        "the graph holds {} live bytes, too close to a cache of {FEW_PAGES} to outgrow it",
         stats.live_bytes
     );
     drop(db);

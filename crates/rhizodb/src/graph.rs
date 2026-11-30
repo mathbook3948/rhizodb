@@ -163,7 +163,7 @@ const POSTING_BLOCKS_FORMAT_VERSION: u32 = 14;
 const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
 const LABEL_SET_USES_FORMAT_VERSION: u32 = 17;
-const UPGRADE_STEPS: [(u32, UpgradeStep); 6] = [
+const UPGRADE_STEPS: [(u32, UpgradeStep); 7] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
         UpgradeStep::RelationshipChunks,
@@ -179,6 +179,7 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 6] = [
     ),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::OrphanColumns),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LabelSetUses),
+    (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LargeDeltas),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
 const LABEL_SET_MISSING: GraphError =
@@ -1021,6 +1022,31 @@ impl<S: Storage> Graph<S> {
     pub(crate) fn maintain<R>(&self, work: impl FnOnce(&S) -> R) -> Result<R, GraphError> {
         self.refuse_on_writer_thread()?;
         Ok(work(&self.storage))
+    }
+
+    /// Folds the deltas of every row group whose deltas hold a value too large to share a part
+    /// into its segments, in write transactions of bounded size, as the upgrade to the current
+    /// graph format does, unless the graph refuses local writes or no group needs it.
+    pub(crate) fn fold_large_deltas(&self) -> Result<(), GraphError> {
+        let mut cursor: Option<Vec<u8>> = None;
+        loop {
+            if self.refuses_writes() {
+                return Ok(());
+            }
+            let (found, _) = GraphTx::bare(self.storage.begin_read()?)
+                .large_delta_groups(cursor.as_deref(), &mut UpgradeBudget::new(1))?;
+            if found.is_empty() {
+                return Ok(());
+            }
+            let mut tx = self.write()?;
+            let mut budget = UpgradeBudget::new(UPGRADE_BATCH_BYTES);
+            let next = tx.fold_large_deltas_from(cursor.as_deref(), &mut budget)?;
+            tx.commit()?;
+            match next {
+                Some(next) => cursor = Some(next),
+                None => return Ok(()),
+            }
+        }
     }
 
     /// Fails as [`Graph::maintain`] does when this thread holds the write transaction, so a
@@ -2462,6 +2488,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             }
             UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget)?,
             UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget)?,
+            UpgradeStep::LargeDeltas => self.fold_large_deltas_from(cursor, budget)?,
         };
         upgrade::advanced(cursor, next)
     }
@@ -3174,6 +3201,10 @@ mod relationships_corrupt_tests;
 #[cfg(test)]
 #[path = "graph/relationships_crash.test.rs"]
 mod relationships_crash_tests;
+
+#[cfg(test)]
+#[path = "graph/large_deltas.test.rs"]
+mod large_deltas_tests;
 
 fn visit_held(
     chunk: u64,
