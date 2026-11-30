@@ -109,8 +109,6 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     /// How many bytes the last `LET`, filter, or plain projection added to or took from the rows it read, so the
     /// next look at the query's rows adds that to what they held instead of counting them again.
     pub(crate) changed: Cell<Option<isize>>,
-    /// The steps of work until the query next looks at whether it must stop.
-    pub(crate) ticks: Cell<u32>,
 }
 
 impl<'a, T: ReadTransaction> Env<'a, T> {
@@ -202,7 +200,6 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             held: Cell::new(0),
             charged: Cell::new(0),
             changed: Cell::new(None),
-            ticks: super::stop::first_steps(),
         }
     }
 }
@@ -266,6 +263,9 @@ pub(crate) struct Caches {
     pub(crate) adjacency: RefCell<AdjacencyReader>,
     /// The relationship types looked up so far that have a token.
     pub(crate) rel_type_tokens: RefCell<Names<Token<RelationshipType>>>,
+    /// The steps of work until the query next looks at whether it must stop, which every
+    /// environment that shares these caches counts down.
+    pub(crate) ticks: super::stop::Steps,
 }
 
 /// The caches an [`Env`] reads through: its own, or those of the statement it serves.

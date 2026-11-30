@@ -103,6 +103,16 @@ impl Stop {
     }
 }
 
+/// The steps of work left until a query next looks at whether it must stop, starting from
+/// [`first_steps`].
+pub(crate) struct Steps(pub(crate) Cell<u32>);
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self(first_steps())
+    }
+}
+
 /// The steps a query takes before its first look at whether it must stop.
 pub(crate) fn first_steps() -> Cell<u32> {
     Cell::new(STEPS)
@@ -129,7 +139,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// recursive loops that call it keep their frames small.
     #[inline(never)]
     pub(crate) fn stops(&self, steps: u32) -> bool {
-        self.now.stop.tick(&self.ticks, steps).is_err()
+        self.now.stop.tick(&self.caches.ticks.0, steps).is_err()
     }
 
     /// The error of a query that [`Env::stops`] says must stop, as the whole result, which a

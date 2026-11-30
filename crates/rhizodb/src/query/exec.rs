@@ -176,7 +176,6 @@ pub(crate) fn run_write<W: WriteTransaction>(
         recent: Default::default(),
         holds: &program.holds,
         caches: Caches::default(),
-        ticks: super::stop::first_steps(),
     };
     let rows = run(program, |clauses, rows| writer.step(clauses, rows))?;
     for node in &graveyard.deleted_nodes {
