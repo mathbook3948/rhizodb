@@ -9,6 +9,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 ## Decisions
 
 - Node and relationship IDs are separate `u64` counters that only grow.
+- Each counter stops at 2^63 − 1, and creating a node or relationship when it is there fails with `IdSpaceExhausted`, so every ID and next ID fits the signed 64-bit integer that GQL and a dump hold.
 - A deleted ID is never reused.
 - Labels, relationship types, and property keys are interned to `u32` tokens in a dictionary table.
 - Each kind of token has its own token space.
@@ -126,7 +127,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Starting the counts over reads the store's position while holding them, since a commit publishes while it holds them.
 - Applying changes outside a graph transaction, as a replica's `apply` does, leaves no count for a reader to trust while the changes publish, and starts the counts over once they have.
 - While several works outside graph transactions overlap, such as an `apply` and a read following a catch-up, the counts start over only when the last of them ends.
-- A write transaction and a store without log positions look up each node's delta on its first read, and a query that reads a second node of a group loads all of the group's deltas once.
+- A write transaction, a store without log positions, and a read snapshot that trusts a nonzero count look up each node's delta on its first read, and a query that reads a second node of a group loads all of the group's deltas once, so a point read beside scattered updates reads one delta instead of the group's.
 - A query that reads many values of one column of a group loads and checks its segments once, with one prefix scan, and a query that reads only a few, as a traversal does, reads each in place.
 - A query holds what it loaded of columns, deltas, and node meta up to a fixed budget of bytes per kind, and drops what it used longest ago, so its memory does not grow with the groups it reaches.
 - A column or node meta chunk the budget dropped is read in place for the rest of the query, since loading it again would copy it over and over when a traversal reaches more groups than the budget holds.

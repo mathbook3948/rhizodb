@@ -235,7 +235,8 @@ impl<T: ReadTransaction> GraphTx<T> {
                         .and_then(|counts| counts.at(group, at));
                     match known {
                         Some(0) => Some(Cached::Loaded(Deltas::new())),
-                        _ => Some(Cached::Loaded(self.learned_deltas(group)?)),
+                        Some(_) => Some(Cached::Probed((slot, self.probe_delta(group, slot)?))),
+                        None => Some(Cached::Loaded(self.learned_deltas(group)?)),
                     }
                 }
                 None => Some(Cached::Probed((slot, self.probe_delta(group, slot)?))),

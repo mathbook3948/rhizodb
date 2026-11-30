@@ -220,3 +220,61 @@ fn a_cache_smaller_than_the_graph_misses_on_a_second_scan_and_the_default_one_do
     assert_eq!(second_scan_misses(OpenOptions::new()), 0);
     assert!(second_scan_misses(OpenOptions::new().cache_bytes(256 << 10)) > 0);
 }
+
+#[test]
+fn scans_and_point_reads_agree_beside_scattered_updates_that_leave_column_deltas() {
+    let db = OpenOptions::new().in_memory().unwrap();
+    let none = Parameters::new();
+    db.execute(
+        "UNWIND range(0, 8191) AS i INSERT (:N {id: i, v: i})",
+        &none,
+    )
+    .unwrap();
+    db.compact().unwrap();
+    let mut expected: Vec<i64> = (0..8192).collect();
+    for (round, stride) in [(1, 97), (2, 61), (3, 13)] {
+        let ids: Vec<i64> = (0..8192)
+            .step_by(stride)
+            .map(|i| (i * 31 + round) % 8192)
+            .collect();
+        for id in &ids {
+            expected[*id as usize] = -(id * 10 + round);
+        }
+        db.execute(
+            "UNWIND $ids AS i MATCH (n:N {id: i}) SET n.v = -(i * 10 + $round)",
+            &Parameters::new()
+                .with(
+                    "ids",
+                    Value::List(ids.into_iter().map(Value::Integer).collect()),
+                )
+                .with("round", round),
+        )
+        .unwrap();
+        let scanned = db
+            .execute("MATCH (n:N) WHERE n.v < 0 RETURN count(n), sum(n.v)", &none)
+            .unwrap();
+        let negative: Vec<i64> = expected.iter().copied().filter(|v| *v < 0).collect();
+        assert_eq!(
+            scanned.rows(),
+            [vec![
+                Value::Integer(negative.len() as i64),
+                Value::Integer(negative.iter().sum()),
+            ]],
+            "round {round}"
+        );
+        for id in (0..8192).step_by(41) {
+            let read = db
+                .execute(
+                    "MATCH (n:N {id: $id}) RETURN n.v",
+                    &Parameters::new().with("id", id),
+                )
+                .unwrap();
+            assert_eq!(
+                read.rows(),
+                [vec![Value::Integer(expected[id as usize])]],
+                "node {id}"
+            );
+        }
+    }
+    db.check().unwrap();
+}
