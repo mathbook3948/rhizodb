@@ -80,8 +80,8 @@ pub(crate) struct Writer<'a, W> {
     pub(crate) holds: &'a [Holds],
     /// What the query's evaluations read and looked up so far.
     pub(crate) caches: Caches,
-    /// The steps of work its updating clauses take until the query next looks at whether it
-    /// must stop.
+    /// The steps of work until the query next looks at whether it must stop, which its
+    /// updating clauses count down and each run of its reading clauses carries on from.
     pub(crate) ticks: std::cell::Cell<u32>,
 }
 
@@ -181,9 +181,11 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     })
                     .collect();
                 let env = self.env();
-                env.read_run(&reads, rows, |clauses, streamed, rows| {
+                let read = env.read_run(&reads, rows, |clauses, streamed, rows| {
                     env.read_clauses_at(clauses, streamed, rows)
-                })
+                });
+                self.ticks.set(env.ticks.get());
+                read
             }
             [Clause::Update(clause), ..] => Ok((self.apply(clause, rows)?, 1)),
             [] => Ok((rows, 0)),
@@ -201,7 +203,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
     }
 
     fn env(&self) -> Env<'_, W> {
-        Env::sharing(
+        let env = Env::sharing(
             &*self.tx,
             self.slots,
             self.parameters,
@@ -211,7 +213,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
             self.limits,
             &self.caches,
         )
-        .with_holds(self.holds)
+        .with_holds(self.holds);
+        env.ticks.set(self.ticks.get());
+        env
     }
 
     fn token<K: TokenKind>(&mut self, name: &str) -> Result<Token<K>, Error> {
