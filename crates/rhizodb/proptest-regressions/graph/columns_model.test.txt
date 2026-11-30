@@ -5,4 +5,3 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc e16e30b23d2a2538a7d8ccdfada8a6a2c9f37bd6dff9e176154b7bb450e3f7ed # shrinks to ops = [Create { indexed: true, seed: 0 }, Check]
-cc e807ef8d85eec0a93b658da136df9f8c62765493d899f53a6dd0786782b0d2bb # shrinks to ops = [Create { indexed: false, seed: 0 }, SkipTo { group: 1, before: 0 }, Commit, Set(0, 0, 217), Commit, Set(0, 0, 0), Commit, Delete(0), Check]

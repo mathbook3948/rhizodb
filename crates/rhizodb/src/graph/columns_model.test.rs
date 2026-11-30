@@ -85,6 +85,17 @@ fn any_value_at(pick: u8) -> PropertyValue {
     }
 }
 
+fn any_values_of(seed: u64) -> Values {
+    let mut values = values_of(seed);
+    for (at, key) in KEYS.iter().enumerate() {
+        let pick = (seed >> (8 * at)) as u8;
+        if matches!(pick, 1 | 2) {
+            values.insert(*key, any_value_at(pick + 17));
+        }
+    }
+    values
+}
+
 pub(super) fn values_of(seed: u64) -> Values {
     let mut values = Values::new();
     for (at, key) in KEYS.iter().enumerate() {
@@ -371,11 +382,11 @@ fn apply(
     op: &Op,
 ) -> Result<(), TestCaseError> {
     match *op {
-        Op::Create { indexed, seed } => create(write, model, indexed, values_of(seed)),
+        Op::Create { indexed, seed } => create(write, model, indexed, any_values_of(seed)),
         Op::CreateMany { count, seed } => {
             for offset in 0..u64::from(count) {
                 let mixed = seed.rotate_left((offset % 64) as u32) ^ offset;
-                create(write, model, offset % 3 == 0, values_of(mixed));
+                create(write, model, offset % 3 == 0, any_values_of(mixed));
             }
         }
         Op::Set(node, at, pick) => {
