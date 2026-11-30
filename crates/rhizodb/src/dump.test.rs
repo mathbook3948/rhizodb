@@ -381,12 +381,14 @@ proptest! {
     }
 }
 
+#[cfg(target_os = "linux")]
 struct ProbingReader<R> {
     inner: R,
     side: std::path::PathBuf,
     import_held: std::sync::Arc<std::sync::Mutex<Option<bool>>>,
 }
 
+#[cfg(target_os = "linux")]
 impl<R: std::io::Read> std::io::Read for ProbingReader<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let mut held = self.import_held.lock().unwrap();
