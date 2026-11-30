@@ -523,6 +523,10 @@ const BATCH: usize = 256;
 const HELD_GROUPS: usize = 4;
 const HELD_CHUNKS: usize = 64;
 const HELD_EDGES: usize = HELD_CHUNKS * relationships::CHUNK_SLOTS;
+const HELD_LOOKUPS: usize = HELD_GROUPS * meta::SLOTS;
+const HELD_LIVE: usize = 1024;
+const HELD_IRREGULAR: usize = HELD_SEGMENTS;
+const HELD_SLOTS: usize = adjacency::SEGMENT_SLOTS;
 const HELD_SEGMENTS: usize = 64;
 const HELD_NAMES: usize = 1024;
 const SET_WINDOW: usize = 1 << 14;
@@ -535,13 +539,30 @@ thread_local! {
     pub(crate) static DECODED_CHUNKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+// ast-grep-ignore
+// The row groups, adjacency segments, and row groups' live slots the bounded checks on this thread loaded, which tests read.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static LOADED_GROUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOADED_SEGMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LOADED_LIVE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static READ_SLOTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The row groups, relationship chunks, and adjacency segments, among other parts, that a
-/// bounded check holds at most at once, so its working set does not grow with the graph.
+/// bounded check holds at most at once, so its working set does not grow with the graph,
+/// besides the edges of the adjacency parts and slots it holds, which a hub makes as many as
+/// its relationships, since a single adjacency part is held whole and each held part or slot
+/// counts as one.
 #[cfg(test)]
 pub(crate) const HELD_PARTS: usize = HELD_GROUPS * meta::SLOTS
     + HELD_CHUNKS * relationships::CHUNK_SLOTS
     + HELD_SEGMENTS
     + HELD_EDGES
+    + HELD_LOOKUPS
+    + HELD_LIVE
+    + HELD_IRREGULAR
+    + HELD_SLOTS
     + 2 * HELD_NAMES
     + 3 * SET_WINDOW
     + 2 * BATCH
@@ -617,11 +638,30 @@ struct Group {
 
 type Records = Option<BTreeMap<RelationshipId, RelationshipRecord>>;
 
+type LabelSets = BTreeMap<LabelSetId, Option<Arc<[Token<Label>]>>>;
+
 // ast-grep-ignore
 // The far node of each relationship a segment lists, by its position in the segment and its ID, the last edge winning where a damaged slot lists one twice.
 type FarNodes = BTreeMap<(usize, RelationshipId), NodeId>;
 
 type PendingBlocks = BTreeMap<(usize, String), Block>;
+
+type SlotFar = BTreeMap<RelationshipId, NodeId>;
+
+// ast-grep-ignore
+// A relationship's endpoint or adjacency entry that waits to be looked up: the violation index it reports at, the relationship, and what to look up.
+type PendingLookup = (usize, RelationshipId, Lookup);
+
+#[derive(Clone, Copy)]
+enum Lookup {
+    Endpoint(NodeId),
+    Adjacency {
+        side: Side,
+        owner: NodeId,
+        other: NodeId,
+        rel_type: u32,
+    },
+}
 
 // ast-grep-ignore
 // An adjacency edge that waits for its relationship to be read: the violation index it reports at, its side, the node and the far node its segment names, and its relationship type.
@@ -636,6 +676,10 @@ struct Bounded<'a, T: ReadTransaction> {
     names: Lru<(u8, u32), bool>,
     sets: Lru<LabelSetId, Option<Arc<[Token<Label>]>>>,
     groups: Lru<u64, Rc<Group>>,
+    live: Lru<u64, Rc<[u64]>>,
+    irregular: Option<BTreeSet<SegmentId>>,
+    slots: Lru<(SegmentId, usize), Rc<SlotFar>>,
+    last_slot: Option<(SegmentId, usize)>,
     chunks: Lru<u64, Rc<Records>>,
     segments: Lru<SegmentId, Rc<Option<FarNodes>>>,
     pending: PendingBlocks,
@@ -647,6 +691,7 @@ struct Bounded<'a, T: ReadTransaction> {
     reported: BTreeSet<(Table, Vec<u8>)>,
     segment: Option<(SegmentId, Vec<adjacency::Stored>)>,
     edges: Vec<PendingEdge>,
+    lookups: Vec<PendingLookup>,
     highest_node: Option<u64>,
     highest_relationship: Option<u64>,
     peak: usize,
@@ -693,6 +738,10 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             names: Lru::new(HELD_NAMES),
             sets: Lru::new(HELD_NAMES),
             groups: Lru::new(HELD_GROUPS),
+            live: Lru::new(HELD_LIVE),
+            irregular: None,
+            slots: Lru::new(HELD_SLOTS),
+            last_slot: None,
             chunks: Lru::new(HELD_CHUNKS),
             segments: Lru::new(HELD_SEGMENTS),
             pending: BTreeMap::new(),
@@ -704,6 +753,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             reported: BTreeSet::new(),
             segment: None,
             edges: Vec::new(),
+            lookups: Vec::new(),
             highest_node: None,
             highest_relationship: None,
             peak: 0,
@@ -718,6 +768,10 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             + self.segments.len()
             + self.pending.len()
             + self.edges.len()
+            + self.lookups.len()
+            + self.live.len()
+            + self.irregular.as_ref().map_or(0, BTreeSet::len)
+            + self.slots.len()
             + extra;
         self.peak = self.peak.max(held);
     }
@@ -1058,11 +1112,11 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         }
     }
 
-    fn load_group(
+    fn load_live(
         &mut self,
         group: u64,
         violations: &mut Vec<IntegrityViolation>,
-    ) -> Result<Group, GraphError> {
+    ) -> Result<(BTreeMap<NodeId, LabelSetId>, LabelSets), GraphError> {
         let mut stored = StoredGroup::default();
         for (key, value) in self
             .tx
@@ -1077,7 +1131,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 _ => {}
             }
         }
-        let mut sets: BTreeMap<LabelSetId, Option<Arc<[Token<Label>]>>> = BTreeMap::new();
+        let mut sets: LabelSets = BTreeMap::new();
         let mut wanted: BTreeSet<LabelSetId> = BTreeSet::new();
         if let Some(chunk) = stored.chunk.as_deref()
             && let Ok(bytes) = MetaBytes::parse(group, chunk)
@@ -1114,6 +1168,20 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 live.insert(node, set);
             }
         }
+        Ok((live, sets))
+    }
+
+    fn load_group(
+        &mut self,
+        group: u64,
+        violations: &mut Vec<IntegrityViolation>,
+    ) -> Result<Group, GraphError> {
+        let (live, sets) = self.load_live(group, violations)?;
+        let resolve = |set: LabelSetId| match sets.get(&set) {
+            Some(labels) => labels.clone(),
+            None if set == LabelSetId::EMPTY => Some(Arc::from([])),
+            None => None,
+        };
         let mut entries = BTreeMap::new();
         for (key, value) in self
             .tx
@@ -1154,6 +1222,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         if let Some(held) = self.groups.get(&group) {
             return Ok(held);
         }
+        #[cfg(test)]
+        LOADED_GROUPS.with(|loaded| loaded.set(loaded.get() + 1));
         let loaded = Rc::new(self.load_group(group, &mut Vec::new())?);
         self.groups.put(group, Rc::clone(&loaded));
         self.note(0);
@@ -1161,7 +1231,27 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     }
 
     fn node_live(&mut self, node: NodeId) -> Result<bool, GraphError> {
-        Ok(self.group(meta::row_group(node))?.live.contains_key(&node))
+        let (group, slot) = meta::locate(node);
+        if let Some(held) = self.groups.get(&group) {
+            return Ok(held.live.contains_key(&node));
+        }
+        let live = match self.live.get(&group) {
+            Some(live) => live,
+            None => {
+                #[cfg(test)]
+                LOADED_LIVE.with(|loaded| loaded.set(loaded.get() + 1));
+                let mut bits = vec![0u64; meta::SLOTS.div_ceil(64)];
+                for (node, _) in self.load_live(group, &mut Vec::new())?.0 {
+                    let (_, at) = meta::locate(node);
+                    bits[at / 64] |= 1 << (at % 64);
+                }
+                let live: Rc<[u64]> = Rc::from(bits);
+                self.live.put(group, Rc::clone(&live));
+                self.note(0);
+                live
+            }
+        };
+        Ok(live[slot / 64] & (1 << (slot % 64)) != 0)
     }
 
     fn node_record(&mut self, node: NodeId) -> Result<Option<NodeRecord>, GraphError> {
@@ -1208,9 +1298,18 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         relationship: RelationshipId,
     ) -> Result<Option<NodeId>, GraphError> {
         let (id, position) = adjacency::locate(side, owner, rel_type);
+        if self
+            .irregular
+            .as_ref()
+            .is_some_and(|irregular| !irregular.contains(&id))
+        {
+            return self.slot_far(&id, position, relationship);
+        }
         let slots = match self.segments.get(&id) {
             Some(slots) => slots,
             None => {
+                #[cfg(test)]
+                LOADED_SEGMENTS.with(|loaded| loaded.set(loaded.get() + 1));
                 let stored: Vec<adjacency::Stored> = self
                     .tx
                     .transaction
@@ -1396,7 +1495,115 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         self.flush_blocks()
     }
 
+    // ast-grep-ignore
+    // Finds the adjacency segments a lookup must check whole, those whose check reports a violation, so a lookup reads only one slot of any other; and none, so every lookup checks its segment whole, once more of them than the check holds turn up.
+    fn find_irregular(&mut self) -> Result<(), GraphError> {
+        self.irregular = Some(BTreeSet::new());
+        self.scan(Table::Adjacency, &[], &mut |this, key, _| {
+            let Ok((id, _)) = adjacency::parse_key(&key) else {
+                return Ok(());
+            };
+            if this.segment.as_ref().map(|(held, _)| held) != Some(&id) {
+                this.judge_segment()?;
+                this.segment = Some((id, Vec::new()));
+            }
+            Ok(())
+        })?;
+        self.judge_segment()
+    }
+
+    fn judge_segment(&mut self) -> Result<(), GraphError> {
+        let Some((id, _)) = self.segment.take() else {
+            return Ok(());
+        };
+        if self.irregular.is_none() {
+            return Ok(());
+        }
+        let stored = self.segment_entries(&id)?;
+        let mut found = Vec::new();
+        if stored.is_empty()
+            || check_segment(&id, &stored, &mut found)?.is_none()
+            || !found.is_empty()
+        {
+            let full = self.irregular.as_mut().is_some_and(|irregular| {
+                irregular.insert(id);
+                irregular.len() > HELD_IRREGULAR
+            });
+            if full {
+                self.irregular = None;
+            }
+        }
+        self.note(stored.len());
+        Ok(())
+    }
+
+    fn segment_entries(&self, id: &SegmentId) -> Result<Vec<adjacency::Stored>, GraphError> {
+        Ok(self
+            .tx
+            .transaction
+            .scan_prefix(Table::Adjacency, &id.prefix())?
+            .into_iter()
+            .filter(|(key, _)| matches!(adjacency::parse_key(key), Ok((held, _)) if held == *id))
+            .collect())
+    }
+
+    // ast-grep-ignore
+    // The far node of `relationship` in the slot at `position` of a segment whose check reports no violation, reading only the entries that hold that slot, as the whole segment's check would find it. A slot asked for twice in a row, as a hub's is, is held whole so that it is read once for all its relationships.
+    fn slot_far(
+        &mut self,
+        id: &SegmentId,
+        position: usize,
+        relationship: RelationshipId,
+    ) -> Result<Option<NodeId>, GraphError> {
+        let key = (*id, position);
+        if let Some(slot) = self.slots.get(&key) {
+            return Ok(slot.get(&relationship).copied());
+        }
+        if self.last_slot.replace(key) != Some(key) {
+            let mut found = None;
+            self.read_slot(id, position, |edge| {
+                if edge.relationship == relationship {
+                    found = Some(edge.other);
+                }
+            })?;
+            return Ok(found);
+        }
+        let mut far = SlotFar::new();
+        self.read_slot(id, position, |edge| {
+            far.insert(edge.relationship, edge.other);
+        })?;
+        let found = far.get(&relationship).copied();
+        self.note(far.len());
+        self.slots.put(key, Rc::new(far));
+        Ok(found)
+    }
+
+    fn read_slot(
+        &self,
+        id: &SegmentId,
+        position: usize,
+        mut each: impl FnMut(adjacency::Edge),
+    ) -> Result<(), GraphError> {
+        #[cfg(test)]
+        READ_SLOTS.with(|read| read.set(read.get() + 1));
+        let (start, end) = id.range();
+        let mut read = adjacency::SlotRead::default();
+        self.tx
+            .transaction
+            .visit_range(Table::Adjacency, &start, &end, |key, value| {
+                let Ok((held, entry)) = adjacency::parse_key(key) else {
+                    return Ok(());
+                };
+                if held == *id {
+                    read.visit(entry, position, (key, value, &mut None), &mut each)?;
+                }
+                Ok::<(), GraphError>(())
+            })?;
+        read.finish(&mut each)
+    }
+
     fn check_relationships(&mut self) -> Result<(), GraphError> {
+        self.find_irregular()?;
         self.scan(Table::RelationshipChunks, &[], &mut |this, key, value| {
             let Ok(chunk) = relationships::parse_key(&key) else {
                 this.violations.push(IntegrityViolation::Undecodable {
@@ -1417,31 +1624,96 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 this.highest_relationship = Some(id.0);
                 this.check_record_names(&record.properties)?;
                 this.check_named(RelationshipType::TAG, record.rel_type.id())?;
+                let at = this.violations.len();
                 for node in [record.source, record.target] {
-                    if !this.node_live(node)? {
-                        this.violations.push(IntegrityViolation::DanglingEndpoint {
-                            relationship: *id,
-                            node,
-                        });
-                    }
+                    this.lookups.push((at, *id, Lookup::Endpoint(node)));
                 }
                 let expected = [
                     (Side::Outgoing, record.source, record.target),
                     (Side::Incoming, record.target, record.source),
                 ];
                 for (side, owner, other) in expected {
-                    if this.adjacency(side, owner, record.rel_type.id(), *id)? != Some(other) {
-                        this.violations.push(IntegrityViolation::MissingAdjacency {
+                    this.lookups.push((
+                        at,
+                        *id,
+                        Lookup::Adjacency {
                             side,
-                            relationship: *id,
-                        });
-                    }
+                            owner,
+                            other,
+                            rel_type: record.rel_type.id(),
+                        },
+                    ));
                 }
                 this.index_element(id.0, Element::Relationship(record))?;
             }
+            this.note(0);
+            if this.lookups.len() >= HELD_LOOKUPS {
+                this.check_lookups()?;
+            }
             Ok(())
         })?;
+        self.check_lookups()?;
+        self.irregular = None;
+        self.slots = Lru::new(HELD_SLOTS);
+        self.last_slot = None;
         self.flush_blocks()
+    }
+
+    // ast-grep-ignore
+    // Looks up the pending endpoints in the order of their row groups, so each group's live slots load once per batch however the relationships scatter them, and the pending adjacency entries one slot each in the order of their segments' keys and slots, so the lookups of one hub follow each other however its relationships interleave with another's, and reports each that fails where its relationship's violations began, in the order the relationships listed them.
+    fn check_lookups(&mut self) -> Result<(), GraphError> {
+        let lookups = std::mem::take(&mut self.lookups);
+        let mut order: Vec<(u128, usize)> = lookups
+            .iter()
+            .enumerate()
+            .map(|(index, (_, _, lookup))| match *lookup {
+                Lookup::Endpoint(node) => (u128::from(meta::row_group(node)), index),
+                Lookup::Adjacency {
+                    side,
+                    owner,
+                    rel_type,
+                    ..
+                } => {
+                    let (id, position) = adjacency::locate(side, owner, rel_type);
+                    let side = u128::from(matches!(id.side, Side::Incoming));
+                    let key = 1 << 120
+                        | side << 112
+                        | u128::from(id.group) << 44
+                        | u128::from(id.segment) << 36
+                        | u128::from(id.rel_type) << 4
+                        | position as u128;
+                    (key, index)
+                }
+            })
+            .collect();
+        order.sort_unstable();
+        let mut failed = vec![false; lookups.len()];
+        for (_, index) in order {
+            let (_, relationship, lookup) = lookups[index];
+            failed[index] = match lookup {
+                Lookup::Endpoint(node) => !self.node_live(node)?,
+                Lookup::Adjacency {
+                    side,
+                    owner,
+                    other,
+                    rel_type,
+                } => self.adjacency(side, owner, rel_type, relationship)? != Some(other),
+            };
+        }
+        for (index, (at, relationship, lookup)) in lookups.into_iter().enumerate().rev() {
+            if failed[index] {
+                let violation = match lookup {
+                    Lookup::Endpoint(node) => {
+                        IntegrityViolation::DanglingEndpoint { relationship, node }
+                    }
+                    Lookup::Adjacency { side, .. } => {
+                        IntegrityViolation::MissingAdjacency { side, relationship }
+                    }
+                };
+                self.violations.insert(at, violation);
+            }
+        }
+        Ok(())
     }
 
     fn finish_segment(&mut self) -> Result<(), GraphError> {

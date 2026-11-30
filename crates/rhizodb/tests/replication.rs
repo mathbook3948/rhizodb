@@ -706,7 +706,6 @@ fn a_caught_up_writer_fenced_by_a_failover_rejoins_as_a_replica_without_a_snapsh
     assert_eq!(Database::open(&path).unwrap().role(), Role::Fenced);
 }
 
-// ast-grep-ignore
 // The old writer's newest term is the one it offers again, but it heard of a newer term, so the promotion is fenced rather than a divergence that would send the host to a snapshot.
 #[test]
 fn a_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_own_older_term_again() {
@@ -725,7 +724,6 @@ fn a_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_own_older_
     assert_eq!(error.kind(), ErrorKind::Fenced, "{error}");
 }
 
-// ast-grep-ignore
 // A writer that demoted itself and heard of no newer term cannot take its old term back, since the demotion ended that term on this file, so the promotion diverges rather than fences.
 #[test]
 fn a_demoted_writer_that_promotes_its_old_term_again_diverges() {
@@ -738,7 +736,6 @@ fn a_demoted_writer_that_promotes_its_old_term_again_diverges() {
     assert_eq!(error.kind(), ErrorKind::Diverged, "{error}");
 }
 
-// ast-grep-ignore
 // A demotion alone makes a promotion of the old term diverge, but a writer that heard of a newer term before it was demoted is fenced instead, so the host learns that term is over.
 #[test]
 fn a_demoted_writer_that_heard_of_a_newer_term_is_fenced_when_it_promotes_its_old_term() {

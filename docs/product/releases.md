@@ -25,7 +25,7 @@ The crate is developed and released from its own repository, and hosts depend on
 - Cutting a release renames `Unreleased` to the new version, which becomes the GitHub release notes, and opens a new empty `Unreleased` above it.
 - Every pull request checks that the crate packages and builds from its packaged files alone.
 - Every pull request runs the doctests from the unpacked package, so a doc include that reaches outside the package fails before release.
-- The minimum supported Rust version is the toolchain that `mise.toml` pins, declared as `rust-version`, so every check runs on it.
+- The minimum supported Rust version is the toolchain that `mise.toml` pins, declared as `rust-version`, so every check runs on it except the stable-toolchain job, which may fail without failing the workflow, and the fuzz jobs, which run on the nightly toolchain that `fuzz/run.sh` pins.
 - Raising the minimum supported Rust version is a change the changelog lists, and below 1.0 it may ship in any release.
 - docs.rs builds the documentation for one Linux target, since the API is the same on every platform.
 - The published crate carries both license texts.

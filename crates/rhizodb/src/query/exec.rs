@@ -489,6 +489,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             && let Some(scan) = self.node_scan(found)?
         {
             if let Some(ReadClause::Project(projection)) = next
+                && streamed.is_none_or(|count| count <= 2)
                 && let Some(rows) = self.scan_project(scan, found, projection, &rows)?
             {
                 return Ok((rows, 2));

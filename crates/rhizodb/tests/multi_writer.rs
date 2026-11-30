@@ -378,7 +378,6 @@ fn holds_every_reported_commit(path: &Path, reported: &BTreeMap<i64, i64>, what:
     }
 }
 
-// ast-grep-ignore
 // Copies every file beside `path` to a directory of its own under the temporary directory that outlives the test, and returns that directory's path.
 fn keep_failed_files(path: &Path, what: &str) -> String {
     let name: String = what
@@ -401,7 +400,6 @@ fn keep_failed_files(path: &Path, what: &str) -> String {
     }
 }
 
-// ast-grep-ignore
 // The main evidence of phase 4: writers die at random points of commits, tail hand-overs, and checkpoints, and no reported commit is lost.
 #[test]
 fn writers_killed_at_random_points_lose_no_reported_commit_and_readers_read_whole_prefixes() {
@@ -464,7 +462,6 @@ fn kill_writers_at_random(lives: u64) {
     holds_every_reported_commit(&path, &reported, "after every life");
 }
 
-// ast-grep-ignore
 // Each named step of a commit, a tail hand-over, and a checkpoint, at its first and a later hit, in a writer beside another writer and a reader.
 #[cfg(crash_points)]
 #[test]
@@ -535,7 +532,6 @@ fn a_writer_killed_at_each_step_of_a_commit_a_tail_hand_over_or_a_checkpoint_los
     }
 }
 
-// ast-grep-ignore
 // A writer dies after a stage of its checkpoint wrote a header that no other process adopts, and a writer that joins later dies as its first checkpoint begins, beside a reader that keeps the session alive throughout.
 #[cfg(crash_points)]
 #[test]
@@ -584,7 +580,6 @@ fn a_checkpoint_after_a_writer_died_between_its_stages_keeps_the_file_opening_al
     }
 }
 
-// ast-grep-ignore
 // An open of a file a killed writer left dies at each step of the recovery it makes, before it returns, exclusive and as the first process of a session, and the file reopened alone still holds every reported commit, the one the next open makes included.
 #[cfg(crash_points)]
 #[test]
@@ -632,7 +627,6 @@ fn an_open_killed_at_each_step_of_its_recovery_loses_no_reported_commit() {
     }
 }
 
-// ast-grep-ignore
 // On Windows a removed segment keeps its name while any process holds it open, so a writer that joins after a recovery still finds a segment of the log before it.
 #[test]
 fn a_writer_joins_after_a_recovery_while_a_segment_of_the_older_log_is_held_open() {
@@ -663,7 +657,6 @@ fn a_writer_joins_after_a_recovery_while_a_segment_of_the_older_log_is_held_open
     holds_every_reported_commit(&path, &reported, "after a join beside an older log");
 }
 
-// ast-grep-ignore
 // The role lives in the side file, so a demote in one process stops a writer in another at its next commit, and a promote takes writes again from any process.
 #[test]
 fn a_demote_in_one_process_stops_the_writes_of_another_and_a_promote_takes_them_again() {

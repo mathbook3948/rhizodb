@@ -217,6 +217,96 @@ fn the_bounded_check_holds_no_more_parts_however_large_the_graph() {
 }
 
 #[test]
+fn the_bounded_check_counts_a_hubs_edges_beyond_the_parts_it_holds() {
+    let hub = HELD_LOOKUPS + 2 * meta::SLOTS;
+    let others = HELD_IRREGULAR + 8;
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    run(
+        &graph,
+        &format!(
+            "INSERT (h:Hub), (l:Leaf) WITH h, l UNWIND range(1, {hub}) AS i INSERT (h)-[:R]->(l)"
+        ),
+    );
+    run(
+        &graph,
+        &format!(
+            "UNWIND range(1, {}) AS i INSERT (:P)",
+            others * adjacency::SEGMENT_SLOTS
+        ),
+    );
+    run(
+        &graph,
+        &format!(
+            "MATCH (a:P) WHERE id(a) % {} = 0 INSERT (a)-[:S]->(a)",
+            adjacency::SEGMENT_SLOTS
+        ),
+    );
+    let mut write = graph.storage().begin_write().unwrap();
+    let mut damaged = BTreeSet::new();
+    for (key, mut value) in write.scan_prefix(Table::Adjacency, &[]).unwrap() {
+        let Ok((id, adjacency::Entry::Part { .. })) = adjacency::parse_key(&key) else {
+            continue;
+        };
+        if (id.group, id.segment) == (0, 0) || !damaged.insert(id) {
+            continue;
+        }
+        let last = value.len() - 1;
+        value[last] ^= 0x10;
+        write.put(Table::Adjacency, &key, &value).unwrap();
+    }
+    write.commit().unwrap();
+    assert!(damaged.len() > HELD_IRREGULAR);
+    let (violations, peak) = graph.read().unwrap().check_bounded().unwrap();
+    assert!(!violations.is_empty());
+    assert!(peak >= hub, "a hub of {hub} edges held {peak} parts");
+    assert!(
+        peak <= HELD_PARTS + hub,
+        "a hub of {hub} edges held {peak} parts"
+    );
+}
+
+#[test]
+fn the_bounded_check_reads_a_hubs_slot_once_for_all_its_relationships() {
+    let hub = 4 * HELD_LOOKUPS;
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    run(
+        &graph,
+        &format!(
+            "INSERT (h:Hub), (l:Leaf) WITH h, l UNWIND range(1, {hub}) AS i INSERT (h)-[:R]->(l)"
+        ),
+    );
+    READ_SLOTS.with(|read| read.set(0));
+    let (violations, _) = graph.read().unwrap().check_bounded().unwrap();
+    assert_eq!(violations, Vec::new());
+    let read_slots = READ_SLOTS.with(std::cell::Cell::get);
+    assert!(
+        read_slots <= 2 * hub / HELD_LOOKUPS,
+        "{read_slots} slots read for a hub of {hub}"
+    );
+}
+
+#[test]
+fn the_bounded_check_reads_each_slot_once_when_two_hubs_of_one_segment_interleave() {
+    let edges = meta::SLOTS / 2;
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    run(
+        &graph,
+        &format!(
+            "INSERT (a:Hub), (b:Hub), (l:Leaf) WITH a, b, l UNWIND range(1, {edges}) AS i \
+             INSERT (a)-[:R]->(l), (b)-[:R]->(l)"
+        ),
+    );
+    READ_SLOTS.with(|read| read.set(0));
+    let (violations, _) = graph.read().unwrap().check_bounded().unwrap();
+    assert_eq!(violations, Vec::new());
+    let read_slots = READ_SLOTS.with(std::cell::Cell::get);
+    assert!(
+        read_slots <= 8,
+        "{read_slots} slots read for two hubs of {edges} edges each"
+    );
+}
+
+#[test]
 fn the_bounded_check_decodes_each_chunk_once_per_batch_of_edges_in_any_order() {
     const NODES: u64 = 100;
     const RELATIONSHIPS: u64 = 4000;
@@ -249,6 +339,89 @@ fn the_bounded_check_decodes_each_chunk_once_per_batch_of_edges_in_any_order() {
         decoded <= (1 + batches) * chunks,
         "{decoded} chunk decodes for {chunks} chunks"
     );
+}
+
+fn scattered_relationships(nodes: u64, relationships: u64) -> Graph<TestStorage> {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    write
+        .create_property_index("by_i", IndexTarget::Label("P"), "i")
+        .unwrap();
+    write.commit().unwrap();
+    run(
+        &graph,
+        &format!("UNWIND range(0, {}) AS i INSERT (:P {{i: i}})", nodes - 1),
+    );
+    run(
+        &graph,
+        &format!(
+            "UNWIND range(0, {}) AS i MATCH (a:P {{i: (i * 7919) % {nodes}}}), \
+             (b:P {{i: (i * 104729 + 13) % {nodes}}}) INSERT (a)-[:R]->(b)",
+            relationships - 1
+        ),
+    );
+    graph
+}
+
+#[test]
+fn the_bounded_check_loads_each_groups_live_slots_once_and_one_slot_per_adjacency_lookup() {
+    let groups = HELD_GROUPS + 1;
+    let relationships = (3 * HELD_LOOKUPS / 4) as u64;
+    let graph = scattered_relationships((groups * meta::SLOTS) as u64, relationships);
+    for counter in [&LOADED_GROUPS, &LOADED_LIVE, &LOADED_SEGMENTS, &READ_SLOTS] {
+        counter.with(|count| count.set(0));
+    }
+    let (violations, _) = graph.read().unwrap().check_bounded().unwrap();
+    assert_eq!(violations, Vec::new());
+    let loaded_groups = LOADED_GROUPS.with(std::cell::Cell::get);
+    let loaded_live = LOADED_LIVE.with(std::cell::Cell::get);
+    assert!(
+        loaded_groups + loaded_live <= 2 * groups,
+        "{loaded_groups} groups and {loaded_live} live slots loaded for {groups} groups"
+    );
+    assert_eq!(LOADED_SEGMENTS.with(std::cell::Cell::get), 0);
+    let read_slots = READ_SLOTS.with(std::cell::Cell::get);
+    assert!(
+        read_slots > 0 && read_slots <= 2 * relationships as usize,
+        "{read_slots} slots read for {relationships} relationships"
+    );
+}
+
+#[test]
+fn the_bounded_check_reports_what_the_integrity_check_reports_with_few_or_many_damaged_segments() {
+    for damaged in [3, HELD_IRREGULAR + 20] {
+        let graph = scattered_relationships(2000, 3000);
+        let mut write = graph.storage().begin_write().unwrap();
+        let mut seen = BTreeSet::new();
+        for (key, value) in write.scan_prefix(Table::Adjacency, &[]).unwrap() {
+            let Ok((id, adjacency::Entry::Part { .. })) = adjacency::parse_key(&key) else {
+                continue;
+            };
+            if seen.len() == damaged || !seen.insert(id) {
+                continue;
+            }
+            let mut value = value;
+            let last = value.len() - 1;
+            value[last] ^= 0x10;
+            write.put(Table::Adjacency, &key, &value).unwrap();
+        }
+        let (key, _) = write
+            .scan_prefix(Table::Adjacency, &[])
+            .unwrap()
+            .into_iter()
+            .find(|(key, _)| adjacency::parse_key(key).is_ok_and(|(id, _)| !seen.contains(&id)))
+            .unwrap();
+        let mut stray = key[..adjacency::TYPED_PREFIX].to_vec();
+        stray.extend_from_slice(&[1, 0xee, 0xee, 0xee, 0xee]);
+        write.put(Table::Adjacency, &stray, &[1]).unwrap();
+        write.commit().unwrap();
+        assert_eq!(seen.len(), damaged);
+        let read = graph.read().unwrap();
+        let bounded = listed(&read.check_bounded().unwrap().0);
+        let reference = listed(&read.check_integrity().unwrap());
+        assert!(!reference.is_empty());
+        assert_eq!(bounded, reference, "{damaged} damaged segments");
+    }
 }
 
 #[test]

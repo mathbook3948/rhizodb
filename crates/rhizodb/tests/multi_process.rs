@@ -345,7 +345,6 @@ fn opens_by_a_new_name_are_refused_while_a_writer_s_session_holds_the_file_by_it
     assert!(rounds(&db) >= committed.len() as i64);
 }
 
-// ast-grep-ignore
 // A copy of the database renamed over the file a live session holds keeps that session's side file beside it, which belongs to the replaced file and not to another build, and the refusal says so.
 #[cfg(unix)]
 #[test]
@@ -406,7 +405,6 @@ fn reader_threads_of_one_process_keep_reading_beside_a_committing_writer() {
     drop(db);
 }
 
-// ast-grep-ignore
 // A read-only open of 0.2.0 takes a whole-file shared lock before it checks for the side file, which on Windows refuses the writer's writes to the database file while it lasts.
 #[test]
 fn a_writer_checkpoints_while_a_reader_of_an_older_build_keeps_opening_the_file() {
@@ -472,7 +470,6 @@ fn rewrite_values(db: &Database, round: u64) {
     );
 }
 
-// ast-grep-ignore
 // An idle process adopts each checkpoint from a follow thread that polls in a build that is not a test, so a compaction beside it must wait long enough for a poll that falls late, or its trim cannot cut off what its last copy emptied and the file keeps an extent more than a compaction alone leaves. Unit tests run the wait with their own constants, so this test alone covers the one a host runs. A wait that no longer covers a poll leaves the file above that after every compaction, while a process slowed by a loaded machine or a debug build may miss a few, which the next compaction makes up, so the test fails only when most of them do. A compaction waits for the idle process to adopt its checkpoints, not to replay the long commit made before it, so the test lets the idle process read that commit before each compaction.
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]

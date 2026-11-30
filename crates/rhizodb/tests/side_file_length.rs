@@ -226,7 +226,6 @@ fn an_exclusive_open_removes_the_side_file_a_killed_session_left_and_keeps_a_liv
     assert!(!side(&path).exists());
 }
 
-// ast-grep-ignore
 // Windows may refuse to rename a file that another process holds open, so the case runs on Unix.
 #[cfg(unix)]
 #[test]
@@ -271,7 +270,6 @@ fn truncated_under_a_live_session(len: u64) -> String {
     format!("{joined}; live read {reply:?}; live exit {status}; {after}")
 }
 
-// ast-grep-ignore
 // A process of the session dies of SIGBUS once it touches a word past the new end, which a truncation by another program, outside the engine's contract, causes, and the next session must still open.
 #[cfg(unix)]
 #[test]
@@ -321,7 +319,6 @@ fn a_join_of_a_side_file_of_another_layout_fails_as_database_already_open() {
     assert_eq!(kind, rhizodb::ErrorKind::DatabaseAlreadyOpen);
 }
 
-// ast-grep-ignore
 // A build with a smaller word area grows the side file only as far as its own words.
 #[cfg(unix)]
 #[test]

@@ -16,15 +16,16 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - The child process entry points of the kill tests are ignored too, and they do nothing without the environment variable their parent sets.
 - Every push to `main` runs `mise run random` on Linux, macOS, and Windows.
 - The nightly workflow runs the ignored storage and integration tests at a hundred times the cases, beside the soak, advisory, and fuzz jobs.
+- A deep test whose cases at a hundred times would keep its nightly job past its timeout stops at a bound of its own, which a scale of one never reaches.
 - Every test that scales its cases with `RHIZODB_TEST_SCALE` is selected by the nightly's deep tasks, and a check fails when one is not.
-- A workflow installs its tools only in its mise setup step, and its `mise run` steps never install one.
+- A workflow job that sets up mise installs its tools only in that step, and its `mise run` steps never install one.
 - A failed run of the random or nightly workflow on `main` opens an issue labelled `bug` for each failing test, or comments on the open issue of the same title, with the seed it ran and a link to the run.
 - An issue title names the test binary with the test, and more than five failing tests in one run share one issue whose title names no count.
 - A test binary that exits without naming a failed test, as a crash or abort does, gets an issue of its own, and a failed job whose log names no test binary at all opens an issue for the job.
 - An issue body is cut to fit GitHub's limit, and it says how much output it left out.
 - A nightly job that times out or is cancelled counts as failed, so its log is uploaded and reported as a failed job's is.
-- A nightly storage job uploads only the log of the step that failed or was cut off, so a step that passed never opens an issue.
-- The nightly storage job on Windows gets a longer timeout than on Linux and macOS, sized to how much slower its runners run the deep tests, and runs the same case counts.
+- The nightly runs the deep storage tests and the deep integration tests as two jobs, each with its own timeout, so one that runs long never cuts the other off, and each uploads only its own log.
+- The nightly deep jobs on Windows get a longer timeout than on Linux and macOS, sized to how much slower its runners run the deep tests, and run the same case counts.
 - A Linux workflow mounts a FUSE view that forwards locks and an SMB share of local directories over the loopback and runs the multi-process refusal tests through both, nightly, on demand, and on pull requests that change the code it tests.
 - The same workflow shares a local directory over SMB on Windows and runs those tests through the loopback path of the share.
 - That workflow installs bindfs, Samba, and cifs-utils from the runner's packages, since mise provides none of them, and a failed run on `main` reports as the nightly does.

@@ -9,7 +9,6 @@ use std::time::Duration;
 use rhizodb_shm::Lock;
 use rhizodb_shm::Mapping;
 
-// ast-grep-ignore
 // Shared rather than duplicated, since closing a duplicate drops every classic `fcntl` lock.
 fn open(path: &Path) -> Arc<File> {
     Arc::new(
@@ -187,7 +186,6 @@ fn proc_is_not_local_and_dev_shm_is() {
     }
 }
 
-// ast-grep-ignore
 // A handle opened for overlapped I/O may leave a lock call pending, which must still take, refuse, and release the lock as a synchronous handle does, without returning while the system still writes the call's structure.
 #[cfg(windows)]
 #[test]
