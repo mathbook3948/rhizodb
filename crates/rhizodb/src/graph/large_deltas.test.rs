@@ -207,3 +207,88 @@ fn assert_crashes_resume_to_every_value(points: Option<u64>) {
         "a crash lands after the fold committed some groups and before it finished"
     );
 }
+
+#[test]
+fn compact_folds_only_the_groups_whose_deltas_really_hold_a_large_value() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let db = crate::Database::open(&path).unwrap();
+    for commit in 0..4 {
+        let properties: Vec<String> = (0..80)
+            .map(|key| format!("p{key}: 'value {commit} {key}'"))
+            .collect();
+        let node = format!("(:Many {{{}}})", properties.join(", "));
+        db.execute(&format!("INSERT {node}, {node}"), &crate::Parameters::new())
+            .unwrap();
+    }
+    for round in 0..3 {
+        let before = db.position();
+        db.compact().unwrap();
+        if round > 0 {
+            assert_eq!(
+                db.position(),
+                before,
+                "compaction {round} committed a fold of deltas that hold only small values"
+            );
+        }
+    }
+    drop(db);
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    let mut write = graph.write().unwrap();
+    let large = write.intern_token::<PropertyKey>("large").unwrap();
+    write.commit().unwrap();
+    let read = graph.storage.begin_read().unwrap();
+    let (key, bytes) = read
+        .scan_prefix(Table::NodeColumns, &[])
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| {
+            matches!(
+                columns::parse_key(key),
+                Ok(columns::ColumnKey::Delta { .. })
+            )
+        })
+        .unwrap();
+    drop(read);
+    let value = large_text(0);
+    let delta = columns::DeltaRef::parse(&key, &bytes).unwrap();
+    let mut entries: Vec<(Token<PropertyKey>, Option<columns::Cell<'_>>)> =
+        delta.entries().map(Result::unwrap).collect();
+    entries.push((large, Some(columns::Cell::of(&value))));
+    let key: [u8; columns::DELTA_KEY] = key.as_slice().try_into().unwrap();
+    let mut raw = graph.storage.begin_write().unwrap();
+    raw.put(
+        Table::NodeColumns,
+        &key,
+        &columns::encode_delta(&key, entries),
+    )
+    .unwrap();
+    raw.commit().unwrap();
+    assert_eq!(deltas_holding_large_values(&graph).len(), 1);
+    drop(graph);
+    let db = crate::Database::open(&path).unwrap();
+    let before = db.position();
+    db.compact().unwrap();
+    assert_ne!(
+        db.position(),
+        before,
+        "the group with a large value was not folded"
+    );
+    let count = db
+        .execute(
+            "MATCH (n:Many) WHERE n.large IS NOT NULL RETURN count(*), sum(size(n.large))",
+            &crate::Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        count.rows(),
+        [vec![
+            crate::Value::Integer(1),
+            crate::Value::Integer(LARGE as i64)
+        ]]
+    );
+    drop(db);
+    let graph = Graph::open(test_engine::open(&path)).unwrap();
+    assert_eq!(deltas_holding_large_values(&graph), Vec::<Vec<u8>>::new());
+    assert_eq!(graph.read().unwrap().check_integrity().unwrap(), vec![]);
+}

@@ -174,7 +174,16 @@ impl<T: ReadTransaction> GraphTx<T> {
                     return Ok(());
                 }
                 let large = match peek {
-                    Peek::Apart(length) => length > PART_BYTES,
+                    Peek::Apart(length) if length <= PART_BYTES => false,
+                    Peek::Apart(_) => match self.transaction.get(Table::NodeColumns, key) {
+                        Ok(Some(bytes)) => holds_alone(DeltaRef::parse(key, &bytes)?)?,
+                        Ok(None) => {
+                            return Err(
+                                GraphError::Corrupt("a delta vanished as it was read").into()
+                            );
+                        }
+                        Err(error) => return Err(GraphError::from(error).into()),
+                    },
                     Peek::Bytes(bytes) => holds_alone(DeltaRef::parse(key, bytes)?)?,
                 };
                 if large {
