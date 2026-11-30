@@ -234,3 +234,49 @@ fn an_interrupt_stops_a_long_chain_of_clauses_over_one_row_between_its_clauses()
     );
     db.interrupt_after(None);
 }
+
+fn stops_within_a_step_of_an_interrupt(text: &str) {
+    let db = Database::in_memory().unwrap();
+    let steps = db.interrupt_after(Some(100)).unwrap();
+    assert_eq!(
+        kind(&db, text),
+        Some(ErrorKind::QueryInterrupted),
+        "{}",
+        &text[..text.len().min(80)]
+    );
+    let left = steps.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(
+        (-1..=0).contains(&left),
+        "{} went on for {} steps past the interrupt",
+        &text[..text.len().min(80)],
+        -left
+    );
+    db.interrupt_after(None);
+}
+
+#[test]
+fn an_interrupt_stops_a_long_streamed_chain_of_clauses_between_its_clauses() {
+    let lets: String = (1..16_000)
+        .map(|i| format!(" LET x{i} = x{} + 1", i - 1))
+        .collect();
+    let withs = " WITH x WHERE x = 0".repeat(16_000);
+    for text in [
+        format!("UNWIND [0] AS x0{lets} RETURN count(*)"),
+        format!("UNWIND [0] AS x0{lets} RETURN x0 LIMIT 1"),
+        format!("UNWIND [0] AS x{withs} RETURN count(*)"),
+        format!("UNWIND [0] AS x{withs} RETURN x LIMIT 1"),
+    ] {
+        stops_within_a_step_of_an_interrupt(&text);
+    }
+}
+
+#[test]
+fn an_interrupt_stops_a_long_chain_of_correlated_calls_between_them() {
+    let calls = " CALL { WITH x RETURN x + 1 AS y } WITH y AS x".repeat(4000);
+    for text in [
+        format!("UNWIND [0] AS x{calls} RETURN x"),
+        format!("UNWIND [0] AS x{calls} RETURN count(*)"),
+    ] {
+        stops_within_a_step_of_an_interrupt(&text);
+    }
+}

@@ -585,12 +585,16 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(groups)
     }
 
-    /// Applies `clause` to `rows`, counting the rows it holds toward what the query may hold.
+    /// Applies `clause` to `rows`, counting the rows it holds toward what the query may hold,
+    /// and counting the clause as a step of work.
     pub(crate) fn read_clause(
         &self,
         clause: &ReadClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
+        if self.stops(1) {
+            return self.stopped();
+        }
         let mark = self.enter(&rows);
         let mut applied = self.apply_read(clause, rows);
         self.settle_rows(mark, &mut applied);
