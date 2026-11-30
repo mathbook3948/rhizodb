@@ -24,7 +24,6 @@ use support::seed;
 
 const FAST_GRAPHS: u64 = 24;
 
-// ast-grep-ignore
 // The graphs stop at twenty times the fast count, which keeps the nightly run within its limit beside the other deep tests.
 const MOST_GRAPHS: u64 = FAST_GRAPHS * 20;
 const ROUNDS_PER_GRAPH: u64 = 6;

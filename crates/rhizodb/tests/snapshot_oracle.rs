@@ -318,7 +318,6 @@ fn change(tx: &mut WriteTransaction<'_>, next: &mut Model, rng: &mut Rng) {
     }
 }
 
-// ast-grep-ignore
 // One write transaction against the model, which it commits as `version` and returns whether it did; a transaction that a failed statement rolled back, or that is dropped, leaves the model as it was.
 fn write(db: &Database, model: &mut Model, rng: &mut Rng, version: i64, digests: &Digests) -> bool {
     let mut next = model.clone();

@@ -35,7 +35,6 @@ const TERM_ENV: &str = "RHIZODB_REPLICATION_PROCESS_TERM";
 const ID_ENV: &str = "RHIZODB_REPLICATION_PROCESS_ID";
 const FAST_ROUNDS: u64 = 40;
 
-// ast-grep-ignore
 // The rounds stop at ten times the fast count, since every round runs over the whole history before it and the time grows faster than the rounds, past any nightly limit at a hundred times.
 const MOST_ROUNDS: u64 = FAST_ROUNDS * 10;
 

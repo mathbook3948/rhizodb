@@ -84,7 +84,6 @@ fn race(existing: bool) {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-// ast-grep-ignore
 // The child's `result` line, read with the rest of its output to the end, so the child never writes into a closed pipe.
 fn result_of(child: &mut std::process::Child) -> String {
     let lines: Vec<String> = BufReader::new(child.stdout.take().unwrap())
@@ -116,7 +115,6 @@ fn multi_process_upgrade_child() {
     }
 }
 
-// ast-grep-ignore
 // Whether a first process has reset the side file at `side`, which it does only while it holds the session's gate: a side file that merely exists may still be one whose creator has not taken the gate, and a reader that took it first would be the session's first process instead. It reads through one handle that `held` keeps open, since closing any descriptor of the side file drops the classic fcntl locks that a writer of this process holds on it off Linux.
 fn first_process_holds(side: &Path, held: &mut Option<std::fs::File>) -> bool {
     use std::io::Read as _;
@@ -133,7 +131,6 @@ fn first_process_holds(side: &Path, held: &mut Option<std::fs::File>) -> bool {
         && magic != [0; 8]
 }
 
-// ast-grep-ignore
 // The first process of a session keeps others out until the graph upgrade it runs at open ends, so a read-only open that arrives meanwhile waits and opens the upgraded file instead of failing with ReadOnly.
 #[test]
 fn a_read_only_open_during_the_first_writers_upgrade_at_open_waits_and_opens() {

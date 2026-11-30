@@ -58,7 +58,6 @@ fn crash_through(real: &Path, alias: &Path) {
     assert!(status.success());
 }
 
-// ast-grep-ignore
 // Recovery itself runs through a third letter case, and every case then reads what it recovered, read-only and writable alike.
 #[test]
 fn commits_through_another_letter_case_survive_a_crash_for_every_case() {
@@ -86,7 +85,6 @@ fn commits_through_another_letter_case_survive_a_crash_for_every_case() {
     }
 }
 
-// ast-grep-ignore
 // A release before 0.3.0 named the log after the path as given, so a crash through another letter case left segments whose names differ from the stored file name only in case; a read-only open refuses as read-only and changes no file until an open that writes has moved them, and every open then recovers every commit.
 #[test]
 fn a_log_named_in_another_letter_case_is_found_by_every_open() {
@@ -204,7 +202,6 @@ fn path_spelling_shared_child() {
     }
 }
 
-// ast-grep-ignore
 // The child's result line, read with the rest of its output to the end, so it never writes into a closed pipe.
 fn result_of(child: &mut std::process::Child) -> String {
     use std::io::BufRead;
@@ -219,7 +216,6 @@ fn result_of(child: &mut std::process::Child) -> String {
         .unwrap_or_else(|| "result none".to_owned())
 }
 
-// ast-grep-ignore
 // Processes that create one new file at once with multi_process through different letter cases join one session under the name the file is stored with, so every commit lands in one database and every file beside it carries that one name.
 #[test]
 fn processes_that_create_one_file_at_once_through_different_letter_cases_join_one_session() {
@@ -275,7 +271,6 @@ fn processes_that_create_one_file_at_once_through_different_letter_cases_join_on
     }
 }
 
-// ast-grep-ignore
 // A crash can leave the log under another letter case than the file's stored name, as an exclusive open that resolved the path while another spelling created the file named it; every spelling then reaches the stored name, so the open moves that log under it and replays it rather than refuse the file as one whose log is gone.
 #[test]
 fn a_log_left_under_another_letter_case_by_a_crash_replays_through_the_stored_name() {
@@ -326,7 +321,6 @@ fn log_left_under_another_case(directory: &Path) -> std::path::PathBuf {
     quiet
 }
 
-// ast-grep-ignore
 // A log that 0.2.0 named after another letter case of the path replays through every kind of open that writes, and a read-only open refuses as read-only until one has moved it, never as corrupt.
 #[test]
 fn a_log_an_older_release_named_in_another_letter_case_replays_on_any_open_that_writes() {
@@ -358,7 +352,6 @@ fn a_log_an_older_release_named_in_another_letter_case_replays_on_any_open_that_
     }
 }
 
-// ast-grep-ignore
 // A stale log of another database left beside a cleanly closed file under another letter case of its name holds numbers the file's own new log takes, which a volume that ignores letter case would refuse to create, so the open that writes removes it first and starts its log.
 #[test]
 fn a_stale_log_under_another_letter_case_beside_a_clean_file_is_removed_before_the_log_starts() {
@@ -402,7 +395,6 @@ fn a_stale_log_under_another_letter_case_beside_a_clean_file_is_removed_before_t
     assert_eq!(count(&Database::open(&quiet).unwrap()), 101);
 }
 
-// ast-grep-ignore
 // Letter case beyond ASCII and, on macOS, another Unicode normalization of the name reach the same file, so a log a crash left under either spelling replays through the stored one.
 #[test]
 fn a_log_under_a_non_ascii_case_or_normalization_variant_replays_through_the_stored_name() {
@@ -433,7 +425,6 @@ fn a_log_under_a_non_ascii_case_or_normalization_variant_replays_through_the_sto
     }
 }
 
-// ast-grep-ignore
 // A log whose oldest segment a peer holds back carries an older log's salt in that segment, and its later segments are the file's live log; left under another letter case by a crash, it is moved and replayed whole, never removed as stale.
 #[test]
 fn a_log_kept_for_a_peer_under_another_letter_case_is_recovered_whole() {
@@ -475,7 +466,6 @@ fn a_log_kept_for_a_peer_under_another_letter_case_is_recovered_whole() {
     db.check().unwrap();
 }
 
-// ast-grep-ignore
 // An empty segment a crash left under another letter case of the file's name holds nothing, yet its number is one the file's own new log can take, so the open that writes removes it rather than refuse the file.
 #[test]
 fn an_empty_log_under_another_letter_case_is_removed_and_blocks_no_open() {
@@ -511,7 +501,6 @@ fn an_empty_log_under_another_letter_case_is_removed_and_blocks_no_open() {
     }
 }
 
-// ast-grep-ignore
 // A stale log of another database under another letter case of the file's name is removed only by an open that holds the file alone, so a process that joins a live session past one joins it as on a volume without one, and the next open that holds the file alone removes the set.
 #[test]
 fn a_stale_log_under_another_letter_case_never_stops_a_process_joining_a_live_session() {
@@ -568,7 +557,6 @@ fn a_stale_log_under_another_letter_case_never_stops_a_process_joining_a_live_se
     );
 }
 
-// ast-grep-ignore
 // A lone segment under another letter case of a crashed file's name, whose header write tore, names no database, and the file's own log starts beside it under the stored name, so every open opens the file, and the one that writes removes the segment, whose number the file's log could take. A read-only open of a crashed file opens on macOS only, since Windows refuses it until an open that writes made the log durable, whatever lies beside it.
 #[test]
 fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts_beside_it() {
@@ -602,7 +590,6 @@ fn a_torn_segment_under_another_letter_case_never_blocks_a_file_whose_log_starts
     assert_eq!(count(&Database::open(&quiet).unwrap()), 151);
 }
 
-// ast-grep-ignore
 // An install to a name beside which a damaged set lies under another letter case of it starts the new file's log at a number that set may hold, which the volume reaches through the file's own name, so the install takes that number rather than fail once it has put the file in place, and the next open, which finds the file there, judges the rest of the set damaged and removes it.
 #[test]
 fn an_install_beside_a_torn_set_under_another_letter_case_starts_its_log() {

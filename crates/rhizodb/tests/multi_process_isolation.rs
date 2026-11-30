@@ -41,7 +41,6 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
 static CLOCK_READS: AtomicU64 = AtomicU64::new(0);
 
-// ast-grep-ignore
 // Every transaction reads the clock as it starts and as it ends, so the count of reads moves exactly while a transaction of the child moves.
 fn counted_wall() -> Moment {
     CLOCK_READS.fetch_add(1, Ordering::Relaxed);

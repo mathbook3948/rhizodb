@@ -457,7 +457,6 @@ fn an_open_through_a_dangling_symlink_creates_its_target_and_keeps_the_link() {
     assert_eq!(count(&Database::open(&target).unwrap()), 1);
 }
 
-// ast-grep-ignore
 // A log beside the file under another name that reaches the very file, as a symlink beside it does and as another letter case of the name does on a volume that ignores case, is the file's log even when the open names the file itself, so the open moves it under the file's name and replays it rather than refuse the file as a crash that lost its log.
 #[test]
 fn a_log_beside_the_file_under_another_name_of_the_file_replays_through_the_file_itself() {
@@ -476,7 +475,6 @@ fn a_log_beside_the_file_under_another_name_of_the_file_replays_through_the_file
     assert_every_path_sees_every_commit(&[&a.real, &sibling]);
 }
 
-// ast-grep-ignore
 // A symlink's log, left under the name of one link, is found through another link beside it to the same file, as through another letter case or short name of the link on a volume that ignores case.
 #[test]
 fn a_log_left_beside_a_symlink_is_found_through_another_link_beside_it() {
@@ -491,7 +489,6 @@ fn a_log_left_beside_a_symlink_is_found_through_another_link_beside_it() {
     assert_every_path_sees_every_commit(&[&a.real, &a.linked_file, &other]);
 }
 
-// ast-grep-ignore
 // A read-only open that finds the file's log under another name of the file refuses as read-only, naming the writable open that moves the log, and changes no file, rather than call the file corrupt; a multi-process open moves it as an exclusive open does.
 #[test]
 fn a_log_under_another_name_of_the_file_is_refused_read_only_and_moved_by_a_multi_process_open() {
@@ -518,7 +515,6 @@ fn a_log_under_another_name_of_the_file_is_refused_read_only_and_moved_by_a_mult
     assert_every_path_sees_every_commit(&[&a.real, &sibling]);
 }
 
-// ast-grep-ignore
 // A stale log beside a symlink to the file, left by a database the file has since been replaced with another, is not the file's log, so it neither blocks an open nor gets moved, and the file's own log after a later crash still replays.
 #[test]
 fn a_stale_log_beside_a_symlink_never_blocks_the_file_it_was_replaced_by() {
@@ -570,7 +566,6 @@ fn crash_with_a_log_kept_for_a_peer(real: &Path) {
     assert!(status.success());
 }
 
-// ast-grep-ignore
 // A log whose oldest segment a peer still holds back carries an older log's salt there while its later segments are the file's live log, so it is the file's log under another name: a read-only open refuses as read-only rather than call the file corrupt, and an open that writes moves it and recovers every commit.
 #[test]
 fn a_log_kept_for_a_peer_under_another_name_of_the_file_is_the_files_log() {
@@ -592,7 +587,6 @@ fn a_log_kept_for_a_peer_under_another_name_of_the_file_is_the_files_log() {
     db.check().unwrap();
 }
 
-// ast-grep-ignore
 // A crash between a segment's creation and its header's write leaves it empty, or zeroed where the log grows its segments ahead, and a set of nothing but such segments under another name of the file holds no log, so it blocks no open, writable or read-only.
 #[test]
 fn an_empty_log_under_another_name_of_the_file_blocks_no_open() {
@@ -629,7 +623,6 @@ fn write_torn_segment(path: &Path) {
     std::fs::write(path, block).unwrap();
 }
 
-// ast-grep-ignore
 // A lone segment beside a symlink to a file whose own log starts beside it, which tore its header or cannot be opened, names no database, and the file needs nothing of it, so it locks no open out of the file and stays as it is; the second shape opens on no process without the permission to read, and as root it still tears.
 #[test]
 fn a_torn_or_unopenable_segment_beside_a_symlink_never_blocks_a_file_whose_log_starts_beside_it() {
@@ -660,7 +653,6 @@ fn a_torn_or_unopenable_segment_beside_a_symlink_never_blocks_a_file_whose_log_s
     }
 }
 
-// ast-grep-ignore
 // A torn segment where the file's log should start, beside a symlink to a file whose log is gone from beside it, may be the file's own log broken, so every open refuses the file, the one that writes naming the segment, and nothing moves.
 #[test]
 fn a_torn_log_that_may_be_the_files_own_is_refused_by_name() {

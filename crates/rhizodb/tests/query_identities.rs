@@ -121,7 +121,6 @@ fn predicate(rng: &mut Rng, variable: &str) -> String {
     }
 }
 
-// ast-grep-ignore
 // Two queries that must give the same multiset of rows, the first of which also runs on every setup.
 fn identity(rng: &mut Rng) -> (String, String) {
     let l = label(rng);

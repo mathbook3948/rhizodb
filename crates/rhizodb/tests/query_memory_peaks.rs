@@ -54,7 +54,6 @@ static ALLOCATOR: Counting = Counting;
 
 const BUDGET: usize = 32 << 20;
 
-// ast-grep-ignore
 // One result row of large strings holds each string once, though the row it came from held them first, so the result rows move the values out of it instead of copying them.
 #[test]
 fn a_result_row_that_passes_the_budget_holds_no_more_than_it() {
