@@ -417,7 +417,8 @@ and the first.
 A query runs within 1 MiB of thread stack, whatever its input, so a host thread with that much,
 such as the 2 MiB a spawned Rust thread has by default, runs any query. A list or map value
 nests at most 128 levels inside a query and 64 levels in a stored property, a value a query
-builds holds at most the list items and bytes of strings and byte strings that [`OpenOptions::max_value_items`] and
+builds holds at most the list items and bytes of strings and byte strings that
+[`OpenOptions::max_value_items`] and
 [`OpenOptions::max_value_bytes`] set, and a regular expression has a size cap, each failing
 with an error kind of its own instead of exhausting the host. A query holds at most the bytes
 of rows at once that [`OpenOptions::max_query_bytes`] sets, 1 GiB by default, and fails with
