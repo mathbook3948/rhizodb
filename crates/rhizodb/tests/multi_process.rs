@@ -21,6 +21,7 @@ use std::time::Instant;
 use rhizodb::Database;
 use rhizodb::ErrorKind;
 use rhizodb::OpenOptions;
+use rhizodb::Parameters;
 use rhizodb::Value;
 use support::*;
 
@@ -83,8 +84,22 @@ fn multi_process_child() {
             let db = writer_options().open(&path).unwrap();
             writeln!(stdout, "ready 0").unwrap();
             stdout.flush().unwrap();
-            let mut rest = Vec::new();
-            std::io::stdin().read_to_end(&mut rest).unwrap();
+            for line in std::io::stdin().lines() {
+                let line = line.unwrap();
+                let Some(round) = line.strip_prefix("caught up ") else {
+                    continue;
+                };
+                let until = Instant::now() + CATCH_UP_WITHIN;
+                while !rewritten(&db, round) {
+                    assert!(
+                        Instant::now() < until,
+                        "the idle process never read the rewrite of round {round}"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                writeln!(stdout, "caught up {round}").unwrap();
+                stdout.flush().unwrap();
+            }
             drop(db);
             writeln!(stdout, "still 0").unwrap();
             stdout.flush().unwrap();
@@ -165,6 +180,14 @@ impl Peer {
                 return rest.to_owned();
             }
         }
+    }
+
+    /// Waits until an idle process reads the values that `rewrite_values` wrote in `round`.
+    fn wait_caught_up(&mut self, round: u64) {
+        let stdin = self.child.stdin.as_mut().unwrap();
+        writeln!(stdin, "caught up {round}").unwrap();
+        stdin.flush().unwrap();
+        assert_eq!(self.line_starting("caught up "), round.to_string());
     }
 
     fn wait_for_commits(&mut self, at_least: usize) {
@@ -421,6 +444,21 @@ fn a_writer_checkpoints_while_a_reader_of_an_older_build_keeps_opening_the_file(
     db.check().unwrap();
 }
 
+const CATCH_UP_WITHIN: Duration = Duration::from_secs(60);
+
+/// Whether `db` reads the values that `rewrite_values` wrote in `round`.
+fn rewritten(db: &Database, round: &str) -> bool {
+    let read = db
+        .execute(
+            "MATCH (v:Value {i: 1}) RETURN v.v STARTS WITH $prefix AS current",
+            &Parameters::from([("prefix", Value::String(format!("1{round}x")))]),
+        )
+        .unwrap();
+    read.rows()
+        .first()
+        .is_some_and(|row| row[0] == Value::Boolean(true))
+}
+
 /// Replaces the long values of the file with new ones, so a compaction has old space to give
 /// back.
 fn rewrite_values(db: &Database, round: u64) {
@@ -435,7 +473,7 @@ fn rewrite_values(db: &Database, round: u64) {
 }
 
 // ast-grep-ignore
-// An idle process adopts each checkpoint from a follow thread that polls in a build that is not a test, so a compaction beside it must wait long enough for a poll that falls late, or its trim cannot cut off what its last copy emptied and the file keeps an extent more than a compaction alone leaves. Unit tests run the wait with their own constants, so this test alone covers the one a host runs. A wait that no longer covers a poll leaves the file above that after every compaction, while a process slowed by a loaded machine or a debug build may miss a few, which the next compaction makes up, so the test fails only when most of them do.
+// An idle process adopts each checkpoint from a follow thread that polls in a build that is not a test, so a compaction beside it must wait long enough for a poll that falls late, or its trim cannot cut off what its last copy emptied and the file keeps an extent more than a compaction alone leaves. Unit tests run the wait with their own constants, so this test alone covers the one a host runs. A wait that no longer covers a poll leaves the file above that after every compaction, while a process slowed by a loaded machine or a debug build may miss a few, which the next compaction makes up, so the test fails only when most of them do. A compaction waits for the idle process to adopt its checkpoints, not to replay the long commit made before it, so the test lets the idle process read that commit before each compaction.
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn compactions_beside_an_idle_process_shrink_the_file_as_far_as_one_alone() {
@@ -448,11 +486,12 @@ fn compactions_beside_an_idle_process_shrink_the_file_as_far_as_one_alone() {
         db.compact().unwrap();
         alone = alone.max(db.stats().unwrap().file_bytes);
     }
-    let (peer, _) = Peer::spawn(&path, "idle");
+    let (mut peer, _) = Peer::spawn(&path, "idle");
     let mut seed = seed();
     let mut seen = Vec::new();
     for round in 3..11 {
         rewrite_values(&db, round);
+        peer.wait_caught_up(round);
         std::thread::sleep(Duration::from_millis(next(&mut seed) % 100));
         db.compact().unwrap();
         seen.push(db.stats().unwrap().file_bytes);

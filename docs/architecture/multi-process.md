@@ -208,6 +208,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A read-only last closer cannot checkpoint, so it leaves the log beside the file, one segment for each session whose writers all closed before it, holding their commits since the last checkpoint, which every read-only open replays until the next writer that ends a session, or the next writer open without `OpenOptions::multi_process`, checkpoints and removes them.
 - An automatic compaction that finds a slot below the durable generation marks itself due and runs once the checkpoint thread's poll finds every slot at the durable generation, as it defers for older trees in one process today.
 - `compact` shrinks the file only as far as the trees of other processes allow.
+- `compact` waits only for the other processes to adopt the checkpoints it writes, not for them to replay a commit made before it, so a copy that lands in new space while a process still replays such a commit is given back by the next compaction.
 - Each process keeps its own block cache.
 - A block that a durable header reaches is never written again, and a freed block is reused only once no slot holds a tree that reaches it, so a process's cache is right for every tree that process holds.
 - An extent in a reused slot has a new id, so the cached pages of the extent before it are never looked up again.
