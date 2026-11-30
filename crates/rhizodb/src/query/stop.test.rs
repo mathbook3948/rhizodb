@@ -339,3 +339,32 @@ fn a_write_query_that_alternates_reads_and_updates_looks_at_its_time_as_one_coun
         started.elapsed()
     );
 }
+
+#[test]
+fn a_write_query_counts_the_work_of_the_expressions_it_writes_toward_its_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("writes.rhizodb");
+    Database::open(&path)
+        .unwrap()
+        .execute("UNWIND range(1, 20000) AS i CREATE (:W {i: i})", &none())
+        .unwrap();
+    let db = OpenOptions::new()
+        .max_query_time(Duration::from_millis(50))
+        .open(&path)
+        .unwrap();
+    let list = Value::List((0..1000).map(Value::Integer).collect());
+    let parameters = Parameters::from([("list".to_owned(), list)]);
+    let started = Instant::now();
+    let error = db
+        .execute(
+            "MATCH (n:W) SET n.s = reduce(s = n.i, x IN $list | s + x)",
+            &parameters,
+        )
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::QueryTimedOut);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the query ran {:?} past a limit of 50 ms",
+        started.elapsed()
+    );
+}

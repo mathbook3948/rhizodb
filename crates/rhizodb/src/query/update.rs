@@ -78,11 +78,10 @@ pub(crate) struct Writer<'a, W> {
     pub(crate) recent: [Vec<(String, u32)>; 3],
     /// Per slot, what every value it holds is known to be.
     pub(crate) holds: &'a [Holds],
-    /// What the query's evaluations read and looked up so far.
+    /// What the query's evaluations read and looked up so far, and the steps of work until the
+    /// query next looks at whether it must stop, which its updating clauses and every
+    /// environment it makes count down together.
     pub(crate) caches: Caches,
-    /// The steps of work until the query next looks at whether it must stop, which its
-    /// updating clauses count down and each run of its reading clauses carries on from.
-    pub(crate) ticks: std::cell::Cell<u32>,
 }
 
 impl<W: WriteTransaction> Writer<'_, W> {
@@ -161,7 +160,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
     #[inline(never)]
     fn stops(&self, rows: usize) -> bool {
         let steps = u32::try_from(rows).unwrap_or(u32::MAX).max(1);
-        self.now.stop.tick(&self.ticks, steps).is_err()
+        self.now.stop.tick(&self.caches.ticks.0, steps).is_err()
     }
 
     /// Applies the first of `clauses`, with the one after it when a read can fuse the two, and
@@ -181,11 +180,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     })
                     .collect();
                 let env = self.env();
-                let read = env.read_run(&reads, rows, |clauses, streamed, rows| {
+                env.read_run(&reads, rows, |clauses, streamed, rows| {
                     env.read_clauses_at(clauses, streamed, rows)
-                });
-                self.ticks.set(env.ticks.get());
-                read
+                })
             }
             [Clause::Update(clause), ..] => Ok((self.apply(clause, rows)?, 1)),
             [] => Ok((rows, 0)),
@@ -203,7 +200,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
     }
 
     fn env(&self) -> Env<'_, W> {
-        let env = Env::sharing(
+        Env::sharing(
             &*self.tx,
             self.slots,
             self.parameters,
@@ -213,9 +210,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             self.limits,
             &self.caches,
         )
-        .with_holds(self.holds);
-        env.ticks.set(self.ticks.get());
-        env
+        .with_holds(self.holds)
     }
 
     fn token<K: TokenKind>(&mut self, name: &str) -> Result<Token<K>, Error> {
