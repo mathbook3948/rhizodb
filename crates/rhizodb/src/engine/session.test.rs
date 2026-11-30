@@ -3590,3 +3590,50 @@ fn a_joiner_whose_identity_differs_from_the_side_file_names_what_differs() {
     }
     put_round(&writer(&fs, EngineOptions::default()).unwrap(), 2, 4);
 }
+
+// ast-grep-ignore
+// A writer of the session that died may have started the next segment's file, which the next writer removes once it takes the write lock, and its roll-over removes such a file again before it creates the segment, which a file laid there inside the write pins.
+#[test]
+fn a_session_writer_rolls_over_onto_a_number_a_file_already_holds() {
+    let fs = SimFs::new();
+    let options = EngineOptions {
+        segment_target: 4096,
+        memtable_limit: u64::MAX,
+        wal_limit: u64::MAX,
+        checkpoint: crate::engine::store::CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let engine = writer(&fs, options).unwrap();
+    put_round(&engine, 0, 4);
+    let active = *crate::engine::wal::segment_files(&fs, NAME)
+        .unwrap()
+        .last()
+        .unwrap();
+    let mut write = engine.begin_write().unwrap();
+    let file = fs
+        .create(
+            &crate::engine::wal::segment_name(NAME, active + 1),
+            BlockSize::new(WAL_BLOCK).unwrap(),
+        )
+        .unwrap();
+    file.write(0, &vec![0xab; WAL_BLOCK]).unwrap();
+    drop(file);
+    for key in 0..64_u64 {
+        write
+            .put(Table::Nodes, &key.to_be_bytes(), &[7; 200])
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let reached = *crate::engine::wal::segment_files(&fs, NAME)
+        .unwrap()
+        .last()
+        .unwrap();
+    assert!(reached > active, "the log never rolled over past {active}");
+    engine.close().unwrap();
+    let engine = writer(&fs, options).unwrap();
+    let read = engine.begin_read().unwrap();
+    assert_eq!(
+        read.get(Table::Nodes, &63_u64.to_be_bytes()).unwrap(),
+        Some(vec![7; 200])
+    );
+}

@@ -879,6 +879,31 @@ fn a_reader_holding_an_old_snapshot_through_a_compaction_reads_it_whole() {
 }
 
 #[test]
+fn compactions_while_a_snapshot_is_pinned_copy_its_data_at_most_once() {
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, tiny(CheckpointMode::Inline)).unwrap();
+    churn(&engine, 60);
+    engine.compact().unwrap();
+    let expected = everything(&engine).unwrap();
+    let pinned = engine.pin().unwrap();
+    engine.compact().unwrap();
+    let once = file_bytes(&fs);
+    for _ in 0..4 {
+        engine.compact().unwrap();
+    }
+    let held = file_bytes(&fs);
+    assert_eq!(
+        held, once,
+        "compacting again while a snapshot was pinned grew the file from {once} to {held} bytes"
+    );
+    assert_eq!(everything(&engine).unwrap(), expected);
+    drop(pinned);
+    engine.compact().unwrap();
+    assert!(file_bytes(&fs) < held);
+    engine.check().unwrap();
+}
+
+#[test]
 fn overwriting_the_same_keys_keeps_the_file_bounded() {
     let fs = SimFs::new();
     let engine = Engine::open(Arc::new(fs.clone()), NAME, tiny(CheckpointMode::Inline)).unwrap();
@@ -1916,4 +1941,99 @@ fn a_writer_that_joins_makes_the_header_a_read_only_first_process_published_dura
         newest_generation(&crashed) >= published,
         "a power loss after a writer joined lost the header the session published"
     );
+}
+
+// ast-grep-ignore
+// A simulated volume that ignores letter case and keeps the case a file was made with, as macOS and Windows volumes do, so a test on any system can lay a file under another letter case of a name that the name then reaches.
+struct IgnoringCase(SimFs);
+
+impl IgnoringCase {
+    fn held(&self, name: &str) -> std::io::Result<String> {
+        Ok(self
+            .0
+            .names()?
+            .into_iter()
+            .find(|held| held.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| name.to_owned()))
+    }
+}
+
+impl FileSystem for IgnoringCase {
+    type File = crate::engine::sim_fs::SimFile;
+
+    fn create(&self, name: &str, size: BlockSize) -> std::io::Result<Self::File> {
+        self.0.create(&self.held(name)?, size)
+    }
+
+    fn open(&self, name: &str, size: BlockSize) -> std::io::Result<Self::File> {
+        self.0.open(&self.held(name)?, size)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> std::io::Result<()> {
+        self.0.rename(&self.held(from)?, &self.held(to)?)
+    }
+
+    fn remove(&self, name: &str) -> std::io::Result<()> {
+        self.0.remove(&self.held(name)?)
+    }
+
+    fn names(&self) -> std::io::Result<Vec<String>> {
+        self.0.names()
+    }
+
+    fn sync_names(&self) -> std::io::Result<()> {
+        self.0.sync_names()
+    }
+
+    fn holds_bytes(&self, name: &str) -> std::io::Result<bool> {
+        self.0.holds_bytes(&self.held(name)?)
+    }
+}
+
+fn starts_its_log_beside_a_case_variant_segment(bytes: &[u8]) {
+    let fs = SimFs::new();
+    let volume = || Arc::new(IgnoringCase(fs.clone()));
+    let engine = Engine::open(volume(), NAME, tiny(CheckpointMode::Inline)).unwrap();
+    churn(&engine, 4);
+    let expected = everything(&engine).unwrap();
+    engine.close().unwrap();
+    assert!(
+        crate::engine::wal::segment_files(&fs, NAME)
+            .unwrap()
+            .is_empty()
+    );
+    let other = NAME.to_uppercase();
+    for sequence in 1..=64 {
+        let file = fs
+            .create(&segment_name(&other, sequence), block_size().unwrap())
+            .unwrap();
+        if !bytes.is_empty() {
+            let mut block = vec![0; BLOCK];
+            block[..bytes.len()].copy_from_slice(bytes);
+            file.write(0, &block).unwrap();
+        }
+    }
+    let engine =
+        Engine::open(volume(), NAME, tiny(CheckpointMode::Inline)).unwrap_or_else(|error| {
+            panic!(
+                "{} bytes in each case-variant segment: {error}",
+                bytes.len()
+            )
+        });
+    assert_eq!(everything(&engine).unwrap(), expected);
+    churn(&engine, 2);
+    let expected = everything(&engine).unwrap();
+    engine.close().unwrap();
+    let engine = Engine::open(volume(), NAME, tiny(CheckpointMode::Inline)).unwrap();
+    assert_eq!(everything(&engine).unwrap(), expected);
+}
+
+#[test]
+fn a_new_log_takes_the_number_a_case_variant_segment_holds() {
+    starts_its_log_beside_a_case_variant_segment(&[0xab; 37]);
+}
+
+#[test]
+fn a_new_log_takes_the_number_an_empty_case_variant_segment_holds() {
+    starts_its_log_beside_a_case_variant_segment(&[]);
 }

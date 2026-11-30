@@ -1198,7 +1198,13 @@ impl Database {
 
     /// Writes every committed transaction into the database file, moves the live data into as
     /// little of the file as it needs, and shortens the file to fit. Reads go on while it runs,
-    /// and writing transactions wait for it.
+    /// and writing transactions wait for it. While a [`Snapshot`] or a read transaction of this
+    /// process holds an older state, the space that state reaches stays in use, so when the free
+    /// space it leaves cannot hold the live data, the move waits for a checkpoint after that
+    /// state is let go, rather than growing the file. It still returns `Ok(())` then, having
+    /// written every commit into the file and cut off the free space at its end, and
+    /// [`DatabaseStats::held_bytes`] above zero tells that such a state kept space from it, so
+    /// calling it again once that state is dropped gives the space back.
     ///
     /// Fails with
     /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
@@ -1309,3 +1315,7 @@ mod upgrade_fault_tests;
 #[cfg(test)]
 #[path = "database_errors.test.rs"]
 mod error_tests;
+
+#[cfg(test)]
+#[path = "database_compaction.test.rs"]
+mod compaction_tests;
