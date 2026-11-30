@@ -785,17 +785,12 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             return Ok(None);
         }
         let mut long = Vec::new();
-        tree.scan::<StorageError>(
-            table,
-            Bound::Unbounded,
-            Bound::Unbounded,
-            &mut |key, value| {
-                if let CellValue::External(blob) = value {
-                    long.push((Bytes::from(key), blob));
-                }
-                Ok(())
-            },
-        )?;
+        tree.scan_long_values::<StorageError>(table, &mut |key, value| {
+            if let CellValue::External(blob) = value {
+                long.push((Bytes::from(key), blob));
+            }
+            Ok(())
+        })?;
         let file = self.pages.file_bytes()?;
         let claimed = long
             .iter()
