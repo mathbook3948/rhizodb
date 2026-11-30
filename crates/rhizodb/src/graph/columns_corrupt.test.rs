@@ -258,3 +258,124 @@ fn a_column_entry_stored_under_another_key_fails_reads_that_need_it() {
         }
     }
 }
+
+struct Backward {
+    inner: TestStorage,
+}
+
+struct BackwardRead<'a> {
+    inner: <TestStorage as Storage>::Read<'a>,
+}
+
+impl Storage for Backward {
+    type Read<'a> = BackwardRead<'a>;
+    type Write<'a> = <TestStorage as Storage>::Write<'a>;
+
+    fn begin_read(&self) -> Result<BackwardRead<'_>, StorageError> {
+        Ok(BackwardRead {
+            inner: self.inner.begin_read()?,
+        })
+    }
+
+    fn begin_write(&self) -> Result<Self::Write<'_>, StorageError> {
+        self.inner.begin_write()
+    }
+
+    fn write_copy(snapshot: &BackwardRead<'_>, path: &std::path::Path) -> Result<(), StorageError> {
+        TestStorage::write_copy(&snapshot.inner, path)
+    }
+}
+
+impl ReadTransaction for BackwardRead<'_> {
+    const SEES_ONLY_COMMITTED: bool =
+        <<TestStorage as Storage>::Read<'static> as ReadTransaction>::SEES_ONLY_COMMITTED;
+
+    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        self.inner.get(table, key)
+    }
+
+    fn scan_prefix(
+        &self,
+        table: Table,
+        prefix: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        self.inner.scan_prefix(table, prefix)
+    }
+
+    fn scan_range(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
+        self.inner.scan_range(table, start, end)
+    }
+
+    fn get_with<R, E: From<StorageError>>(
+        &self,
+        table: Table,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> Result<R, E>,
+    ) -> Result<Option<R>, E> {
+        self.inner.get_with(table, key, read)
+    }
+
+    fn visit_prefix<E: From<StorageError>>(
+        &self,
+        table: Table,
+        prefix: &[u8],
+        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.inner.visit_prefix(table, prefix, visit)
+    }
+
+    fn visit_range<E: From<StorageError>>(
+        &self,
+        table: Table,
+        start: &[u8],
+        end: &[u8],
+        mut visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if table == Table::NodeColumns
+            && let Ok(columns::ColumnKey::Segment { group, token, .. }) = columns::parse_key(start)
+            && token.id() > 0
+        {
+            let lowest = columns::segment_key(group, Token::new(0), 0, 0);
+            if let Some((key, value)) = self.inner.scan_range(table, &lowest, end)?.first() {
+                visit(key, value)?;
+            }
+        }
+        self.inner.visit_range(table, start, end, visit)
+    }
+}
+
+#[test]
+fn a_column_scan_that_gives_a_segment_before_its_start_fails_instead_of_looping() {
+    let graph = std::sync::Arc::new(
+        Graph::open(Backward {
+            inner: crate::storage::test_engine::in_memory(),
+        })
+        .unwrap(),
+    );
+    graph_with_segments_and_deltas(&*graph);
+    let (sent, received) = std::sync::mpsc::channel();
+    let reading = std::sync::Arc::clone(&graph);
+    std::thread::spawn(move || {
+        let read = reading.read().unwrap();
+        let found = read
+            .node_properties(
+                &mut LabelReader::default(),
+                &mut ColumnReader::default(),
+                NodeId(GROUP),
+            )
+            .map(drop);
+        let _ = sent.send(found);
+    });
+    let found = received
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("reading a node's properties never ended");
+    assert!(
+        found.as_ref().is_err_and(is_corruption),
+        "{found:?} is reported as corruption"
+    );
+}
