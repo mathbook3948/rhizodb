@@ -368,3 +368,67 @@ fn a_write_query_counts_the_work_of_the_expressions_it_writes_toward_its_time() 
         started.elapsed()
     );
 }
+
+fn procedures_returning_many_values() -> Database {
+    let db = Database::in_memory().unwrap();
+    db.register_procedure(
+        Procedure::new("test.rows", |_| {
+            Ok((0..100_000)
+                .map(|i| vec![Value::Integer(i)])
+                .collect::<ProcedureOutput>())
+        })
+        .output("i"),
+    )
+    .unwrap();
+    db.register_procedure(
+        Procedure::new("test.list", |_| {
+            Ok(vec![vec![Value::List(
+                (0..100_000).map(Value::Integer).collect(),
+            )]]
+            .into())
+        })
+        .output("l"),
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn reading_in_what_a_host_procedure_returns_counts_a_step_for_each_value() {
+    let db = procedures_returning_many_values();
+    for text in [
+        "CALL test.rows() YIELD i RETURN count(*)",
+        "CALL test.list() YIELD l RETURN size(l)",
+    ] {
+        let taken = steps_taken(&db, text);
+        assert!(
+            taken >= 100_000 - i64::from(crate::query::datum::PACE),
+            "{text} took {taken} steps"
+        );
+    }
+}
+
+#[test]
+fn an_interrupt_stops_reading_in_what_a_host_procedure_returns() {
+    let db = procedures_returning_many_values();
+    for text in [
+        "CALL test.rows() YIELD i RETURN count(*)",
+        "CALL test.list() YIELD l RETURN size(l)",
+    ] {
+        let steps = db.interrupt_after(Some(1000)).unwrap();
+        assert_eq!(kind(&db, text), Some(ErrorKind::QueryInterrupted), "{text}");
+        let left = steps.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            (-i64::from(crate::query::datum::PACE)..=0).contains(&left),
+            "{text} went on for {} steps past the interrupt",
+            -left
+        );
+    }
+    db.interrupt_after(None);
+    assert_eq!(
+        db.execute("CALL test.list() YIELD l RETURN size(l)", &none())
+            .unwrap()
+            .rows(),
+        [vec![Value::Integer(100_000)]]
+    );
+}
