@@ -829,13 +829,23 @@ impl<T: ReadTransaction> Env<'_, T> {
             ),
             other => other.flatten(),
         };
-        let sliced = match base {
-            Datum::List(items) if items.len() >= STEPPED_ITEMS => {
-                self.sliced_list(&items, from.as_ref(), to.as_ref())
-            }
-            base => slice(base, from.as_ref(), to.as_ref()),
-        };
+        let sliced = self.sliced_datum(base, from.as_ref(), to.as_ref());
         settle(sliced, doubtful, taint)
+    }
+
+    #[inline(never)]
+    fn sliced_datum(
+        &self,
+        base: Datum,
+        from: Option<&Datum>,
+        to: Option<&Datum>,
+    ) -> Result<Datum, Error> {
+        match base {
+            Datum::List(items) if items.len() >= STEPPED_ITEMS => {
+                self.sliced_list(&items, from, to)
+            }
+            base => slice(base, from, to),
+        }
     }
 
     #[inline(never)]
@@ -914,18 +924,23 @@ impl<T: ReadTransaction> Env<'_, T> {
         row: &Row,
     ) -> Result<(Datum, Taint), Error> {
         let (rhs, rhs_taint) = self.tracked(rhs, row)?;
-        let result = match (op, &lhs, &rhs) {
-            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
-                self.patterns.matches(text, pattern).map(Datum::Boolean)
-            }
-            _ if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
-            _ => binary(self.limits, op, lhs, rhs),
-        };
+        let result = self.combined(op, lhs, rhs);
         settle(
             result,
             lhs_taint.is_whole() || rhs_taint.is_whole(),
             Taint::when(lhs_taint.is_tainted() || rhs_taint.is_tainted()),
         )
+    }
+
+    #[inline(never)]
+    fn combined(&self, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
+        match (op, &lhs, &rhs) {
+            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
+                self.patterns.matches(text, pattern).map(Datum::Boolean)
+            }
+            _ if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
+            _ => binary(self.limits, op, lhs, rhs),
+        }
     }
 
     #[inline(never)]
@@ -1267,11 +1282,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             let lhs = local
                 .get_mut(reduce.accumulator)
                 .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
-            let result = if built_in_steps(op, &lhs, &rhs) {
-                self.built(op, lhs, rhs)
-            } else {
-                extended(self.limits, op, lhs, rhs)
-            };
+            let result = self.extended_by(op, lhs, rhs);
             (accumulator, accumulator_taint) = self.tolerated(settle(
                 result,
                 accumulator_taint.is_whole() || rhs_taint.is_whole(),
@@ -1279,6 +1290,15 @@ impl<T: ReadTransaction> Env<'_, T> {
             ))?;
         }
         Ok((accumulator, accumulator_taint))
+    }
+
+    #[inline(never)]
+    fn extended_by(&self, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
+        if built_in_steps(op, &lhs, &rhs) {
+            self.built(op, lhs, rhs)
+        } else {
+            extended(self.limits, op, lhs, rhs)
+        }
     }
 
     #[inline(never)]
