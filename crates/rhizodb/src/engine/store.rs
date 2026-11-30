@@ -3582,13 +3582,13 @@ impl<F: FileSystem + 'static> Shared<F> {
                 break;
             }
             copied += 1;
-            let oldest = self.own_oldest_tree();
+            let alone = self.session.as_ref().is_none_or(|session| session.alone());
             let mut durable = lock(&self.durable);
             self.trim(&mut durable)?;
             let generation = durable.header.generation + 1;
             let lsn = durable.header.checkpoint_lsn;
             let mut extents = self.extents_to_place(&durable.extents);
-            if pass == 0 && oldest >= durable.tree.generation {
+            if pass == 0 && alone && self.own_oldest_tree() >= durable.tree.generation {
                 extents.reusable.clear();
             }
             let mut checkpointer = Checkpointer::new(&self.pages, extents, lsn, generation);
