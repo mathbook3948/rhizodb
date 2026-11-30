@@ -124,8 +124,8 @@ pub(crate) fn vector(name: &str, value: &Datum) -> Result<Option<Vec<f64>>, Erro
         return Err(Error::rejecting_type(
             ErrorKind::InvalidArgumentValue,
             format!(
-                "{name}() takes lists of numbers, not a {}",
-                value.type_name()
+                "{name}() takes lists of numbers, not {}",
+                value.type_phrase()
             ),
         ));
     };
@@ -139,8 +139,8 @@ pub(crate) fn vector(name: &str, value: &Datum) -> Result<Option<Vec<f64>>, Erro
                 return Err(Error::rejecting_type(
                     ErrorKind::InvalidArgumentValue,
                     format!(
-                        "{name}() takes lists of numbers, not of a {}",
-                        other.type_name()
+                        "{name}() takes lists of numbers, not of {}",
+                        other.type_phrase()
                     ),
                 ));
             }
@@ -190,7 +190,7 @@ pub(crate) fn convert_list(
         )),
         other => Err(Error::rejecting_type(
             ErrorKind::InvalidArgumentValue,
-            format!("{name}() takes a list, not a {}", other.type_name()),
+            format!("{name}() takes a list, not {}", other.type_phrase()),
         )),
     }
 }

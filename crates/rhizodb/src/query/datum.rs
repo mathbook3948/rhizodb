@@ -169,6 +169,17 @@ impl Datum {
         matches!(self, Datum::Null)
     }
 
+    /// The name of the value's type after its indefinite article, as error messages give it.
+    pub(crate) fn type_phrase(&self) -> String {
+        let name = self.type_name();
+        let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "an"
+        } else {
+            "a"
+        };
+        format!("{article} {name}")
+    }
+
     pub(crate) fn type_name(&self) -> &'static str {
         match self {
             Datum::Null => "null",
@@ -607,7 +618,7 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         }
         other => Err(Error::new(
             ErrorKind::InvalidPropertyType,
-            format!("a {} cannot be stored as a property", other.type_name()),
+            format!("{} cannot be stored as a property", other.type_phrase()),
         )),
     }
 }

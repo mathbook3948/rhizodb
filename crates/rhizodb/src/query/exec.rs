@@ -751,9 +751,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 return Err(Error::rejecting_type(
                     ErrorKind::InvalidArgumentValue,
                     format!(
-                        "parameter `{parameter}` of `{}` cannot take a {}",
+                        "parameter `{parameter}` of `{}` cannot take {}",
                         signature.name,
-                        value.type_name()
+                        value.type_phrase()
                     ),
                 ));
             }
@@ -1088,7 +1088,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Datum::Integer(value) => Ok(usize::try_from(value).unwrap_or(usize::MAX)),
             other => Err(Error::new(
                 ErrorKind::InvalidArgumentType,
-                format!("{clause} needs an integer, not a {}", other.type_name()),
+                format!("{clause} needs an integer, not {}", other.type_phrase()),
             )),
         }
     }

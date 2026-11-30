@@ -153,8 +153,8 @@ fn invalid_cast(value: &Datum, target: &ValueType) -> Error {
     Error::new(
         ErrorKind::InvalidCast,
         format!(
-            "a {} cannot be cast to {}",
-            value.type_name(),
+            "{} cannot be cast to {}",
+            value.type_phrase(),
             type_word(target)
         ),
     )

@@ -294,8 +294,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
             Datum::Relationship(id) => env.property_map(&env.relationship(id)?.properties),
             Datum::Null => Ok(BTreeMap::new()),
             other => Err(type_error(format!(
-                "expected a map of properties, got a {}",
-                other.type_name()
+                "expected a map of properties, got {}",
+                other.type_phrase()
             ))),
         }
     }
@@ -310,8 +310,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
             return match row.get(pattern.slot) {
                 Some(Datum::Node(id)) => Ok(*id),
                 Some(other) => Err(type_error(format!(
-                    "expected a node to connect, got a {}",
-                    other.type_name()
+                    "expected a node to connect, got {}",
+                    other.type_phrase()
                 ))),
                 None => Err(type_error("expected a node to connect")),
             };
@@ -438,8 +438,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 }
                 Some(Datum::Null) | None => Ok(()),
                 Some(other) => Err(type_error(format!(
-                    "labels can only be set on a node, not a {}",
-                    other.type_name()
+                    "labels can only be set on a node, not {}",
+                    other.type_phrase()
                 ))),
             },
         }
@@ -485,8 +485,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(())
             }
             other => Err(type_error(format!(
-                "properties can only be set on a node or relationship, not a {}",
-                other.type_name()
+                "properties can only be set on a node or relationship, not {}",
+                other.type_phrase()
             ))),
         }
     }
@@ -534,8 +534,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 }
                 Some(Datum::Null) | None => Ok(()),
                 Some(other) => Err(type_error(format!(
-                    "labels can only be removed from a node, not a {}",
-                    other.type_name()
+                    "labels can only be removed from a node, not {}",
+                    other.type_phrase()
                 ))),
             },
         }
@@ -615,8 +615,8 @@ fn collect_targets(
         }
         other => {
             return Err(type_error(format!(
-                "DELETE takes a node, relationship, or path, not a {}",
-                other.type_name()
+                "DELETE takes a node, relationship, or path, not {}",
+                other.type_phrase()
             )));
         }
     }

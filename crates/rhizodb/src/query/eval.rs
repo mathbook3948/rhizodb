@@ -311,8 +311,8 @@ pub(crate) fn truth(value: &Datum) -> Result<Option<bool>, Error> {
         Datum::Boolean(value) => Ok(Some(*value)),
         Datum::Null => Ok(None),
         other => Err(type_error(format!(
-            "expected a boolean, got a {}",
-            other.type_name()
+            "expected a boolean, got {}",
+            other.type_phrase()
         ))),
     }
 }
@@ -541,7 +541,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Datum::Temporal(value) => temporals::component(value, key),
             other => Err(Error::new(
                 ErrorKind::PropertyAccessOnNonEntity,
-                format!("cannot read property `{key}` of a {}", other.type_name()),
+                format!("cannot read property `{key}` of {}", other.type_phrase()),
             )),
         }
     }
@@ -734,8 +734,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             Datum::Null => Ok(Datum::Boolean(truth.is_none())),
             Datum::Boolean(value) => Ok(Datum::Boolean(truth == Some(value))),
             other => Err(type_error(format!(
-                "a truth value test takes a boolean, not a {}",
-                other.type_name()
+                "a truth value test takes a boolean, not {}",
+                other.type_phrase()
             ))),
         };
         settle(result, doubtful, Taint::when(doubtful))
@@ -754,8 +754,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             Datum::Null => Ok(Datum::Null),
             Datum::String(text) => Ok(Datum::Boolean(functions::normalized(&text, form) == *text)),
             other => Err(type_error(format!(
-                "IS NORMALIZED takes a string, not a {}",
-                other.type_name()
+                "IS NORMALIZED takes a string, not {}",
+                other.type_phrase()
             ))),
         };
         settle(result, doubtful, Taint::when(doubtful))
@@ -1391,8 +1391,8 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Ok(Datum::Boolean(found))
             }
             other => Err(type_error(format!(
-                "labels can only be tested on a node or a relationship, not a {}",
-                other.type_name()
+                "labels can only be tested on a node or a relationship, not {}",
+                other.type_phrase()
             ))),
         }
     }
@@ -1406,8 +1406,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             (Datum::List(_), other) => Err(Error::new(
                 ErrorKind::ListElementAccessByNonInteger,
                 format!(
-                    "a list index must be an integer, not a {}",
-                    other.type_name()
+                    "a list index must be an integer, not {}",
+                    other.type_phrase()
                 ),
             )),
             (Datum::Map(entries), Datum::String(key)) => {
@@ -1418,9 +1418,9 @@ impl<T: ReadTransaction> Env<'_, T> {
             }
             (Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_), other) => Err(Error::new(
                 ErrorKind::MapElementAccessByNonString,
-                format!("a map key must be a string, not a {}", other.type_name()),
+                format!("a map key must be a string, not {}", other.type_phrase()),
             )),
-            (other, _) => Err(type_error(format!("cannot index a {}", other.type_name()))),
+            (other, _) => Err(type_error(format!("cannot index {}", other.type_phrase()))),
         }
     }
 }
@@ -1436,8 +1436,8 @@ fn list_operand(value: Datum) -> Result<Option<Vec<Datum>>, Error> {
         Datum::Null => Ok(None),
         Datum::List(items) => Ok(Some(owned(items))),
         other => Err(type_error(format!(
-            "expected a list, got a {}",
-            other.type_name()
+            "expected a list, got {}",
+            other.type_phrase()
         ))),
     }
 }
@@ -1456,7 +1456,7 @@ fn slice(base: Datum, from: Option<&Datum>, to: Option<&Datum>) -> Result<Datum,
     let items = match base {
         Datum::Null => return Ok(Datum::Null),
         Datum::List(items) => owned(items),
-        other => return Err(type_error(format!("cannot slice a {}", other.type_name()))),
+        other => return Err(type_error(format!("cannot slice {}", other.type_phrase()))),
     };
     Ok(sliced(items, from, to)?.map_or(Datum::Null, Datum::list))
 }
@@ -1492,8 +1492,8 @@ pub(crate) fn slice_range(
                 Ok(Some(value.clamp(0, length)))
             }
             Some(other) => Err(type_error(format!(
-                "a slice bound must be an integer, not a {}",
-                other.type_name()
+                "a slice bound must be an integer, not {}",
+                other.type_phrase()
             ))),
         }
     };
@@ -1510,7 +1510,7 @@ fn negate(operand: Datum) -> Result<Datum, Error> {
         Datum::Null => Ok(Datum::Null),
         Datum::Integer(value) => value.checked_neg().map(Datum::Integer).ok_or_else(overflow),
         Datum::Float(value) => Ok(Datum::Float(-value)),
-        other => Err(type_error(format!("cannot negate a {}", other.type_name()))),
+        other => Err(type_error(format!("cannot negate {}", other.type_phrase()))),
     }
 }
 
@@ -1518,8 +1518,8 @@ fn unary_plus(operand: Datum) -> Result<Datum, Error> {
     match operand {
         value @ (Datum::Null | Datum::Integer(_) | Datum::Float(_)) => Ok(value),
         other => Err(type_error(format!(
-            "unary plus needs a number, not a {}",
-            other.type_name()
+            "unary plus needs a number, not {}",
+            other.type_phrase()
         ))),
     }
 }
@@ -1592,9 +1592,9 @@ pub(crate) fn binary(limits: Limits, op: BinaryOp, lhs: Datum, rhs: Datum) -> Re
             (Datum::String(a), Datum::String(b)) => joined(limits, a, &b),
             (lhs @ Datum::List(_), rhs @ Datum::List(_)) => extended(limits, op, lhs, rhs),
             (lhs, rhs) => Err(type_error(format!(
-                "|| cannot join a {} and a {}",
-                lhs.type_name(),
-                rhs.type_name()
+                "|| cannot join {} and {}",
+                lhs.type_phrase(),
+                rhs.type_phrase()
             ))),
         },
         BinaryOp::Subtract
@@ -1611,8 +1611,8 @@ fn membership(needle: &Datum, haystack: Datum) -> Result<Datum, Error> {
         Datum::List(items) => items,
         other => {
             return Err(type_error(format!(
-                "IN needs a list on the right, not a {}",
-                other.type_name()
+                "IN needs a list on the right, not {}",
+                other.type_phrase()
             )));
         }
     };
@@ -1712,9 +1712,9 @@ pub(crate) fn arithmetic(op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, 
         (Datum::Float(a), Datum::Integer(b)) => Ok(float_arithmetic(op, a, b as f64)),
         (Datum::Float(a), Datum::Float(b)) => Ok(float_arithmetic(op, a, b)),
         (a, b) => Err(type_error(format!(
-            "cannot apply an arithmetic operator to a {} and a {}",
-            a.type_name(),
-            b.type_name()
+            "cannot apply an arithmetic operator to {} and {}",
+            a.type_phrase(),
+            b.type_phrase()
         ))),
     }
 }

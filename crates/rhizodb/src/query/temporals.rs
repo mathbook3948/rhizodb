@@ -57,7 +57,7 @@ fn input(key: &str, value: &Datum) -> Result<Option<Input>, Error> {
         other => {
             return Err(Error::new(
                 ErrorKind::InvalidTemporalValue,
-                format!("'{key}' cannot be a {}", other.type_name()),
+                format!("'{key}' cannot be {}", other.type_phrase()),
             ));
         }
     }))

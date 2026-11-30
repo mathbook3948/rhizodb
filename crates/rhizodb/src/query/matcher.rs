@@ -212,8 +212,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             Datum::Map(entries) => entries,
             other => {
                 return Err(type_error(format!(
-                    "pattern properties must be a map, not a {}",
-                    other.type_name()
+                    "pattern properties must be a map, not {}",
+                    other.type_phrase()
                 )));
             }
         };
