@@ -67,11 +67,13 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     /// Counts the rows in `result` that a clause entered at `mark` gave, turning it into an error
     /// when they pass what the query may hold, and then forgets what the clause counted, since it
-    /// held it only while it ran.
+    /// held it only while it ran. The rows the clause read are gone by then, since it took them
+    /// and either gave them on, as a projection does once it sets its items in them, or dropped
+    /// them, so the rows it gave count alone.
     #[inline(never)]
     pub(crate) fn settle<A>(&self, mark: Mark, result: &mut Result<(Vec<Row>, A), Error>) {
         if let Ok((out, _)) = result {
-            self.held.set(mark.base.saturating_add(mark.input));
+            self.held.set(mark.base);
             if let Err(error) = self.charge(rows_bytes(out)) {
                 *result = Err(error);
             }
@@ -83,7 +85,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[inline(never)]
     pub(crate) fn settle_rows(&self, mark: Mark, result: &mut Result<Vec<Row>, Error>) {
         if let Ok(out) = result {
-            self.held.set(mark.base.saturating_add(mark.input));
+            self.held.set(mark.base);
             if let Err(error) = self.charge(rows_bytes(out)) {
                 *result = Err(error);
             }

@@ -212,3 +212,34 @@ fn the_result_counts_each_string_of_its_rows_once() {
         );
     }
 }
+
+#[test]
+fn a_clause_counts_the_rows_it_gives_once_the_rows_it_read_are_gone() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(10 << 20)
+            .in_memory()
+            .unwrap();
+        for text in [
+            "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v RETURN size(v)",
+            "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v ORDER BY v RETURN size(v)",
+        ] {
+            assert_eq!(strings(&db, text, 8), Ok(8), "{text} on {threads} threads");
+            assert_eq!(
+                strings(&db, text, 12),
+                Err(ErrorKind::QueryMemoryExceeded),
+                "{text} on {threads} threads"
+            );
+        }
+        assert_eq!(
+            strings(
+                &db,
+                "UNWIND range(1, $n) AS i WITH $s + toString(i) AS v WITH v + 'k' AS w RETURN size(w)",
+                7
+            ),
+            Err(ErrorKind::QueryMemoryExceeded),
+            "a projection that copies each string holds both, on {threads} threads"
+        );
+    }
+}
