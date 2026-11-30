@@ -593,6 +593,9 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             return Ok(false);
         }
         while let Some(frame) = frames.last_mut() {
+            if self.env.stops(1) {
+                return self.env.stopped();
+            }
             let more = match frame {
                 Frame::Part {
                     index,

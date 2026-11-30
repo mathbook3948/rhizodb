@@ -197,6 +197,7 @@ pub(crate) struct Limits {
     pub(crate) items: usize,
     pub(crate) bytes: usize,
     pub(crate) query_bytes: usize,
+    pub(crate) query_time: Option<std::time::Duration>,
 }
 
 impl Default for Limits {
@@ -205,6 +206,7 @@ impl Default for Limits {
             items: 10_000_000,
             bytes: 1 << 28,
             query_bytes: 1 << 30,
+            query_time: None,
         }
     }
 }

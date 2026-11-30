@@ -127,6 +127,11 @@ pub enum ErrorKind {
     /// A query would hold more bytes of rows at once than
     /// [`OpenOptions::max_query_bytes`](crate::OpenOptions::max_query_bytes) allows.
     QueryMemoryExceeded,
+    /// A query ran longer than [`OpenOptions::max_query_time`](crate::OpenOptions::max_query_time)
+    /// allows.
+    QueryTimedOut,
+    /// [`Database::interrupt`](crate::Database::interrupt) stopped a query while it ran.
+    QueryInterrupted,
     /// A `VALUE { ... }` subquery returned more than one row.
     CardinalityViolation,
     /// `CAST` got a value it cannot convert to the target type, such as text that does not read

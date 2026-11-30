@@ -983,6 +983,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 };
                 let group = self.tx.scan_group(*first, tokens)?;
                 for node in ids {
+                    if self.stops(1) {
+                        return self.stopped();
+                    }
                     let at = At {
                         group: &group,
                         node: *node,
@@ -1028,6 +1031,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                     break;
                 };
                 for node in &ids[start..*end] {
+                    if self.stops(1) {
+                        return self.stopped();
+                    }
                     let at = At {
                         group,
                         node: *node,
@@ -1305,6 +1311,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 }
                 set(&mut row, start, Datum::Node(at.node));
                 for adjacent in &adjacent {
+                    if self.stops(1) {
+                        return self.stopped();
+                    }
                     let other = adjacent.other;
                     let fit = match fits.get(&other) {
                         Some(fit) => *fit,

@@ -48,6 +48,7 @@ use super::regex::Patterns;
 use super::relationship_scan::Partial;
 use super::relationship_scan::Prepared;
 use super::scan::row_at_a_time;
+use super::stop::Stop;
 use super::update::Graveyard;
 
 const MORSELS_PER_THREAD: usize = 4;
@@ -230,7 +231,7 @@ where
         |env, clauses, rows| {
             env.read_run(clauses, rows, |clauses, streamed, rows| {
                 let split_chunks = |prepared: &Prepared| {
-                    split_relationships(env.tx, prepared, parallelism, workers)
+                    split_relationships(env.tx, &env.now.stop, prepared, parallelism, workers)
                 };
                 if let Some(done) = env.relationship_clauses(clauses, &rows, split_chunks)? {
                     return Ok(done);
@@ -270,6 +271,7 @@ where
 
 fn split_relationships<T: ReadTransaction>(
     tx: &GraphTx<T>,
+    stop: &Stop,
     prepared: &Prepared,
     parallelism: Parallelism,
     workers: &Workers,
@@ -282,7 +284,7 @@ where
         .unwrap_or(u64::MAX)
         .saturating_mul(RELATIONSHIPS_PER_START_NODE);
     if tx.holds_relationship_edits() || next < threshold {
-        return prepared.fold_all(tx);
+        return prepared.fold_all(tx, stop);
     }
     let helpers = workers.reserve(parallelism.threads - 1, parallelism.threads);
     let pool = match helpers.threads {
@@ -290,7 +292,7 @@ where
         _ => workers.pool(parallelism.threads - 1),
     };
     let Some(pool) = pool else {
-        return prepared.fold_all(tx);
+        return prepared.fold_all(tx, stop);
     };
     let chunks = u128::from(next.div_ceil(RELATIONSHIP_CHUNK_SLOTS as u64));
     let pieces = parallelism
@@ -313,7 +315,7 @@ where
             let Some(range) = ranges.get(at) else {
                 break;
             };
-            let part = prepared.fold(tx, Some(*range));
+            let part = prepared.fold(tx, stop, Some(*range));
             if part.is_err() {
                 failed.store(true, Ordering::Relaxed);
             }
@@ -335,14 +337,14 @@ where
     tests::split_relationships();
     let mut parts = done.into_inner().unwrap_or_else(PoisonError::into_inner);
     if failed.into_inner() || parts.len() != pieces {
-        return prepared.fold_all(tx);
+        return prepared.fold_all(tx, stop);
     }
     parts.sort_by_key(|(at, _)| *at);
     let mut partials = Vec::with_capacity(pieces);
     for (_, part) in parts {
         match part {
             Ok(part) => partials.push(part),
-            Err(_) => return prepared.fold_all(tx),
+            Err(_) => return prepared.fold_all(tx, stop),
         }
     }
     Ok(prepared.merge(partials))

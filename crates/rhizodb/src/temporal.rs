@@ -9,6 +9,8 @@ use std::cmp::Ordering;
 use std::fmt;
 use std::fmt::Write;
 
+use crate::query::stop::Stop;
+
 use self::calendar::MAX_DAYS;
 use self::calendar::MIN_DAYS;
 use self::calendar::NANOS_PER_DAY;
@@ -461,11 +463,12 @@ impl DateTime {
 }
 
 /// The instants the clock functions read: the statement clock is fixed for one query, the
-/// transaction clock for every query of one transaction.
+/// transaction clock for every query of one transaction. Also when the query must stop.
 #[derive(Clone, Debug)]
 pub(crate) struct Clocks {
     pub(crate) statement: DateTime,
     pub(crate) transaction: DateTime,
+    pub(crate) stop: Stop,
 }
 
 impl Clocks {
@@ -475,6 +478,7 @@ impl Clocks {
         Self {
             statement: instant.clone(),
             transaction: instant,
+            stop: Stop::default(),
         }
     }
 
@@ -483,7 +487,13 @@ impl Clocks {
         Self {
             statement: now(),
             transaction: transaction.clone(),
+            stop: Stop::default(),
         }
+    }
+
+    /// These clocks, for a query that must stop as `stop` says.
+    pub(crate) fn stopping(self, stop: Stop) -> Self {
+        Self { stop, ..self }
     }
 }
 

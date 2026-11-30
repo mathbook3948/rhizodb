@@ -36,11 +36,17 @@ The executor applied each clause to every row before the next clause began, so `
 - A worker of a parallel read counts its own morsel, and a budget error on a worker, or a split whose workers together counted more than the budget, makes the clause run again on the calling thread.
 - A query split across threads that raises the budget error runs again on one thread and gives that run's outcome, since a split may hold rows that one thread streams.
 - A split that holds fewer rows than one thread can give the outcome of applying the clauses in turn where one thread raises the budget error first.
+- A query stops once `Database::interrupt` is called after it started or once `OpenOptions::max_query_time` passes, and it looks every few thousand steps of work: the steps of a match, the rows of a scan, the relationships of a fold, the items of `UNWIND` and of list expressions, and the rows a procedure returns.
+- A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
+- A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
+- A sort, a commit, and the body of a host procedure run to their end before the query looks again.
+- Tests stop queries after a set number of steps instead of a time, so where a query stops is the same on every run.
 - Tests compare streamed runs with every clause applied in turn, on one thread and split across threads, over random graphs and queries that include failing expressions, and count the matches a run produces to check where it stops.
 
 ## Open
 
 - A `DISTINCT` projection without a `LIMIT` holds every row its input gives before it drops duplicates, so a match that finds many paths to few nodes passes the budget instead of streaming.
-- A query that reads without holding rows, such as a count of the paths of a dense graph, can run for as long as the graph allows, since nothing bounds its time or cancels it.
+- A token that stops one query of many, which needs a way to pass options with each query.
+- Stopping `Database::import`, `Database::export`, `Database::check`, and backups.
 - The check for expressions that cannot fail does not know the type of a property, so arithmetic such as `a.k % 7`, which fails on a string, keeps a `LIMIT` reading to the end.
 - Which clauses cannot fail is decided again on every run, since it depends on the parameters and on what the statement deleted.

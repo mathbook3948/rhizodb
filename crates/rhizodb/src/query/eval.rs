@@ -98,12 +98,14 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     pub(crate) holds: &'a [Holds],
     /// How many stages the streamed runs this environment is inside hold, each of which keeps
     /// frames on the stack while a row passes through it.
-    pub(crate) streaming: Cell<usize>,
+    pub(crate) streaming: Cell<u32>,
     /// How many bytes of rows the clauses this environment is applying hold, as
     /// [`Env::hold`] counts them.
     pub(crate) held: Cell<usize>,
     /// Every byte [`Env::charge`] counted, which it never takes back.
     pub(crate) charged: Cell<usize>,
+    /// The steps of work until the query next looks at whether it must stop.
+    pub(crate) ticks: Cell<u32>,
 }
 
 impl<'a, T: ReadTransaction> Env<'a, T> {
@@ -194,6 +196,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             streaming: Cell::new(0),
             held: Cell::new(0),
             charged: Cell::new(0),
+            ticks: super::stop::first_steps(),
         }
     }
 }
@@ -1037,6 +1040,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut value_taints = Vec::new();
         let mut doubtful = false;
         for (item, taint) in items.into_iter().zip(taints) {
+            if self.stops(1) {
+                return self.stopped();
+            }
             set(&mut local, comprehension.slot, item.clone());
             let kept = self.bound(comprehension.slot, taint, || {
                 if let Some(filter) = &comprehension.filter {
@@ -1082,6 +1088,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut nulls = 0usize;
         let mut doubtful = false;
         for (item, taint) in items.into_iter().zip(taints) {
+            if self.stops(1) {
+                return self.stopped();
+            }
             set(&mut local, quantified.slot, item);
             let (truth, unsure) = self.bound(quantified.slot, taint, || {
                 self.condition(&quantified.predicate, &local)
@@ -1230,6 +1239,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         };
         let mut local = row.clone();
         for (item, taint) in items.into_iter().zip(source_taint.items()) {
+            if self.stops(1) {
+                return self.stopped();
+            }
             set(&mut local, reduce.accumulator, accumulator);
             set(&mut local, reduce.slot, item);
             let Some((op, rhs)) = extension else {

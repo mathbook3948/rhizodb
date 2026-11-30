@@ -16,7 +16,7 @@ Writes from several processes of one machine to one database file, relationships
 - A read-only open now creates and maps a side file named after the database file with `-shm`, as the entry under Changed describes. A read-only open of 0.2.0 or 0.2.1 refuses a file while processes of this release have it open read-only, so upgrade every process that reads one file together.
 - An open with `OpenOptions::multi_process` of a file that a read-only open of 0.2.0 or 0.2.1 holds, and that has no log beside it, as after a clean close, keeps retrying for 10 s and then fails with `ErrorKind::DatabaseAlreadyOpen` if that reader still holds the file, since it cannot tell that reader from a process of this release that is still creating the file. Where 0.2.x readers share files with processes of this release, expect that delay on the refused open.
 - `Database::changes_since` and `Database::acknowledge` with a position of a newer term now fail with `ErrorKind::WriteTransactionOnThisThread` on the thread that holds a write transaction, as the entry under Changed describes.
-- No public item is removed or changed. `ErrorKind::TooManyProcesses`, `ErrorKind::ImportIncomplete` and `ErrorKind::QueryMemoryExceeded` need no change to a host's `match`, since `ErrorKind` is `#[non_exhaustive]`.
+- No public item is removed or changed. `ErrorKind::TooManyProcesses`, `ErrorKind::ImportIncomplete`, `ErrorKind::QueryMemoryExceeded`, `ErrorKind::QueryTimedOut` and `ErrorKind::QueryInterrupted` need no change to a host's `match`, since `ErrorKind` is `#[non_exhaustive]`.
 
 ### Added
 
@@ -30,6 +30,7 @@ Writes from several processes of one machine to one database file, relationships
 - `ErrorKind::ImportIncomplete`: an import into the file began and never finished, as the entry under Fixed describes.
 - `OpenOptions::cache_bytes`: sets how many bytes the cache of pages and long values may hold, 1 GiB by default. An in-memory database keeps that cache on the heap beside its file, its log, and its memtables, so lowering it bounds the memory an in-memory database takes under sustained writes.
 - `OpenOptions::max_query_bytes`: how many bytes of rows one query may hold at once, 1 GiB by default. A query that would hold more fails with the new `ErrorKind::QueryMemoryExceeded`, and a write query rolls back, instead of the host process aborting once memory runs out.
+- `OpenOptions::max_query_time` and `Database::interrupt`: a query that runs past its time fails with the new `ErrorKind::QueryTimedOut`, and the queries running on a handle when it calls `Database::interrupt` fail with the new `ErrorKind::QueryInterrupted`, so a host can stop a query that runs for long without holding more memory. A stopped query that updates the graph rolls back. A query looks every few thousand steps of its work, and a sort, a commit, and the body of a host procedure run to their end first.
 
 ### Changed
 

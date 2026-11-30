@@ -1,0 +1,164 @@
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::Database;
+use crate::ErrorKind;
+use crate::OpenOptions;
+use crate::Parameters;
+use crate::Procedure;
+use crate::ProcedureOutput;
+use crate::Value;
+
+fn none() -> Parameters {
+    Parameters::new()
+}
+
+fn kind(db: &Database, text: &str) -> Option<ErrorKind> {
+    db.execute(text, &none()).err().map(|error| error.kind())
+}
+
+fn complete_digraph(options: OpenOptions) -> Database {
+    let db = options.in_memory().unwrap();
+    db.execute("UNWIND range(0, 29) AS i CREATE (:N {i: i})", &none())
+        .unwrap();
+    db.execute(
+        "MATCH (a:N), (b:N) WHERE a <> b CREATE (a)-[:E]->(b)",
+        &none(),
+    )
+    .unwrap();
+    db
+}
+
+const ENDLESS: &str = "MATCH (a:N {i: 0})-[*]->(b) RETURN count(*)";
+
+#[test]
+fn a_zero_time_fails_every_query_before_it_reads_anything() {
+    let db = OpenOptions::new()
+        .max_query_time(Duration::ZERO)
+        .in_memory()
+        .unwrap();
+    assert_eq!(kind(&db, "RETURN 1"), Some(ErrorKind::QueryTimedOut));
+    assert_eq!(kind(&db, "CREATE (:X)"), Some(ErrorKind::QueryTimedOut));
+    let read = db.begin_read().unwrap();
+    assert_eq!(
+        read.execute("RETURN 1", &none()).unwrap_err().kind(),
+        ErrorKind::QueryTimedOut
+    );
+}
+
+#[test]
+fn a_query_that_runs_past_its_time_fails_as_timed_out() {
+    for threads in [1, 4] {
+        let db = complete_digraph(
+            OpenOptions::new()
+                .threads(threads)
+                .max_query_time(Duration::from_millis(50)),
+        );
+        let started = Instant::now();
+        assert_eq!(kind(&db, ENDLESS), Some(ErrorKind::QueryTimedOut));
+        assert!(started.elapsed() < Duration::from_secs(30));
+        assert_eq!(
+            kind(&db, "MATCH (a:N {i: 0})-[*1..2]->(b) RETURN count(*)"),
+            None
+        );
+    }
+}
+
+#[test]
+fn an_interrupt_stops_the_queries_running_then_and_no_later_one() {
+    let db = complete_digraph(OpenOptions::new());
+    db.interrupt();
+    assert_eq!(kind(&db, "MATCH (n) RETURN count(n)"), None);
+    let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+    std::thread::scope(|scope| {
+        let running = scope.spawn(|| kind(&db, ENDLESS));
+        while steps.load(std::sync::atomic::Ordering::Relaxed) == i64::MAX {
+            std::thread::yield_now();
+        }
+        db.interrupt();
+        assert_eq!(running.join().unwrap(), Some(ErrorKind::QueryInterrupted));
+    });
+    db.interrupt_after(None);
+    assert_eq!(kind(&db, "MATCH (n) RETURN count(n)"), None);
+}
+
+#[test]
+fn an_interrupted_write_rolls_back() {
+    let db = Database::in_memory().unwrap();
+    db.interrupt_after(Some(100));
+    assert_eq!(
+        kind(&db, "UNWIND range(1, 10000) AS i CREATE (:X {i: i})"),
+        Some(ErrorKind::QueryInterrupted)
+    );
+    db.interrupt_after(None);
+    let count = db.execute("MATCH (x:X) RETURN count(*)", &none()).unwrap();
+    assert_eq!(count.rows(), [vec![Value::Integer(0)]]);
+    let mut write = db.begin_write().unwrap();
+    db.interrupt_after(Some(100));
+    let error = write
+        .execute("UNWIND range(1, 10000) AS i CREATE (:X {i: i})", &none())
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::QueryInterrupted);
+    db.interrupt_after(None);
+    assert_eq!(
+        write.execute("RETURN 1", &none()).unwrap_err().kind(),
+        ErrorKind::TransactionAborted
+    );
+}
+
+#[test]
+fn an_interrupt_stops_a_host_procedure_between_the_rows_it_returns() {
+    let db = Database::in_memory().unwrap();
+    db.register_procedure(
+        Procedure::new("test.many", |_| {
+            Ok((0..100_000)
+                .map(|i| vec![Value::Integer(i)])
+                .collect::<ProcedureOutput>())
+        })
+        .output("i"),
+    )
+    .unwrap();
+    let steps = db.interrupt_after(Some(50)).unwrap();
+    assert_eq!(
+        kind(&db, "CALL test.many() YIELD i RETURN i"),
+        Some(ErrorKind::QueryInterrupted)
+    );
+    assert!(steps.load(std::sync::atomic::Ordering::Relaxed) <= 0);
+    db.interrupt_after(None);
+    assert_eq!(
+        db.execute("CALL test.many() YIELD i RETURN count(*)", &none())
+            .unwrap()
+            .rows(),
+        [vec![Value::Integer(100_000)]]
+    );
+}
+
+#[test]
+fn every_kind_of_unbounded_loop_counts_its_steps() {
+    let db = Database::in_memory().unwrap();
+    db.execute(
+        "UNWIND range(1, 100) AS i CREATE (a:A {k: i})-[:R]->(:B {k: i})",
+        &none(),
+    )
+    .unwrap();
+    for (text, at_least) in [
+        ("MATCH (a:A)-[*1..2]->(b) RETURN a.k, b.k", 200),
+        ("MATCH (a:A) WHERE a.k > 0 RETURN a.k", 100),
+        ("MATCH (a:A)-->(b) WHERE b.k > 0 RETURN a.k, b.k", 100),
+        ("MATCH ()-[r:R]->() RETURN count(r)", 100),
+        ("UNWIND range(1, 1000) AS i RETURN count(*)", 1000),
+        ("UNWIND [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS i RETURN i", 10),
+        ("RETURN [x IN range(1, 1000) | x * 2] AS l", 1000),
+        (
+            "RETURN reduce(s = 0, x IN range(1, 1000) | s + x) AS s",
+            1000,
+        ),
+        ("RETURN any(x IN range(1, 1000) WHERE x < 0) AS b", 1000),
+    ] {
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute(text, &none()).unwrap();
+        let taken = i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(taken >= at_least, "{text} took {taken} steps");
+    }
+    db.interrupt_after(None);
+}
