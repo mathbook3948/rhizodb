@@ -321,3 +321,21 @@ fn an_updating_clause_counts_a_step_for_each_row_it_writes() {
         assert!(taken >= 50_000, "{chain} took {taken} steps");
     }
 }
+
+#[test]
+fn a_write_query_that_alternates_reads_and_updates_looks_at_its_time_as_one_count() {
+    let db = OpenOptions::new()
+        .max_query_time(Duration::from_millis(50))
+        .in_memory()
+        .unwrap();
+    db.execute("CREATE (:One)", &none()).unwrap();
+    let round = " UNWIND range(1, 3000) AS i WITH n, count(*) AS c SET n.c = c WITH n";
+    let text = format!("MATCH (n:One){} RETURN n.c", round.repeat(300));
+    let started = Instant::now();
+    assert_eq!(kind(&db, &text), Some(ErrorKind::QueryTimedOut));
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the query ran {:?} past a limit of 50 ms",
+        started.elapsed()
+    );
+}
