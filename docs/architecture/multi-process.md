@@ -313,7 +313,6 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 ## Open
 
 - How a read-only open joins a session whose side file it may only read, as another user's, or whether it reads a private copy of the shared state, as SQLite falls back to on read-only media.
-- Whether CI runs the refusal paths on an SMB loopback share on Windows and a FUSE mount on Linux.
 - Whether adopting a whole checkpoint copies the memtable's versions after its LSN or replays the log after it, which a benchmark of adoption under write load decides.
 - How many slots the side file holds, and how often an idle process looks for a new checkpoint, which tests with many processes and frequent checkpoints decide.
 - Whether a journal of the extents each generation reused lets a process keep the rest of its block cache when it adopts a header, which a benchmark of reads after adoption under write load decides.

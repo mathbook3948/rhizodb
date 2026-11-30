@@ -57,13 +57,13 @@ jobs:
         shell: bash
         run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
         env:
-          RHIZODB_FOREIGN_MOUNTS: fuse=${{ runner.temp }}/fuse:${{ runner.temp }}/fuse-source:opens
+          RHIZODB_FOREIGN_MOUNTS: fuse=${{ runner.temp }}/fuse|${{ runner.temp }}/fuse-source|opens
       - name: Run the refusal tests through the SMB mount
         if: success() || steps.fuse.conclusion == 'failure'
         shell: bash
         run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
         env:
-          RHIZODB_FOREIGN_MOUNTS: smb=${{ runner.temp }}/smb:${{ runner.temp }}/smb-source:refused
+          RHIZODB_FOREIGN_MOUNTS: smb=${{ runner.temp }}/smb|${{ runner.temp }}/smb-source|refused
       - if: failure()
         run: mount | grep -E 'fuse|cifs' || true
       - name: Unmount the FUSE and SMB views and stop smbd
@@ -79,8 +79,45 @@ jobs:
           path: foreign.log
           if-no-files-found: ignore
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo test --release --package rhizodb --test foreign_file_systems --no-run
+      - name: Share a local directory over SMB and reach it through the loopback
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP 'smb-source'
+          New-Item -ItemType Directory -Force -Path $source | Out-Null
+          New-SmbShare -Name rhizodb -Path $source -FullAccess "$env:USERDOMAIN\$env:USERNAME" | Out-Null
+          Get-SmbShare -Name rhizodb
+          Get-Item '\\localhost\rhizodb'
+      - name: Run the refusal tests through the SMB share
+        shell: bash
+        run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
+        env:
+          RHIZODB_FOREIGN_MOUNTS: smb=\\localhost\rhizodb|${{ runner.temp }}\smb-source|refused
+      - if: failure()
+        shell: pwsh
+        run: Get-SmbOpenFile | Format-List
+      - name: Remove the SMB share
+        if: always()
+        shell: pwsh
+        run: Remove-SmbShare -Name rhizodb -Force -ErrorAction SilentlyContinue
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: log-foreign-file-systems-windows
+          path: foreign.log
+          if-no-files-found: ignore
+
   report:
-    needs: linux
+    needs: [linux, windows]
     if: failure() && github.ref == 'refs/heads/main'
     permissions:
       contents: read
