@@ -561,8 +561,9 @@ fn ascii_heavy_text() -> impl Strategy<Value = String> {
 
 fn every_segment_through_unicode(text: &str, purpose: Purpose) -> (Vec<Term>, Vec<usize>) {
     let normalized: String = text.nfkc().collect();
-    let scan = scan_by(&normalized, purpose, |_| false);
-    (scan.terms, scan.starred)
+    let mut terms = Vec::new();
+    let starred = scan_by(&normalized, purpose, |_| false, collect_into(&mut terms));
+    (terms, starred)
 }
 
 proptest! {
@@ -572,9 +573,10 @@ proptest! {
     #[ignore = "left out of mise run check, run by mise run random"]
     fn ascii_segments_give_the_terms_the_unicode_steps_give(text in ascii_heavy_text()) {
         for purpose in PURPOSES {
-            let scan = scan(&nfkc(&text), purpose);
+            let mut terms = Vec::new();
+            let starred = scan(&nfkc(&text), purpose, collect_into(&mut terms));
             prop_assert_eq!(
-                (scan.terms, scan.starred),
+                (terms, starred),
                 every_segment_through_unicode(&text, purpose),
                 "{:?}",
                 text
@@ -597,4 +599,271 @@ fn another_unicode_version_of_any_table_gives_another_fingerprint() {
 #[test]
 fn the_fingerprint_is_computed_once_per_process() {
     assert!(std::ptr::eq(fingerprint(), fingerprint()));
+}
+
+type Pinned = &'static [(&'static str, u32)];
+
+#[test]
+fn tricky_text_gives_the_terms_it_always_gave() {
+    let cases: &[(&str, Pinned, Pinned)] = &[
+        ("", &[], &[]),
+        (" \t\n ", &[], &[]),
+        ("!!!...---,,,", &[], &[]),
+        (
+            "---a...b!!!c???",
+            &[("a", 0), ("b", 1), ("c", 2)],
+            &[("a", 0), ("b", 1), ("c", 2)],
+        ),
+        (
+            "Hello, World!!! foo--bar...baz",
+            &[
+                ("hello", 0),
+                ("world", 1),
+                ("foo", 2),
+                ("bar", 3),
+                ("baz", 4),
+            ],
+            &[
+                ("hello", 0),
+                ("world", 1),
+                ("foo", 2),
+                ("bar", 3),
+                ("baz", 4),
+            ],
+        ),
+        (
+            "STRAßE Straße strasse",
+            &[("straße", 0), ("straße", 1), ("strasse", 2)],
+            &[("straße", 0), ("straße", 1), ("strasse", 2)],
+        ),
+        (
+            "ΟΔΟΣ ΣΑΣ Σ ΣΑ",
+            &[("οδος", 0), ("σας", 1), ("σ", 2), ("σα", 3)],
+            &[("οδος", 0), ("σας", 1), ("σ", 2), ("σα", 3)],
+        ),
+        (
+            "İstanbul ISTANBUL",
+            &[("i\u{307}stanbul", 0), ("istanbul", 1)],
+            &[("i\u{307}stanbul", 0), ("istanbul", 1)],
+        ),
+        (
+            "ǄEMAL ǅemal ǆemal",
+            &[("džemal", 0), ("džemal", 1), ("džemal", 2)],
+            &[("džemal", 0), ("džemal", 1), ("džemal", 2)],
+        ),
+        (
+            "ﬁne Ｘ² ① ㎏",
+            &[("fine", 0), ("x2", 1), ("1", 2), ("kg", 3)],
+            &[("fine", 0), ("x2", 1), ("1", 2), ("kg", 3)],
+        ),
+        (
+            "Cafe\u{301} café CAFÉ",
+            &[("café", 0), ("café", 1), ("café", 2)],
+            &[("café", 0), ("café", 1), ("café", 2)],
+        ),
+        (
+            "e-mail_me don't 3.14 x.y",
+            &[
+                ("e", 0),
+                ("mail_me", 1),
+                ("don't", 2),
+                ("3.14", 3),
+                ("x.y", 4),
+            ],
+            &[
+                ("e", 0),
+                ("mail_me", 1),
+                ("don't", 2),
+                ("3.14", 3),
+                ("x.y", 4),
+            ],
+        ),
+        (
+            "서울에서 만나요",
+            &[
+                ("서울", 0),
+                ("울에", 1),
+                ("에서", 2),
+                ("서", 0),
+                ("울", 1),
+                ("에", 2),
+                ("서", 3),
+                ("만나", 4),
+                ("나요", 5),
+                ("만", 4),
+                ("나", 5),
+                ("요", 6),
+            ],
+            &[
+                ("서울", 0),
+                ("울에", 1),
+                ("에서", 2),
+                ("만나", 4),
+                ("나요", 5),
+            ],
+        ),
+        (
+            "東京都に行く カタカナ",
+            &[
+                ("東京", 0),
+                ("京都", 1),
+                ("都に", 2),
+                ("に行", 3),
+                ("行く", 4),
+                ("東", 0),
+                ("京", 1),
+                ("都", 2),
+                ("に", 3),
+                ("行", 4),
+                ("く", 5),
+                ("カタ", 6),
+                ("タカ", 7),
+                ("カナ", 8),
+                ("カ", 6),
+                ("タ", 7),
+                ("カ", 8),
+                ("ナ", 9),
+            ],
+            &[
+                ("東京", 0),
+                ("京都", 1),
+                ("都に", 2),
+                ("に行", 3),
+                ("行く", 4),
+                ("カタ", 6),
+                ("タカ", 7),
+                ("カナ", 8),
+            ],
+        ),
+        (
+            "ภาษาไทย",
+            &[
+                ("ภา", 0),
+                ("าษ", 1),
+                ("ษา", 2),
+                ("าไ", 3),
+                ("ไท", 4),
+                ("ทย", 5),
+                ("ภ", 0),
+                ("า", 1),
+                ("ษ", 2),
+                ("า", 3),
+                ("ไ", 4),
+                ("ท", 5),
+                ("ย", 6),
+            ],
+            &[
+                ("ภา", 0),
+                ("าษ", 1),
+                ("ษา", 2),
+                ("าไ", 3),
+                ("ไท", 4),
+                ("ทย", 5),
+            ],
+        ),
+        (
+            "ㅋㅋㅋ 가 ㄱ가나",
+            &[
+                ("ᄏᄏ", 0),
+                ("ᄏᄏ", 1),
+                ("ᄏ", 0),
+                ("ᄏ", 1),
+                ("ᄏ", 2),
+                ("가", 3),
+                ("ᄀ가", 4),
+                ("가나", 5),
+                ("ᄀ", 4),
+                ("가", 5),
+                ("나", 6),
+            ],
+            &[
+                ("ᄏᄏ", 0),
+                ("ᄏᄏ", 1),
+                ("가", 3),
+                ("ᄀ가", 4),
+                ("가나", 5),
+            ],
+        ),
+        (
+            "graph* 그래프* \"two words\"",
+            &[
+                ("graph", 0),
+                ("그래", 1),
+                ("래프", 2),
+                ("그", 1),
+                ("래", 2),
+                ("프", 3),
+                ("two", 4),
+                ("words", 5),
+            ],
+            &[
+                ("graph", 0),
+                ("그래", 1),
+                ("래프", 2),
+                ("two", 4),
+                ("words", 5),
+            ],
+        ),
+        (
+            "a\0b\u{7}c",
+            &[("a", 0), ("b", 1), ("c", 2)],
+            &[("a", 0), ("b", 1), ("c", 2)],
+        ),
+        (
+            "Ver\u{ad}si\u{2060}cherung",
+            &[("versicherung", 0)],
+            &[("versicherung", 0)],
+        ),
+        (
+            "abcGRAPH그래프data",
+            &[
+                ("abcgraph", 0),
+                ("그래", 1),
+                ("래프", 2),
+                ("그", 1),
+                ("래", 2),
+                ("프", 3),
+                ("data", 4),
+            ],
+            &[("abcgraph", 0), ("그래", 1), ("래프", 2), ("data", 4)],
+        ),
+    ];
+    for (text, document, query) in cases {
+        for (purpose, expected) in [(Purpose::Document, document), (Purpose::Query, query)] {
+            let expected: Vec<(String, u32)> = expected
+                .iter()
+                .map(|(term, position)| ((*term).to_owned(), *position))
+                .collect();
+            assert_eq!(positioned(text, purpose), expected, "{text:?} {purpose:?}");
+        }
+    }
+}
+
+#[test]
+fn a_very_long_word_is_one_term() {
+    for (text, term) in [
+        ("A".repeat(100_000), "a".repeat(100_000)),
+        ("Ä".repeat(50_000), "ä".repeat(50_000)),
+        ("ΣΑ".repeat(20_000), "σα".repeat(20_000)),
+        (format!("--{}--", "x".repeat(70_000)), "x".repeat(70_000)),
+    ] {
+        for purpose in PURPOSES {
+            assert_eq!(
+                positioned(&text, purpose),
+                [(term.clone(), 0)],
+                "{purpose:?}"
+            );
+        }
+    }
+    let run = "가나".repeat(10_000);
+    let document = terms(&run, Purpose::Document);
+    assert_eq!(document.len(), 19_999 + 20_000);
+    assert_eq!(document.last(), Some(&term("나", 19_999)));
+    let query = terms(&run, Purpose::Query);
+    assert_eq!(query.len(), 19_999);
+    assert!(
+        query
+            .iter()
+            .all(|term| term.text == "가나" || term.text == "나가")
+    );
 }

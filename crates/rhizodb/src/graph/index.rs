@@ -608,16 +608,20 @@ impl IndexKind {
                 let mut document = Document::new();
                 let mut start = 0u32;
                 let mut add = |text: &str| {
-                    let terms = tokenize::terms(text, Purpose::Document);
-                    let Some(last) = terms.iter().map(|term| term.position).max() else {
+                    let mut last = None;
+                    tokenize::each_term(text, Purpose::Document, |term, position| {
+                        last = last.max(Some(position));
+                        let at = start.saturating_add(position);
+                        match document.get_mut(term) {
+                            Some(positions) => positions.push(at),
+                            None => {
+                                document.insert(term.to_owned(), vec![at]);
+                            }
+                        }
+                    });
+                    let Some(last) = last else {
                         return;
                     };
-                    for term in terms {
-                        document
-                            .entry(term.text)
-                            .or_default()
-                            .push(start.saturating_add(term.position));
-                    }
                     start = start.saturating_add(last).saturating_add(VALUE_DISTANCE);
                 };
                 for property in properties {
