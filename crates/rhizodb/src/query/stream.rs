@@ -89,7 +89,8 @@ pub(crate) struct Sorted<'c> {
     pub(crate) kept: usize,
     seen: Option<KeySet>,
     heap: BinaryHeap<Ranked<'c>>,
-    /// The sort keys of the row it reads, reused from row to row.
+    /// The sort keys of the row it reads, reused from row to row, with a null for each key that
+    /// only names a slot of the row, which ranks by the row's own slot instead of a copy of it.
     pub(crate) keys: Vec<Datum>,
     /// How many rows it ranked, which gives each the position that breaks ties.
     pub(crate) ranked: usize,
@@ -111,8 +112,8 @@ impl Ord for Ranked<'_> {
     fn cmp(&self, other: &Self) -> Ordering {
         rank(
             self.order_by,
-            (&self.keys, self.position),
-            (&other.keys, other.position),
+            (&self.keys, &self.row, self.position),
+            (&other.keys, &other.row, other.position),
         )
     }
 }
@@ -147,8 +148,8 @@ impl<'c> Sorted<'c> {
         } else if let Some(mut last) = self.heap.peek_mut()
             && rank(
                 order_by,
-                (&self.keys, position),
-                (&last.keys, last.position),
+                (&self.keys, &row, position),
+                (&last.keys, &last.row, last.position),
             ) == Ordering::Less
         {
             std::mem::swap(&mut last.keys, &mut self.keys);
@@ -721,7 +722,11 @@ pub(crate) fn sort_row<'c, T: ReadTransaction>(
     }
     sorted.keys.clear();
     for (expr, _) in &projection.order_by {
-        match env.eval(expr, &row) {
+        let key = match expr {
+            Expr::Slot(_) => Ok(Datum::Null),
+            _ => env.eval(expr, &row),
+        };
+        match key {
             Ok(key) => sorted.keys.push(key),
             Err(error) => {
                 sorted.failed = Some(error);

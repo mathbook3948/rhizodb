@@ -725,6 +725,7 @@ fn shared_key(keys: &mut Vec<Arc<str>>, key: &str) -> Arc<str> {
 /// string, and the IDs of a path. A list or map counts every item and entry through each list
 /// and map nested in it when `deep` is set, and nothing otherwise, since rows share lists and
 /// maps without copying them.
+#[inline]
 pub(crate) fn heap_bytes(value: &Datum, deep: bool) -> usize {
     match value {
         Datum::String(text) => text.len(),
