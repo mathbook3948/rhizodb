@@ -829,23 +829,25 @@ impl<T: ReadTransaction> Env<'_, T> {
             ),
             other => other.flatten(),
         };
-        let sliced = self.sliced_datum(base, from.as_ref(), to.as_ref());
-        settle(sliced, doubtful, taint)
+        self.sliced_datum(base, from, to, doubtful, taint)
     }
 
     #[inline(never)]
     fn sliced_datum(
         &self,
         base: Datum,
-        from: Option<&Datum>,
-        to: Option<&Datum>,
-    ) -> Result<Datum, Error> {
-        match base {
+        from: Option<Datum>,
+        to: Option<Datum>,
+        doubtful: bool,
+        taint: Taint,
+    ) -> Result<(Datum, Taint), Error> {
+        let sliced = match base {
             Datum::List(items) if items.len() >= STEPPED_ITEMS => {
-                self.sliced_list(&items, from, to)
+                self.sliced_list(&items, from.as_ref(), to.as_ref())
             }
-            base => slice(base, from, to),
-        }
+            base => slice(base, from.as_ref(), to.as_ref()),
+        };
+        settle(sliced, doubtful, taint)
     }
 
     #[inline(never)]
