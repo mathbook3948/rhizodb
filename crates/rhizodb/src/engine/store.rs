@@ -3540,15 +3540,25 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits a bounded time for them rather than land only in new space.
+    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits a bounded time for them rather than land only in new space, and stops once half its time moved none of them, a poll in a build that is not a test, since a process that holds an older tree for a read of its own adopts nothing that frees it.
     fn wait_for_others_to_adopt(&self) {
         let Some(session) = &self.session else {
             return;
         };
         let generation = lock(&self.durable).tree.generation;
         let deadline = Instant::now() + ADOPTION_WAIT;
-        while session.oldest_other_generation() < generation && Instant::now() < deadline {
+        let mut oldest = session.oldest_other_generation();
+        let mut moved = Instant::now();
+        while oldest < generation && Instant::now() < deadline {
+            if moved.elapsed() > ADOPTION_WAIT / 2 {
+                return;
+            }
             thread::sleep(Duration::from_millis(1));
+            let now = session.oldest_other_generation();
+            if now != oldest {
+                oldest = now;
+                moved = Instant::now();
+            }
         }
     }
 
@@ -3617,6 +3627,9 @@ impl<F: FileSystem + 'static> Shared<F> {
             drop(old);
             self.publish_tree(tree);
             crash_point::reached("compacted");
+        }
+        if copied > 0 {
+            self.wait_for_others_to_adopt();
         }
         let mut durable = lock(&self.durable);
         self.trim(&mut durable)?;

@@ -2037,3 +2037,47 @@ fn a_new_log_takes_the_number_a_case_variant_segment_holds() {
 fn a_new_log_takes_the_number_an_empty_case_variant_segment_holds() {
     starts_its_log_beside_a_case_variant_segment(&[]);
 }
+
+#[test]
+fn a_compaction_beside_an_idle_peer_shrinks_the_file_as_far_as_one_alone() {
+    let fs = SimFs::new();
+    let options = EngineOptions {
+        segment_target: 4096,
+        memtable_limit: 2048,
+        wal_limit: 16_384,
+        checkpoint: CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let open = || Engine::open_shared(Arc::new(fs.clone()), NAME, options).unwrap();
+    let put = |engine: &Engine<SimFs>, round: u64| {
+        let mut write = engine.begin_write().unwrap();
+        for key in 0..64u64 {
+            write
+                .put(Table::Nodes, &key.to_be_bytes(), &[round as u8; 200])
+                .unwrap();
+        }
+        write.commit().unwrap();
+    };
+    let writer = open();
+    for round in 0..40 {
+        put(&writer, round);
+    }
+    writer.compact().unwrap();
+    let alone = file_bytes(&fs);
+    let peer = open();
+    let mut left = Vec::new();
+    for round in 40..60 {
+        put(&writer, round);
+        writer.compact().unwrap();
+        left.push(file_bytes(&fs));
+        if left.last() == Some(&alone) {
+            break;
+        }
+    }
+    assert_eq!(
+        left.last(),
+        Some(&alone),
+        "compactions beside an idle peer left {left:?} bytes where one alone left {alone}"
+    );
+    drop(peer);
+}
