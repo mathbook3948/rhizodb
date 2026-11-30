@@ -1601,6 +1601,12 @@ impl<T: ReadTransaction> GraphTx<T> {
                 let Some((group, part)) = meta::parse_key(key)? else {
                     return Ok(());
                 };
+                if group < from {
+                    return Err(GraphError::Corrupt(
+                        "a node meta entry lies before the group its scan began at",
+                    )
+                    .into());
+                }
                 if edited_group == Some(group) {
                     return Ok(());
                 }
@@ -2445,16 +2451,19 @@ impl<T: WriteTransaction> GraphTx<T> {
         cursor: Option<&[u8]>,
         budget: &mut UpgradeBudget,
     ) -> Result<Option<Vec<u8>>, GraphError> {
-        match step {
-            UpgradeStep::RelationshipChunks => self.move_relationships_to_chunks_from(budget),
-            UpgradeStep::PostingBlocks => self.move_postings_to_blocks_from(cursor, budget),
-            UpgradeStep::RelationshipChecksums | UpgradeStep::RelationshipColumns => {
-                self.upgrade_relationship_chunks_from(cursor, budget)
+        let next = match step {
+            UpgradeStep::RelationshipChunks => {
+                return self.move_relationships_to_chunks_from(budget);
             }
-            UpgradeStep::Tokenizer => self.rebuild_keyword_indexes_from(cursor, budget),
-            UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget),
-            UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget),
-        }
+            UpgradeStep::Tokenizer => return self.rebuild_keyword_indexes_from(cursor, budget),
+            UpgradeStep::PostingBlocks => self.move_postings_to_blocks_from(cursor, budget)?,
+            UpgradeStep::RelationshipChecksums | UpgradeStep::RelationshipColumns => {
+                self.upgrade_relationship_chunks_from(cursor, budget)?
+            }
+            UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget)?,
+            UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget)?,
+        };
+        upgrade::advanced(cursor, next)
     }
 
     fn move_relationships_to_chunks_from(

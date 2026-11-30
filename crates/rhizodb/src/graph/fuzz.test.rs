@@ -12,7 +12,7 @@ fn a_resealed_entry_of_every_checksummed_table_passes_its_checksum() {
     ];
     for table in tables {
         for resealed in [false, true] {
-            let db = every_kind_of_entry().unwrap();
+            let db = every_kind_of_entry().unwrap().copy().unwrap();
             let entries = stored(&db, table).unwrap();
             for (key, value) in &entries {
                 let mut damaged = value.clone();
@@ -29,6 +29,24 @@ fn a_resealed_entry_of_every_checksummed_table_passes_its_checksum() {
             });
             assert_eq!(named, !resealed, "{table:?} resealed {resealed}");
         }
+    }
+}
+
+#[test]
+fn a_copy_of_the_template_holds_what_its_setup_built_and_its_writes_stay_its_own() {
+    let built = Database::in_memory().unwrap();
+    fill_every_kind(&built).unwrap();
+    let template = every_kind_of_entry().unwrap();
+    let copy = template.copy().unwrap();
+    for table in RESEALED_TABLES {
+        assert_eq!(stored(&copy, table), stored(&built, table), "{table:?}");
+    }
+    copy.check().unwrap();
+    copy.execute("MATCH (n) DETACH DELETE n", &Parameters::new())
+        .unwrap();
+    let other = template.copy().unwrap();
+    for table in RESEALED_TABLES {
+        assert_eq!(stored(&other, table), stored(&built, table), "{table:?}");
     }
 }
 

@@ -553,6 +553,39 @@ impl OpenOptions {
     }
 }
 
+/// A database in memory built once and closed, whose copies start with everything it holds,
+/// for fuzz targets that would otherwise build the same graph again for every input.
+#[cfg(any(test, fuzzing))]
+#[derive(Debug)]
+pub(crate) struct Template(std::sync::Arc<AnyFs>);
+
+#[cfg(any(test, fuzzing))]
+impl Template {
+    /// Runs `setup` on a new database in memory and closes it.
+    pub(crate) fn build(setup: impl FnOnce(&Database) -> Result<(), Error>) -> Result<Self, Error> {
+        let fs = std::sync::Arc::new(AnyFs::Memory(crate::engine::mem_fs::MemFs::default()));
+        let db = Self::open_on(std::sync::Arc::clone(&fs))?;
+        setup(&db)?;
+        drop(db);
+        Ok(Self(fs))
+    }
+
+    /// A new database in memory that holds what the template held when it closed. Writes to it
+    /// leave the template and its other copies as they were.
+    pub(crate) fn copy(&self) -> Result<Database, Error> {
+        let AnyFs::Memory(fs) = &*self.0 else {
+            return Err(Error::new(ErrorKind::Storage, "a template lives in memory"));
+        };
+        Self::open_on(std::sync::Arc::new(AnyFs::Memory(fs.duplicate())))
+    }
+
+    fn open_on(fs: std::sync::Arc<AnyFs>) -> Result<Database, Error> {
+        let options = OpenOptions::new();
+        let backend = any_fs::in_memory_on(fs, options.engine).map_err(StorageError::from)?;
+        options.database(graph_on(backend, false)?)
+    }
+}
+
 /// Opens the graph on `backend`, as a replica when `replica` is true. A backend whose open
 /// deferred its writes refuses a file the graph cannot read, or a writer's file asked for as a
 /// replica, before it makes them.

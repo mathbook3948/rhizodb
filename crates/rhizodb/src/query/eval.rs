@@ -632,30 +632,15 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     fn eval_node(&self, expr: &Expr, row: &Row) -> Result<(Datum, Taint), Error> {
         match expr {
-            Expr::Constant(value) => Ok((value.clone(), Taint::Clean)),
-            Expr::Parameter(index) => Ok((
-                self.parameters.get(*index).cloned().unwrap_or(Datum::Null),
-                Taint::Clean,
-            )),
-            Expr::Slot(slot) => Ok((
-                row.get(*slot).cloned().unwrap_or(Datum::Null),
-                self.slot_taint(*slot),
-            )),
             Expr::List(items) => self.list(items, row),
-            Expr::Map(entries) => self.map(entries, row),
             Expr::Property(base, key) => self.property_of(base, key, row),
             Expr::Index(base, index) => self.indexed(base, index, row),
             Expr::Slice(base, from, to) => self.sliced_value(base, from, to, row),
-            Expr::HasLabels(operand, labels) => self.labels_test(operand, labels, row),
             Expr::Not(operand) => self.not(operand, row),
-            Expr::Negate(operand) => self.negated(operand, row),
-            Expr::UnaryPlus(operand) => self.plus(operand, row),
             Expr::Binary(op, lhs, rhs) => self.binary(*op, lhs, rhs, row),
-            Expr::Chain(first, rest) => self.chain(first, rest, row),
             Expr::Comparison(first, rest) => self.comparison(first, rest, row),
             Expr::IsNull { operand, negated } => self.is_null(operand, *negated, row),
             Expr::Call(function, args) => self.called(*function, args, row),
-            Expr::Admit(function, argument) => self.admitted(*function, argument, row),
             Expr::Case(case) => self.case(case, row),
             Expr::ListComprehension(comprehension) => self.comprehension(comprehension, row),
             Expr::Quantified(quantified) => self.quantified(quantified, row),
@@ -663,15 +648,46 @@ impl<T: ReadTransaction> Env<'_, T> {
             Expr::CountMatches(query) => self.count_matches(query, row),
             Expr::Subquery(kind, clauses) => self.subquery(*kind, clauses, row),
             Expr::Reduce(reduce) => self.reduce(reduce, row),
+            Expr::Truth(operand, truth) => self.truth(operand, *truth, row),
+            _ => self.other_node(expr, row),
+        }
+    }
+
+    #[inline(never)]
+    fn other_node(&self, expr: &Expr, row: &Row) -> Result<(Datum, Taint), Error> {
+        match expr {
+            Expr::Constant(_) | Expr::Parameter(_) | Expr::Slot(_) => self.leaf(expr, row),
+            Expr::Map(entries) => self.map(entries, row),
+            Expr::HasLabels(operand, labels) => self.labels_test(operand, labels, row),
+            Expr::Negate(operand) => self.negated(operand, row),
+            Expr::UnaryPlus(operand) => self.plus(operand, row),
+            Expr::Chain(first, rest) => self.chain(first, rest, row),
+            Expr::Admit(function, argument) => self.admitted(*function, argument, row),
             Expr::PatternComprehension(query, projection) => {
                 self.pattern_comprehension(query, projection, row)
             }
             Expr::Typed(operand, types) => self.typed(operand, types, row),
             Expr::Cast(operand, target) => self.cast_value(operand, target, row),
-            Expr::Truth(operand, truth) => self.truth(operand, *truth, row),
             Expr::Normalized(operand, form) => self.normalized(operand, *form, row),
             Expr::Distinct(a, b) => self.distinct(a, b, row),
+            _ => self.eval_node(expr, row),
         }
+    }
+
+    #[inline(never)]
+    fn leaf(&self, expr: &Expr, row: &Row) -> Result<(Datum, Taint), Error> {
+        Ok(match expr {
+            Expr::Constant(value) => (value.clone(), Taint::Clean),
+            Expr::Parameter(index) => (
+                self.parameters.get(*index).cloned().unwrap_or(Datum::Null),
+                Taint::Clean,
+            ),
+            Expr::Slot(slot) => (
+                row.get(*slot).cloned().unwrap_or(Datum::Null),
+                self.slot_taint(*slot),
+            ),
+            _ => return self.eval_node(expr, row),
+        })
     }
 
     #[inline(never)]
@@ -788,14 +804,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[inline(never)]
     fn indexed(&self, base: &Expr, index: &Expr, row: &Row) -> Result<(Datum, Taint), Error> {
         if let Expr::Parameter(at) = base {
-            let base = self.parameters.get(*at).unwrap_or(&Datum::Null);
-            let (index, index_taint) = self.tracked(index, row)?;
-            let whole = index_taint.is_whole();
-            return settle(
-                self.index(base, index),
-                whole,
-                Taint::when(index_taint.is_tainted()),
-            );
+            return self.parameter_indexed(*at, index, row);
         }
         let (base, base_taint) = self.tracked(base, row)?;
         let (index, index_taint) = self.tracked(index, row)?;
@@ -808,6 +817,23 @@ impl<T: ReadTransaction> Env<'_, T> {
             self.index(&base, index),
             base_taint.is_whole() || index_taint.is_whole(),
             taint,
+        )
+    }
+
+    #[inline(never)]
+    fn parameter_indexed(
+        &self,
+        at: usize,
+        index: &Expr,
+        row: &Row,
+    ) -> Result<(Datum, Taint), Error> {
+        let base = self.parameters.get(at).unwrap_or(&Datum::Null);
+        let (index, index_taint) = self.tracked(index, row)?;
+        let whole = index_taint.is_whole();
+        settle(
+            self.index(base, index),
+            whole,
+            Taint::when(index_taint.is_tainted()),
         )
     }
 
@@ -1019,32 +1045,47 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     #[inline(never)]
     fn case(&self, case: &Case, row: &Row) -> Result<(Datum, Taint), Error> {
-        let scrutinee = case
-            .scrutinee
-            .as_ref()
-            .map(|scrutinee| self.tracked(scrutinee, row))
-            .transpose()?;
+        match &case.scrutinee {
+            Some(scrutinee) => self.simple_case(case, scrutinee, row),
+            None => self.searched_case(case, row),
+        }
+    }
+
+    #[inline(never)]
+    fn simple_case(
+        &self,
+        case: &Case,
+        scrutinee: &Expr,
+        row: &Row,
+    ) -> Result<(Datum, Taint), Error> {
+        let (scrutinee, scrutinee_taint) = self.tracked(scrutinee, row)?;
         for (when, then) in &case.branches {
-            let (hit, doubtful) = match &scrutinee {
-                Some((scrutinee, scrutinee_taint)) => {
-                    let (when, when_taint) = self.tracked(when, row)?;
-                    (
-                        equals(scrutinee, &when) == Some(true),
-                        scrutinee_taint.is_tainted() || when_taint.is_tainted(),
-                    )
-                }
-                None => {
-                    let (truth, doubtful) = self.condition(when, row)?;
-                    (truth == Some(true), doubtful)
-                }
-            };
-            if doubtful {
+            let (when, when_taint) = self.tracked(when, row)?;
+            if scrutinee_taint.is_tainted() || when_taint.is_tainted() {
                 return Ok((Datum::Null, Taint::Whole));
             }
-            if hit {
+            if equals(&scrutinee, &when) == Some(true) {
                 return self.tracked(then, row);
             }
         }
+        self.otherwise(case, row)
+    }
+
+    #[inline(never)]
+    fn searched_case(&self, case: &Case, row: &Row) -> Result<(Datum, Taint), Error> {
+        for (when, then) in &case.branches {
+            let (truth, doubtful) = self.condition(when, row)?;
+            if doubtful {
+                return Ok((Datum::Null, Taint::Whole));
+            }
+            if truth == Some(true) {
+                return self.tracked(then, row);
+            }
+        }
+        self.otherwise(case, row)
+    }
+
+    fn otherwise(&self, case: &Case, row: &Row) -> Result<(Datum, Taint), Error> {
         match &case.otherwise {
             Some(otherwise) => self.tracked(otherwise, row),
             None => Ok((Datum::Null, Taint::Clean)),

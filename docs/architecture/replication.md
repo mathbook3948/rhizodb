@@ -30,7 +30,7 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - Batches of changes write only graph tables, and only configuration records write the history table.
 - The header keeps the file's incarnation, whether a file with no history is a replica, the highest term the file has heard of, the chain hash at the checkpoint's LSN, and the database id the file follows.
 - These header fields, the log kept for peers, and the replication history come with engine format minor 4, and a file of an earlier minor opens as a writer with no history and no peers and draws its incarnation when it starts its next log.
-- Every header that holds any of these fields records minor 4, so a build before it refuses a file this build only opened as an unsupported format instead of reading the fields as a damaged reserved area.
+- Every header that holds any of these fields records this build's engine minor, 4 or later, so a build before minor 4 refuses a file this build only opened as an unsupported format instead of reading the fields as a damaged reserved area.
 - A new file and an installed copy get a new random incarnation, so a copy of a file never passes as the file that began a term.
 - A file's role follows from its history and header: a file with no history is a writer unless marked a replica, the incarnation that began the newest term and never stepped down is a fenced writer unless it stepped aside for a higher term it heard of, and every other file is a replica.
 - A writer opens fenced after every restart, of its whole session under multi-process access, and takes writes again only once the host promotes it with its own newest term and writer id.

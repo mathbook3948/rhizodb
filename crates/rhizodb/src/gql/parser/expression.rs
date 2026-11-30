@@ -621,19 +621,12 @@ impl Parser {
                 self.pos += 1;
                 return self.pipe_ending(None, Self::case);
             }
-            if self.punct_at(1, Punct::LBrace) {
-                if is("EXISTS") {
-                    return Ok(Expr::Exists(Box::new(self.subquery_body()?)));
-                }
-                if is("COUNT") {
-                    return Ok(Expr::Count(Box::new(self.subquery_body()?)));
-                }
-                if is("COLLECT") {
-                    return Ok(Expr::Collect(Box::new(self.query_in_braces()?)));
-                }
-                if is("VALUE") {
-                    return Ok(Expr::Value(Box::new(self.query_in_braces()?)));
-                }
+            if self.punct_at(1, Punct::LBrace)
+                && ["EXISTS", "COUNT", "COLLECT", "VALUE"]
+                    .iter()
+                    .any(|keyword| is(keyword))
+            {
+                return self.braced(text);
             }
         }
         if self.at_function_call() {
@@ -648,6 +641,20 @@ impl Parser {
         }
         self.pos += 1;
         Ok(Expr::Variable(Name::new(text)))
+    }
+
+    #[inline(never)]
+    fn braced(&mut self, text: &str) -> ParseResult<Expr> {
+        let is = |keyword: &str| text.eq_ignore_ascii_case(keyword);
+        Ok(if is("EXISTS") {
+            Expr::Exists(Box::new(self.subquery_body()?))
+        } else if is("COUNT") {
+            Expr::Count(Box::new(self.subquery_body()?))
+        } else if is("COLLECT") {
+            Expr::Collect(Box::new(self.query_in_braces()?))
+        } else {
+            Expr::Value(Box::new(self.query_in_braces()?))
+        })
     }
 
     fn at_function_call(&self) -> bool {
@@ -699,38 +706,10 @@ impl Parser {
                 return Ok(Expr::CountStar);
             }
             if name.0.eq_ignore_ascii_case("cast") {
-                let operand = self.expression()?;
-                self.expect_keyword("AS")?;
-                let target = self.value_type()?;
-                self.expect_punct(Punct::RParen)?;
-                return Ok(Expr::Cast(Box::new(Cast { operand, target })));
+                return self.cast();
             }
             if name.0.eq_ignore_ascii_case("normalize") && !self.at_punct(Punct::RParen) {
-                let text = self.expression()?;
-                let mut args = vec![text];
-                if self.eat_punct(Punct::Comma) {
-                    let form = match self.kind_at(0) {
-                        Some(TokenKind::Word {
-                            text: word,
-                            quoted: false,
-                        }) if self.punct_at(1, Punct::RParen) => NormalForm::named(word),
-                        _ => None,
-                    };
-                    args.push(match form {
-                        Some(form) => {
-                            self.pos += 1;
-                            Expr::Literal(Literal::String(form.name().to_owned()))
-                        }
-                        None => self.expression()?,
-                    });
-                }
-                self.expect_punct(Punct::RParen)?;
-                return Ok(Expr::Function(Box::new(FunctionCall {
-                    namespace,
-                    name,
-                    distinct: false,
-                    args,
-                })));
+                return self.normalize(namespace, name);
             }
         }
         let distinct = self.eat_keyword("DISTINCT");
@@ -744,6 +723,44 @@ impl Parser {
             namespace,
             name,
             distinct,
+            args,
+        })))
+    }
+
+    #[inline(never)]
+    fn cast(&mut self) -> ParseResult<Expr> {
+        let operand = self.expression()?;
+        self.expect_keyword("AS")?;
+        let target = self.value_type()?;
+        self.expect_punct(Punct::RParen)?;
+        Ok(Expr::Cast(Box::new(Cast { operand, target })))
+    }
+
+    #[inline(never)]
+    fn normalize(&mut self, namespace: Vec<Name>, name: Name) -> ParseResult<Expr> {
+        let text = self.expression()?;
+        let mut args = vec![text];
+        if self.eat_punct(Punct::Comma) {
+            let form = match self.kind_at(0) {
+                Some(TokenKind::Word {
+                    text: word,
+                    quoted: false,
+                }) if self.punct_at(1, Punct::RParen) => NormalForm::named(word),
+                _ => None,
+            };
+            args.push(match form {
+                Some(form) => {
+                    self.pos += 1;
+                    Expr::Literal(Literal::String(form.name().to_owned()))
+                }
+                None => self.expression()?,
+            });
+        }
+        self.expect_punct(Punct::RParen)?;
+        Ok(Expr::Function(Box::new(FunctionCall {
+            namespace,
+            name,
+            distinct: false,
             args,
         })))
     }

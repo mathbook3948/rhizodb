@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::sync::OnceLock;
 
 use crate::Database;
+use crate::database::Template;
 use crate::graph::IndexTarget;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
@@ -149,25 +151,33 @@ impl Bytes<'_> {
     }
 }
 
-/// Runs a fixed set of reading and writing queries over a small indexed graph with the two
-/// parameters `$p` and `$q` built from `bytes`, which may hold any value, nodes and paths of IDs
-/// that do not exist among them, then checks the database. Only a panic is a bug.
-pub(crate) fn run_with_parameters(bytes: &[u8]) -> Result<(), String> {
-    let fail = |error: crate::Error| error.to_string();
-    let db = Database::in_memory().map_err(fail)?;
-    db.create_keyword_index("words", IndexTarget::Label("A"), &["s"])
-        .map_err(fail)?;
+fn indexed_graph(db: &Database) -> Result<(), crate::Error> {
+    db.create_keyword_index("words", IndexTarget::Label("A"), &["s"])?;
     db.create_vector_index(
         "vectors",
         IndexTarget::Label("A"),
         "v",
         2,
         VectorMetric::DotProduct,
-    )
-    .map_err(fail)?;
-    db.create_property_index("by_i", IndexTarget::Label("A"), "i")
-        .map_err(fail)?;
-    db.execute(SETUP, &Parameters::new()).map_err(fail)?;
+    )?;
+    db.create_property_index("by_i", IndexTarget::Label("A"), "i")?;
+    db.execute(SETUP, &Parameters::new()).map(drop)
+}
+
+fn template() -> Result<&'static Template, String> {
+    static TEMPLATE: OnceLock<Result<Template, String>> = OnceLock::new();
+    TEMPLATE
+        .get_or_init(|| Template::build(indexed_graph).map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+/// Runs a fixed set of reading and writing queries over a small indexed graph with the two
+/// parameters `$p` and `$q` built from `bytes`, which may hold any value, nodes and paths of IDs
+/// that do not exist among them, then checks the database. Only a panic is a bug.
+pub(crate) fn run_with_parameters(bytes: &[u8]) -> Result<(), String> {
+    let fail = |error: crate::Error| error.to_string();
+    let db = template()?.copy().map_err(fail)?;
     let mut bytes = Bytes { bytes };
     let parameters = Parameters::new()
         .with("p", bytes.value(0))

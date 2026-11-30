@@ -307,8 +307,10 @@ impl ErrorKind {
 /// assert!(!error.to_string().is_empty());
 /// # Ok::<(), rhizodb::Error>(())
 /// ```
+pub struct Error(Box<Details>);
+
 #[derive(Debug)]
-pub struct Error {
+struct Details {
     kind: ErrorKind,
     message: String,
     source: Option<Box<dyn StdError + Send + Sync>>,
@@ -317,16 +319,38 @@ pub struct Error {
     storage: Option<StorageError>,
 }
 
+impl fmt::Debug for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Details {
+            kind,
+            message,
+            source,
+            rejects_type,
+            byte_offset,
+            storage,
+        } = &*self.0;
+        formatter
+            .debug_struct("Error")
+            .field("kind", kind)
+            .field("message", message)
+            .field("source", source)
+            .field("rejects_type", rejects_type)
+            .field("byte_offset", byte_offset)
+            .field("storage", storage)
+            .finish()
+    }
+}
+
 impl Error {
     pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(Details {
             kind,
             message: message.into(),
             source: None,
             rejects_type: false,
             byte_offset: None,
             storage: None,
-        }
+        }))
     }
 
     /// A failure caused by `source`, such as an error a procedure body returned.
@@ -335,36 +359,34 @@ impl Error {
         message: impl Into<String>,
         source: Box<dyn StdError + Send + Sync>,
     ) -> Self {
-        Self {
-            source: Some(source),
-            ..Self::new(kind, message)
-        }
+        let mut error = Self::new(kind, message);
+        error.0.source = Some(source);
+        error
     }
 
     /// A failure that rejects the type of a value but is reported as `kind`, such as a function
     /// argument of a type the function does not take.
     pub(crate) fn rejecting_type(kind: ErrorKind, message: impl Into<String>) -> Self {
-        Self {
-            rejects_type: true,
-            ..Self::new(kind, message)
-        }
+        let mut error = Self::new(kind, message);
+        error.0.rejects_type = true;
+        error
     }
 
     /// Whether the failure is decided by the types of the values alone, as
     /// [`ErrorKind::is_type_error`] describes.
     pub(crate) fn is_type_error(&self) -> bool {
-        self.rejects_type || self.kind.is_type_error()
+        self.0.rejects_type || self.0.kind.is_type_error()
     }
 
     /// The storage failure behind this one. `source` returns only the I/O error inside it,
     /// when there is one, and the message holds the rest.
     pub(crate) fn storage(&self) -> Option<&StorageError> {
-        self.storage.as_ref()
+        self.0.storage.as_ref()
     }
 
     /// The condition that caused the failure.
     pub fn kind(&self) -> ErrorKind {
-        self.kind
+        self.0.kind
     }
 
     /// The byte offset into the query text where the parser noticed a syntax error, so a host
@@ -388,29 +410,27 @@ impl Error {
     /// # Ok::<(), rhizodb::Error>(())
     /// ```
     pub fn byte_offset(&self) -> Option<usize> {
-        self.byte_offset
+        self.0.byte_offset
     }
 
     /// The same failure, classified as `kind` instead. A failure reclassified away from a syntax
     /// error loses its offset, and no failure is reclassified into one.
-    pub(crate) fn with_kind(self, kind: ErrorKind) -> Self {
-        Self {
-            kind,
-            byte_offset: None,
-            ..self
-        }
+    pub(crate) fn with_kind(mut self, kind: ErrorKind) -> Self {
+        self.0.kind = kind;
+        self.0.byte_offset = None;
+        self
     }
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.message)
+        formatter.write_str(&self.0.message)
     }
 }
 
 impl StdError for Error {
     fn source(&self) -> Option<&(dyn StdError + 'static)> {
-        match (&self.source, &self.storage) {
+        match (&self.0.source, &self.0.storage) {
             (Some(source), _) => Some(source.as_ref()),
             (None, Some(storage)) => storage
                 .io_cause()
@@ -422,10 +442,9 @@ impl StdError for Error {
 
 impl From<SyntaxError> for Error {
     fn from(error: SyntaxError) -> Self {
-        Self {
-            byte_offset: Some(error.offset),
-            ..Self::new(ErrorKind::Syntax(error.kind), error.to_string())
-        }
+        let mut failure = Self::new(ErrorKind::Syntax(error.kind), error.to_string());
+        failure.0.byte_offset = Some(error.offset);
+        failure
     }
 }
 
@@ -435,11 +454,9 @@ impl From<StorageError> for Error {
             Some((context, _)) => context.to_owned(),
             None => error.to_string(),
         };
-        let failure = Self::new(error.kind(), message);
-        Self {
-            storage: Some(error),
-            ..failure
-        }
+        let mut failure = Self::new(error.kind(), message);
+        failure.0.storage = Some(error);
+        failure
     }
 }
 

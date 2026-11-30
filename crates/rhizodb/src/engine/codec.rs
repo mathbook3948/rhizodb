@@ -13,6 +13,17 @@ pub(crate) fn checksum(seed: u64, parts: &[&[u8]]) -> u64 {
     hasher.finish()
 }
 
+/// Resizes `bytes` to `length`, filling new bytes with zeros. Unlike [`Vec::resize`], the fill
+/// is one copy from zeroed memory rather than a loop over each byte, which coverage
+/// instrumentation slows by an order of magnitude on buffers of megabytes.
+pub(crate) fn resize_zeroed(bytes: &mut Vec<u8>, length: usize) {
+    match length.checked_sub(bytes.len()) {
+        Some(0) => {}
+        Some(added) => bytes.extend_from_slice(&vec![0; added]),
+        None => bytes.truncate(length),
+    }
+}
+
 /// A bounds-checked little-endian cursor over stored bytes, which fails as corruption instead of
 /// panicking when the bytes run out.
 #[derive(Clone, Debug)]

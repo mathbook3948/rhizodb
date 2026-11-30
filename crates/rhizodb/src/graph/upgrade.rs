@@ -100,3 +100,21 @@ pub(crate) fn finished(scanned: Result<(), Scan>) -> Result<bool, GraphError> {
         Err(Scan::Failed(error)) => Err(error),
     }
 }
+
+/// The cursor a key-ordered step returned, refused unless it lies after the one the step began
+/// at: a step that went back on damaged pages would repeat its commits forever.
+pub(crate) fn advanced(
+    cursor: Option<&[u8]>,
+    next: Option<Vec<u8>>,
+) -> Result<Option<Vec<u8>>, GraphError> {
+    match (cursor, &next) {
+        (Some(cursor), Some(next)) if next.as_slice() <= cursor => Err(GraphError::Corrupt(
+            "an upgrade step stopped at a key that does not follow the one it began at",
+        )),
+        _ => Ok(next),
+    }
+}
+
+#[cfg(test)]
+#[path = "upgrade.test.rs"]
+mod tests;

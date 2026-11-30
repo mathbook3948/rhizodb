@@ -144,6 +144,9 @@ Most kinds are decided by the query and the data, and running the same query on 
 fails the same way, so retrying does not help. These are the syntax and binding errors, type
 errors, value errors such as [`ErrorKind::IntegerOverflow`], and misuse such as
 [`ErrorKind::ReadOnlyTransaction`] or [`ErrorKind::WriteTransactionOnThisThread`].
+[`ErrorKind::QueryTimedOut`] and [`ErrorKind::QueryInterrupted`] are decided by the host instead,
+through [`OpenOptions::max_query_time`] or [`Database::interrupt`], and a write query they stop
+rolls back, so running it again is safe and is the host's choice.
 
 The kinds a host may retry are these.
 
@@ -160,6 +163,8 @@ The kinds a host may retry are these.
 - [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file. Open it again once
   that one is dropped, or open every `Database` of the file with
   [`OpenOptions::multi_process`] to share it between processes.
+- [`ErrorKind::TooManyProcesses`]: every slot of the file's multi-process session is taken by a
+  process that has it open. Open it again once one of them closes it.
 
 [`ErrorKind::CorruptData`] means a page of the file fails its checksum or breaks an invariant
 the file records. Restore from a backup when opening the file again does not clear it.
@@ -404,4 +409,7 @@ strings that [`OpenOptions::max_value_items`] and [`OpenOptions::max_value_bytes
 regular expression has a size cap, each failing with an error kind of its own instead of
 exhausting the host. A query holds at most the bytes of rows at once that
 [`OpenOptions::max_query_bytes`] sets, 1 GiB by default, and fails with
-[`ErrorKind::QueryMemoryExceeded`] once it would hold more, rolling back a write query.
+[`ErrorKind::QueryMemoryExceeded`] once it would hold more, rolling back a write query. A
+query runs at most the time [`OpenOptions::max_query_time`] sets and fails with
+[`ErrorKind::QueryTimedOut`] past it, and [`Database::interrupt`] stops the queries running on
+a handle with [`ErrorKind::QueryInterrupted`], rolling back a write query either way.

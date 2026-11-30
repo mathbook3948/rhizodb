@@ -79,6 +79,16 @@ fn multi_process_child() {
                 stdout.flush().unwrap();
             }
         }
+        Ok("idle") => {
+            let db = writer_options().open(&path).unwrap();
+            writeln!(stdout, "ready 0").unwrap();
+            stdout.flush().unwrap();
+            let mut rest = Vec::new();
+            std::io::stdin().read_to_end(&mut rest).unwrap();
+            drop(db);
+            writeln!(stdout, "still 0").unwrap();
+            stdout.flush().unwrap();
+        }
         Ok("older-reader") => {
             writeln!(stdout, "ready 0").unwrap();
             stdout.flush().unwrap();
@@ -409,4 +419,53 @@ fn a_writer_checkpoints_while_a_reader_of_an_older_build_keeps_opening_the_file(
     );
     assert_eq!(rounds(&db), round);
     db.check().unwrap();
+}
+
+/// Replaces the long values of the file with new ones, so a compaction has old space to give
+/// back.
+fn rewrite_values(db: &Database, round: u64) {
+    run(db, "MATCH (v:Value) DELETE v");
+    run(
+        db,
+        &format!(
+            "UNWIND range(1, 48) AS i INSERT (:Value {{i: i, v: toString(i) + '{round}' + '{}'}})",
+            "x".repeat(128 << 10)
+        ),
+    );
+}
+
+// ast-grep-ignore
+// An idle process adopts each checkpoint from a follow thread that polls in a build that is not a test, so a compaction beside it must wait long enough for a poll that falls late, or its trim cannot cut off what its last copy emptied and the file keeps an extent more than a compaction alone leaves. Unit tests run the wait with their own constants, so this test alone covers the one a host runs. A wait that no longer covers a poll leaves the file above that after every compaction, while a process slowed by a loaded machine or a debug build may miss a few, which the next compaction makes up, so the test fails only when most of them do.
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn compactions_beside_an_idle_process_shrink_the_file_as_far_as_one_alone() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("idle.rhizodb");
+    let db = writer_options().open(&path).unwrap();
+    let mut alone = 0;
+    for round in 0..3 {
+        rewrite_values(&db, round);
+        db.compact().unwrap();
+        alone = alone.max(db.stats().unwrap().file_bytes);
+    }
+    let (peer, _) = Peer::spawn(&path, "idle");
+    let mut seed = seed();
+    let mut seen = Vec::new();
+    for round in 3..11 {
+        rewrite_values(&db, round);
+        std::thread::sleep(Duration::from_millis(next(&mut seed) % 100));
+        db.compact().unwrap();
+        seen.push(db.stats().unwrap().file_bytes);
+    }
+    peer.close_reader();
+    let above = seen
+        .iter()
+        .filter(|bytes| **bytes > alone + (1 << 20))
+        .count();
+    assert!(
+        above * 2 <= seen.len(),
+        "{above} of {} compactions beside an idle process left the file above the {alone} \
+         bytes they leave alone: {seen:?}",
+        seen.len()
+    );
 }
