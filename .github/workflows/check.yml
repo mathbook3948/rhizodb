@@ -32,6 +32,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - run: mise run check
 
+  stable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: stable
+      - run: cargo +stable check --workspace --all-targets --locked
+      - run: cargo +stable clippy --package rhizodb --package rhizodb-shm --all-targets --locked
+
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 20
