@@ -13,6 +13,12 @@ use super::eval::Row;
 /// The bytes `row` takes as a query holds it: its slots and what its strings, byte strings and
 /// paths own, with each list and map counted deeply only when `deep` is set.
 pub(crate) fn row_bytes(row: &[Datum], deep: bool) -> usize {
+    #[cfg(test)]
+    tests::visited(row.len());
+    walked_bytes(row, deep)
+}
+
+fn walked_bytes(row: &[Datum], deep: bool) -> usize {
     row.iter().fold(
         size_of::<Row>().saturating_add(row.len().saturating_mul(size_of::<Datum>())),
         |bytes, value| bytes.saturating_add(heap_bytes(value, deep)),
@@ -78,16 +84,30 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// them, so the rows it gave count alone.
     /// Says how many bytes the rows it gave count for, which [`Env::enter_counted`] takes for the
     /// clause that reads them next, or nothing once the clause failed.
+    /// When `changed` is given, the clause gave the rows it read with `changed` bytes added or
+    /// taken, as a `LET` or a filter does, so the rows it gave count for what the rows it read
+    /// did plus that, without a walk over every slot of every row.
     #[inline(never)]
     pub(crate) fn settle<A>(
         &self,
         mark: Mark,
         result: &mut Result<(Vec<Row>, A), Error>,
+        changed: Option<isize>,
     ) -> Option<usize> {
         let mut counted = None;
         if let Ok((out, _)) = result {
             self.held.set(mark.base);
-            let bytes = rows_bytes(out);
+            let bytes = match changed {
+                Some(changed) => mark.input.saturating_add_signed(changed),
+                None => rows_bytes(out),
+            };
+            #[cfg(test)]
+            assert_eq!(
+                bytes,
+                out.iter().fold(0, |bytes: usize, row| bytes
+                    .saturating_add(walked_bytes(row, false))),
+                "the bytes a clause's rows were counted for differ from what they hold"
+            );
             match self.charge(bytes) {
                 Ok(()) => counted = Some(bytes),
                 Err(error) => *result = Err(error),
@@ -136,3 +156,7 @@ pub(crate) struct Mark {
     base: usize,
     input: usize,
 }
+
+#[cfg(test)]
+#[path = "budget.test.rs"]
+mod tests;
