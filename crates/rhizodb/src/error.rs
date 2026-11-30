@@ -124,6 +124,9 @@ pub enum ErrorKind {
     InvalidRegex,
     /// A numeric argument outside the range the function accepts.
     NumberOutOfRange,
+    /// A query would hold more bytes of rows at once than
+    /// [`OpenOptions::max_query_bytes`](crate::OpenOptions::max_query_bytes) allows.
+    QueryMemoryExceeded,
     /// A `VALUE { ... }` subquery returned more than one row.
     CardinalityViolation,
     /// `CAST` got a value it cannot convert to the target type, such as text that does not read

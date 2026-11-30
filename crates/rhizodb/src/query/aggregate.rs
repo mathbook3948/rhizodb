@@ -1,5 +1,6 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::mem::size_of;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
@@ -7,10 +8,12 @@ use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::storage::ReadTransaction;
 
+use super::budget::row_bytes;
 use super::compare::order;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::datum::ListBuilder;
+use super::datum::heap_bytes;
 use super::eval::Env;
 use super::eval::Row;
 use super::eval::set;
@@ -60,6 +63,7 @@ pub(crate) struct Groups<'p> {
     groups: Vec<(Vec<Datum>, Vec<Accumulator>)>,
     partial: bool,
     limits: Limits,
+    retained: usize,
 }
 
 /// The state of one aggregate that a scan folded from integers alone, bounded so that no order
@@ -155,6 +159,7 @@ impl<'p> Groups<'p> {
             groups: Vec::new(),
             partial: false,
             limits,
+            retained: 0,
         }
     }
 
@@ -179,7 +184,41 @@ impl<'p> Groups<'p> {
         env: &Env<'_, T>,
         row: &Row,
     ) -> Result<(), Error> {
-        self.add_with(|_, expr| env.eval(expr, row))
+        let groups = self.groups.len();
+        let mut added = self.add_with(|_, expr| env.eval(expr, row));
+        self.charge_added(env, groups, &mut added);
+        added
+    }
+
+    /// Counts what the row just added kept toward what the query may hold: a new group after the
+    /// first `groups`, and the values its aggregates kept, turning `added` into an error when they
+    /// pass it. Kept out of [`Groups::add`], whose frame stays on the stack while the row's keys
+    /// and arguments are evaluated.
+    #[inline(never)]
+    pub(crate) fn charge_added<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        groups: usize,
+        added: &mut Result<(), Error>,
+    ) {
+        if added.is_err() {
+            return;
+        }
+        let group = self.groups.get(groups).map_or(0, |(keys, accumulators)| {
+            row_bytes(keys, false)
+                .saturating_mul(2)
+                .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>()))
+        });
+        if let Err(error) = env.charge(group.saturating_add(self.take_retained())) {
+            *added = Err(error);
+        }
+    }
+
+    /// The bytes of argument values the aggregates kept since the last call, such as the items
+    /// of `collect`, the sets of `DISTINCT`, and the values of a percentile, so that what the
+    /// groups hold counts toward what the query may hold.
+    pub(crate) fn take_retained(&mut self) -> usize {
+        std::mem::take(&mut self.retained)
     }
 
     /// Adds one row whose values `eval` gives, asked in the order a row is evaluated.
@@ -234,7 +273,8 @@ impl<'p> Groups<'p> {
             for (index, ((aggregate, _), accumulator)) in
                 self.aggregates.iter().zip(accumulators).enumerate()
             {
-                accumulator.add(aggregate, index, self.partial, &mut eval)?;
+                let kept = accumulator.add(aggregate, index, self.partial, &mut eval)?;
+                self.retained = self.retained.saturating_add(kept);
             }
         }
         Ok(())
@@ -360,28 +400,46 @@ impl Accumulator {
         index: usize,
         partial: bool,
         eval: &mut impl FnMut(Part, &Expr) -> Result<Datum, Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<usize, Error> {
         self.rows += 1;
         let Some(argument) = &aggregate.argument else {
-            return Ok(());
+            return Ok(0);
         };
         let function = aggregate.function;
         let value = eval(Part::Argument(index), argument)?;
+        let mut kept: usize = 0;
         if !value.is_null() {
             function.admit(&value)?;
-            match function {
-                AggregateFunction::Min | AggregateFunction::Max => self.offer(aggregate, value),
-                _ if aggregate.distinct && !self.seen.insert(&value) => {}
-                AggregateFunction::Count if partial && aggregate.distinct => {
-                    self.values.push(value);
+            let bytes = size_of::<Datum>().saturating_add(heap_bytes(&value, true));
+            let ranked = matches!(function, AggregateFunction::Min | AggregateFunction::Max);
+            let fresh = ranked || !aggregate.distinct || self.seen.insert(&value);
+            if fresh && aggregate.distinct && !ranked {
+                kept = kept.saturating_add(bytes);
+            }
+            if fresh {
+                match function {
+                    AggregateFunction::Min | AggregateFunction::Max => {
+                        self.offer(aggregate, value);
+                    }
+                    AggregateFunction::Count if partial && aggregate.distinct => {
+                        kept = kept.saturating_add(bytes);
+                        self.values.push(value);
+                    }
+                    AggregateFunction::Count => self.counted += 1,
+                    AggregateFunction::Sum | AggregateFunction::Avg if partial => {
+                        kept = kept.saturating_add(bytes);
+                        self.values.push(value);
+                    }
+                    AggregateFunction::Sum | AggregateFunction::Avg => self.total.add(&value)?,
+                    AggregateFunction::Collect => {
+                        kept = kept.saturating_add(bytes);
+                        self.list.push(value)?;
+                    }
+                    _ => {
+                        kept = kept.saturating_add(bytes);
+                        self.values.push(value);
+                    }
                 }
-                AggregateFunction::Count => self.counted += 1,
-                AggregateFunction::Sum | AggregateFunction::Avg if partial => {
-                    self.values.push(value);
-                }
-                AggregateFunction::Sum | AggregateFunction::Avg => self.total.add(&value)?,
-                AggregateFunction::Collect => self.list.push(value)?,
-                _ => self.values.push(value),
             }
         }
         if let Some(extra) = &aggregate.extra
@@ -394,7 +452,7 @@ impl Accumulator {
             function.admit(&value)?;
             self.same_percentile(value)?;
         }
-        Ok(())
+        Ok(kept)
     }
 
     fn same_percentile(&mut self, value: Datum) -> Result<(), Error> {

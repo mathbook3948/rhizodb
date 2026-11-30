@@ -69,6 +69,7 @@ A database that returns wrong results or loses data after a crash is worse than 
 - Random graphs under every index kind are also exported through GQL into a new file, which must answer every query and every index-served query as the source did, after a reopen and a compaction too.
 - A power loss or a failed write at sampled points of an import must leave a new file that takes the import again, a file every open refuses as an unfinished import, or the whole dump once the import returned.
 - A checked-in dump of each format version must import with known values and export again to its own bytes, and every cut of it must fail to import.
+- Host callbacks that panic, procedure bodies and the readers and writers of dumps and snapshots, must give every lock back, in-process and across a session's processes, roll back what they were writing, and leave a file that reopens and passes the check, and a body that uses its own database must get the kinds its thread would.
 - Random write transactions through GQL are compared after each transaction with a model of the graph, together with read queries the model answers on its own.
 - Random well-typed queries over a random graph are compared with a reference evaluator of the model, and with rewrites of the same query that must give the same answer.
 - Those queries also run inside a write transaction with uncommitted edits, with property indexes added and dropped, and on a reopened file.

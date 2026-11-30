@@ -41,6 +41,9 @@ A backup file only opens in a build that reads its storage format, and a host th
 - No line cap is set by default, so every export imports.
 - Write transactions on other threads, and in other processes of a multi-process session, wait until an import ends, so no other write lands between its batches.
 - A process of a session that takes the write lock gives it back and waits while another live process holds the import lock, since the importing process gives the write lock up between its batches.
+- So anything in another process of the session that needs the write lock waits for the whole import, not one batch: a write transaction, a close that checkpoints, and a demotion that polls for the lock until its deadline.
+- The importing process takes the import lock and marks that it holds it under its writer mutex, and clears the mark and gives the lock up under it too, so none of its own threads takes the write lock in between and touches the import lock, whose lock the process's own lock would replace.
+- An import refuses a thread that holds a write transaction before it takes the import lock, since that thread holds the writer mutex.
 - A failed import leaves its committed batches behind, so a host imports into a new file and deletes it on failure.
 - The first batch of an import writes a mark into the file's metadata and the last batch clears it, so a file whose import failed or whose process died fails every open and every later import with `ImportIncomplete` instead of passing for a whole database.
 - The mark is a metadata key within the current file format, so it needs no format version.

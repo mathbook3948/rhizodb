@@ -18,6 +18,7 @@ use crate::storage::WriteTransaction;
 use crate::temporal::Clocks;
 
 use super::aggregate::Groups;
+use super::budget::row_bytes;
 use super::compare::sort_order;
 use super::datum::Datum;
 use super::datum::Limits;
@@ -327,9 +328,13 @@ fn materialize<T: ReadTransaction>(
     columns: &[String],
     rows: Vec<Vec<Datum>>,
 ) -> Result<QueryResult, Error> {
+    env.charge(rows.iter().fold(0, |bytes: usize, row| {
+        bytes.saturating_add(row_bytes(row, false))
+    }))?;
     let rows = rows
         .into_iter()
         .map(|row| {
+            env.charge(row_bytes(&row, true))?;
             row.into_iter()
                 .map(|value| env.value(value, graveyard))
                 .collect()
@@ -374,16 +379,25 @@ impl<T: ReadTransaction> Env<'_, T> {
                 .position(|clause| matches!(clause, ReadClause::CallSubquery(call) if call.table))
                 .unwrap_or(clauses.len())
         });
-        if end == 0 {
-            return step(clauses, None, rows);
-        }
         let mut at = 0;
-        while at < end {
-            let (next, applied) = step(&clauses[at..], streamed.map(|count| count - at), rows)?;
+        loop {
+            let mark = self.enter(&rows);
+            let window = match end {
+                0 => None,
+                _ => streamed.map(|count| count - at),
+            };
+            let mut stepped = step(&clauses[at..], window, rows);
+            self.settle(mark, &mut stepped);
+            if end == 0 {
+                return stepped;
+            }
+            let (next, applied) = stepped?;
             rows = next;
             at += applied.max(1);
+            if at >= end {
+                return Ok((rows, at));
+            }
         }
-        Ok((rows, at))
     }
 
     /// [`Env::read_clauses`], given what [`Env::streamed`] gives for `clauses`.
@@ -426,7 +440,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         if let Some(count) = streamed.filter(|count| *count > 1) {
             return Ok((self.stream_clauses(&clauses[..count], rows)?, count));
         }
-        Ok((self.read_clause(clause, rows)?, 1))
+        Ok((self.apply_read(clause, rows)?, 1))
     }
 
     /// What [`Env::read_clauses_at`] gives for a match and the aggregating projection after it
@@ -510,52 +524,71 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(groups)
     }
 
+    /// Applies `clause` to `rows`, counting the rows it holds toward what the query may hold.
     pub(crate) fn read_clause(
         &self,
         clause: &ReadClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
+        let mark = self.enter(&rows);
+        let mut applied = self.apply_read(clause, rows);
+        self.settle_rows(mark, &mut applied);
+        applied
+    }
+
+    fn apply_read(&self, clause: &ReadClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         match clause {
             ReadClause::Match(found) => self.match_clause(found, rows),
-            ReadClause::Unwind { expr, slot } => {
-                let mut out = Vec::new();
-                for row in rows {
-                    let items = match self.eval(expr, &row)? {
-                        Datum::Null => Arc::default(),
-                        Datum::List(items) => items,
-                        other => Arc::new(vec![other].into()),
-                    };
-                    for item in items.iter() {
-                        let mut next = row.clone();
-                        set(&mut next, *slot, item.clone());
-                        out.push(next);
-                    }
-                }
-                Ok(out)
-            }
+            ReadClause::Unwind { expr, slot } => self.unwind_rows(expr, *slot, rows),
             ReadClause::Project(projection) => self.project(projection, rows),
             ReadClause::Call(call) => self.call_procedure(call, rows),
-            ReadClause::Filter(condition) => {
-                let mut kept = Vec::new();
-                for row in rows {
-                    if self.predicate(condition, &row)? {
-                        kept.push(row);
-                    }
-                }
-                Ok(kept)
-            }
+            ReadClause::Filter(condition) => self.filter_rows(condition, rows),
             ReadClause::CallSubquery(call) => self.call_subquery(call, rows),
-            ReadClause::Let(bindings) => rows
-                .into_iter()
-                .map(|mut row| {
-                    for (expr, slot) in bindings {
-                        let value = self.eval(expr, &row)?;
-                        set(&mut row, *slot, value);
-                    }
-                    Ok(row)
-                })
-                .collect(),
+            ReadClause::Let(bindings) => self.let_rows(bindings, rows),
         }
+    }
+
+    #[inline(never)]
+    fn unwind_rows(&self, expr: &Expr, slot: Slot, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        let mut out = Vec::new();
+        for row in rows {
+            let items = match self.eval(expr, &row)? {
+                Datum::Null => Arc::default(),
+                Datum::List(items) => items,
+                other => Arc::new(vec![other].into()),
+            };
+            for item in items.iter() {
+                let mut next = row.clone();
+                set(&mut next, slot, item.clone());
+                self.hold(&next)?;
+                out.push(next);
+            }
+        }
+        Ok(out)
+    }
+
+    #[inline(never)]
+    fn filter_rows(&self, condition: &Expr, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        let mut kept = Vec::new();
+        for row in rows {
+            if self.predicate(condition, &row)? {
+                kept.push(row);
+            }
+        }
+        Ok(kept)
+    }
+
+    #[inline(never)]
+    fn let_rows(&self, bindings: &[(Expr, Slot)], rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+        rows.into_iter()
+            .map(|mut row| {
+                for (expr, slot) in bindings {
+                    let value = self.eval(expr, &row)?;
+                    set(&mut row, *slot, value);
+                }
+                Ok(row)
+            })
+            .collect()
     }
 
     fn call_subquery(
@@ -576,7 +609,11 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
         let mut out = Vec::new();
         for row in rows {
+            let from = out.len();
             self.subquery_row(call, row, &mut out)?;
+            if self.passes(&out[from..]) {
+                return Err(self.exceeded());
+            }
         }
         Ok(out)
     }
@@ -604,6 +641,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut out = Vec::new();
         for row in rows {
             self.call_row(call, row, &mut |next| {
+                self.hold(&next)?;
                 out.push(next);
                 Ok(true)
             })?;
@@ -704,6 +742,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         let mut out = Vec::new();
         for row in rows {
             self.match_row(found, row, &mut |matched| {
+                self.hold(matched)?;
                 out.push(matched.clone());
                 Ok(true)
             })?;
@@ -821,15 +860,19 @@ impl<T: ReadTransaction> Env<'_, T> {
     ) -> Result<Vec<Row>, Error> {
         if projection.distinct {
             let mut seen = KeySet::default();
-            rows.retain(|row| {
-                seen.insert(
-                    &projection
-                        .outputs
-                        .iter()
-                        .map(|slot| row.get(*slot).cloned().unwrap_or(Datum::Null))
-                        .collect::<Vec<_>>(),
-                )
-            });
+            let mut kept = Vec::new();
+            for row in rows {
+                let outputs = projection
+                    .outputs
+                    .iter()
+                    .map(|slot| row.get(*slot).cloned().unwrap_or(Datum::Null))
+                    .collect::<Vec<_>>();
+                if seen.insert(&outputs) {
+                    self.hold(&outputs)?;
+                    kept.push(row);
+                }
+            }
+            rows = kept;
         }
         let (skip, limit) = self.window(projection)?;
         if !projection.order_by.is_empty() {
@@ -938,6 +981,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 .iter()
                 .map(|(expr, _)| self.eval(expr, &row))
                 .collect::<Result<Vec<_>, _>>()?;
+            self.hold(&keys)?;
             keyed.push((keys, position, row));
         }
         let compare = |(a, a_position, _): &(Vec<Datum>, usize, Row),

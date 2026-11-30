@@ -242,3 +242,145 @@ fn a_database_check_fails_on_a_stale_index_entry_its_pages_hide() {
         "{error}"
     );
 }
+
+fn one_person() -> Graph<TestStorage> {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    run(&graph, "CREATE (:Person {name: 'Alice'})");
+    assert_eq!(graph.read().unwrap().check_bounded().unwrap().0, Vec::new());
+    graph
+}
+
+fn bounded_after(
+    edit: impl FnOnce(&mut <TestStorage as Storage>::Write<'_>),
+) -> Vec<IntegrityViolation> {
+    let graph = one_person();
+    let mut write = graph.storage().begin_write().unwrap();
+    edit(&mut write);
+    write.commit().unwrap();
+    graph.read().unwrap().check_bounded().unwrap().0
+}
+
+fn person_set() -> (Vec<u8>, LabelSetId) {
+    let key = meta::label_set_key(&[Token::new(0)]);
+    (key, LabelSetId(1))
+}
+
+#[test]
+fn the_bounded_check_reports_a_column_delta_of_a_group_without_nodes() {
+    let violations = bounded_after(|write| {
+        let key = columns::delta_key(7, 3);
+        let bytes = columns::encode_delta(&key, [(Token::new(0), None)]);
+        write.put(Table::NodeColumns, &key, &bytes).unwrap();
+    });
+    assert_eq!(
+        violations,
+        [
+            IntegrityViolation::OrphanColumns(7),
+            IntegrityViolation::NonCanonicalColumnDelta(NodeId(7 * meta::SLOTS as u64 + 3)),
+        ]
+    );
+}
+
+#[test]
+fn the_bounded_check_reports_a_column_segment_of_a_group_without_nodes() {
+    let violations = bounded_after(|write| {
+        let value = PropertyValue::Integer(1);
+        for (key, bytes) in
+            columns::encode_segment(9, Token::new(0), 0, &[(3, columns::Cell::of(&value))]).unwrap()
+        {
+            write.put(Table::NodeColumns, &key, &bytes).unwrap();
+        }
+    });
+    assert_eq!(
+        violations,
+        [
+            IntegrityViolation::OrphanColumns(9),
+            IntegrityViolation::PropertyOfMissingNode {
+                node: NodeId(9 * meta::SLOTS as u64 + 3),
+                key: 0,
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_bounded_check_reports_a_label_set_whose_group_count_is_wrong() {
+    let violations = bounded_after(|write| {
+        let (key, set) = person_set();
+        write
+            .put(
+                Table::LabelSetByTokens,
+                &key,
+                &meta::encode_set_uses(set, 5),
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        violations,
+        [IntegrityViolation::LabelSetUses {
+            set: 1,
+            stored: 5,
+            actual: 1,
+        }]
+    );
+}
+
+#[test]
+fn the_bounded_check_reports_a_label_set_that_no_group_names() {
+    let violations = bounded_after(|write| {
+        let key = meta::label_set_key(&[Token::new(9)]);
+        write
+            .put(Table::LabelSets, &40u32.to_be_bytes(), &key)
+            .unwrap();
+        write
+            .put(
+                Table::LabelSetByTokens,
+                &key,
+                &meta::encode_set_uses(LabelSetId(40), 1),
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        violations,
+        [
+            IntegrityViolation::UnnamedToken { tag: 0, id: 9 },
+            IntegrityViolation::LabelSetUses {
+                set: 40,
+                stored: 1,
+                actual: 0,
+            },
+            IntegrityViolation::CounterNotAboveAllocated {
+                counter: Counter::LabelSetId,
+                highest: 40,
+            },
+        ]
+    );
+}
+
+#[test]
+fn the_bounded_check_holds_no_more_parts_with_more_label_sets_than_one_window() {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    let labels: Vec<Token<Label>> = (0..15)
+        .map(|label| write.intern_token::<Label>(&format!("L{label}")).unwrap())
+        .collect();
+    let sets = 25_000;
+    for node in 1..=sets {
+        let mut record = NodeRecord::default();
+        for (bit, label) in labels.iter().enumerate() {
+            if node >> bit & 1 == 1 {
+                record.labels.insert(*label);
+            }
+        }
+        write.create_node(record).unwrap();
+    }
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    let (violations, peak) = read.check_bounded().unwrap();
+    assert_eq!(violations, Vec::new());
+    assert!(
+        peak > 2 * SET_WINDOW,
+        "{sets} label sets held only {peak} parts"
+    );
+    assert!(peak <= HELD_PARTS, "{sets} label sets held {peak} parts");
+}
