@@ -285,10 +285,12 @@ fails with [`ErrorKind::DatabaseNotEmpty`] otherwise. It commits a batch of line
 its memory is bounded by its batches and its longest line, which
 [`OpenOptions::max_dump_line_bytes`] bounds in turn, and a failed import leaves the batches before
 the failure behind.
-Import into a new file and delete it when the import fails. A file whose import never finished,
-because it failed or because its process died, fails every later open and import with
-[`ErrorKind::ImportIncomplete`], so a host that restarts finds out and imports again. A replica,
-and a process that joins the session of the process still importing, open it as usual.
+Import into a new file and delete it when the import fails. The first batch marks the file and
+the last clears the mark, so a file whose import committed a batch and never finished, because it
+failed or because its process died, fails every later open and import with
+[`ErrorKind::ImportIncomplete`], so a host that restarts finds out and imports again. A file whose
+import stopped in its first batch holds nothing, so a host that finds it empty imports again too.
+A replica, and a process that joins the session of the process still importing, open it as usual.
 
 The version counts up when the format changes. A build reads every version up to its own,
 refuses a newer one with [`ErrorKind::UnsupportedDumpVersion`], and writes only its own. A new
@@ -412,10 +414,11 @@ and the first.
 
 # Limits
 
-A query runs within 1 MiB of thread stack, whatever its input, so a host thread with a small
-stack still runs any query. A list or map value nests at most 128 levels inside a query and 64
-levels in a stored property, a value a query builds holds at most the list items and bytes of
-strings and byte strings that [`OpenOptions::max_value_items`] and
+A query runs within 1 MiB of thread stack, whatever its input, so a host thread with that much,
+such as the 2 MiB a spawned Rust thread has by default, runs any query. A list or map value
+nests at most 128 levels inside a query and 64 levels in a stored property, a value a query
+builds holds at most the list items and bytes of strings and byte strings that
+[`OpenOptions::max_value_items`] and
 [`OpenOptions::max_value_bytes`] set, and a regular expression has a size cap, each failing
 with an error kind of its own instead of exhausting the host. A query holds at most the bytes
 of rows at once that [`OpenOptions::max_query_bytes`] sets, 1 GiB by default, and fails with

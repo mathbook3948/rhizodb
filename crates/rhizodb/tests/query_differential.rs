@@ -416,31 +416,92 @@ fn sort_key(value: &Value) -> String {
 }
 
 // ast-grep-ignore
-// An unordered answer is a multiset of rows. An ordered one is a sequence, compared by the keys an ORDER BY sees, since an integer and a float that compare equal tie and may come in either order.
-fn outcome(result: Result<QueryResult, Error>, ordered: bool) -> String {
-    match result {
-        Ok(result) => {
-            let cell = if ordered { sort_key } else { canonical };
-            let mut rows: Vec<String> = result
-                .rows()
-                .iter()
-                .map(|row| row.iter().map(cell).collect::<Vec<_>>().join(" | "))
-                .collect();
-            if !ordered {
-                rows.sort();
-            }
-            rows.join("\n")
-        }
-        Err(error) => format!("error {:?}", error.kind()),
+// A sum, average, or standard deviation of floats rounds differently in another row order, which an index or a split across threads may give, so a query that takes one compares each finite float it returns within a tolerance far below the step between the values the graph holds, and everything else exactly.
+#[derive(Debug)]
+struct Answer {
+    text: String,
+    floats: Vec<f64>,
+}
+
+impl PartialEq for Answer {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+            && self.floats.len() == other.floats.len()
+            && self.floats.iter().zip(&other.floats).all(|(left, right)| {
+                (left - right).abs() <= 1e-9 * (1.0 + left.abs().max(right.abs()))
+            })
     }
 }
 
-fn answer(db: &Database, query: &str) -> String {
+fn order_dependent(query: &str) -> bool {
+    ["sum(", "avg(", "stdev(", "stdevp("]
+        .iter()
+        .any(|aggregate| query.contains(aggregate))
+}
+
+// ast-grep-ignore
+// An unordered answer is a multiset of rows. An ordered one is a sequence, compared by the keys an ORDER BY sees, since an integer and a float that compare equal tie and may come in either order.
+fn outcome(result: Result<QueryResult, Error>, query: &str) -> Answer {
     let ordered = query.contains(" ORDER BY ");
+    let tolerant = order_dependent(query);
+    match result {
+        Ok(result) => {
+            let cell = if ordered { sort_key } else { canonical };
+            let mut rows: Vec<(String, Vec<f64>)> = result
+                .rows()
+                .iter()
+                .map(|row| {
+                    let mut floats = Vec::new();
+                    let text = row
+                        .iter()
+                        .map(|value| match value {
+                            Value::Float(float) if tolerant && float.is_finite() => {
+                                floats.push(*float);
+                                "Float(~)".to_owned()
+                            }
+                            other => cell(other),
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    (text, floats)
+                })
+                .collect();
+            if !ordered {
+                rows.sort_by(|left, right| {
+                    left.0.cmp(&right.0).then_with(|| {
+                        left.1
+                            .iter()
+                            .zip(&right.1)
+                            .map(|(a, b)| a.total_cmp(b))
+                            .find(|order| order.is_ne())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                });
+            }
+            Answer {
+                text: rows
+                    .iter()
+                    .map(|(text, _)| text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                floats: rows.into_iter().flat_map(|(_, floats)| floats).collect(),
+            }
+        }
+        Err(error) => Answer {
+            text: format!("error {:?}", error.kind()),
+            floats: Vec::new(),
+        },
+    }
+}
+
+fn answer(db: &Database, query: &str) -> Answer {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        outcome(db.execute(query, &Parameters::new()), ordered)
+        outcome(db.execute(query, &Parameters::new()), query)
     }))
-    .unwrap_or_else(|_| "panic".to_owned())
+    .unwrap_or_else(|_| Answer {
+        text: "panic".to_owned(),
+        floats: Vec::new(),
+    })
 }
 
 struct Setup {
@@ -525,7 +586,7 @@ fn reopened(directory: &std::path::Path, mut setups: Vec<Setup>) -> Vec<Setup> {
 
 fn same_everywhere(setups: &[Setup], query: &str, context: &str) {
     let reference = answer(&setups[0].db, query);
-    assert_ne!(reference, "panic", "{context}\n{query} panicked");
+    assert_ne!(reference.text, "panic", "{context}\n{query} panicked");
     for setup in &setups[1..] {
         let got = answer(&setup.db, query);
         assert_eq!(
@@ -610,14 +671,9 @@ fn writes_then_reads(setups: &[Setup], rng: &mut Rng, context: &str) {
             .execute(&write, &Parameters::new())
             .map(drop)
             .map_err(|error| error.kind());
-        let inside: Vec<String> = reads
+        let inside: Vec<Answer> = reads
             .iter()
-            .map(|query| {
-                outcome(
-                    transaction.execute(query, &Parameters::new()),
-                    query.contains(" ORDER BY "),
-                )
-            })
+            .map(|query| outcome(transaction.execute(query, &Parameters::new()), query))
             .collect();
         let committed = match written {
             Ok(()) => transaction.commit().map_err(|error| error.kind()),
