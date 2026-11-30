@@ -286,6 +286,27 @@ fn the_bounded_check_reads_a_hubs_slot_once_for_all_its_relationships() {
 }
 
 #[test]
+fn the_bounded_check_reads_each_slot_once_when_two_hubs_of_one_segment_interleave() {
+    let edges = meta::SLOTS / 2;
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    run(
+        &graph,
+        &format!(
+            "INSERT (a:Hub), (b:Hub), (l:Leaf) WITH a, b, l UNWIND range(1, {edges}) AS i \
+             INSERT (a)-[:R]->(l), (b)-[:R]->(l)"
+        ),
+    );
+    READ_SLOTS.with(|read| read.set(0));
+    let (violations, _) = graph.read().unwrap().check_bounded().unwrap();
+    assert_eq!(violations, Vec::new());
+    let read_slots = READ_SLOTS.with(std::cell::Cell::get);
+    assert!(
+        read_slots <= 8,
+        "{read_slots} slots read for two hubs of {edges} edges each"
+    );
+}
+
+#[test]
 fn the_bounded_check_decodes_each_chunk_once_per_batch_of_edges_in_any_order() {
     const NODES: u64 = 100;
     const RELATIONSHIPS: u64 = 4000;

@@ -1660,7 +1660,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     }
 
     // ast-grep-ignore
-    // Looks up the pending endpoints in the order of their row groups, so each group's live slots load once per batch however the relationships scatter them, and the pending adjacency entries one slot each in the order of their segments' keys, and reports each that fails where its relationship's violations began, in the order the relationships listed them.
+    // Looks up the pending endpoints in the order of their row groups, so each group's live slots load once per batch however the relationships scatter them, and the pending adjacency entries one slot each in the order of their segments' keys and slots, so the lookups of one hub follow each other however its relationships interleave with another's, and reports each that fails where its relationship's violations began, in the order the relationships listed them.
     fn check_lookups(&mut self) -> Result<(), GraphError> {
         let lookups = std::mem::take(&mut self.lookups);
         let mut order: Vec<(u128, usize)> = lookups
@@ -1674,13 +1674,14 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                     rel_type,
                     ..
                 } => {
-                    let (id, _) = adjacency::locate(side, owner, rel_type);
+                    let (id, position) = adjacency::locate(side, owner, rel_type);
                     let side = u128::from(matches!(id.side, Side::Incoming));
                     let key = 1 << 120
                         | side << 112
-                        | u128::from(id.group) << 40
-                        | u128::from(id.segment) << 32
-                        | u128::from(id.rel_type);
+                        | u128::from(id.group) << 44
+                        | u128::from(id.segment) << 36
+                        | u128::from(id.rel_type) << 4
+                        | position as u128;
                     (key, index)
                 }
             })
