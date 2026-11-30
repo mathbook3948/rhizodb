@@ -98,6 +98,7 @@ Writes from several processes of one machine to one database file, relationships
 - A query with a long run of clauses that stream into an aggregate or a `LIMIT`, such as a hundred `MATCH` or `WITH` clauses before `RETURN count(*)`, or inside an `EXISTS`, `COUNT`, `COLLECT`, or `VALUE` subquery, no longer overflows the stack and aborts the host process. A run of more streamed clauses than a fixed bound, counting those of the runs it is nested in, now applies its clauses one at a time instead.
 - A chain of 127 or more `+`, `-`, `*`, `/`, `%`, `^`, or `||` operators of one precedence, such as `n.p0 + n.p1 + … + n.p199`, no longer fails with `SyntaxErrorKind::NestingTooDeep`. Such a chain now counts as one level of nesting whatever its length, as a chain of `OR` or of comparisons does, and still applies its operators from the left.
 - `Database::apply` on a replica no longer makes reads fail with `ErrorKind::FormatUpgradePending` when it refuses changes that carry an older graph format, with `ErrorKind::Gap`, `Fenced`, `Diverged`, or `ReadOnly`. The replica now starts waiting for an upgrade only once it applies the first of the changes, and a panic during the apply no longer leaves it waiting when the file still holds the current format.
+- A type error names the type in lowercase with its article, as in "an integer cannot be sliced", whether the query finds it before it runs or as it runs. Before, some messages read "a integer" or "a Integer", and a list of accepted types read "[Integer, Float]". A value of bytes is named a byte string.
 
 ## 0.2.1
 
