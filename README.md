@@ -64,6 +64,7 @@ cargo add rhizodb
 * Online backups, and a versioned JSON Lines export and import.
 * Embedded replication that the host wires up: one writer, replicas that apply its changes and relay them, terms that fence an old writer, a handover that loses no write, and snapshots that seed a new replica while writes go on.
 * Multi-process access, opted into with `OpenOptions::multi_process`: several processes on one machine open one database file at once, any number of them read it, and one write transaction at a time, from any of them, writes it. It needs a local file system with byte-range locks and shared mappings.
+* Limits on what one query takes: its rows held at once, 1 GiB by default, its running time, and its thread stack, so a runaway query fails with an error of its own instead of exhausting the host, and `Database::interrupt` stops the queries running on a handle.
 * Procedures that the host program registers and queries run with `CALL`.
 * No `unsafe` code in `rhizodb`, which forbids it. The only unsafe code in the library is the platform calls for file mapping, locking and file identity in the small `rhizodb-shm` crate that multi-process access uses.
 
