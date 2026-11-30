@@ -1247,6 +1247,17 @@ impl Session {
         oldest
     }
 
+    /// Whether no other live process holds a slot of the session.
+    pub(crate) fn alone(&self) -> bool {
+        (0..SLOTS).filter(|slot| *slot != self.slot).all(|slot| {
+            self.words
+                .word(SLOT_BASE + slot * SLOT_WORDS)
+                .load(Ordering::SeqCst)
+                == 0
+                || self.clear_if_dead(slot)
+        })
+    }
+
     /// The slot this process holds.
     #[cfg(test)]
     pub(crate) fn slot(&self) -> usize {

@@ -280,3 +280,53 @@ fn a_graph_whose_nodes_change_labels_over_and_over_stays_the_same_size() {
     assert!(sizes[19] <= sizes[4] + (4 << 10), "{sizes:?}");
     db.check().unwrap();
 }
+
+fn long_values(db: &Database, bytes: usize, count: i64, round: i64) {
+    for i in 0..count {
+        let value = format!("{round:04}{i:04}{}", "v".repeat(bytes - 8));
+        db.execute(
+            "MERGE (b:Blob {i: $i}) SET b.v = $v",
+            &Parameters::new().with("i", i).with("v", value),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn values_of_any_length_around_an_extent_pack_and_a_compaction_never_grows_the_file() {
+    const MIB: usize = 1 << 20;
+    const EXTENT: u64 = 4 << 20;
+    let packed = [1000 << 10, 4 * MIB, 4 * MIB + 1, 8 * MIB];
+    for bytes in [
+        1000 << 10,
+        2 * MIB,
+        2 * MIB + 1,
+        3000 << 10,
+        4 * MIB,
+        4 * MIB + 1,
+        8 * MIB,
+    ] {
+        let db = Database::in_memory().unwrap();
+        let count = (16 * MIB / bytes).max(4) as i64;
+        long_values(&db, bytes, count, 0);
+        db.compact().unwrap();
+        let loaded = db.stats().unwrap();
+        if packed.contains(&bytes) {
+            assert!(
+                loaded.file_bytes * 100 <= loaded.live_bytes * 115 + EXTENT * 100,
+                "{bytes} bytes: a file of {} for {} live",
+                loaded.file_bytes,
+                loaded.live_bytes
+            );
+        }
+        long_values(&db, bytes, count, 1);
+        let before = db.stats().unwrap().file_bytes;
+        db.compact().unwrap();
+        let after = db.stats().unwrap().file_bytes;
+        assert!(
+            after <= before,
+            "{bytes} bytes: compacting grew the file from {before} to {after}"
+        );
+        db.check().unwrap();
+    }
+}
