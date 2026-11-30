@@ -20,7 +20,7 @@ Node properties are stored as typed columns per row group, but the executor eval
 - Expanding consecutive nodes reads their adjacency segments from storage in one pass per window of segments, which starts at one segment and doubles up to 16 while the reads stay consecutive, so a traversal that only now and then reads the next segment reads no more than reading each node alone.
 - A window of one relationship type reads its segments as one key range and passes the entries of other types in it by key, reading none of their values.
 - The far node of such a hop is tested against its pattern once, and when every group key reads only the far node or values fixed for the input row, each far node finds its group once.
-- A plain projection right after a scan whose items, sort keys, and distinct columns are of that kind is computed on the scan.
+- A plain projection right after a scan whose items, sort keys, and distinct columns are of that kind is computed on the scan, unless a later `LIMIT` or aggregate ends the streamed run, which then streams the scan's rows through it.
 - `ORDER BY` with `LIMIT` on a scan keeps the best `SKIP` plus `LIMIT` nodes by their sort keys in a bounded heap, ties broken by scan order, and evaluates the other items only for the nodes it keeps.
 - Once that heap is full, a node's sort keys are read one at a time, and the node is dropped at the first key that ranks it behind the last node kept.
 - `LIMIT` without `ORDER BY` stops the scan once it has the rows it returns when no condition of the match can fail on a later node, and otherwise the scan tests every node, so that a later failure still fails the query, but builds no row past the limit.
