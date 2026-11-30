@@ -313,6 +313,29 @@ enum Mode<'a> {
     Constant,
 }
 
+type ItemsBound = (Items, Vec<(Expr, ast::SortDirection)>, Scope);
+
+type ProjectedOut<'a> = (
+    &'a mut Scope,
+    &'a mut Vec<Slot>,
+    &'a mut Vec<(ast::Expr, Slot)>,
+);
+
+struct NamedItems {
+    items: Vec<(ast::Expr, String)>,
+    columns: Vec<String>,
+    missing_alias: bool,
+    repeated: Option<String>,
+    aggregating: bool,
+}
+
+#[derive(Default)]
+struct BoundItems {
+    next: Scope,
+    outputs: Vec<Slot>,
+    item_slots: Vec<(ast::Expr, Slot)>,
+}
+
 #[derive(Clone, Copy)]
 struct Projected<'a> {
     items: &'a [(ast::Expr, Slot)],
@@ -471,7 +494,7 @@ impl Binder<'_> {
         reads: &mut bool,
     ) -> Result<Clause, Error> {
         match clause {
-            ast::Clause::Match(found) => Ok(Clause::Read(self.match_clause(found, scope)?)),
+            ast::Clause::Match(found) => self.read_match(found, scope),
             ast::Clause::Unwind(unwind) => self.unwind_clause(unwind, scope),
             ast::Clause::Call(call) => self.call_clause(call, scope, standalone, output, reads),
             ast::Clause::Filter(condition) => self.filter_clause(condition, scope),
@@ -487,12 +510,22 @@ impl Binder<'_> {
             ast::Clause::Return(returned) => self.return_clause(returned, scope, output, reads),
             ast::Clause::Insert(parts) => self.insert_clause(parts, scope),
             ast::Clause::Merge(merge) => self.merge_clause(merge, scope),
-            ast::Clause::Set(items) => Ok(Clause::Update(UpdateClause::Set(
-                self.set_items(items, scope)?,
-            ))),
+            ast::Clause::Set(items) => self.set_clause(items, scope),
             ast::Clause::Remove(items) => self.remove_clause(items, scope),
             ast::Clause::Delete(delete) => self.delete_clause(delete, later, scope),
         }
+    }
+
+    #[inline(never)]
+    fn read_match(&mut self, found: &ast::Match, scope: &mut Scope) -> Result<Clause, Error> {
+        Ok(Clause::Read(self.match_clause(found, scope)?))
+    }
+
+    #[inline(never)]
+    fn set_clause(&mut self, items: &[ast::SetItem], scope: &mut Scope) -> Result<Clause, Error> {
+        Ok(Clause::Update(UpdateClause::Set(
+            self.set_items(items, scope)?,
+        )))
     }
 
     #[inline(never)]
@@ -734,12 +767,25 @@ impl Binder<'_> {
                 "a query that does not update the graph must end with RETURN",
             ));
         }
+        let bound = self.query_parts(body, imports, scope, Body::Call)?;
+        self.call_outputs(optional, updating, bound, scope, next)
+    }
+
+    #[inline(never)]
+    fn call_outputs(
+        &mut self,
+        optional: bool,
+        updating: bool,
+        bound: BoundQuery,
+        scope: &mut Scope,
+        next: Option<&mut Vec<String>>,
+    ) -> Result<Clause, Error> {
         let BoundQuery {
             parts: mut branches,
             combine,
             columns,
             ..
-        } = self.query_parts(body, imports, scope, Body::Call)?;
+        } = bound;
         let table = next.is_some();
         if table {
             *scope = Scope::default();
@@ -1451,6 +1497,24 @@ impl Binder<'_> {
         is_with: bool,
         filter: Option<&ast::Expr>,
     ) -> Result<(Projection, Scope, Vec<String>), Error> {
+        let named = self.named_items(projection, scope, is_with)?;
+        let mut bound = BoundItems::default();
+        let mut out = (&mut bound.next, &mut bound.outputs, &mut bound.item_slots);
+        let items = if named.aggregating {
+            self.aggregate_items(projection, scope, &named.items, &mut out)
+        } else {
+            self.plain_items(projection, scope, &named.items, &mut out)
+        };
+        self.finish_projection(projection, scope, filter, named, bound, items?)
+    }
+
+    #[inline(never)]
+    fn named_items(
+        &mut self,
+        projection: &ast::Projection,
+        scope: &Scope,
+        is_with: bool,
+    ) -> Result<NamedItems, Error> {
         let mut items: Vec<(ast::Expr, String)> = Vec::new();
         let explicit = match &projection.items {
             ast::ProjectionItems::Star(extra) => {
@@ -1486,110 +1550,33 @@ impl Binder<'_> {
             }
             columns.push(name.clone());
         }
-
         let aggregating = items.iter().any(|(expr, _)| contains_aggregate(expr));
-        let mut next = Scope::default();
-        let mut outputs = Vec::new();
-        let mut item_slots: Vec<(ast::Expr, Slot)> = Vec::new();
-        let bound_items = if aggregating {
-            let mut grouping = Grouping {
-                keys: Vec::new(),
-                input: scope.clone(),
-                aggregates: Vec::new(),
-                ordering: false,
-            };
-            let mut keys = Vec::new();
-            for (expr, _) in &items {
-                if !contains_aggregate(expr) {
-                    let slot = self.slot();
-                    keys.push((self.expr(expr, scope, &mut Mode::Plain)?, slot));
-                    grouping.keys.push((expr.clone(), slot));
-                }
-            }
-            let mut finals = Vec::new();
-            let mut key_index = 0;
-            for (expr, name) in &items {
-                let slot = if contains_aggregate(expr) {
-                    let slot = self.slot();
-                    let empty = Scope::default();
-                    let bound = self.expr(expr, &empty, &mut Mode::Grouped(&mut grouping))?;
-                    finals.push((bound, slot));
-                    slot
-                } else {
-                    let slot = keys[key_index].1;
-                    key_index += 1;
-                    slot
-                };
-                next.insert(name, slot, kind_of(expr, scope));
-                outputs.push(slot);
-                item_slots.push((expr.clone(), slot));
-            }
-            let order_by = {
-                let mut ordering = Grouping {
-                    keys: item_slots.clone(),
-                    input: scope.clone(),
-                    aggregates: std::mem::take(&mut grouping.aggregates),
-                    ordering: true,
-                };
-                let mut order_by = Vec::new();
-                for item in &projection.order_by {
-                    let bound = match item_slots
-                        .iter()
-                        .find(|(expr, _)| same_meaning(expr, scope, &item.expr, &next))
-                    {
-                        Some((_, slot)) => Expr::Slot(*slot),
-                        None => self.expr(&item.expr, &next, &mut Mode::Grouped(&mut ordering))?,
-                    };
-                    order_by.push((bound, item.direction));
-                }
-                grouping.aggregates = ordering.aggregates;
-                order_by
-            };
-            (
-                Items::Aggregate {
-                    keys,
-                    aggregates: grouping.aggregates,
-                    finals,
-                },
-                order_by,
-                next.clone(),
-            )
-        } else {
-            let mut plain = Vec::new();
-            for (expr, name) in &items {
-                let slot = self.slot();
-                plain.push((self.expr(expr, scope, &mut Mode::Plain)?, slot));
-                next.insert(name, slot, kind_of(expr, scope));
-                outputs.push(slot);
-                item_slots.push((expr.clone(), slot));
-            }
-            let mut visible = if projection.distinct {
-                Scope::default()
-            } else {
-                scope.clone()
-            };
-            for (name, variable) in &next.variables {
-                visible.insert(name, variable.slot, variable.kind);
-            }
-            let mut order_by = Vec::new();
-            for item in &projection.order_by {
-                let projected = Projected {
-                    items: &item_slots,
-                    scope,
-                };
-                let bound = self.expr(&item.expr, &visible, &mut Mode::Projected(projected))?;
-                order_by.push((bound, item.direction));
-            }
-            (Items::Plain(plain), order_by, visible)
-        };
-        let (items_bound, order_by, visible) = bound_items;
-        if missing_alias {
+        Ok(NamedItems {
+            items,
+            columns,
+            missing_alias,
+            repeated,
+            aggregating,
+        })
+    }
+
+    #[inline(never)]
+    fn finish_projection(
+        &mut self,
+        projection: &ast::Projection,
+        scope: &Scope,
+        filter: Option<&ast::Expr>,
+        named: NamedItems,
+        bound: BoundItems,
+        (items_bound, order_by, visible): ItemsBound,
+    ) -> Result<(Projection, Scope, Vec<String>), Error> {
+        if named.missing_alias {
             return Err(error(
                 ErrorKind::NoExpressionAlias,
                 "an expression in WITH needs an alias",
             ));
         }
-        if let Some(name) = repeated {
+        if let Some(name) = named.repeated {
             return Err(error(
                 ErrorKind::ColumnNameConflict,
                 format!("column `{name}` is projected twice"),
@@ -1605,8 +1592,8 @@ impl Binder<'_> {
             .as_ref()
             .map(|limit| self.expr(limit, &Scope::default(), &mut Mode::Constant))
             .transpose()?;
-        let projected = (projection.distinct && !aggregating).then_some(Projected {
-            items: &item_slots,
+        let projected = (projection.distinct && !named.aggregating).then_some(Projected {
+            items: &bound.item_slots,
             scope,
         });
         let filter = filter
@@ -1619,15 +1606,125 @@ impl Binder<'_> {
             Projection {
                 items: items_bound,
                 distinct: projection.distinct,
-                outputs,
+                outputs: bound.outputs,
                 order_by,
                 skip,
                 limit,
                 filter,
             },
-            next,
-            columns,
+            bound.next,
+            named.columns,
         ))
+    }
+
+    #[inline(never)]
+    fn aggregate_items(
+        &mut self,
+        projection: &ast::Projection,
+        scope: &Scope,
+        items: &[(ast::Expr, String)],
+        out: &mut ProjectedOut<'_>,
+    ) -> Result<ItemsBound, Error> {
+        let (next, outputs, item_slots) = out;
+        let mut grouping = Grouping {
+            keys: Vec::new(),
+            input: scope.clone(),
+            aggregates: Vec::new(),
+            ordering: false,
+        };
+        let mut keys = Vec::new();
+        for (expr, _) in items {
+            if !contains_aggregate(expr) {
+                let slot = self.slot();
+                keys.push((self.expr(expr, scope, &mut Mode::Plain)?, slot));
+                grouping.keys.push((expr.clone(), slot));
+            }
+        }
+        let mut finals = Vec::new();
+        let mut key_index = 0;
+        for (expr, name) in items {
+            let slot = if contains_aggregate(expr) {
+                let slot = self.slot();
+                let empty = Scope::default();
+                let bound = self.expr(expr, &empty, &mut Mode::Grouped(&mut grouping))?;
+                finals.push((bound, slot));
+                slot
+            } else {
+                let slot = keys[key_index].1;
+                key_index += 1;
+                slot
+            };
+            next.insert(name, slot, kind_of(expr, scope));
+            outputs.push(slot);
+            item_slots.push((expr.clone(), slot));
+        }
+        let order_by = {
+            let mut ordering = Grouping {
+                keys: item_slots.clone(),
+                input: scope.clone(),
+                aggregates: std::mem::take(&mut grouping.aggregates),
+                ordering: true,
+            };
+            let mut order_by = Vec::new();
+            for item in &projection.order_by {
+                let bound = match item_slots
+                    .iter()
+                    .find(|(expr, _)| same_meaning(expr, scope, &item.expr, next))
+                {
+                    Some((_, slot)) => Expr::Slot(*slot),
+                    None => self.expr(&item.expr, next, &mut Mode::Grouped(&mut ordering))?,
+                };
+                order_by.push((bound, item.direction));
+            }
+            grouping.aggregates = ordering.aggregates;
+            order_by
+        };
+        Ok((
+            Items::Aggregate {
+                keys,
+                aggregates: grouping.aggregates,
+                finals,
+            },
+            order_by,
+            next.clone(),
+        ))
+    }
+
+    #[inline(never)]
+    fn plain_items(
+        &mut self,
+        projection: &ast::Projection,
+        scope: &Scope,
+        items: &[(ast::Expr, String)],
+        out: &mut ProjectedOut<'_>,
+    ) -> Result<ItemsBound, Error> {
+        let (next, outputs, item_slots) = out;
+        let mut plain = Vec::new();
+        for (expr, name) in items {
+            let slot = self.slot();
+            plain.push((self.expr(expr, scope, &mut Mode::Plain)?, slot));
+            next.insert(name, slot, kind_of(expr, scope));
+            outputs.push(slot);
+            item_slots.push((expr.clone(), slot));
+        }
+        let mut visible = if projection.distinct {
+            Scope::default()
+        } else {
+            scope.clone()
+        };
+        for (name, variable) in &next.variables {
+            visible.insert(name, variable.slot, variable.kind);
+        }
+        let mut order_by = Vec::new();
+        for item in &projection.order_by {
+            let projected = Projected {
+                items: item_slots,
+                scope,
+            };
+            let bound = self.expr(&item.expr, &visible, &mut Mode::Projected(projected))?;
+            order_by.push((bound, item.direction));
+        }
+        Ok((Items::Plain(plain), order_by, visible))
     }
 
     fn boxed(
@@ -1660,13 +1757,19 @@ impl Binder<'_> {
         self.expression_depth += 1;
         let bound = self.open_expr(expr, scope, mode);
         self.expression_depth -= 1;
-        let bound = bound?;
-        if self.expression_depth == 0 {
-            let mut closed = Vec::new();
-            collect_closed(&bound, &mut Vec::new(), &mut closed);
-            self.closed.extend(closed.into_iter().cloned());
+        if self.expression_depth == 0
+            && let Ok(bound) = &bound
+        {
+            self.close(bound);
         }
-        Ok(bound)
+        bound
+    }
+
+    #[inline(never)]
+    fn close(&mut self, bound: &Expr) {
+        let mut closed = Vec::new();
+        collect_closed(bound, &mut Vec::new(), &mut closed);
+        self.closed.extend(closed.into_iter().cloned());
     }
 
     fn root<R>(&mut self, bind: impl FnOnce(&mut Self) -> R) -> R {
@@ -1686,10 +1789,7 @@ impl Binder<'_> {
             return Ok(bound);
         }
         match expr {
-            ast::Expr::Literal(literal) => Ok(Expr::Constant(literal_value(literal))),
-            ast::Expr::Parameter(name) => Ok(Expr::Parameter(self.parameter(&name.0)?)),
             ast::Expr::Variable(name) => self.variable(name, scope, mode),
-            ast::Expr::List(items) => Ok(Expr::List(self.exprs(items, scope, mode)?)),
             ast::Expr::Map(entries) => self.map(entries, scope, mode),
             ast::Expr::Property { base, key } => self.property(base, key, scope, mode),
             ast::Expr::Index { base, index } => self.index(base, index, scope, mode),
@@ -1703,12 +1803,7 @@ impl Binder<'_> {
             ast::Expr::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, scope, mode),
             ast::Expr::Chain { first, rest } => self.chain(first, rest, scope, mode),
             ast::Expr::Comparison { first, rest } => self.comparison(first, rest, scope, mode),
-            ast::Expr::IsNull { operand, negated } => Ok(Expr::IsNull {
-                operand: self.boxed(operand, scope, mode)?,
-                negated: *negated,
-            }),
             ast::Expr::Function(call) => self.function(call, scope, mode),
-            ast::Expr::CountStar => Err(aggregate_not_allowed(mode)),
             ast::Expr::Case(case) => self.case(case, scope, mode),
             ast::Expr::ListComprehension(comprehension) => {
                 self.list_comprehension(comprehension, scope, mode)
@@ -1724,11 +1819,46 @@ impl Binder<'_> {
                 self.pattern_comprehension(comprehension, scope, mode)
             }
             ast::Expr::Is(test) => self.is_test(test, scope, mode),
-            ast::Expr::Cast(cast) => Ok(Expr::Cast(
+            ast::Expr::Literal(_)
+            | ast::Expr::Parameter(_)
+            | ast::Expr::List(_)
+            | ast::Expr::IsNull { .. }
+            | ast::Expr::CountStar
+            | ast::Expr::Cast(_) => self.plain_expr(expr, scope, mode),
+        }
+    }
+
+    #[inline(never)]
+    fn plain_expr(
+        &mut self,
+        expr: &ast::Expr,
+        scope: &Scope,
+        mode: &mut Mode<'_>,
+    ) -> Result<Expr, Error> {
+        Ok(match expr {
+            ast::Expr::Literal(_) | ast::Expr::Parameter(_) | ast::Expr::CountStar => {
+                return self.leaf_expr(expr, mode);
+            }
+            ast::Expr::List(items) => Expr::List(self.exprs(items, scope, mode)?),
+            ast::Expr::IsNull { operand, negated } => Expr::IsNull {
+                operand: self.boxed(operand, scope, mode)?,
+                negated: *negated,
+            },
+            ast::Expr::Cast(cast) => Expr::Cast(
                 self.boxed(&cast.operand, scope, mode)?,
                 Box::new(cast.target.clone()),
-            )),
-        }
+            ),
+            _ => return self.open_expr(expr, scope, mode),
+        })
+    }
+
+    #[inline(never)]
+    fn leaf_expr(&mut self, expr: &ast::Expr, mode: &Mode<'_>) -> Result<Expr, Error> {
+        Ok(match expr {
+            ast::Expr::Literal(literal) => Expr::Constant(literal_value(literal)),
+            ast::Expr::Parameter(name) => Expr::Parameter(self.parameter(&name.0)?),
+            _ => return Err(aggregate_not_allowed(mode)),
+        })
     }
 
     fn is_test(
