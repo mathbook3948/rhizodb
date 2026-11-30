@@ -142,7 +142,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - A writer that adopts a header records the space it freed as a checkpoint of its own does, so space that a tree of the generation before still reaches stays held.
 - A checkpoint gives its header a generation above every header in the file, a stage's header that a dead process left included, so no later open chooses that stage's header over it.
 - A checkpoint that finds such a stage's header writes its process's last header again above it before it trims the file or reuses a block.
-- Before a read or write transaction begins, a process compares the log end the side file publishes with the last LSN it holds, and begins at once when they match.
+- Before a read or write transaction begins, a process compares the log end and the checkpoint header the side file publishes with the last LSN and the header it holds, and begins at once when both match.
 - When records are new, the process reads them from the log segments up to the published end, checks each record's checksum and chain hash, and applies it to its memtable, as an open replays the log.
 - A process never reads a record past the published end, so it never sees a record that is still being appended or that a dead writer tore.
 - A process reads no segment past the one the published tail names, and a writer that takes the tail over, its own included, removes the segment after it, since a writer that died once it started that segment leaves it named for an LSN that the next writer appends to the segment before it.
@@ -150,7 +150,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - `position` catches up first, so it reports the end the side file publishes.
 - Catching up with a configuration record updates the process's term history and its writer's term, as `apply` does through `note_config`, so `changes_since`, `position`, and the next commit use the newest term of the session.
 - Catching up sets the writer's chain hash, last LSN, and last HLC from the last record it replays, so the next commit in that process follows the newest commit of every process and takes an HLC above it whatever the wall clocks say.
-- A process that finds a newer whole checkpoint's header in the side file adopts it before it reads the log, by loading that header's catalog and extent table and pointing new readers at its tree.
+- A process that finds a newer whole checkpoint's header in the side file adopts it once it has read every commit up to that checkpoint's LSN from the log, by loading that header's catalog and extent table and pointing new readers at its tree, so its view moves through each commit in turn.
 - Adopting a whole checkpoint's header moves the process's view to at least the checkpoint's LSN, since its tree holds every commit up to that LSN.
 - Adopting a whole checkpoint's header gives new readers a memtable that holds only the commits after the checkpoint's LSN, and readers that began before keep the old memtable and tree until they end.
 - A process adopts only whole checkpoints' headers, which are the only ones the session publishes, so it never loads a stage's tree.
@@ -158,10 +158,10 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows, a segment that another process is removing refuses access, and the process treats that refusal as a released segment.
 - A writer treats that refusal the same way, so on Windows a segment whose permissions deny this process reads as gone to followers and writers alike, rather than failing the open or the catch-up.
 - In a session, a process keeps every tombstone in its memtable until it adopts a checkpoint that covers it, since a checkpoint another process writes from its own frozen memtable may hold the key's older value.
-- A read-only process catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
+- Every process of a session catches up as a graph read begins, through the same path as `apply`, so the graph reloads the index definitions and drops its cached counts before any reader sees the new commits.
 - Catching up with any record another process wrote drops the graph's cached counts of column deltas before a reader begins a snapshot that holds the record, and a reader whose snapshot is older trusts none of the counts kept after that.
 - Tokens and label sets need no refresh, since a committed one never changes and a miss reads it from the table.
-- A read-only process runs the same catch-up from a thread of its own every 100 milliseconds, so an idle process adopts each new checkpoint within a bounded time and does not hold an old tree.
+- Every process of a session runs the same catch-up from a thread of its own every 100 milliseconds, so an idle process adopts each new checkpoint within a bounded time and does not hold an old tree.
 - That thread first checks, without the follow gate, whether the session published a commit or a checkpoint this process lacks, so an idle poll stalls no reader, and a catch-up that fails there makes the next read of the process run it again and fail with its error.
 - Every catch-up, on any thread, changes what a new reader reads only under the follow gate held exclusively, and then raises a follow epoch.
 - A catch-up raises the follow epoch whenever it applied a record or adopted a header, and whenever it fails, so a failure after part of the log was applied still makes readers reload the index definitions and drop their cached counts.
