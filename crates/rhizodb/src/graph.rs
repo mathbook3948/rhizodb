@@ -2554,6 +2554,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             |key, _| {
                 let group = match columns::parse_key(key)? {
                     columns::ColumnKey::Segment { group, .. }
+                    | columns::ColumnKey::Chunk { group, .. }
                     | columns::ColumnKey::Delta { group, .. } => group,
                 };
                 let orphan = match seen {

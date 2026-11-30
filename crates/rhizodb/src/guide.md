@@ -29,7 +29,7 @@ assert_eq!(result.rows(), [vec![Value::String("Grace".to_owned())]]);
 # Opening a database
 
 [`Database::open`] opens a file and creates it when there is none. A new file is written under a
-staging name beside it, synced, and linked into place, so a power loss during creation leaves
+staging name beside it, synced, and renamed into place, so a power loss during creation leaves
 either no file or a whole empty database. A file that is already open, in this process or
 another, fails to open with [`ErrorKind::DatabaseAlreadyOpen`], so two processes never write one
 file, unless every process that writes it opens it with [`OpenOptions::multi_process`], which
@@ -218,8 +218,8 @@ assert!(db.drop_index("faces")?);
 
 [`Database::backup_to`] copies the committed database into a new file while readers and writers
 carry on, from one snapshot, so the copy holds exactly the commits that finished before it
-began. The file is written under a staging name and linked into place, so its path holds either
-nothing or the whole copy, and an existing file is never replaced. Restoring a backup is opening
+began. The file is written under a staging name and moved into place without replacing a file,
+so its path holds either nothing or the whole copy, and an existing file is never replaced. Restoring a backup is opening
 the copy with [`Database::open`]. A backup opens only in a build that reads its storage format,
 which is the format of the build that wrote it or a newer one.
 
@@ -370,7 +370,10 @@ upgrades nothing, so it fails with
 [`ErrorKind::FormatUpgradePending`] until its writer's upgrade reaches it. Opening a file
 written by a newer version, or by a pre-release build in a format older than any this build
 upgrades, fails with [`ErrorKind::UnsupportedFormatVersion`]. An upgraded file cannot be
-opened by the older build again, so take a backup before upgrading the crate. Below
+opened by the older build again, so take a backup before upgrading the crate. The processes that
+have one file open at once, read-only ones included, run one build, since an open by a build with
+another format fails with [`ErrorKind::DatabaseAlreadyOpen`] while they hold the file, so upgrade
+them together. Below
 1.0, a release that changes the API or the format raises the minor version, and the changelog
 lists the change.
 
@@ -381,11 +384,11 @@ database file named after it with `-wal-` and a number, and a crash or power los
 keeps them. A crash while it runs leaves the database as it was either before or after the
 transaction, never with part of it. These guarantees hold for a file system that keeps synced
 writes, and no database can keep them on a disk that lies about syncing. A backup is synced
-before it is linked into place.
+before it is moved into place.
 
 Checkpoints write the log into the database file in the background and remove the log files
 they no longer need, and dropping the `Database` checkpoints the rest, which leaves the file
-alone. Until then the file holds only part of the commits, so copy a database that is open, or
+alone, unless another process still has the file open, to which it leaves its log. Until then the file holds only part of the commits, so copy a database that is open, or
 that closed without dropping its `Database`, with [`Database::backup_to`] rather than by
 copying its file.
 

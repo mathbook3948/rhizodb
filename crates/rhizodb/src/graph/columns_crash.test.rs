@@ -257,6 +257,37 @@ fn a_crash_inside_a_commit_that_folds_deltas_into_segments_leaves_the_graph_befo
     crash_at_every_operation(40, fold_deltas);
 }
 
+fn text_of(id: u64, length: usize) -> PropertyValue {
+    PropertyValue::String(format!("{id}:{}", "k".repeat(length))[..length].to_owned())
+}
+
+fn prepare_chunked(fs: &SimFs) -> Model {
+    let mut model = prepare(fs, 10);
+    let graph = open(fs);
+    let mut write = graph.write().unwrap();
+    for (id, length) in [(0, 1500), (2, 5000), (4, 20_000), (6, 70_000), (8, 3000)] {
+        set(&mut write, &mut model, id, "b", Some(text_of(id, length)));
+    }
+    write.commit().unwrap();
+    model
+}
+
+fn rechunk_values(write: &mut GraphTx<<TestStorage as Storage>::Write<'_>>, model: &mut Model) {
+    set(write, model, 0, "b", Some(text_of(100, 30_000)));
+    set(write, model, 2, "b", Some(text_of(102, 1200)));
+    set(write, model, 4, "b", Some(text_of(104, 70_000)));
+    set(write, model, 6, "b", Some(text_of(106, 4096)));
+    set(write, model, 8, "b", Some(PropertyValue::Integer(8)));
+    set(write, model, 10, "b", Some(text_of(110, 9000)));
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_crash_inside_a_commit_that_changes_how_many_chunks_values_take_leaves_the_graph_before_or_after_it()
+ {
+    crash_at_every_operation_from(prepare_chunked, rechunk_values);
+}
+
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn a_crash_inside_a_commit_that_rewrites_values_too_large_for_a_part_leaves_the_graph_before_or_after_it()

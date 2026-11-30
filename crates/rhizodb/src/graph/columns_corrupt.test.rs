@@ -147,7 +147,8 @@ fn corrupt_and_check<S: Storage>(
     );
     drop(read);
     let (group, token) = match columns::parse_key(key).unwrap() {
-        columns::ColumnKey::Segment { group, token, .. } => (group, token),
+        columns::ColumnKey::Segment { group, token, .. }
+        | columns::ColumnKey::Chunk { group, token, .. } => (group, token),
         columns::ColumnKey::Delta { group, .. } => {
             let read = graph.read().unwrap();
             (
@@ -198,7 +199,8 @@ fn the_healthy_graph_keeps_segments_and_deltas_in_both_groups() {
     let mut deltas = Vec::new();
     for (key, _) in column_entries(&read) {
         match columns::parse_key(&key).unwrap() {
-            columns::ColumnKey::Segment { group, segment, .. } => {
+            columns::ColumnKey::Segment { group, segment, .. }
+            | columns::ColumnKey::Chunk { group, segment, .. } => {
                 segments.insert((group, segment));
             }
             columns::ColumnKey::Delta { group, slot } => deltas.push((group, slot)),
@@ -247,12 +249,97 @@ fn a_cut_padded_or_emptied_column_entry_fails_reads_that_need_it() {
     }
 }
 
+fn chunked() -> (SimFs, Graph<TestStorage>, Model) {
+    let fs = SimFs::new();
+    let graph = open(&fs);
+    let mut model = Model::default();
+    let lengths = [1500, 3000, 5000, 1200, 20, 2600];
+    let mut write = graph.write().unwrap();
+    for id in 0..lengths.len() {
+        create(&mut write, &mut model, id % 2 == 0, values_of(id as u64));
+    }
+    write.commit().unwrap();
+    let mut write = graph.write().unwrap();
+    for (id, length) in lengths.into_iter().enumerate() {
+        let text = format!("{id}:{}", "k".repeat(length))[..length].to_owned();
+        set(
+            &mut write,
+            &mut model,
+            id as u64,
+            "b",
+            Some(PropertyValue::String(text)),
+        );
+    }
+    write.commit().unwrap();
+    check(&graph.read().unwrap(), &model).unwrap();
+    (fs, graph, model)
+}
+
+#[test]
+fn a_damaged_missing_or_stray_chunk_of_a_column_part_fails_reads_that_need_it() {
+    let (_fs, graph, model) = chunked();
+    let entries = column_entries(&graph.read().unwrap());
+    let chunked: Vec<&(Vec<u8>, Vec<u8>)> = entries
+        .iter()
+        .filter(|(key, value)| {
+            matches!(
+                columns::parse_key(key),
+                Ok(columns::ColumnKey::Chunk { .. })
+            ) || matches!(columns::chunks_of(value), Ok(Some(_)))
+        })
+        .collect();
+    assert!(
+        chunked.len() >= 8,
+        "the graph stores its long values in chunks"
+    );
+    for (key, value) in &chunked {
+        let mut flipped = value.clone();
+        let middle = flipped.len() / 2;
+        flipped[middle] ^= 0x01;
+        let later = matches!(
+            columns::parse_key(key),
+            Ok(columns::ColumnKey::Chunk { .. })
+        );
+        let changes = [
+            Some(Some(flipped)),
+            Some(Some(value[..value.len() / 2].to_vec())),
+            Some(Some(Vec::new())),
+            later.then_some(None),
+        ];
+        for changed in changes.into_iter().flatten() {
+            let failed = corrupt_and_check(&graph, &model, key, changed.as_deref());
+            assert!(failed > 0, "a damaged or missing {key:?} fails some read");
+        }
+        if let Some((_, other)) = chunked
+            .iter()
+            .find(|(held, bytes)| held != key && bytes != value)
+        {
+            let failed = corrupt_and_check(&graph, &model, key, Some(other));
+            assert!(failed > 0, "{key:?} holding another chunk fails some read");
+        }
+    }
+    let (head, count) = entries
+        .iter()
+        .find_map(|(key, value)| Some((key, columns::chunks_of(value).ok()??)))
+        .unwrap();
+    let stray = columns::chunk_key(head, count);
+    let failed = corrupt_and_check(&graph, &model, &stray, Some(b"stray"));
+    assert!(
+        failed > 0,
+        "a chunk past the last of {head:?} fails some read"
+    );
+}
+
 #[test]
 fn a_column_entry_stored_under_another_key_fails_reads_that_need_it() {
     let (_fs, graph, model) = healthy();
     let entries = column_entries(&graph.read().unwrap());
-    for (key, _) in entries.iter().step_by(3) {
-        for (_, other) in entries.iter().filter(|(held, _)| held != key).step_by(4) {
+    for (key, value) in entries.iter().step_by(3) {
+        for (_, other) in entries
+            .iter()
+            .filter(|(held, bytes)| held != key && bytes != value)
+            .step_by(4)
+        {
             let failed = corrupt_and_check(&graph, &model, key, Some(other));
             assert!(failed > 0, "{key:?} under another key fails some read");
         }

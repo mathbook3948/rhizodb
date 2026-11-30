@@ -30,6 +30,14 @@ pub(crate) const SEGMENT_KEY: usize = 17;
 /// engine packs four or more parts with their keys into each 4 KiB page instead of giving each
 /// one pages of its own.
 pub(crate) const PART_BYTES: usize = 992;
+/// The most bytes of a part stored in chunks. A part longer than `PART_BYTES` and at most this
+/// long is stored as chunks of at most `PART_BYTES` each, which the storage engine keeps in its
+/// pages beside other entries, and a longer part is stored whole, in blocks of its own.
+pub(crate) const CHUNKED_MOST: usize = 64 << 10;
+const CHUNKED: u8 = 0x80;
+/// The bytes before the part's own bytes in its first chunk: the marker and the number of chunks.
+pub(crate) const CHUNK_HEAD: usize = 2;
+const MOST_CHUNKS: usize = CHUNKED_MOST.div_ceil(PART_BYTES) + 1;
 /// The length of a delta key.
 pub(crate) const DELTA_KEY: usize = 11;
 const CHECKSUM_AT: usize = 1;
@@ -151,6 +159,140 @@ pub(crate) fn part_of_key(key: &[u8]) -> usize {
     key.last().map_or(0, |part| usize::from(*part))
 }
 
+/// The key of chunk `chunk`, from one, of the part stored under `key`.
+pub(crate) fn chunk_key(key: &[u8], chunk: usize) -> Vec<u8> {
+    let mut chunked = key.to_vec();
+    chunked.push(chunk as u8);
+    chunked
+}
+
+/// The entries that store the part `bytes` under `key`: the part itself, or, when it is longer
+/// than `PART_BYTES` and at most `CHUNKED_MOST`, its chunks, the first under `key` behind a
+/// marker and the number of chunks, and each other under [`chunk_key`].
+pub(crate) fn stored_entries(key: &[u8], bytes: Vec<u8>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    if bytes.len() <= PART_BYTES || bytes.len() > CHUNKED_MOST {
+        return vec![(key.to_vec(), bytes)];
+    }
+    let count = bytes.len().div_ceil(PART_BYTES);
+    let mut pieces = bytes.chunks(bytes.len().div_ceil(count));
+    let mut first = vec![CHUNKED, count as u8];
+    first.extend_from_slice(pieces.next().unwrap_or_default());
+    std::iter::once((key.to_vec(), first))
+        .chain(
+            pieces
+                .enumerate()
+                .map(|(index, piece)| (chunk_key(key, index + 1), piece.to_vec())),
+        )
+        .collect()
+}
+
+/// The number of chunks of a part whose first entry holds `bytes`, or `None` when the entry
+/// holds the part whole.
+pub(crate) fn chunks_of(bytes: &[u8]) -> Result<Option<usize>, GraphError> {
+    match bytes {
+        [CHUNKED, count, ..] if (2..=MOST_CHUNKS).contains(&usize::from(*count)) => {
+            Ok(Some(usize::from(*count)))
+        }
+        [CHUNKED, ..] => Err(UNKNOWN_LAYOUT),
+        _ => Ok(None),
+    }
+}
+
+/// Puts the parts stored in chunks back together, from the entries of a scan of the column
+/// table in key order.
+#[derive(Debug, Default)]
+pub(crate) struct Chunks {
+    pending: Option<Gathered>,
+}
+
+#[derive(Debug)]
+struct Gathered {
+    key: Vec<u8>,
+    count: usize,
+    next: usize,
+    bytes: Vec<u8>,
+}
+
+/// A part, whole, as a scan of the column table meets it: borrowed from the entry that holds it,
+/// or put together from its chunks.
+pub(crate) enum Whole<'e> {
+    Entry(&'e [u8], &'e [u8]),
+    Gathered(Vec<u8>, Vec<u8>),
+}
+
+impl Whole<'_> {
+    pub(crate) fn key(&self) -> &[u8] {
+        match self {
+            Whole::Entry(key, _) => key,
+            Whole::Gathered(key, _) => key,
+        }
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Whole::Entry(_, bytes) => bytes,
+            Whole::Gathered(_, bytes) => bytes,
+        }
+    }
+}
+
+const STRAY_CHUNK: GraphError =
+    GraphError::Corrupt("a chunk of a property column part lies apart from the rest of its part");
+
+impl Chunks {
+    /// Takes the next segment entry of the scan. It gives the part the entry completes, or none
+    /// while the chunks of a part are still to come.
+    pub(crate) fn take<'e>(
+        &mut self,
+        key: &'e [u8],
+        bytes: &'e [u8],
+    ) -> Result<Option<Whole<'e>>, GraphError> {
+        if let Ok(ColumnKey::Chunk { chunk, .. }) = parse_key(key) {
+            let Some(gathered) = self.pending.as_mut() else {
+                return Err(STRAY_CHUNK);
+            };
+            if gathered.next != chunk || !key.starts_with(&gathered.key) {
+                return Err(STRAY_CHUNK);
+            }
+            gathered.bytes.extend_from_slice(bytes);
+            gathered.next += 1;
+            if gathered.next < gathered.count {
+                return Ok(None);
+            }
+            let Gathered { key, bytes, .. } = self.pending.take().ok_or(STRAY_CHUNK)?;
+            return Ok(Some(Whole::Gathered(key, bytes)));
+        }
+        self.finish()?;
+        Ok(match chunks_of(bytes)? {
+            None => Some(Whole::Entry(key, bytes)),
+            Some(count) => {
+                self.pending = Some(Gathered {
+                    key: key.to_vec(),
+                    count,
+                    next: 1,
+                    bytes: bytes[CHUNK_HEAD..].to_vec(),
+                });
+                None
+            }
+        })
+    }
+
+    /// The key of the part whose chunks are still to come.
+    pub(crate) fn pending(&self) -> Option<&[u8]> {
+        self.pending
+            .as_ref()
+            .map(|gathered| gathered.key.as_slice())
+    }
+
+    /// Ends the scan, which must leave no part short of its chunks.
+    pub(crate) fn finish(&mut self) -> Result<(), GraphError> {
+        match self.pending.take() {
+            Some(_) => Err(STRAY_CHUNK),
+            None => Ok(()),
+        }
+    }
+}
+
 /// The prefix of every part of one segment.
 pub(crate) fn parts_prefix(group: u64, token: Token<PropertyKey>, segment: usize) -> SegmentKey {
     let key = segment_key(group, token, segment, 0);
@@ -210,6 +352,15 @@ pub(crate) enum ColumnKey {
     },
     /// The delta of the node in `slot` of `group`.
     Delta { group: u64, slot: usize },
+    /// Chunk `chunk`, from one, of a part of a segment stored in chunks, whose first chunk lies
+    /// under the part's own key.
+    Chunk {
+        group: u64,
+        token: Token<PropertyKey>,
+        segment: usize,
+        part: usize,
+        chunk: usize,
+    },
 }
 
 fn take_number(key: &[u8], at: &mut usize, most: usize) -> Option<u64> {
@@ -230,15 +381,26 @@ fn parse_segment_key(key: &[u8]) -> Option<ColumnKey> {
     let mut at = 1;
     let group = take_number(key, &mut at, 8)?;
     let token = u32::try_from(take_number(key, &mut at, 4)?).ok()?;
-    match key.get(at..)? {
-        &[segment, part]
-            if usize::from(segment) < SEGMENTS && usize::from(part) < SEGMENT_SLOTS =>
-        {
+    match *key.get(at..)? {
+        [segment, part] if usize::from(segment) < SEGMENTS && usize::from(part) < SEGMENT_SLOTS => {
             Some(ColumnKey::Segment {
                 group,
                 token: Token::new(token),
                 segment: usize::from(segment),
                 part: usize::from(part),
+            })
+        }
+        [segment, part, chunk]
+            if usize::from(segment) < SEGMENTS
+                && usize::from(part) < SEGMENT_SLOTS
+                && (1..MOST_CHUNKS).contains(&usize::from(chunk)) =>
+        {
+            Some(ColumnKey::Chunk {
+                group,
+                token: Token::new(token),
+                segment: usize::from(segment),
+                part: usize::from(part),
+                chunk: usize::from(chunk),
             })
         }
         _ => None,
@@ -478,7 +640,10 @@ fn crc(parts: &[&[u8]]) -> u32 {
 #[cfg(any(test, fuzzing))]
 pub(crate) fn reseal_for_fuzzing(key: &[u8], bytes: &mut [u8]) {
     if key.first() == Some(&SEGMENT_KIND) {
-        if bytes.len() >= KIND_AT {
+        if bytes.len() >= KIND_AT
+            && matches!(parse_key(key), Ok(ColumnKey::Segment { .. }))
+            && bytes.first() != Some(&CHUNKED)
+        {
             let sum = crc(&[key, &bytes[KIND_AT..]]);
             bytes[CHECKSUM_AT..KIND_AT].copy_from_slice(&sum.to_le_bytes());
         }

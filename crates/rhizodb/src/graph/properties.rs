@@ -17,6 +17,7 @@ use super::columns;
 use super::columns::Cached;
 use super::columns::Cell;
 use super::columns::Changes;
+use super::columns::Chunks;
 use super::columns::Column;
 use super::columns::ColumnId;
 use super::columns::ColumnKey;
@@ -151,24 +152,26 @@ impl<T: ReadTransaction> GraphTx<T> {
         to: usize,
     ) -> Result<Column, GraphError> {
         let mut column = Column::new();
+        let mut chunks = Chunks::default();
         self.transaction.visit_range(
             Table::NodeColumns,
             &columns::segment_key(group, token, from, 0),
             &columns::segment_key(group, token, to, 0),
             |key, value| {
-                match columns::parse_key(key)? {
-                    ColumnKey::Segment { segment, .. } => {
-                        column.insert(segment, Segment::load(key, value)?);
-                    }
-                    ColumnKey::Delta { .. } => {
-                        return Err(GraphError::Corrupt(
-                            "a property column delta lies among segments",
-                        ));
-                    }
+                if let ColumnKey::Delta { .. } = columns::parse_key(key)? {
+                    return Err(GraphError::Corrupt(
+                        "a property column delta lies among segments",
+                    ));
+                }
+                if let Some(whole) = chunks.take(key, value)?
+                    && let ColumnKey::Segment { segment, .. } = columns::parse_key(whole.key())?
+                {
+                    column.insert(segment, Segment::load(whole.key(), whole.bytes())?);
                 }
                 Ok::<(), GraphError>(())
             },
         )?;
+        chunks.finish()?;
         Ok(column)
     }
 
@@ -264,29 +267,63 @@ impl<T: ReadTransaction> GraphTx<T> {
         let segment = slot / SEGMENT_SLOTS;
         let at = slot % SEGMENT_SLOTS;
         let key = columns::segment_key(group, token, segment, 0);
-        let first = self
-            .transaction
-            .get_with(Table::NodeColumns, &key, |bytes| {
-                let part = SegmentRef::parse(&key, bytes)?;
-                Ok::<_, GraphError>(match part.part_of(at) {
-                    0 => Ok(read(part.cell_at(at)?)?),
-                    other => Err(other),
-                })
-            })?;
+        let first = self.with_part(&key, |bytes| {
+            let part = SegmentRef::parse(&key, bytes)?;
+            Ok::<_, GraphError>(match part.part_of(at) {
+                0 => Ok(read(part.cell_at(at)?)?),
+                other => Err(other),
+            })
+        })?;
         let part = match first {
             None => return read(None),
             Some(Ok(done)) => return Ok(done),
             Some(Err(part)) => part,
         };
         let key = columns::segment_key(group, token, segment, part);
-        match self
-            .transaction
-            .get_with(Table::NodeColumns, &key, |bytes| {
-                read(SegmentRef::parse(&key, bytes)?.cell_at(at)?)
-            })? {
+        match self.with_part(&key, |bytes| {
+            read(SegmentRef::parse(&key, bytes)?.cell_at(at)?)
+        })? {
             Some(done) => Ok(done),
             None => read(None),
         }
+    }
+
+    fn with_part<R>(
+        &self,
+        key: &[u8],
+        read: impl FnOnce(&[u8]) -> Result<R, GraphError>,
+    ) -> Result<Option<R>, GraphError> {
+        let mut read = Some(read);
+        let first = self
+            .transaction
+            .get_with(Table::NodeColumns, key, |bytes| {
+                Ok::<_, GraphError>(match columns::chunks_of(bytes)? {
+                    None => Ok(read.take().ok_or(STRAY_READ)?(bytes)?),
+                    Some(_) => Err(bytes.to_vec()),
+                })
+            })?;
+        let first = match first {
+            None => return Ok(None),
+            Some(Ok(done)) => return Ok(Some(done)),
+            Some(Err(first)) => first,
+        };
+        let mut chunks = Chunks::default();
+        chunks.take(key, &first)?;
+        let mut whole = None;
+        self.transaction.visit_range(
+            Table::NodeColumns,
+            &columns::chunk_key(key, 1),
+            &columns::chunk_key(key, u8::MAX.into()),
+            |chunk, bytes| {
+                if let Some(part) = chunks.take(chunk, bytes)? {
+                    whole = Some(part.bytes().to_vec());
+                }
+                Ok::<(), GraphError>(())
+            },
+        )?;
+        chunks.finish()?;
+        let whole = whole.ok_or(STRAY_READ)?;
+        Ok(Some(read.take().ok_or(STRAY_READ)?(&whole)?))
     }
 
     fn segment_value(
@@ -428,12 +465,14 @@ impl<T: ReadTransaction> GraphTx<T> {
                 &columns::segment_key(group, from, 0, 0),
                 &end,
                 |key, _| match columns::parse_key(key)? {
-                    ColumnKey::Segment { token, .. } if token.id() < from.id() => {
+                    ColumnKey::Segment { token, .. } | ColumnKey::Chunk { token, .. }
+                        if token.id() < from.id() =>
+                    {
                         Err(Visit::Failed(GraphError::Corrupt(
                             "a property column segment lies before the key its scan began at",
                         )))
                     }
-                    ColumnKey::Segment { token, .. } => {
+                    ColumnKey::Segment { token, .. } | ColumnKey::Chunk { token, .. } => {
                         keys.push(token);
                         next = token.id().checked_add(1).map(Token::new);
                         Err(Visit::Stop)
@@ -800,6 +839,143 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(writes)
     }
 
+    fn stored_part(&self, key: &[u8]) -> Result<Option<StoredPart>, GraphError> {
+        let first = self
+            .transaction
+            .get_with(Table::NodeColumns, key, |bytes| {
+                Ok::<_, GraphError>(match columns::chunks_of(bytes)? {
+                    None => (1, bytes.to_vec()),
+                    Some(count) => (count, bytes[columns::CHUNK_HEAD..].to_vec()),
+                })
+            })?;
+        let Some((count, mut bytes)) = first else {
+            return Ok(None);
+        };
+        let mut entries = vec![key.to_vec()];
+        if count > 1 {
+            self.transaction.visit_range(
+                Table::NodeColumns,
+                &columns::chunk_key(key, 1),
+                &columns::chunk_key(key, count),
+                |chunk, held| {
+                    if chunk.len() != key.len() + 1
+                        || usize::from(chunk[key.len()]) != entries.len()
+                    {
+                        return Err(STRAY_READ);
+                    }
+                    entries.push(chunk.to_vec());
+                    bytes.extend_from_slice(held);
+                    Ok(())
+                },
+            )?;
+            if entries.len() != count {
+                return Err(STRAY_READ);
+            }
+        }
+        Ok(Some(StoredPart {
+            key: key.to_vec(),
+            length: bytes.len(),
+            bytes: Some(bytes),
+            entries,
+            count,
+        }))
+    }
+
+    fn holds_large_besides(
+        &self,
+        group: u64,
+        token: Token<PropertyKey>,
+        segment: usize,
+        changed: &impl Fn(&[u8]) -> bool,
+    ) -> Result<bool, GraphError> {
+        let found = self.transaction.visit_prefix_peek(
+            Table::NodeColumns,
+            &columns::parts_prefix(group, token, segment),
+            |key, peek| {
+                let large = match peek {
+                    Peek::Apart(length) => length > PART_BYTES,
+                    Peek::Bytes(bytes) => {
+                        bytes.len() > PART_BYTES || matches!(columns::chunks_of(bytes), Ok(Some(_)))
+                    }
+                };
+                if large
+                    && matches!(columns::parse_key(key), Ok(ColumnKey::Segment { .. }))
+                    && !changed(key)
+                {
+                    return Err(Visit::Stop);
+                }
+                Ok(())
+            },
+        );
+        match found {
+            Ok(()) => Ok(false),
+            Err(Visit::Stop) => Ok(true),
+            Err(Visit::Failed(error)) => Err(error),
+        }
+    }
+
+    fn stored_parts(
+        &self,
+        group: u64,
+        token: Token<PropertyKey>,
+        segment: usize,
+        wanted: impl Fn(&[u8]) -> bool,
+    ) -> Result<Vec<StoredPart>, GraphError> {
+        let mut stored: Vec<StoredPart> = Vec::new();
+        let mut owed = 0;
+        self.transaction.visit_prefix_peek(
+            Table::NodeColumns,
+            &columns::parts_prefix(group, token, segment),
+            |key, peek| {
+                match columns::parse_key(key)? {
+                    ColumnKey::Chunk { .. } => {
+                        let part = stored.last_mut().filter(|_| owed > 0).ok_or(STRAY_READ)?;
+                        if !key.starts_with(&part.key) || part.entries.len() + owed != part.count {
+                            return Err(STRAY_READ);
+                        }
+                        owed -= 1;
+                        part.entries.push(key.to_vec());
+                        let Peek::Bytes(bytes) = peek else {
+                            return Err(STRAY_READ);
+                        };
+                        part.length += bytes.len();
+                        if let Some(held) = part.bytes.as_mut() {
+                            held.extend_from_slice(bytes);
+                        }
+                    }
+                    _ => {
+                        if owed > 0 {
+                            return Err(STRAY_READ);
+                        }
+                        let (count, length, bytes) = match peek {
+                            Peek::Apart(length) => (1, length, None),
+                            Peek::Bytes(bytes) => match columns::chunks_of(bytes)? {
+                                None => (1, bytes.len(), wanted(key).then(|| bytes.to_vec())),
+                                Some(count) => {
+                                    let body = &bytes[columns::CHUNK_HEAD..];
+                                    (count, body.len(), wanted(key).then(|| body.to_vec()))
+                                }
+                            },
+                        };
+                        owed = count - 1;
+                        stored.push(StoredPart {
+                            key: key.to_vec(),
+                            length,
+                            bytes,
+                            entries: vec![key.to_vec()],
+                            count,
+                        });
+                    }
+                }
+                Ok::<(), GraphError>(())
+            },
+        )?;
+        if owed > 0 {
+            return Err(STRAY_READ);
+        }
+        Ok(stored)
+    }
+
     fn rewrite_segment(
         &self,
         group: u64,
@@ -808,90 +984,73 @@ impl<T: ReadTransaction> GraphTx<T> {
         changes: &SegmentChanges<'_>,
         writes: &mut Vec<ColumnWrite>,
     ) -> Result<(), GraphError> {
-        let mut stored: Vec<StoredPart> = Vec::new();
-        self.transaction.visit_prefix_peek(
-            Table::NodeColumns,
-            &columns::parts_prefix(group, token, segment),
-            |key, peek| {
-                stored.push(match peek {
-                    Peek::Bytes(bytes) => StoredPart {
-                        key: key.to_vec(),
-                        length: bytes.len(),
-                        bytes: Some(bytes.to_vec()),
-                    },
-                    Peek::Apart(length) => StoredPart {
-                        key: key.to_vec(),
-                        length,
-                        bytes: None,
-                    },
-                });
-                Ok::<(), GraphError>(())
-            },
-        )?;
-        let alone = match stored.first() {
-            Some(first) if columns::part_of_key(&first.key) == 0 => match &first.bytes {
-                Some(bytes) => SegmentRef::parse(&first.key, bytes)?.span() == 1,
-                None if first.length > PART_BYTES => true,
-                None => self
-                    .transaction
-                    .get_with(Table::NodeColumns, &first.key, |bytes| {
-                        Ok::<bool, GraphError>(SegmentRef::parse(&first.key, bytes)?.span() == 1)
-                    })?
-                    .ok_or(GraphError::Corrupt("a property column part vanished"))?,
-            },
-            _ => false,
-        };
         let changed = |key: &[u8]| {
             let at = columns::part_of_key(key);
             changes.binary_search_by_key(&at, |(held, _)| *held).is_ok()
         };
+        let first_key = columns::segment_key(group, token, segment, 0);
+        let mut alone = false;
+        self.transaction.visit_range_peek(
+            Table::NodeColumns,
+            &first_key,
+            &columns::chunk_key(&first_key, 0),
+            |key, peek| {
+                alone = match peek {
+                    Peek::Apart(length) if length > PART_BYTES => true,
+                    Peek::Apart(_) => self
+                        .with_part(key, |bytes| Ok(SegmentRef::parse(key, bytes)?.span() == 1))?
+                        .unwrap_or(false),
+                    Peek::Bytes(bytes) => match columns::chunks_of(bytes)? {
+                        Some(_) => true,
+                        None => SegmentRef::parse(key, bytes)?.span() == 1,
+                    },
+                };
+                Ok::<(), GraphError>(())
+            },
+        )?;
         if alone
             && (changes
                 .iter()
                 .any(|(_, cell)| cell.as_ref().is_some_and(columns::stands_alone))
-                || stored
-                    .iter()
-                    .any(|part| part.length > PART_BYTES && !changed(&part.key)))
+                || self.holds_large_besides(group, token, segment, &changed)?)
         {
             for (at, cell) in changes {
                 let key = columns::segment_key(group, token, segment, *at);
-                let held = stored.iter().find(|part| *part.key == *key);
+                let held = self.stored_part(&key)?;
+                let held = held.as_ref();
                 let bytes = match cell {
                     Some(cell) => columns::encode_part(&key, 1, &[(*at, *cell)])?,
                     None if *at == 0 => columns::encode_part(&key, 1, &[])?,
                     None => {
-                        if held.is_some() {
-                            writes.push(ColumnWrite::Delete(key.to_vec()));
+                        if let Some(part) = held {
+                            part.delete(writes);
                         }
                         continue;
                     }
                 };
-                if held.is_none_or(|part| part.bytes.as_ref() != Some(&bytes)) {
-                    writes.push(ColumnWrite::Put(key.to_vec(), bytes));
-                }
+                put_part(writes, held, &key, bytes);
             }
             return Ok(());
         }
-        let mut loaded = Vec::with_capacity(stored.len());
+        let mut stored =
+            self.stored_parts(group, token, segment, |key| !(alone && changed(key)))?;
+        for part in &mut stored {
+            if part.bytes.is_none() && !(alone && changed(&part.key)) {
+                part.bytes = Some(
+                    self.with_part(&part.key, |bytes| Ok(bytes.to_vec()))?
+                        .ok_or(GraphError::Corrupt("a property column part vanished"))?,
+                );
+            }
+        }
+        let mut cells = Vec::new();
         for part in &stored {
             if alone && changed(&part.key) {
                 continue;
             }
-            match &part.bytes {
-                Some(bytes) => loaded.push((part.key.as_slice(), bytes.clone())),
-                None => {
-                    let bytes = self
-                        .transaction
-                        .get(Table::NodeColumns, &part.key)?
-                        .ok_or(GraphError::Corrupt("a property column part vanished"))?;
-                    loaded.push((part.key.as_slice(), bytes));
+            if let Some(bytes) = &part.bytes {
+                for cell in SegmentRef::parse(&part.key, bytes)?.cells() {
+                    cells.push(cell?);
                 }
-            }
-        }
-        let mut cells = Vec::new();
-        for (key, bytes) in &loaded {
-            for cell in SegmentRef::parse(key, bytes)?.cells() {
-                cells.push(cell?);
             }
         }
         let parts = columns::encode_segment(
@@ -902,25 +1061,50 @@ impl<T: ReadTransaction> GraphTx<T> {
         )?;
         for part in &stored {
             if !parts.iter().any(|(key, _)| **key == *part.key) {
-                writes.push(ColumnWrite::Delete(part.key.clone()));
+                part.delete(writes);
             }
         }
         for (key, bytes) in parts {
-            let same = stored
-                .iter()
-                .any(|part| *part.key == *key && part.bytes.as_ref() == Some(&bytes));
-            if !same {
-                writes.push(ColumnWrite::Put(key.to_vec(), bytes));
-            }
+            let held = stored.iter().find(|part| *part.key == *key);
+            put_part(writes, held, &key, bytes);
         }
         Ok(())
     }
 }
 
+fn put_part(writes: &mut Vec<ColumnWrite>, held: Option<&StoredPart>, key: &[u8], bytes: Vec<u8>) {
+    if held.is_some_and(|part| part.bytes.as_ref() == Some(&bytes)) {
+        return;
+    }
+    let entries = columns::stored_entries(key, bytes);
+    if let Some(part) = held {
+        for stale in &part.entries {
+            if !entries.iter().any(|(entry, _)| entry == stale) {
+                writes.push(ColumnWrite::Delete(stale.clone()));
+            }
+        }
+    }
+    writes.extend(
+        entries
+            .into_iter()
+            .map(|(entry, bytes)| ColumnWrite::Put(entry, bytes)),
+    );
+}
+
+const STRAY_READ: GraphError = GraphError::Corrupt("a property column part is short of its chunks");
+
 struct StoredPart {
     key: Vec<u8>,
     length: usize,
     bytes: Option<Vec<u8>>,
+    entries: Vec<Vec<u8>>,
+    count: usize,
+}
+
+impl StoredPart {
+    fn delete(&self, writes: &mut Vec<ColumnWrite>) {
+        writes.extend(self.entries.iter().cloned().map(ColumnWrite::Delete));
+    }
 }
 
 type SegmentChanges<'a> = Vec<(usize, Option<Cell<'a>>)>;

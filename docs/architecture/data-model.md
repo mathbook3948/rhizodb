@@ -100,6 +100,10 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A part stays small enough that the storage engine packs four or more parts with their keys into one page, so no stored value spans a page and reading one value copies little.
 - A segment that does not fit one part is split into parts that each cover the same run of slots, the longest run under which every part fits, with the last part ending at the end of the segment.
 - A part records the run of slots each part of its segment covers, and the first part of a split segment is stored even without values, so a reader finds the part that holds a slot with at most two reads.
+- A part longer than a part may be and at most 64 KiB is stored as chunks of even size, each no longer than a part may be, the first under the part's key behind a marker byte no layout version takes and the number of chunks, and each other under the part's key and its index, so the storage engine packs a value of a few KiB into its pages instead of rounding it up to whole blocks of its own.
+- A longer part is stored whole, where the blocks it takes cost a small share of its size.
+- A reader takes a part stored whole under its key and one stored in chunks alike, so a file that earlier builds wrote keeps its parts until a write changes them.
+- The part's checksum covers its bytes put back together, so a missing, stray, reordered, or damaged chunk is reported as corruption.
 - A part holds a presence bitmap of its slots and the values of the present slots in slot order.
 - A part whose values all have one type stores them in that type's encoding: booleans as bits, integers and floats as eight bytes each, strings as end offsets and one byte heap.
 - A part whose values differ in type, or are of another type, stores each value in its tagged value encoding.

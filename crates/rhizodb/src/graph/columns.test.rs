@@ -1172,3 +1172,83 @@ fn loaded_deltas_are_found_by_slot() {
         assert!(find_delta(&deltas, slot).is_none());
     }
 }
+
+#[test]
+fn a_part_longer_than_a_part_and_at_most_the_chunked_limit_is_stored_in_even_chunks() {
+    let key = segment_key(3, Token::new(7), 2, 5);
+    for length in [
+        1,
+        PART_BYTES,
+        PART_BYTES + 1,
+        1500,
+        4096,
+        CHUNKED_MOST,
+        CHUNKED_MOST + 1,
+    ] {
+        let bytes: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
+        let entries = stored_entries(&key, bytes.clone());
+        let chunked = length > PART_BYTES && length <= CHUNKED_MOST;
+        assert_eq!(entries.len() > 1, chunked, "{length} bytes");
+        assert_eq!(entries[0].0, key.to_vec());
+        for (at, (entry, held)) in entries.iter().enumerate() {
+            assert!(
+                !chunked || held.len() <= PART_BYTES + CHUNK_HEAD,
+                "{length}: chunk {at}"
+            );
+            if at > 0 {
+                assert_eq!(*entry, chunk_key(&key, at));
+                assert!(
+                    matches!(parse_key(entry), Ok(ColumnKey::Chunk { chunk, .. }) if chunk == at)
+                );
+            }
+        }
+        if chunked {
+            let sizes: Vec<usize> = entries.iter().skip(1).map(|(_, held)| held.len()).collect();
+            let least = sizes.iter().min().copied().unwrap_or(0);
+            assert!(
+                entries[0].1.len() - CHUNK_HEAD - least < entries.len(),
+                "{length}: even chunks"
+            );
+        }
+        let mut chunks = Chunks::default();
+        let mut wholes = Vec::new();
+        for (entry, held) in &entries {
+            if let Some(whole) = chunks.take(entry, held).unwrap() {
+                wholes.push((whole.key().to_vec(), whole.bytes().to_vec()));
+            }
+        }
+        chunks.finish().unwrap();
+        assert_eq!(wholes, vec![(key.to_vec(), bytes)], "{length} bytes");
+    }
+}
+
+#[test]
+fn a_chunk_out_of_order_missing_or_after_a_whole_part_is_corruption() {
+    let key = segment_key(0, Token::new(1), 0, 3);
+    let entries = stored_entries(&key, vec![9; 3000]);
+    assert_eq!(entries.len(), 4);
+    let fails = |order: &[usize], finish: bool| {
+        let mut chunks = Chunks::default();
+        for at in order {
+            let (entry, held) = &entries[*at];
+            if chunks.take(entry, held).is_err() {
+                return true;
+            }
+        }
+        finish && chunks.finish().is_err()
+    };
+    assert!(!fails(&[0, 1, 2, 3], true));
+    assert!(fails(&[0, 2, 1, 3], true), "out of order");
+    assert!(fails(&[0, 1, 3], true), "missing");
+    assert!(fails(&[0, 1, 2], true), "short at the end");
+    assert!(fails(&[1, 2, 3], true), "with no first chunk");
+    let whole = stored_entries(&key, vec![9; 10]);
+    let mut chunks = Chunks::default();
+    assert!(chunks.take(&whole[0].0, &whole[0].1).unwrap().is_some());
+    assert!(
+        chunks.take(&entries[1].0, &entries[1].1).is_err(),
+        "after a whole part"
+    );
+    assert!(chunks_of(&[0x80, 1]).is_err(), "one chunk");
+    assert!(chunks_of(&[0x80]).is_err(), "no count");
+}

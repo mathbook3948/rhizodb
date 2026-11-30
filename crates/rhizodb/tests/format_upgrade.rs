@@ -4,6 +4,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use rhizodb::Database;
+use rhizodb::Parameters;
 use rhizodb::Value;
 use support::*;
 
@@ -623,5 +624,44 @@ fn a_database_of_release_zero_one_moves_to_engine_minor_five_and_the_current_gra
             .1;
         assert_ne!(&std::fs::read(&path).unwrap(), original, "{fixture}");
         assert_eq!(release_fixture_files(fixture), originals, "{fixture}");
+    }
+}
+
+#[test]
+fn a_database_of_release_zero_two_one_rewrites_its_long_values_after_the_upgrade() {
+    for fixture in RELEASE_ZERO_TWO_ONE {
+        let directory = tempfile::tempdir().unwrap();
+        let path = copy_of_release_fixture(fixture, directory.path());
+        let text = |round: usize, length: usize| {
+            Value::String(format!("{round}:{}", "w".repeat(length))[..length].to_owned())
+        };
+        let long = |db: &Database| {
+            db.execute("MATCH (v:Values) RETURN v.long", &Parameters::new())
+                .unwrap()
+                .rows()[0][0]
+                .clone()
+        };
+        {
+            let db = Database::open(&path).unwrap();
+            assert_eq!(
+                long(&db),
+                Value::String("long text ".repeat(400)),
+                "{fixture}"
+            );
+            db.check().unwrap();
+            for (round, length) in [1500, 70_000, 4096, 12, 9000].into_iter().enumerate() {
+                let mut parameters = Parameters::new();
+                parameters.insert("long", text(round, length));
+                db.execute("MATCH (v:Values) SET v.long = $long", &parameters)
+                    .unwrap();
+                assert_eq!(long(&db), text(round, length), "{fixture} round {round}");
+                db.check().unwrap();
+                db.compact().unwrap();
+                db.check().unwrap();
+            }
+        }
+        let db = Database::open(&path).unwrap();
+        assert_eq!(long(&db), text(4, 9000), "{fixture} reopened");
+        db.check().unwrap();
     }
 }

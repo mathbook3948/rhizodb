@@ -34,7 +34,8 @@ Writes from several processes of one machine to one database file, relationships
   - The processes of a session share the replication role and the acknowledged peers. `Database::promote`, `Database::demote`, and a newer term from `Database::changes_since` or `Database::acknowledge` in any process take or refuse local writes in every process from its next commit on, and a peer acknowledged in any process keeps the log from the checkpoints of every process.
   - `Database::position`, `Database::history`, `Database::compare_lineage`, and `Database::changes_since` wait for a catch-up of their process that is running, so they never report a log position with the term history from before it.
   - It needs a local file system with byte-range locks and shared mappings, and a directory that can hold the side file, or the open fails with `ErrorKind::Storage`.
-- `ErrorKind::TooManyProcesses`: an open found every slot of the file's multi-process session taken.
+  - Every process of a session runs a build with the same graph format, engine format, and tokenizer. An open by a process of another build, read-only ones included, fails with `ErrorKind::DatabaseAlreadyOpen` while the session holds the file, so upgrade every process that shares one file together.
+- `ErrorKind::TooManyProcesses`: an open found all 128 slots of the file's multi-process session taken.
 - `ErrorKind::ImportIncomplete`: an import into the file began and never finished, as the entry under Fixed describes.
 - `OpenOptions::cache_bytes`: sets how many bytes the cache of pages and long values may hold, 1 GiB by default. An in-memory database keeps that cache on the heap beside its file, its log, and its memtables, so lowering it bounds the memory an in-memory database takes under sustained writes.
 - `OpenOptions::max_query_bytes`: how many bytes of rows one query may hold at once, 1 GiB by default. A query that would hold more fails with the new `ErrorKind::QueryMemoryExceeded`, and a write query rolls back, instead of the host process aborting once memory runs out.
@@ -64,6 +65,7 @@ Writes from several processes of one machine to one database file, relationships
 
 ### Fixed
 
+- Node property values a little over 1 KiB, up to 64 KiB, now take close to their own size in the file. Each was stored in whole 4 KiB blocks of its own, and they are now stored in pieces beside other entries. Values that earlier releases stored keep their form until they are next written.
 - Setting node properties to values of about 1 KiB and up, one node at a time, no longer leaves the file holding up to twice their size even after `Database::compact`. Each changed value was kept beside the one it replaced until 64 nodes of its row group had changed, and a large value now replaces the old one in place.
 - `Database::install_snapshot` and `OpenOptions::install_snapshot` on Windows keep the old database locked until the snapshot replaces it. Before, they released it first, so another process could open the old file and then have it replaced underneath it. Such an open now fails with `ErrorKind::DatabaseAlreadyOpen`, as on other platforms.
 - A file holding values longer than half an extent no longer grows to several times their size, and `Database::compact` run again at once no longer grows the file. A value longer than half an extent now takes an extent of its own without sealing the open one, and a compaction's first copy, while its process is alone in its session and holds no older state, lands above all old data so its second fills the file from its first slot.
