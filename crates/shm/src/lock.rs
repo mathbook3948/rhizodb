@@ -183,6 +183,7 @@ mod sys {
     use windows_sys::Win32::Storage::FileSystem::LOCKFILE_FAIL_IMMEDIATELY;
     use windows_sys::Win32::Storage::FileSystem::LockFileEx;
     use windows_sys::Win32::Storage::FileSystem::UnlockFileEx;
+    use windows_sys::Win32::System::IO::GetOverlappedResult;
     use windows_sys::Win32::System::IO::OVERLAPPED;
 
     use super::Lock;
@@ -192,6 +193,35 @@ mod sys {
         overlapped.Anonymous.Anonymous.Offset = offset as u32;
         overlapped.Anonymous.Anonymous.OffsetHigh = (offset >> 32) as u32;
         overlapped
+    }
+
+    // ast-grep-ignore
+    // A handle opened for overlapped I/O may leave the call pending with the system still writing `overlapped`, so the call waits for its outcome before `overlapped` goes out of scope.
+    fn settle(file: &File, done: i32, overlapped: &mut OVERLAPPED) -> io::Result<()> {
+        if done != 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error().map(|code| code as u32) != Some(ERROR_IO_PENDING) {
+            return Err(error);
+        }
+        let mut moved = 0;
+        // SAFETY: the handle is open for as long as `file` is borrowed, and `overlapped` is the
+        // structure of the call still pending on it, which lives until this call has waited for
+        // that operation to end, so the system writes it no more once it returns.
+        let finished = unsafe {
+            GetOverlappedResult(
+                file.as_raw_handle() as HANDLE,
+                overlapped,
+                &raw mut moved,
+                1,
+            )
+        };
+        if finished == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
     }
 
     pub(super) fn lock(
@@ -209,9 +239,9 @@ mod sys {
             flags |= LOCKFILE_FAIL_IMMEDIATELY;
         }
         let mut overlapped = overlapped(offset);
-        // SAFETY: the handle is open for as long as `file` is borrowed, and std opens files for
-        // synchronous I/O, so the call returns only once the lock is taken or refused and
-        // `overlapped` outlives every use the system makes of it.
+        // SAFETY: the handle is open for as long as `file` is borrowed, and `overlapped` lives
+        // until `settle` has waited for any part of the call still pending on a handle opened
+        // for overlapped I/O, so it outlives every use the system makes of it.
         let locked = unsafe {
             LockFileEx(
                 file.as_raw_handle() as HANDLE,
@@ -222,19 +252,23 @@ mod sys {
                 &raw mut overlapped,
             )
         };
-        if locked != 0 {
-            return Ok(true);
-        }
-        let error = io::Error::last_os_error();
-        match error.raw_os_error().map(|code| code as u32) {
-            Some(ERROR_LOCK_VIOLATION | ERROR_IO_PENDING) if !wait => Ok(false),
-            _ => Err(error),
+        match settle(file, locked, &mut overlapped) {
+            Ok(()) => Ok(true),
+            Err(error)
+                if !wait
+                    && error.raw_os_error().map(|code| code as u32)
+                        == Some(ERROR_LOCK_VIOLATION) =>
+            {
+                Ok(false)
+            }
+            Err(error) => Err(error),
         }
     }
 
     pub(super) fn unlock(file: &File, offset: u64, len: u64) -> io::Result<()> {
         let mut overlapped = overlapped(offset);
-        // SAFETY: as in `lock`, the handle is open and the call is synchronous.
+        // SAFETY: as in `lock`, the handle is open and `settle` waits for any part of the call
+        // still pending before `overlapped` goes out of scope.
         let unlocked = unsafe {
             UnlockFileEx(
                 file.as_raw_handle() as HANDLE,
@@ -244,11 +278,7 @@ mod sys {
                 &raw mut overlapped,
             )
         };
-        if unlocked == 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            Ok(())
-        }
+        settle(file, unlocked, &mut overlapped)
     }
 
     pub(super) fn held_elsewhere(

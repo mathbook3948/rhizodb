@@ -186,3 +186,39 @@ fn proc_is_not_local_and_dev_shm_is() {
         assert!(rhizodb_shm::is_local(&open(&dir.path().join("here"))).unwrap());
     }
 }
+
+// ast-grep-ignore
+// A handle opened for overlapped I/O may leave a lock call pending, which must still take, refuse, and release the lock as a synchronous handle does, without returning while the system still writes the call's structure.
+#[cfg(windows)]
+#[test]
+fn locks_through_handles_opened_for_overlapped_io_take_refuse_and_release_ranges() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overlapped");
+    let open_overlapped = || {
+        Arc::new(
+            File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .custom_flags(FILE_FLAG_OVERLAPPED)
+                .open(&path)
+                .unwrap(),
+        )
+    };
+    let first = open_overlapped();
+    let second = open_overlapped();
+    for _ in 0..64 {
+        rhizodb_shm::lock(&first, 4, 2, Lock::Exclusive).unwrap();
+        assert!(!try_lock(&second, 5, 1, Lock::Shared).unwrap());
+        assert!(rhizodb_shm::held_elsewhere(&second, 4, 1, Lock::Shared).unwrap());
+        rhizodb_shm::downgrade(&first, 4, 2).unwrap();
+        assert!(try_lock(&second, 4, 2, Lock::Shared).unwrap());
+        rhizodb_shm::unlock(&second, 4, 2).unwrap();
+        rhizodb_shm::unlock(&first, 4, 2).unwrap();
+        assert!(try_lock(&second, 4, 2, Lock::Exclusive).unwrap());
+        rhizodb_shm::unlock(&second, 4, 2).unwrap();
+    }
+}
