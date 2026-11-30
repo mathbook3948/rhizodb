@@ -106,6 +106,9 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     pub(crate) held: Cell<usize>,
     /// Every byte [`Env::charge`] counted, which it never takes back.
     pub(crate) charged: Cell<usize>,
+    /// How many bytes the last `LET`, filter, or plain projection added to or took from the rows it read, so the
+    /// next look at the query's rows adds that to what they held instead of counting them again.
+    pub(crate) changed: Cell<Option<isize>>,
     /// The steps of work until the query next looks at whether it must stop.
     pub(crate) ticks: Cell<u32>,
 }
@@ -198,6 +201,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             streaming: Cell::new(0),
             held: Cell::new(0),
             charged: Cell::new(0),
+            changed: Cell::new(None),
             ticks: super::stop::first_steps(),
         }
     }
