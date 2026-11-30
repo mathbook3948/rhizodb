@@ -1054,3 +1054,34 @@ fn rewriting_large_values_node_by_node_keeps_one_copy_of_each_through_a_compacti
     }
     db.check().unwrap();
 }
+
+#[test]
+fn values_a_little_longer_than_a_part_take_close_to_their_size_after_a_compaction() {
+    const NODES: i64 = 2000;
+    let live = |length: usize| {
+        let fs = SimFs::new();
+        let db = inline(&fs).unwrap();
+        let values: Vec<Value> = (0..NODES)
+            .map(|node| {
+                Value::String(format!("{node}:{}", "v".repeat(length))[..length].to_owned())
+            })
+            .collect();
+        db.execute(
+            "UNWIND $values AS v INSERT (:B {v: v})",
+            &parameters(&[("values", Value::List(values))]),
+        )
+        .unwrap();
+        db.compact().unwrap();
+        db.check().unwrap();
+        db.stats().unwrap().live_bytes
+    };
+    let bare = live(8);
+    for length in [1500, 4096] {
+        let held = live(length) - bare;
+        let values = NODES as u64 * length as u64;
+        assert!(
+            held * 5 <= values * 7,
+            "{held} live bytes for {values} bytes of values of {length} bytes"
+        );
+    }
+}

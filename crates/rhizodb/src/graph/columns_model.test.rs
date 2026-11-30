@@ -504,6 +504,7 @@ fn stored(read: &GraphTx<impl ReadTransaction>) -> Stored {
             columns::ColumnKey::Delta { group, .. } => {
                 *stored.deltas.entry(group).or_default() += 1;
             }
+            columns::ColumnKey::Chunk { .. } => {}
         }
     }
     stored
@@ -515,16 +516,20 @@ fn segment_values(
     token: Token<PropertyKey>,
 ) -> usize {
     let mut held = 0;
+    let mut chunks = columns::Chunks::default();
     for (key, value) in read
         .transaction
         .scan_prefix(Table::NodeColumns, &columns::column_prefix(group, token))
         .unwrap()
     {
-        held += columns::SegmentRef::parse(&key, &value)
-            .unwrap()
-            .cells()
-            .count();
+        if let Some(whole) = chunks.take(&key, &value).unwrap() {
+            held += columns::SegmentRef::parse(whole.key(), whole.bytes())
+                .unwrap()
+                .cells()
+                .count();
+        }
     }
+    chunks.finish().unwrap();
     held
 }
 
