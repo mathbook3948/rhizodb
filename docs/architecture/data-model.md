@@ -118,10 +118,10 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Deltas sort before every segment, so a load that fills groups in order writes each segment past the end of the column table, where the storage engine packs entries into full pages, and a scan of one column's segments reads no delta.
 - A commit writes the column entries of all its groups in key order.
 - A commit that creates or changes a few nodes of a group writes or replaces one delta per node and leaves the segments as they are, except for the values the next line names.
-- A changed value too large to share a part with another, or one that replaces such a value in the segments, goes straight to its segment instead of a delta, so no delta masks a value that large and rewriting large values leaves one copy of each.
+- A created or changed value too large to share a part with another, or one that replaces such a value in the segments, goes straight to its segment instead of a delta, so no delta masks or holds a value that large, a read of a group's deltas never loads one, and rewriting large values leaves one copy of each.
 - A segment rewrite that keeps a value too large to share a part, in a segment whose positions already each have a part of their own, writes only the parts of the positions it changes and reads no other part.
 - A segment rewrite reads no stored part whose only position it replaces.
-- A node created in a transaction holds no stored value, so its delta is written without reading the segments.
+- A node created in a transaction holds no stored value, so its delta is written without reading the segments, and only a value of it that goes straight to its segment rewrites one.
 - A transaction keeps the properties of the nodes it creates encoded in one buffer per group until it commits, so a large load holds few allocations.
 - A delta entry whose value is the segment's value again is dropped, with values compared bit for bit, so `-0.0` and `0.0` differ, and a delta left with no entry is deleted.
 - A group keeps at most 64 deltas, and a commit whose changed nodes and the group's stored deltas together number more than 64 folds them into the segments they touch, without first comparing each change with the segments, and deletes the deltas with one range delete.

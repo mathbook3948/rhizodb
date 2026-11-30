@@ -21,7 +21,7 @@ const FEW_PAGES: usize = 64 * crate::engine::layout::BLOCK;
 
 const KEEP: u64 = 300;
 
-const BASE: u64 = 420;
+const BASE: u64 = 460;
 
 const EXTENT_BYTES: u64 =
     crate::engine::layout::EXTENT_BLOCKS as u64 * crate::engine::layout::BLOCK as u64;

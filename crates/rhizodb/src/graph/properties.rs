@@ -707,10 +707,25 @@ impl<T: ReadTransaction> GraphTx<T> {
                     })
                 }
                 None if edit.fresh => match edit.created(&heap) {
-                    Some(created) if edit.values.is_empty() => SlotChanges::Packed(created),
+                    Some(created)
+                        if edit.values.is_empty() && (folds || !holds_alone(created)?) =>
+                    {
+                        SlotChanges::Packed(created)
+                    }
                     _ => {
                         let mut values = edit.into_changes(&heap)?;
                         values.retain(|(_, value)| value.is_some());
+                        if !folds {
+                            values.retain(|(token, value)| {
+                                let alone = value
+                                    .as_ref()
+                                    .is_some_and(|value| columns::stands_alone(&Cell::of(value)));
+                                if alone {
+                                    direct.push((slot, *token, value.clone()));
+                                }
+                                !alone
+                            });
+                        }
                         SlotChanges::Owned(values)
                     }
                 },
@@ -1267,4 +1282,14 @@ impl<T: WriteTransaction> GraphTx<T> {
         }
         Ok(())
     }
+}
+
+fn holds_alone(created: DeltaRef<'_>) -> Result<bool, GraphError> {
+    for entry in created.entries() {
+        let (_, cell) = entry?;
+        if cell.as_ref().is_some_and(columns::stands_alone) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }

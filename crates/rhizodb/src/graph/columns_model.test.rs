@@ -1609,3 +1609,34 @@ fn deleting_the_last_node_of_a_group_whose_value_lies_in_a_segment_checks_clean_
     assert_eq!(stored(&graph.read().unwrap()), Stored::default());
     check(&graph.read().unwrap(), &model).unwrap();
 }
+
+#[test]
+fn a_created_node_writes_a_value_too_large_for_a_part_straight_to_its_segment() {
+    let (_fs, graph, model) = graph_of(3, |id| {
+        Values::from([
+            ("a", PropertyValue::Integer(id as i64)),
+            ("b", long_text(id, 2000)),
+        ])
+    });
+    let read = graph.read().unwrap();
+    let b = read.lookup_token::<PropertyKey>("b").unwrap().unwrap();
+    assert_eq!(stored(&read).deltas.get(&0), Some(&3));
+    assert_eq!(segment_values(&read, 0, b), 3);
+    for (key, value) in read
+        .transaction
+        .scan_prefix(Table::NodeColumns, &[])
+        .unwrap()
+    {
+        if let columns::ColumnKey::Delta { .. } = columns::parse_key(&key).unwrap() {
+            for entry in columns::DeltaRef::parse(&key, &value).unwrap().entries() {
+                let (token, cell) = entry.unwrap();
+                assert!(
+                    !cell.as_ref().is_some_and(columns::stands_alone),
+                    "the delta of a created node keeps property {token:?}, too large for a part"
+                );
+            }
+        }
+    }
+    assert_eq!(read.check_integrity().unwrap(), vec![]);
+    check(&read, &model).unwrap();
+}
