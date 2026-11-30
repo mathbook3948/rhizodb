@@ -701,6 +701,16 @@ pub(crate) fn in_memory(options: EngineOptions) -> Result<Engine<AnyFs>, EngineE
     )
 }
 
+/// A database of the engine on `fs`, under the name [`in_memory`] gives its file, so that it
+/// opens the files a database in memory left on `fs` when it closed.
+#[cfg(any(test, fuzzing))]
+pub(crate) fn in_memory_on(
+    fs: Arc<AnyFs>,
+    options: EngineOptions,
+) -> Result<Engine<AnyFs>, EngineError> {
+    Engine::open(fs, MEMORY_NAME, options)
+}
+
 /// Writes the tables `snapshot` sees into a new engine database at `path`, and closes it, which
 /// checkpoints its whole log into the file and removes the log's segments. Fails when a segment
 /// is left, since the file alone would then miss commits.

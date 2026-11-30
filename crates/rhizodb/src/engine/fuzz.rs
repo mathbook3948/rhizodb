@@ -140,13 +140,13 @@ fn build_image() -> Result<Image, String> {
     let engine =
         Engine::open(Arc::clone(&fs), FILE, fuzz_options()).map_err(|error| error.to_string())?;
     let mut write = engine.begin_write().map_err(|error| error.to_string())?;
-    for index in 0..400u32 {
+    for index in 0..120u32 {
         let key = [
             index.to_be_bytes().as_slice(),
             &vec![b'k'; (index % 5) as usize * 300],
         ]
         .concat();
-        let value = vec![index as u8; [3, 900, 1500, 9000][(index % 4) as usize]];
+        let value = vec![index as u8; [3, 900, 1500, 5000][(index % 4) as usize]];
         let table = Table::ALL[(index % 3) as usize];
         write
             .put(table, &key, &value)
@@ -209,24 +209,45 @@ pub(crate) fn open_damaged_file(bytes: &[u8]) -> Result<(), String> {
 
 const PAGE_BLOCKS: usize = 8;
 
-type Pages = (u64, Vec<(usize, usize)>);
+/// The seed of a database's page checksums, and the first block and block count of every page
+/// in a file of it.
+pub(crate) type Pages = (u64, Vec<(usize, usize)>);
 
-fn find_pages() -> Result<Pages, String> {
-    let (image, _) = image()?;
-    let header = Header::decode(&image[..BLOCK]).map_err(|error| error.to_string())?;
-    let seed = page_seed(header.database_id);
-    let blocks = image.len() / BLOCK;
+fn sealed_in(seed: u64, bytes: &[u8], first: usize) -> Vec<(usize, usize)> {
+    let blocks = bytes.len() / BLOCK;
     let mut pages = Vec::new();
-    let mut block = HEADER_SLOTS as usize;
+    let mut block = first;
     while block < blocks {
         let found = (1..=PAGE_BLOCKS.min(blocks - block))
-            .find(|count| is_sealed(seed, &image[block * BLOCK..(block + count) * BLOCK]));
+            .find(|count| is_sealed(seed, &bytes[block * BLOCK..(block + count) * BLOCK]));
         if let Some(count) = found {
             pages.push((block, count));
         }
         block += found.unwrap_or(1);
     }
-    Ok((seed, pages))
+    pages
+}
+
+/// Finds every page of the undamaged database `file` by its checksum.
+pub(crate) fn find_pages_in(file: &[u8]) -> Result<Pages, String> {
+    let header = Header::decode(file.get(..BLOCK).ok_or("the file has no header")?)
+        .map_err(|error| error.to_string())?;
+    let seed = page_seed(header.database_id);
+    Ok((seed, sealed_in(seed, file, HEADER_SLOTS as usize)))
+}
+
+/// Writes the checksum of every page of `pages` in `file` again, leaving out the pages that a
+/// shortened `file` no longer holds whole.
+pub(crate) fn reseal_pages((seed, pages): &Pages, file: &mut [u8]) {
+    for (block, count) in pages {
+        if let Some(page) = file.get_mut(block * BLOCK..(block + count) * BLOCK) {
+            reseal_for_fuzzing(*seed, page);
+        }
+    }
+}
+
+fn find_pages() -> Result<Pages, String> {
+    find_pages_in(&image()?.0)
 }
 
 fn pages() -> Result<&'static Pages, String> {
@@ -240,12 +261,9 @@ fn pages() -> Result<&'static Pages, String> {
 /// or an allocation the fuzzer bounds is a bug.
 pub(crate) fn open_resealed_file(bytes: &[u8]) -> Result<(), String> {
     let (pristine, _) = image()?;
-    let (seed, pages) = pages()?;
     let mut damaged = pristine.clone();
     xor_pairs(&mut damaged, bytes);
-    for (block, count) in pages {
-        reseal_for_fuzzing(*seed, &mut damaged[block * BLOCK..(block + count) * BLOCK]);
-    }
+    reseal_pages(pages()?, &mut damaged);
     let Ok(engine) = open_image(&damaged) else {
         return Ok(());
     };
@@ -265,7 +283,7 @@ fn open_image(image: &[u8]) -> Result<Engine<MemFs>, String> {
 
 const FILE_BLOCKS_AT: usize = 40;
 
-type Stream = (Vec<u8>, u64, Vec<(Table, Entry)>);
+type Stream = (Vec<u8>, u64, Vec<(Table, Entry)>, Pages);
 
 fn build_stream() -> Result<Stream, String> {
     let (image, expected) = image()?;
@@ -287,7 +305,9 @@ fn build_stream() -> Result<Stream, String> {
         .and_then(|bytes| bytes.try_into().ok())
         .map(u64::from_le_bytes)
         .ok_or("the stream holds no manifest")?;
-    Ok((logical, file_blocks, expected.clone()))
+    let (seed, _) = pages()?;
+    let pages = (*seed, sealed_in(*seed, &logical, 0));
+    Ok((logical, file_blocks, expected.clone(), pages))
 }
 
 fn stream() -> Result<&'static Stream, String> {
@@ -304,26 +324,10 @@ fn stream() -> Result<&'static Stream, String> {
 /// source's without an error, is a bug. A file length the damage raised past four times the
 /// source's is left out, since memory holds the file the install writes.
 pub(crate) fn install_damaged_stream(bytes: &[u8]) -> Result<(), String> {
-    let (pristine, file_blocks, expected) = stream()?;
-    let mut damaged = pristine.clone();
-    xor_pairs(&mut damaged, bytes);
-    let claimed = damaged
-        .get(FILE_BLOCKS_AT..FILE_BLOCKS_AT + 8)
-        .and_then(|bytes| bytes.try_into().ok())
-        .map_or(0, u64::from_le_bytes);
-    if claimed > file_blocks.saturating_mul(4) {
-        return Ok(());
-    }
-    let sealed = seal(&damaged);
-    let Ok(engine) = install(
-        Arc::new(MemFs::default()),
-        FILE,
-        sealed.as_slice(),
-        fuzz_options(),
-        true,
-    ) else {
+    let Ok(engine) = install_damaged(bytes, false)? else {
         return Ok(());
     };
+    let (_, _, expected, _) = stream()?;
     match everything(&engine) {
         Ok(found) if &found != expected => {
             Err("damage changed what reads return without an error".to_owned())
@@ -331,4 +335,41 @@ pub(crate) fn install_damaged_stream(bytes: &[u8]) -> Result<(), String> {
         Ok(_) => engine.check().map(drop).or(Ok(())),
         Err(_) => Ok(()),
     }
+}
+
+/// Damages a snapshot stream as [`install_damaged_stream`] does, and also writes the checksum
+/// of every page it carries again, so the installed file's pages pass theirs, installs it,
+/// reads every entry, and checks it. Damage under a valid checksum may read as other entries,
+/// so only a panic, a hang, or an allocation the fuzzer bounds is a bug.
+pub(crate) fn install_resealed_stream(bytes: &[u8]) -> Result<(), String> {
+    if let Ok(engine) = install_damaged(bytes, true)? {
+        let _ = everything(&engine);
+        let _ = engine.check();
+    }
+    Ok(())
+}
+
+fn install_damaged(bytes: &[u8], reseal: bool) -> Result<Result<Engine<MemFs>, String>, String> {
+    let (pristine, file_blocks, _, pages) = stream()?;
+    let mut damaged = pristine.clone();
+    xor_pairs(&mut damaged, bytes);
+    if reseal {
+        reseal_pages(pages, &mut damaged);
+    }
+    let claimed = damaged
+        .get(FILE_BLOCKS_AT..FILE_BLOCKS_AT + 8)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map_or(0, u64::from_le_bytes);
+    if claimed > file_blocks.saturating_mul(4) {
+        return Ok(Err("the damage claims too long a file".to_owned()));
+    }
+    let sealed = seal(&damaged);
+    Ok(install(
+        Arc::new(MemFs::default()),
+        FILE,
+        sealed.as_slice(),
+        fuzz_options(),
+        true,
+    )
+    .map_err(|error| error.to_string()))
 }

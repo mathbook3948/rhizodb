@@ -5,7 +5,7 @@ seconds="${1:-300}"
 if [ "$#" -gt 0 ]; then
   shift
 fi
-targets="${*:-parse value_decode graph_ops db_file engine_formats engine_file replication_changes snapshot_install dump_import engine_resealed graph_resealed parameters}"
+targets="${*:-parse value_decode graph_ops db_file engine_formats engine_file replication_changes snapshot_install dump_import engine_resealed graph_resealed parameters db_file_resealed snapshot_resealed}"
 toolchain="nightly-2026-11-20"
 cd "$(dirname "$0")"
 limits="-timeout=20 -rss_limit_mb=3072"
