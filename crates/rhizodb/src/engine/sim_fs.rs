@@ -322,6 +322,28 @@ impl SimFs {
             .sum()
     }
 
+    /// The bytes the simulation keeps for every file it ever made, removed ones included, with
+    /// the writes it keeps for a crash to replay or drop.
+    pub(crate) fn retained(&self) -> u64 {
+        let state = lock(&self.state);
+        state
+            .inodes
+            .iter()
+            .map(|inode| {
+                let changes: usize = inode
+                    .pending
+                    .iter()
+                    .chain(&inode.unsettled)
+                    .map(|change| match change {
+                        DataChange::Write { data, .. } => data.len(),
+                        DataChange::SetLength(_) => 0,
+                    })
+                    .sum();
+                (inode.live.capacity() + inode.durable.capacity() + changes) as u64
+            })
+            .sum()
+    }
+
     pub(crate) fn stop_failing(&self) {
         lock(&self.state).fault = None;
     }

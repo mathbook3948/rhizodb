@@ -753,3 +753,202 @@ fn a_power_loss_while_writers_readers_and_compactions_run_together_recovers_a_wh
         problems.join("\n")
     );
 }
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Sample {
+    file: u64,
+    wal: u64,
+    held: u64,
+    rss: u64,
+    descriptors: u64,
+}
+
+fn resident_bytes() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))
+                .and_then(|kib| {
+                    kib.trim()
+                        .trim_end_matches(" kB")
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                })
+        })
+        .map_or(0, |kib| kib << 10)
+}
+
+fn descriptors() -> u64 {
+    std::fs::read_dir("/proc/self/fd").map_or(0, |entries| entries.count() as u64)
+}
+
+fn steady_rounds(
+    db: &Database,
+    fs: Option<&SimFs>,
+    backups: &Path,
+    rounds: u64,
+) -> Result<Vec<Sample>, String> {
+    let none = Parameters::new();
+    db.execute("INSERT (:Counter {n: 0})", &none)
+        .map_err(|error| error.to_string())?;
+    db.create_property_index("row_seq", IndexTarget::Label("Row"), "seq")
+        .map_err(|error| error.to_string())?;
+    let mut samples = Vec::new();
+    for round in 0..rounds {
+        let read = if round.is_multiple_of(2) {
+            Some(db.begin_read().map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        let first = match &read {
+            Some(read) => Some(observe_read(read).map_err(|error| error.to_string())?),
+            None => None,
+        };
+        let snapshot = if round.is_multiple_of(3) {
+            Some(db.snapshot().map_err(|error| error.to_string())?)
+        } else {
+            None
+        };
+        for _ in 0..60 {
+            commit(db).map_err(|error| format!("round {round}: {error}"))?;
+        }
+        churn_labels_properties_and_indexes(db, round)
+            .map_err(|error| format!("round {round}: {error}"))?;
+        if let Some(snapshot) = &snapshot {
+            snapshot_bytes(snapshot).map_err(|error| error.to_string())?;
+        }
+        if round % 4 == 1 {
+            db.compact()
+                .map_err(|error| format!("round {round}: {error}"))?;
+        }
+        if round % 5 == 2 {
+            let path = backups.join(format!("soak-{round}.rhizodb"));
+            db.backup_to(&path)
+                .map_err(|error| format!("round {round}: backup: {error}"))?;
+            {
+                let backup = Database::open(&path).map_err(|error| error.to_string())?;
+                consistent(&backup)?;
+                whole(&observe_db(&backup).map_err(|error| error.to_string())?)?;
+            }
+            std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        }
+        if round % 7 == 3 {
+            crate::storage::Storage::checkpoint(db.graph.storage())
+                .map_err(|error| format!("round {round}: checkpoint: {error}"))?;
+        }
+        if let (Some(read), Some(first)) = (&read, &first) {
+            held_still(read, first, &format!("at the end of round {round}"))?;
+        }
+        drop(snapshot);
+        drop(read);
+        if round % 10 == 9 {
+            consistent(db).map_err(|problem| format!("round {round}: {problem}"))?;
+            whole(&observe_db(db).map_err(|error| error.to_string())?)?;
+        }
+        let stats = db.stats().map_err(|error| error.to_string())?;
+        samples.push(Sample {
+            file: stats.file_bytes,
+            wal: stats.wal_bytes,
+            held: stats.held_bytes,
+            rss: resident_bytes().saturating_sub(fs.map_or(0, SimFs::retained)),
+            descriptors: descriptors(),
+        });
+    }
+    Ok(samples)
+}
+
+fn churn_labels_properties_and_indexes(db: &Database, round: u64) -> Result<(), Error> {
+    let k = parameters(&[("k", Value::Integer((round % 7) as i64))]);
+    let statements: &[&str] = if round.is_multiple_of(2) {
+        &[
+            "MATCH (r:Row) WHERE r.seq % 7 = $k SET r:Hot, r.note = 'note ' + toString(r.seq)",
+            "MATCH (r:Row) WHERE r.seq % 11 = $k SET r.extra = [r.seq, $k]",
+        ]
+    } else {
+        &[
+            "MATCH (r:Hot) WHERE r.seq % 7 = $k REMOVE r:Hot, r.note",
+            "MATCH (r:Row) WHERE r.seq % 11 = $k REMOVE r.extra",
+        ]
+    };
+    for statement in statements {
+        db.execute(statement, &k)?;
+    }
+    match round % 6 {
+        0 => db.create_keyword_index("row_note", IndexTarget::Label("Row"), &["note"])?,
+        3 => {
+            db.drop_index("row_note")?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn steady(samples: &[Sample], what: &str) -> Result<(), String> {
+    let third = samples.len() / 3;
+    let (middle, last) = (&samples[third..2 * third], &samples[2 * third..]);
+    let peak = |window: &[Sample], of: fn(&Sample) -> u64| window.iter().map(of).max().unwrap_or(0);
+    let mut problems = Vec::new();
+    for (name, of, slack) in [
+        (
+            "file bytes",
+            (|s: &Sample| s.file) as fn(&Sample) -> u64,
+            2 * EXTENT_BYTES,
+        ),
+        ("log bytes", |s: &Sample| s.wal, 2 << 20),
+        ("held bytes", |s: &Sample| s.held, 2 * EXTENT_BYTES),
+        ("resident bytes", |s: &Sample| s.rss, 48 << 20),
+        ("descriptors", |s: &Sample| s.descriptors, 0),
+    ] {
+        let (before, after) = (peak(middle, of), peak(last, of));
+        if after > before + before / 10 + slack {
+            problems.push(format!("{name} grew from a peak of {before} to {after}"));
+        }
+    }
+    eprintln!(
+        "{what}: middle peak {:?}, last peak {:?}",
+        middle.iter().max_by_key(|s| s.file),
+        last.iter().max_by_key(|s| s.file)
+    );
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("{what}: {}", problems.join("; ")))
+    }
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_steady_workload_on_a_simulated_volume_keeps_its_file_and_memory_bounded() {
+    let fs = SimFs::new();
+    let db = open(&fs, crate::engine::store::CheckpointMode::Background).unwrap();
+    let backups = tempfile::tempdir().unwrap();
+    let samples = steady_rounds(
+        &db,
+        Some(&fs),
+        backups.path(),
+        u64::from(test_scale::cases(90)),
+    )
+    .unwrap();
+    steady(&samples, "on a simulated volume").unwrap();
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_steady_workload_on_a_file_keeps_its_file_memory_and_descriptors_bounded() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = OpenOptions::new()
+        .cache_bytes(FEW_PAGES)
+        .open(directory.path().join("soak.rhizodb"))
+        .unwrap();
+    let samples = steady_rounds(
+        &db,
+        None,
+        directory.path(),
+        u64::from(test_scale::cases(90)),
+    )
+    .unwrap();
+    steady(&samples, "on a file").unwrap();
+}
