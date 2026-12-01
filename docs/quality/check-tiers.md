@@ -14,6 +14,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - A deterministic test stays in `mise run check` however long it takes.
 - `mise run random` runs every ignored test outside the TCK crate except the engine benchmarks, at the case counts that a scale of one gives.
 - The child process entry points of the kill tests are ignored too, and they do nothing without the environment variable their parent sets.
+- Every pull request and push to `main` also fuzzes each fuzz target for a fixed time and compares query results with LadybugDB, beside running every benchmark workload at a tiny scale.
 - Every push to `main` runs `mise run random` on Linux, macOS, and Windows.
 - The nightly workflow runs the ignored storage and integration tests at a hundred times the cases, beside the soak, advisory, and fuzz jobs.
 - A deep test whose cases at a hundred times would keep its nightly job past its timeout stops at a bound of its own, which a scale of one never reaches.
