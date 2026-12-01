@@ -24,7 +24,12 @@ use crate::storage::StorageError;
 /// let kind = db.execute("MATCH (n RETURN n", &Parameters::new()).unwrap_err().kind();
 /// assert!(matches!(kind, ErrorKind::Syntax(SyntaxErrorKind::UnexpectedToken)));
 /// let retry = match kind {
-///     ErrorKind::Storage | ErrorKind::TransactionAborted | ErrorKind::Io => true,
+///     ErrorKind::Storage
+///     | ErrorKind::TransactionAborted
+///     | ErrorKind::Io
+///     | ErrorKind::DatabaseAlreadyOpen
+///     | ErrorKind::TooManyProcesses
+///     | ErrorKind::WriterBusy => true,
 ///     _ => false,
 /// };
 /// assert!(!retry);
@@ -181,7 +186,9 @@ pub enum ErrorKind {
     /// The storage engine failed.
     Storage,
     /// Stored data, or the bytes of a position, a history, changes, or a snapshot stream, do not
-    /// decode or break an invariant, or stored data makes the storage engine fail.
+    /// decode or break an invariant, or stored data makes the storage engine fail. In a
+    /// multi-process session, an open, a read, or a snapshot that keeps losing a race with the
+    /// checkpoints of other processes fails with it too, and succeeds when called again.
     CorruptData,
     /// The database was written in a format version this build cannot read, of the graph layer
     /// or of the storage engine, [`Database::apply`](crate::Database::apply) refused a change
@@ -238,8 +245,9 @@ pub enum ErrorKind {
     /// database holds only part of the dump. Opening the file fails with it, unless the open is a
     /// replica's or joins a multi-process session while another of its processes is still
     /// importing, and so do a later import into it, an export of it on any role, and its
-    /// promotion. Delete
-    /// the file and import the dump into a new one.
+    /// promotion. When the import's process died, delete the file and import the dump into a
+    /// new one. On a replica, or in a session whose import is still running, the call succeeds
+    /// once the import's last batch is applied.
     ImportIncomplete,
     /// A database that is not the writer was asked to write: a query that updates the graph, a
     /// write transaction or its commit, an index change, or an import. A
