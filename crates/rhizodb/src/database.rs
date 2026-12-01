@@ -162,9 +162,10 @@ impl OpenOptions {
     ///
     /// The one file it creates and writes is the side file named after the database file with
     /// `-shm`, which every process that has the file open read-only maps to share the state of
-    /// their session, created with the database file's permissions. The last of them to close
-    /// removes it, and it is never needed to read the database. Where the directory refuses to
-    /// create it, as on read-only media, or on a file system that is not local, the open reads
+    /// their session, created with the database file's permissions and write access for each
+    /// class that may read it, since every such process writes that state. The last of them to
+    /// close removes it, and it is never needed to read the database. Where the directory refuses
+    /// to create it, as on read-only media, or on a file system that is not local, the open reads
     /// the file alone instead, leaves no side file, and still shares the file with any number
     /// of such opens. A process of another build fails to
     /// join a running session with `DatabaseAlreadyOpen`, and an open that finds every slot of
@@ -311,11 +312,12 @@ impl OpenOptions {
     }
 
     /// How many bytes of write-ahead log the database keeps beyond what its own recovery needs,
-    /// for peers that [acknowledged](Database::acknowledge) a position and for
-    /// [snapshots](Database::snapshot) still being read. It defaults to 1 GiB. When the kept
-    /// log passes it, the database stops keeping the log for the peers furthest behind, oldest
-    /// first, until the rest fits, and those peers then need a new snapshot. Zero keeps no log
-    /// for peers at all.
+    /// for peers that [acknowledged](Database::acknowledge) a position. It defaults to 1 GiB.
+    /// When the kept log passes it, the database stops keeping the log for the peers furthest
+    /// behind, oldest first, until the rest fits, and those peers then need a new snapshot. Zero
+    /// keeps no log for peers at all. The log that [snapshots](Database::snapshot) still being
+    /// read hold is kept apart from this limit, until [`OpenOptions::snapshot_time_limit`]
+    /// releases them.
     pub fn max_retained_bytes(mut self, bytes: u64) -> Self {
         self.engine.max_retained_bytes = bytes;
         self
@@ -530,7 +532,9 @@ impl OpenOptions {
     }
 
     /// Writes the snapshot that `input` streams to the database file at `path` with these
-    /// settings and opens it, as [`Database::install_snapshot`] describes.
+    /// settings and opens it, as [`Database::install_snapshot`] describes. It always opens the
+    /// file as a replica held by this process alone, whatever [`OpenOptions::replica`],
+    /// [`OpenOptions::multi_process`], and [`OpenOptions::create`] say.
     ///
     /// Fails with [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) when
     /// [`OpenOptions::read_only`] is `true`, since an install writes the file.
@@ -973,8 +977,15 @@ impl Database {
     /// It fails with [`ErrorKind::CorruptData`](crate::ErrorKind::CorruptData) when a chunk of
     /// the stream fails its checksum, comes from another offset or another snapshot, or the
     /// stream ends early, or when the database at `path` or its log is too damaged to tell
-    /// which terms it has seen, which [`OpenOptions::force_install`] resyncs, and with [`ErrorKind::Io`](crate::ErrorKind::Io) when reading `input`
-    /// fails. A transfer that was cut off can be retried with a reader that resumes from the
+    /// which terms it has seen, which [`OpenOptions::force_install`] resyncs, with
+    /// [`ErrorKind::UnsupportedFormatVersion`](crate::ErrorKind::UnsupportedFormatVersion) when
+    /// the stream is in a snapshot format this build cannot read, and with
+    /// [`ErrorKind::Io`](crate::ErrorKind::Io) when reading `input` fails. It fails with
+    /// [`ErrorKind::Fenced`](crate::ErrorKind::Fenced) when the database at `path` has seen a
+    /// newer term than the snapshot holds, and with
+    /// [`ErrorKind::DifferentDatabase`](crate::ErrorKind::DifferentDatabase) when it holds the
+    /// changes of another database, which only [`OpenOptions::force_install`] replaces. A
+    /// transfer that was cut off can be retried with a reader that resumes from the
     /// offset it reached, since the snapshot gives the same bytes at every offset.
     ///
     /// On Unix the rename is synced into its directory before this returns. On other platforms
@@ -1011,7 +1022,11 @@ impl Database {
     /// peer id or one longer than 64 bytes, and with
     /// [`ErrorKind::TooManyPeers`](crate::ErrorKind::TooManyPeers) for a new peer when 32 are
     /// kept. It fails with
-    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only.
+    /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only, and
+    /// with
+    /// [`ErrorKind::WriteTransactionOnThisThread`](crate::ErrorKind::WriteTransactionOnThisThread)
+    /// for a position of a newer term on the thread that holds a write transaction, once it has
+    /// fenced the writer, since the term cannot become durable before that transaction ends.
     pub fn acknowledge(&self, peer: &[u8], position: &Position) -> Result<(), Error> {
         let peer = peer_id(peer)?;
         let storage = self.graph.storage();

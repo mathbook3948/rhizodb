@@ -534,9 +534,10 @@ fn write_name(formatter: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
 
 /// The table a query returns: column names and rows aligned with them.
 ///
-/// A query without `RETURN` has no columns and no rows, unless it is a single `CALL`, which
-/// returns every output of the procedure. Every row is held in memory, so a query
-/// over a large graph uses `LIMIT`, or `SKIP` and `LIMIT` in pages, to bound what it returns.
+/// A query without `RETURN` has no columns and no rows, unless it is a single `CALL`, which returns
+/// every output of the procedure, or the outputs its `YIELD` names. Every row is held in memory, so
+/// a query over a large graph uses `LIMIT`, or `SKIP` and `LIMIT` in pages, to bound what it
+/// returns.
 ///
 /// ```
 /// use rhizodb::Database;
