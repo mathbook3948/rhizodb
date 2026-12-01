@@ -46,7 +46,8 @@ impl Purpose {
 pub(crate) enum ExtentState {
     /// A checkpoint may append to it.
     Open,
-    /// Full, and never written again.
+    /// Appended to by no later checkpoint, though the checkpoint that sealed it may still append
+    /// to its unwritten tail, and any checkpoint may place pages and runs in its holes.
     Sealed,
 }
 
@@ -237,8 +238,8 @@ impl ExtentTable {
         self.place_where(blocks, false, opened)
     }
 
-    /// [`Self::place`] in a hole of an open extent only, so a header that names the open extents
-    /// can find what it holds.
+    /// [`Self::place`] in a hole or at the end of an open extent only, opening a new open extent
+    /// when none has room, so a header that names the open extents can find what it holds.
     pub(crate) fn place_in_open(
         &mut self,
         blocks: u32,
@@ -303,11 +304,12 @@ impl ExtentTable {
         BlockRef::new(id, start)
     }
 
-    /// Reserves `blocks` blocks in a row at the end of the first open extent they fit in. When
-    /// they fit in none, a run of more than half an extent takes a new extent of its own, sealed
-    /// at once, so the open extent keeps its free tail for the pages and short runs after it, and
-    /// anything shorter seals every open extent and opens a new one. Calls `opened` with each new
-    /// extent and its slot.
+    /// Reserves `blocks` blocks in a row at the end of the first open extent they fit in, or else
+    /// at the end of the first extent this checkpoint sealed that they fit in. When they fit in
+    /// neither, a run of more than half an extent takes a new extent of its own, sealed at once,
+    /// so the open extent keeps its free tail for the pages and short runs after it, and anything
+    /// shorter seals every open extent and opens a new one. Calls `opened` with each new extent
+    /// and its slot.
     #[cfg(test)]
     pub(crate) fn append(
         &mut self,

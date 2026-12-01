@@ -27,11 +27,11 @@ A read transaction sees one snapshot, so threads can share it without coordinati
 - A plain projection runs per morsel without `SKIP` or its trailing filter and with a `LIMIT` of `SKIP` plus `LIMIT`, and the joined rows then go through the full projection once, which keeps ties in scan order.
 - A worker keeps the sort keys of the last row an ordered `LIMIT` kept on its earlier morsels, and skips a row of a later morsel that is not ahead of them, since a worker takes its morsels in order and ties rank by morsel.
 - That bar is not kept for a `DISTINCT` projection.
-- With `LIMIT` and neither `ORDER BY` nor `DISTINCT`, no morsel starts once the finished morsels before it hold the rows the projection keeps.
-- A match whose streamed run stops early at a `LIMIT` in the projection right after it splits by row group, with morsel `n` being row group `n`, so no start node is listed before the split and no row group past the ones the `LIMIT` needs is read.
+- With `LIMIT` and neither `ORDER BY` nor `DISTINCT`, when the match and the items cannot fail on a row past the `LIMIT`, no morsel starts once the finished morsels before it hold the rows the projection keeps.
+- A match whose streamed run stops early at a constant `LIMIT` in a projection right after it without `DISTINCT` splits by row group, with morsel `n` being row group `n`, so no start node is listed before the split and no row group past the ones the `LIMIT` needs starts, though a helper finishes one it took before.
 - Such a split happens only when some node ID reaches the threshold, and it reads row groups on the calling thread alone until it has read the threshold's start nodes, taking helpers only if the `LIMIT` is not met by then.
 - A worker that takes a row group without start nodes moves the shared counter on to the next group that has some, so a run of empty groups is read about once.
-- A match whose streamed run stops early at a later `LIMIT` does not split, since the serial run then reads only the start nodes it needs.
+- A match whose streamed run stops early in any other way, as at a later `LIMIT`, a `DISTINCT` one, or one that is not a constant, does not split, since the serial run then reads only the start nodes it needs.
 - A `DISTINCT` projection without `LIMIT` stays on the calling thread, since joining the morsels would repeat its whole deduplication there.
 - A match that feeds any other clause returns its rows per morsel, joined in morsel order.
 - A table-wise `CALL`, which heads each block of a `NEXT` chain, never runs per morsel, since it reads all its input rows at once.
@@ -48,7 +48,7 @@ A read transaction sees one snapshot, so threads can share it without coordinati
 - Each database keeps a pool of one thread fewer than `threads` for the helpers of its splits, started by its first split and stopped when it drops, so a split wakes waiting threads instead of spawning them.
 - Those threads stay parked with their 2 MiB stacks for the life of the database, so a host that keeps many databases open lowers `threads`.
 - A split runs on the calling thread and hands only its helpers to the pool, and it ends once every helper has finished.
-- Each database counts the threads running its read queries, callers and helpers alike, and a clause splits only when that count leaves some of `threads` idle, taking at most the idle ones as helpers.
+- Each database counts the threads running its read queries that may split, callers and helpers alike, but not those of a write transaction or a query that calls a host procedure, and a clause splits only when that count leaves some of `threads` idle, taking at most the idle ones as helpers.
 - A clause that finds no idle thread runs on the calling thread without collecting its start nodes for morsels.
 - The listed start nodes of a split are collected into a list made for the label's node count up front, so the list is allocated once.
 - Tests compare every split query with the serial path on random graphs, and the whole integration suite, the reference evaluator among it, also runs with splitting forced at a threshold of two in `mise run random-deep`.
