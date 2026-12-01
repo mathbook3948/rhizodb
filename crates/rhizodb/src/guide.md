@@ -168,7 +168,9 @@ The kinds a host may retry are these.
 - [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file, in this process or
   another, or processes of another build share it. Open it again once that one is dropped, or,
   for another process of this build, open every `Database` that writes the file with
-  [`OpenOptions::multi_process`] to share it.
+  [`OpenOptions::multi_process`] to share it. A `-shm` side file that another user's process
+  left beside the file and whose permissions refuse this user fails every open the same way, so
+  that user or an administrator removes it.
 - [`ErrorKind::TooManyProcesses`]: every slot of the file's multi-process session is taken by a
   process that has it open. Open it again once one of them closes it.
 - [`ErrorKind::WriterBusy`]: a demotion waited past its limit for an open write transaction, or
