@@ -107,7 +107,7 @@ impl Default for Total {
 }
 
 impl Total {
-    #[inline]
+    #[inline(always)]
     fn add(&mut self, value: &Datum) -> Result<(), Error> {
         let number = match value {
             Datum::Integer(value) => {
