@@ -30,6 +30,7 @@ A replica starts from a copy of the database file and then follows the log from 
 - Installing writes the stream into the file's creation staging name under its lock, syncs it, checks every page with `check`, renames it over the database file, and opens it.
 - Installing locks an existing database file first, so it fails while another open holds that file.
 - Until the rename, the existing database and its log stay as they were, so a crash or a failure leaves the old database or none.
+- An install that fails once it holds its staging file's lock, the rename included, closes and removes that file, so it leaves no copy of the snapshot beside the database, while one that cannot open or lock the staging file leaves it to the creator or install that holds it.
 - An installed database removes the old log's segments as it opens, since its header is clean.
 - The installed image's header names a replica with a fresh incarnation, keeps the checkpoint's chain hash, and records as the highest term seen the higher of the replaced database's and the snapshot's, so a stale writer's changes are fenced after any install.
 - Install refuses a snapshot whose newest term is older than the term the replaced database has seen, unless the host forces it.
