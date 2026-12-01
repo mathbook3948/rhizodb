@@ -2154,10 +2154,15 @@ fn a_fence_between_the_read_and_the_change_of_the_role_word_fails_the_promotion(
             fencer.fence_role();
         }
     });
+    let refused = first.promote(3, b"first").unwrap_err();
+    let EngineError::Replication(refusal) = &refused else {
+        panic!("the promotion failed with {refused}, not a refusal");
+    };
     assert_eq!(
-        kind(first.promote(3, b"first").unwrap_err()),
-        ErrorKind::Fenced
+        refusal.failure,
+        Some(crate::engine::error::Failure::Fenced { seen_term: 3 })
     );
+    assert_eq!(kind(refused), ErrorKind::Fenced);
     assert_eq!(first.role(), Role::Fenced);
     assert_eq!(second.role(), Role::Fenced);
     first.on_role_step(|_| {});
