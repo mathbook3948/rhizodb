@@ -307,6 +307,11 @@ impl<T: ReadTransaction> GraphTx<T> {
                 stored.insert(set, i64::try_from(groups).unwrap_or(i64::MAX));
             }
         }
+        let unnamed: BTreeSet<LabelSetId> = stored
+            .iter()
+            .filter(|(set, groups)| **groups == 0 && pending.get(*set).is_none_or(|n| *n == 0))
+            .map(|(set, _)| *set)
+            .collect();
         for (set, change) in pending {
             *stored.entry(set).or_default() += change;
         }
@@ -314,7 +319,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         for set in sets {
             let stored = stored.get(&set).copied().unwrap_or_default();
             let actual = named.get(&set).copied().unwrap_or_default();
-            if stored != i64::try_from(actual).unwrap_or(i64::MAX) {
+            if unnamed.contains(&set) || stored != i64::try_from(actual).unwrap_or(i64::MAX) {
                 violations.push(IntegrityViolation::LabelSetUses {
                     set: set.0,
                     stored: u64::try_from(stored).unwrap_or_default(),

@@ -814,6 +814,30 @@ fn a_label_set_that_no_group_names_is_caught() {
 }
 
 #[test]
+fn a_stored_label_set_that_counts_no_group_is_caught() {
+    assert_caught(
+        |write| {
+            let key = meta::label_set_key(&[Token::new(9)]);
+            write
+                .put(Table::LabelSets, &40u32.to_be_bytes(), &key)
+                .unwrap();
+            write
+                .put(
+                    Table::LabelSetByTokens,
+                    &key,
+                    &meta::encode_set_uses(LabelSetId(40), 0),
+                )
+                .unwrap();
+        },
+        IntegrityViolation::LabelSetUses {
+            set: 40,
+            stored: 0,
+            actual: 0,
+        },
+    );
+}
+
+#[test]
 fn a_label_set_counter_behind_its_label_sets_is_caught() {
     assert_caught(
         |write| {
