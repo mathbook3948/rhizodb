@@ -330,6 +330,8 @@ fn a_join_of_a_side_file_shorter_than_this_build_maps_fails_as_database_already_
 #[cfg(unix)]
 #[test]
 fn a_first_process_whose_growth_of_the_side_file_fails_leaves_a_file_the_next_open_uses() {
+    use std::os::unix::process::ExitStatusExt;
+
     let (_directory, path) = database();
     let status = Command::new("sh")
         .args([
@@ -347,10 +349,16 @@ fn a_first_process_whose_growth_of_the_side_file_fails_leaves_a_file_the_next_op
         !status.success(),
         "the growth past the file size limit failed"
     );
-    assert_eq!(
-        std::fs::metadata(side(&path)).map(|m| m.len()).ok(),
-        Some(0)
-    );
+    let left = std::fs::metadata(side(&path)).map(|m| m.len()).ok();
+    if status.signal().is_some() {
+        assert_eq!(
+            left,
+            Some(0),
+            "a growth that a signal stops leaves an empty side file"
+        );
+    } else {
+        assert_eq!(left, None, "a growth that fails removes the side file");
+    }
     let mut holder = Holder::spawn(&path);
     assert_eq!(holder.ask("write"), "count 4");
     assert!(holder.close().success());
