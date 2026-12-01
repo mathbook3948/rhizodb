@@ -105,6 +105,8 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - On Windows an open that finds the path refusing access, as a side file being removed does, closes its handle and opens the path again, a bounded number of times, and then fails with `DatabaseAlreadyOpen`, since that refusal may also be a real access denial.
 - The first process holds the gate and its exclusive session lock until it is ready and has claimed its slot, so every other open waits for it at the gate.
 - A first process that dies before it is ready leaves both locks free, so the next open finds itself the first and resets the side file again.
+- A first process whose open fails before it is ready, as on a corrupt header, removes the side file and gives up its locks, as the last process of a session does, so it leaves no side file that would refuse a read-only open of an earlier release.
+- An open that fails between its election and its slot gives up every lock of the side file that it took explicitly rather than by closing the side file, since a forked child that shares the lock would keep it past that close.
 - A process that closes takes the gate before it gives up its session lock, so an open that holds the gate sees a process of the session leave only by dying.
 - The first process keeps the gate and its exclusive session lock until it is ready, which includes a recovery or a format upgrade it runs at open, however many commits that upgrade takes.
 - The write lock is held exclusively from the start of a write transaction to its commit or rollback.

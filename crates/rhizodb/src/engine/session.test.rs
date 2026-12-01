@@ -3840,3 +3840,46 @@ fn a_first_copy_beside_a_peer_that_adopts_nothing_takes_the_free_slots_it_may_re
     assert_eq!(round_seen(&b, 4), 6);
     a.check().unwrap();
 }
+
+fn with_corrupt_headers(fs: &SimFs) {
+    let file = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    for slot in 0..2 {
+        file.write(slot, &[7; BLOCK]).unwrap();
+    }
+}
+
+#[test]
+fn a_first_process_that_fails_before_it_finishes_leaves_no_side_file() {
+    let fs = written(1);
+    with_corrupt_headers(&fs);
+    assert_eq!(kind(reader(&fs, 0).unwrap_err()), ErrorKind::CorruptData);
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "a read-only open left a side file"
+    );
+    assert_eq!(
+        kind(writer(&fs, EngineOptions::default()).unwrap_err()),
+        ErrorKind::CorruptData
+    );
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "an open with multi-process access left a side file"
+    );
+}
+
+#[test]
+fn a_joiner_that_fails_before_it_finishes_leaves_the_session_to_its_members() {
+    let fs = written(1);
+    let member = reader(&fs, 0).unwrap();
+    assert_eq!(
+        kind(reader(&fs, 1).unwrap_err()),
+        ErrorKind::DatabaseAlreadyOpen
+    );
+    assert!(fs.names().unwrap().contains(&side_name(NAME)));
+    let second = reader(&fs, 0).unwrap();
+    assert_eq!(second.session_slot(), Some(1));
+    drop((member, second));
+    assert!(!fs.names().unwrap().contains(&side_name(NAME)));
+}
