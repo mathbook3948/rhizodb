@@ -31,8 +31,8 @@ A backup file only opens in a build that reads its storage format, and a host th
 - An import takes the instant of a datetime from its local time and offset, and the zone name from the brackets, so a later change of the zone's rules keeps the instant.
 - A duration is `{"$duration":{"months":..,"days":..,"seconds":..,"nanoseconds":..}}`, with the parts as stored and nanoseconds below one second.
 - Every JSON object in a value position is one of these tagged values, since a property never holds a map.
-- Export writes one canonical form, so exporting an imported dump gives its bytes back.
-- Import reads only that grammar, refuses an unknown or repeated field, and accepts a carriage return before each line feed and a missing final line feed.
+- Export writes one canonical form, so exporting a dump that export wrote, once imported, gives its bytes back.
+- Import reads any JSON spelling of that grammar, whatever its field order, spacing, or escapes, refuses an unknown or repeated field, and accepts a carriage return before each line feed and a missing final line feed.
 - An import goes only into a database that holds no index and has never held a node or relationship, so every dumped ID is still free.
 - A header's next IDs and every dumped ID are JSON integers in the signed 64-bit range, which the ID counters never pass, so a dump that names a larger one fails as invalid.
 - An import creates the indexes first and fills them as elements arrive.

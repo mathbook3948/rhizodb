@@ -70,7 +70,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - Removing an element from a keyword index deletes the terms it kept, without tokenizing again.
 - The database records which tokenizer built its keyword indexes, as the tokenizer's version, the Unicode version of each table it reads, and its terms and their positions for a fixed probe text that exercises those tables.
 - A process tokenizes the probe text once and keeps the fingerprint for every later open, since it depends on the build alone.
-- Opening a database recorded with another tokenizer rebuilds every keyword index in the opening write transaction.
+- Opening a database recorded with another tokenizer as its writer rebuilds every keyword index as a step of its upgrade, in commits of bounded size that resume after a crash.
 - That rebuild records the current tokenizer.
 - Changing what the tokenizer produces on purpose raises its version.
 - The word segmentation and normalization crates take any semver-compatible version, and one whose Unicode tables change the tokenizer's output rebuilds keyword indexes through the recorded tokenizer.
@@ -105,7 +105,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - `id()` compared with `=` or `IN` in the `WHERE` of a `MATCH` reads the node, or the ends of the relationship, by ID.
 - A pattern part tries an ID lookup first, then an index lookup by `=` or `IN`, then an index range, then the label scan.
 - A comparison that is never true, such as one with null, NaN, a byte string, or a duration, makes an index lookup return nothing.
-- A comparison with a list, or a value that fails to evaluate, leaves the lookup to the label scan.
+- An order comparison with a list, or a value that fails to evaluate, leaves the lookup to the label scan, while `=` and `IN` look a list up in the index.
 - A query applies every condition to each element an index or ID lookup returns, except the pattern map entry whose `=` an index lookup served, since equal keys mean `=` holds.
 - A query reads the one `id()` equality that an ID lookup of the start node served as true for the node the lookup returns, since that node's ID is the value it compares.
 - A pattern map that repeats a key looks up its last entry for that key, which is the one the map holds.

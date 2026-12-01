@@ -60,7 +60,7 @@ A replica starts from a copy of the database file and then follows the log from 
 - Recovery does not replay kept segments before the checkpoint's log, and removes a missing or damaged one with every segment before it, so damage there only shortens what peers can read.
 - A snapshot's header and an installed image record no peers and no kept log, so an install leaves none of the old database's log to serve.
 - Snapshot pins live in memory and end with the database that holds them.
-- In a session of several processes, as `multi-process.md` decides, a snapshot's tree keeps its blocks from reuse by a checkpoint in any process, and `held_bytes` counts the trees of every process.
+- In a session of several processes, as `multi-process.md` decides, a snapshot's tree keeps its blocks from reuse by a checkpoint in any process, and `held_bytes` counts the trees of every process in a process that writes, and only its own in a read-only one.
 - In a session, as `multi-process.md` decides, each process records the oldest LSN its snapshot pins keep in its slot of the side file, so a pin in any process keeps the log, and the pins end with the process that holds them.
 - In a session, as `multi-process.md` decides, the acknowledged peers live in the side file, so an acknowledgement in any process keeps the log for that peer.
 
