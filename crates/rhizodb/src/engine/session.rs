@@ -396,8 +396,10 @@ pub(crate) fn join<F: FileSystem>(
         let first = side.try_upgrade(SideLock::Session)?;
         if first {
             if let Err(error) = file.lock() {
+                let removed = side.unlink();
                 side.unlock(SideLock::Session)?;
                 side.unlock(SideLock::Gate)?;
+                removed?;
                 return Err(error.into());
             }
         } else {

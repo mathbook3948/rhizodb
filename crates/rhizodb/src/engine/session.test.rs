@@ -3883,3 +3883,25 @@ fn a_joiner_that_fails_before_it_finishes_leaves_the_session_to_its_members() {
     drop((member, second));
     assert!(!fs.names().unwrap().contains(&side_name(NAME)));
 }
+
+#[test]
+fn a_first_process_that_cannot_lock_the_database_file_removes_the_side_file_it_elected_over() {
+    let fs = written(1);
+    fs.create(
+        &side_name(NAME),
+        crate::engine::store::block_size().unwrap(),
+    )
+    .unwrap();
+    let holder = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    holder.lock().unwrap();
+    assert_eq!(
+        kind(reader(&fs, 0).unwrap_err()),
+        ErrorKind::DatabaseAlreadyOpen
+    );
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "left the side file"
+    );
+}
