@@ -30,14 +30,16 @@ assert_eq!(result.rows(), [vec![Value::String("Grace".to_owned())]]);
 
 [`Database::open`] opens a file and creates it when there is none. A new file is written under a
 staging name beside it, synced, and renamed into place, so a power loss during creation leaves
-either no file or a whole empty database. A file that is already open, in this process or
-another, fails to open with [`ErrorKind::DatabaseAlreadyOpen`], and a process holds one open of
-a file at a time, so share that one `Database` across its threads. Processes of one machine that
-each open the file with [`OpenOptions::multi_process`] write it in turn, which needs a local file
-system with byte-range locks and shared mappings and fails with [`ErrorKind::Storage`] elsewhere.
-The check between processes needs file locks, so on a file system without them, such as some
-network mounts, an open from another process succeeds and the host must keep to one `Database`
-per file.
+either no file or a whole empty database. A file that is already open, in this process or another,
+fails to open with [`ErrorKind::DatabaseAlreadyOpen`], and a process holds one open of a file at a
+time, so share that one `Database` across its threads. Every path to a file, through symlinks, `..`,
+or another letter case where names ignore it, finds the same file and its log, and a file with more
+than one hard link fails to open with [`ErrorKind::Storage`], since each of its names would find a
+log of its own, so copy a database file rather than link it. Processes of one machine that each open
+the file with [`OpenOptions::multi_process`] write it in turn, which needs a local file system with
+byte-range locks and shared mappings and fails with [`ErrorKind::Storage`] elsewhere. The check
+between processes needs file locks, so on a file system without them, such as some network mounts,
+an open from another process succeeds and the host must keep to one `Database` per file.
 [`OpenOptions`] opens with other settings, such as failing with
 [`ErrorKind::DatabaseNotFound`] instead of creating a missing file.
 [`Database::in_memory`] makes a database that is gone when dropped.
@@ -402,15 +404,17 @@ copying its file.
 
 # Disk space
 
-Writes go to new places in the file, never over the data they replace, and the space they free
-is reused by later checkpoints. When the file holds more than twice its live data and another
-4 MiB, a checkpoint, or closing the database, also compacts it: it moves the live data to the
-start of the file and shortens the file. Reads and writes go on meanwhile, and a writer waits only when its commits
-outrun the compaction. [`Database::compact`] compacts at once, [`Database::stats`] reports the
-file's size, its live bytes, and its log's size, and [`Database::check`] reads every page and
-checks what the graph records against itself. It fails with [`ErrorKind::CorruptData`] at the
-first page or chunk that does not hold, or naming how many of the graph's invariants do not hold
-and the first.
+Writes go to new places in the file, never over the data they replace, and the space they free is
+reused by later checkpoints. When the file holds more than twice its live data and another 4 MiB,
+and has grown by its live data since this open last compacted it, a checkpoint, or closing the
+database, also compacts it, unless a snapshot, a read transaction, or another process of its session
+still holds an older state, which leaves it until that state is released: it moves the live data to
+the start of the file and shortens the file. Reads and writes go on meanwhile, and a writer waits
+only when its commits outrun the compaction. [`Database::compact`] compacts at once,
+[`Database::stats`] reports the file's size, its live bytes, and its log's size, and
+[`Database::check`] reads every page and checks what the graph records against itself. It fails with
+[`ErrorKind::CorruptData`] at the first page or chunk that does not hold, or naming how many of the
+graph's invariants do not hold and the first.
 
 # Limits
 
