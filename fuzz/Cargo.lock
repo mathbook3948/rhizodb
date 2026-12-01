@@ -334,7 +334,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rhizodb"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "crc32fast",
  "jiff",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "rhizodb-shm"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "libc",
  "memmap2",

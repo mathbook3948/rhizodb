@@ -4,6 +4,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+## 0.3.0
+
+Released on 2026-12-01.
+
 Writes from several processes of one machine to one database file, relationships stored in columns, faster relationship scans, deletes, and parallel reads, limits on the memory and time one query takes, and smaller files for long values. The file format changes, so read Upgrading from 0.2.x before upgrading.
 
 ### Upgrading from 0.2.x

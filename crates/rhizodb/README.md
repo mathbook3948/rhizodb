@@ -75,27 +75,27 @@ Every run checks that both engines return the same rows, and bulk load uses each
 The suite and every query are in [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench), and `mise run bench-readme` measures again and rewrites this table.
 
 <!-- bench-table:start -->
-Measured on 2026-11-28 on 4 CPUs (Intel(R) Xeon(R) Processor), Linux 6.18.44-fc-v880, at the `medium` scale (20000 persons, 200000 `KNOWS` edges, 100 cities), with 5 repetitions per workload. Times are medians in milliseconds for the whole workload, lower is better, and a row is marked similar when its ranges of runs overlap, or, for the file size, when the sizes differ by less than 5 percent.
+Measured on 2026-12-01 on 8 CPUs (Apple M1), Darwin 27.2.0, at the `medium` scale (20000 persons, 200000 `KNOWS` edges, 100 cities), with 5 repetitions per workload. Times are medians in milliseconds for the whole workload, lower is better, and a row is marked similar when its ranges of runs overlap, or, for the file size, when the sizes differ by less than 5 percent.
 
 | Workload | RhizoDB | LadybugDB | Faster |
 | --- | ---: | ---: | --- |
-| Point lookup by id | 0.432 | 0.798 | RhizoDB 1.8x |
-| Filtered scan | 0.307 | 0.372 | similar |
-| `ORDER BY ... LIMIT` | 0.445 | 0.802 | RhizoDB 1.8x |
-| 1-hop neighbours | 0.310 | 0.601 | RhizoDB 1.9x |
-| 1-hop with a relationship property | 0.455 | 0.687 | RhizoDB 1.5x |
-| Sum of a relationship property | 2.82 | 1.19 | LadybugDB 2.4x |
-| 2-hop distinct | 0.705 | 10.2 | RhizoDB 14.5x |
-| 3-hop distinct | 4.78 | 35.3 | RhizoDB 7.4x |
-| Variable length `*1..3` | 5.28 | 27.9 | RhizoDB 5.3x |
-| Group by city | 1.91 | 2.56 | RhizoDB 1.3x |
-| Substring scan of a text property | 20.8 | 28.3 | RhizoDB 1.4x |
-| Keyword search | 52.9 | 406 | RhizoDB 7.7x |
-| Vector search | 215 | 394 | RhizoDB 1.8x |
-| Small commits | 68.0 | 202 | RhizoDB 3.0x |
-| Bulk update | 12.5 | 12.5 | similar |
-| Detach delete | 222 | 367 | RhizoDB 1.7x |
-| Bulk load | 723 | 902 | RhizoDB 1.2x |
+| Point lookup by id | 0.401 | 0.703 | RhizoDB 1.8x |
+| Filtered scan | 0.349 | 0.390 | similar |
+| `ORDER BY ... LIMIT` | 0.561 | 0.963 | similar |
+| 1-hop neighbours | 0.229 | 0.369 | RhizoDB 1.6x |
+| 1-hop with a relationship property | 0.318 | 0.400 | RhizoDB 1.3x |
+| Sum of a relationship property | 0.470 | 0.766 | RhizoDB 1.6x |
+| 2-hop distinct | 0.593 | 4.20 | RhizoDB 7.1x |
+| 3-hop distinct | 3.90 | 20.5 | RhizoDB 5.3x |
+| Variable length `*1..3` | 4.24 | 15.4 | RhizoDB 3.6x |
+| Group by city | 1.38 | 1.84 | RhizoDB 1.3x |
+| Substring scan of a text property | 10.9 | 20.9 | RhizoDB 1.9x |
+| Keyword search | 43.2 | 173 | RhizoDB 4.0x |
+| Vector search | 164 | 291 | RhizoDB 1.8x |
+| Small commits | 1977 | 2204 | RhizoDB 1.1x |
+| Bulk update | 23.5 | 52.7 | RhizoDB 2.2x |
+| Detach delete | 217 | 357 | RhizoDB 1.6x |
+| Bulk load | 408 | 945 | RhizoDB 2.3x |
 | File size after bulk load | 12.9 MiB | 13.0 MiB | similar |
 <!-- bench-table:end -->
 
