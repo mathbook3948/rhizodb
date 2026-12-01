@@ -9,7 +9,10 @@ use crate::storage::StorageError;
 /// The condition that made a query fail. Callers branch on this, never on the message.
 ///
 /// New kinds may be added in any release, so a match needs a catch-all arm. The crate's guide
-/// lists the kinds a host may retry.
+/// lists the kinds a host may retry, and a retry helps only once the cause is gone: an
+/// [`ErrorKind::Storage`] error from a file system that lacks what the call needs, such as the
+/// byte-range locks of [multi-process](crate::OpenOptions::multi_process) access or the rename
+/// or hard link of a backup, fails the same way every time.
 ///
 /// ```
 /// use rhizodb::Database;
