@@ -20,7 +20,7 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - The chain hash of a record is an xxh3 hash, seeded with the chain hash before it, over every byte of the record after its length and checksum, so it is the same in every log that holds the record.
 - The chain hash tells apart two histories that reused a term, a writer id, and an LSN.
 - The database id tells a wiring mistake from a divergence, since the answer to `Diverged` is to install the lease holder's snapshot, which would replace an unrelated database's data.
-- A writer's history belongs to its own file's database id, and a file that holds no change takes the database id of the first changes it applies or the snapshot it installs, kept in the header.
+- A writer that never followed another keeps its history under its own file's database id, and a file that holds no change takes the database id of the first changes it applies or the snapshot it installs, kept in the header, which stays its history's id after a promotion.
 - A position at LSN 0 has database id 0, so it follows any database.
 - `changes_since` and `apply` fail with `DifferentDatabase` when the two sides belong to different databases, and `compare_lineage` reports it.
 - A configuration record begins each term in the log and names its writer and the incarnation of the file that began it.
@@ -33,12 +33,12 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - Every header that holds any of these fields records this build's engine minor, 4 or later, so a build before minor 4 refuses a file this build only opened as an unsupported format instead of reading the fields as a damaged reserved area.
 - A new file and an installed copy get a new random incarnation, so a copy of a file never passes as the file that began a term.
 - A file's role follows from its history and header: a file with no history is a writer unless marked a replica, the incarnation that began the newest term and never stepped down is a fenced writer unless it stepped aside for a higher term it heard of, and every other file is a replica.
-- A writer that a promotion made opens fenced after every restart, of its whole session under multi-process access, and takes writes again only once the host promotes it with its own newest term and writer id.
+- A writer that a promotion made opens fenced after every restart, of its whole session under multi-process access, and takes writes again only once the host promotes it, with its own newest term and writer id or with a higher term.
 - Under multi-process access a process that joins a running session takes the session's role, the writer lock is the session's write lock, and the replication fields come from the side file, as `multi-process.md` decides.
-- A replica opened on a missing or empty file writes nothing and stays a replica, so it holds no change until it applies its writer's first one.
+- A replica opened on a missing or empty file writes only the header that marks it a replica and stays one, so it holds no change until it applies its writer's first one.
 - `OpenOptions::replica` makes a file that holds no change a replica and refuses a file that holds a writer's changes with `NotReplica`, before the open writes to that file.
 - Every local write of a database that is not the writer fails with `NotWriter`, checked again inside the commit under the writer lock.
-- A file of an older graph format or tokenizer that opens as anything but its writer opens with its upgrade pending, since the upgrade is a write only the writer makes.
+- A file of an older graph format or tokenizer that opens as a replica or a fenced writer opens with its upgrade pending, since the upgrade is a write only the writer makes, and a read-only open of it fails with `ReadOnly`.
 - A file with its upgrade pending refuses graph reads with `FormatUpgradePending`, naming the stored format and this build's, so a host routes reads elsewhere, and writes with `NotWriter` as any file that is not the writer does, and it still applies, serves, and relays changes, reports its position and history, takes and installs snapshots, backs up, and runs the engine's check.
 - Only a replica's `apply` waits for an upgrade, since a writer or a fenced writer refuses every change and would keep the mark over a file it never changed.
 - An `apply` that publishes an older format marks the graph pending and then counts one more wait, both before it publishes, so a read checks that the graph is ready before and after it begins its snapshot.
@@ -62,7 +62,7 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - A position past the database's last change in its newest term, or in a later term, gets no changes instead of an error.
 - A writer that hears of a higher term from a peer's position keeps that term in its header and becomes fenced, so a host passes only positions of authenticated peers.
 - Changes carry the position they follow, a checksum on every record, and one on the whole, and decoding them from untrusted bytes fails only as `CorruptData`.
-- Decoding checks that LSNs follow one another, that each record follows the chain hash before it, that each new term begins with a configuration record of a higher term, and that a step down ends the term it is in.
+- Decoding checks that LSNs follow one another, that each record follows the chain hash before it, that each new term begins with a configuration record of a higher term, and that a step down names the term in progress and its writer.
 - `apply` logs each record with its writer's LSN, term, commit time, and transaction id, so a replica's log matches its writer's record for record and a replica serves changes to the next one.
 - `apply` makes each record durable before readers see it, as a commit does.
 - `apply` syncs each record on its own, since one sync for several records would let a crash leave damage before a synced record, which recovery reports as corruption.
@@ -86,11 +86,11 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - `promote` clears the mark of a file that stepped aside once its configuration record is durable, and the mark counts only while the file has heard of a term above its newest one, so a crash between the two leaves a fenced writer that the same promotion finishes, until the file hears of a higher term, after which it opens as a replica, as a writer that stepped aside does.
 - A `demote` that runs out of time fails with `WriterBusy` and leaves the database fenced, and a later `demote` finishes it.
 - `compare_lineage` finds the first LSN where two histories differ, comparing each term's writer id, first LSN, and the incarnation that began it, and tells whether this database is the same as, behind, ahead of, or diverged from another one.
-- Errors of the replication kinds carry the positions and LSNs behind them, which `Error::replication_failure` returns.
+- Errors of the kinds `Fenced`, `Diverged`, `TooFarBehind`, `Gap`, and `DifferentDatabase` carry the terms, positions, LSNs, or database ids behind them, which `Error::replication_failure` returns.
 - After an `apply` that touches index definitions, the graph reloads them before any reader begins, so no reader sees data and definitions of different commits.
 - `apply` keeps readers from trusting the cached counts of column deltas, which writers and readers keep, until its changes have published and the counts have started over, and `promote` starts them over too.
 - Committed tokens, label sets, the next IDs, and query plans need no refresh after `apply`, since tokens and label sets never change and the rest are read per transaction or bound without data.
-- Replication reports its own error kinds: `Fenced`, `Diverged`, `DifferentDatabase`, `TooFarBehind`, `Gap`, `NotReplica`, `NotWriter`, and `WriterBusy`.
+- Replication reports its own error kinds: `Fenced`, `Diverged`, `DifferentDatabase`, `TooFarBehind`, `Gap`, `NotReplica`, `NotWriter`, `WriterBusy`, `InvalidPeerId`, and `TooManyPeers`.
 
 ## Open
 

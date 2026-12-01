@@ -150,7 +150,9 @@ impl<'db> WriteTransaction<'db> {
     /// Makes the transaction's writes durable and visible to transactions that begin after it.
     ///
     /// Fails with [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) when a
-    /// query in the transaction failed, which rolled it back. A commit that fails with
+    /// query in the transaction failed, which rolled it back, and with
+    /// [`ErrorKind::NotWriter`](crate::ErrorKind::NotWriter) when the database stopped being the
+    /// writer while the transaction was open. A commit that fails with
     /// [`ErrorKind::Storage`](crate::ErrorKind::Storage) may or may not have taken effect, as
     /// the crate guide describes.
     pub fn commit(self) -> Result<(), Error> {

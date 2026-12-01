@@ -520,6 +520,37 @@ fn a_read_only_open_where_side_files_cannot_be_shared_opens_alone_and_leaves_non
 }
 
 #[test]
+fn a_read_only_open_where_side_files_cannot_reserve_blocks_opens_alone_and_leaves_none() {
+    let fs = written(2);
+    fs.refuse_side_blocks();
+    let first = reader(&fs, 0).unwrap();
+    assert_eq!(first.session_slot(), None);
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "left a side file"
+    );
+    let second = reader(&fs, 0).unwrap();
+    assert_eq!(second.session_slot(), None);
+    assert_eq!((items(&first), items(&second)), (2, 2));
+}
+
+#[test]
+fn a_writer_where_side_files_cannot_reserve_blocks_is_refused_and_leaves_none() {
+    let fs = written(1);
+    fs.refuse_side_blocks();
+    let refused = writer(&fs, EngineOptions::default()).unwrap_err();
+    assert!(
+        matches!(&refused, EngineError::Io(error) if error.kind() == io::ErrorKind::Unsupported),
+        "{refused:?}"
+    );
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "left a side file"
+    );
+    assert_eq!(items(&reader(&fs, 0).unwrap()), 1);
+}
+
+#[test]
 fn a_read_only_open_beside_a_side_file_that_cannot_be_shared_refuses_the_file() {
     let fs = written(1);
     fs.create(

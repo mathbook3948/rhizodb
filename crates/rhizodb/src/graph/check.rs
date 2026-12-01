@@ -1095,9 +1095,10 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             let sets: BTreeSet<LabelSetId> = stored.keys().chain(named.keys()).copied().collect();
             self.note(stored.len() + named.len() + sets.len());
             for set in sets {
+                let unnamed = stored.get(&set) == Some(&0);
                 let stored = stored.get(&set).copied().unwrap_or_default();
                 let actual = named.get(&set).copied().unwrap_or_default();
-                if stored != i64::try_from(actual).unwrap_or(i64::MAX) {
+                if unnamed || stored != i64::try_from(actual).unwrap_or(i64::MAX) {
                     self.violations.push(IntegrityViolation::LabelSetUses {
                         set: set.0,
                         stored: u64::try_from(stored).unwrap_or_default(),

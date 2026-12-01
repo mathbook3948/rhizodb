@@ -504,7 +504,7 @@ impl<S: Storage> Graph<S> {
     /// Records the format version on first open, upgrades a database written in an older
     /// version to the current one, and rejects a database written in a newer version or one
     /// older than the oldest it upgrades. Keyword indexes built by another tokenizer are rebuilt
-    /// in the same write transaction.
+    /// as the upgrade's last step, in commits of bounded size like its other steps.
     #[cfg(test)]
     pub(crate) fn open(storage: S) -> Result<Self, GraphError> {
         Self::open_as(storage, Access::Writer)

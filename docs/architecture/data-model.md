@@ -78,7 +78,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A group counts for a set while its chunk or a delta names the set, not only while a live node has it, since a read resolves every set a chunk names, and a chunk keeps naming a set its deltas moved every node off until a rewrite.
 - A commit writes a set's count only when a group starts or stops naming the set, so a commit that changes nodes of groups that already name their sets writes no count.
 - A label set ID is never reused, so an ID in a cache or an older snapshot keeps naming the same labels, and a write transaction looks a set up by its labels in its own reads rather than in the shared cache, since another process, or the writer a replica followed, may have deleted it.
-- The integrity check compares each label set's count with the groups that name it, so a set no group names is a violation.
+- The integrity check compares each label set's count with the groups that name it, and flags a stored count of zero, so a set no group names is a violation even where its count agrees.
 - The upgrade to graph format 17 counts the groups that name each label set and deletes the sets no group names, so a file that earlier versions wrote passes that check.
 - Tokens are never deleted, since index definitions, keyword postings, column, adjacency, and property index keys, and relationship chunks store token IDs, and counting their uses would cost every commit that writes them.
 - A write transaction stores only the label sets its live nodes have at commit, so a set a node passes through between clauses or statements never reaches the file.

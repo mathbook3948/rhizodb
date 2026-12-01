@@ -17,12 +17,14 @@ use std::io::Write;
 use std::path::Path;
 use std::process::Child;
 use std::process::Command;
+use std::process::ExitStatus;
 use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::Duration;
 use std::time::Instant;
 
 use rhizodb::Database;
+use rhizodb::ErrorKind;
 use rhizodb::OpenOptions;
 use rhizodb::Value;
 use support::*;
@@ -37,6 +39,27 @@ const STATEMENT_ENV: &str = "RHIZODB_MULTI_WRITER_STATEMENT";
 const SHARED_ENV: &str = "RHIZODB_MULTI_WRITER_SHARED";
 
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// The exit code of a writing child whose database stopped being the writer, after it printed
+/// the kind of the error it got.
+const REFUSED_EXIT: i32 = 3;
+
+/// Runs a write of a writing child, which ends the child quietly with [`REFUSED_EXIT`] once
+/// its database is no longer the writer, so the parent can tell that refusal from a crash.
+fn write(db: &Database, query: &str) {
+    match db.execute(query, &rhizodb::Parameters::new()) {
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotWriter => refuse(error.kind()),
+        Err(error) => panic!("{query}: {error} ({:?})", error.kind()),
+    }
+}
+
+fn refuse(kind: ErrorKind) -> ! {
+    let mut stdout = std::io::stdout();
+    writeln!(stdout, "refused {kind:?}").unwrap();
+    stdout.flush().unwrap();
+    std::process::exit(REFUSED_EXIT);
+}
 
 fn writer_options() -> OpenOptions {
     OpenOptions::new().multi_process(true)
@@ -88,12 +111,12 @@ fn multi_writer_child() {
             let db = writer_options().open(&path).unwrap();
             let start = commits(&db).get(&tag).copied().unwrap_or(0);
             if churn > 0 {
-                run(&db, &format!("MERGE (:Churn {{w: {tag}}})"));
+                write(&db, &format!("MERGE (:Churn {{w: {tag}}})"));
             }
             writeln!(stdout, "ready {start}").unwrap();
             stdout.flush().unwrap();
             for n in start..i64::MAX {
-                run(
+                write(
                     &db,
                     &format!(
                         "INSERT (:Commit {{w: {tag}, n: {n}, pad: '{}'}})",
@@ -104,7 +127,7 @@ fn multi_writer_child() {
                 stdout.flush().unwrap();
                 if churn > 0 {
                     let letter = char::from(b'a' + (n % 26) as u8);
-                    run(
+                    write(
                         &db,
                         &format!(
                             "MATCH (c:Churn {{w: {tag}}}) SET c.pad = '{}'",
@@ -113,7 +136,11 @@ fn multi_writer_child() {
                     );
                 }
                 if n % compact == compact - 1 {
-                    db.compact().unwrap();
+                    match db.compact() {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == ErrorKind::NotWriter => refuse(error.kind()),
+                        Err(error) => panic!("compact: {error} ({:?})", error.kind()),
+                    }
                 }
             }
         }
@@ -161,6 +188,7 @@ struct Peer {
     lines: mpsc::Receiver<String>,
     what: String,
     committed: Vec<i64>,
+    refused: Option<String>,
 }
 
 impl Peer {
@@ -192,6 +220,7 @@ impl Peer {
             lines,
             what,
             committed: Vec::new(),
+            refused: None,
         }
     }
 
@@ -208,6 +237,9 @@ impl Peer {
     fn take(&mut self, line: &str) {
         if let Some(n) = line.strip_prefix("committed ") {
             self.committed.push(n.parse().unwrap());
+        }
+        if let Some(kind) = line.strip_prefix("refused ") {
+            self.refused = Some(kind.to_owned());
         }
     }
 
@@ -247,7 +279,29 @@ impl Peer {
 
     /// Waits, within the bound, for a child that aborts itself, and returns every commit it
     /// reported, or panics naming `point` when it is still running.
+    #[cfg(crash_points)]
     fn wait_for_abort(mut self, point: &str) -> Vec<i64> {
+        self.wait_for_failure(point);
+        std::mem::take(&mut self.committed)
+    }
+
+    /// Waits, within the bound, for a writing child whose database stops being the writer, and
+    /// returns every commit it reported, or panics unless it exited because a write was refused
+    /// with [`ErrorKind::NotWriter`].
+    fn wait_for_refusal(mut self, point: &str) -> Vec<i64> {
+        let status = self.wait_for_failure(point);
+        assert_eq!(
+            (status.code(), self.refused.as_deref()),
+            (Some(REFUSED_EXIT), Some("NotWriter")),
+            "the {} did not stop because a write was refused as it is no longer the writer",
+            self.what
+        );
+        std::mem::take(&mut self.committed)
+    }
+
+    /// Waits, within the bound, for the child to exit with a failure, taking every line it
+    /// printed, and returns its status.
+    fn wait_for_failure(&mut self, point: &str) -> ExitStatus {
         let deadline = Instant::now() + PATIENCE;
         let committed_at_start = self.committed.len();
         let mut last_count = committed_at_start;
@@ -258,7 +312,7 @@ impl Peer {
                 while let Ok(line) = self.lines.recv_timeout(Duration::from_secs(5)) {
                     self.take(&line);
                 }
-                return std::mem::take(&mut self.committed);
+                return status;
             }
             while let Ok(line) = self.lines.try_recv() {
                 self.take(&line);
@@ -669,7 +723,7 @@ fn a_demote_in_one_process_stops_the_writes_of_another_and_a_promote_takes_them_
     assert_eq!(db.role(), rhizodb::Role::Writer);
     db.demote(Duration::from_secs(10)).unwrap();
     assert_eq!(db.role(), rhizodb::Role::Replica);
-    let reported = child.wait_for_abort("a commit after another process's demotion");
+    let reported = child.wait_for_refusal("a commit after another process's demotion");
     db.promote(1, b"parent").unwrap();
     run(&db, "INSERT (:Commit {w: 1, n: 0, pad: 'after'})");
     assert_eq!(db.role(), rhizodb::Role::Writer);

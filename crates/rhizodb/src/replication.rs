@@ -325,8 +325,9 @@ pub enum Lineage {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ReplicationFailure {
-    /// A change or a promotion carried a term lower than `seen_term`, the highest term this
-    /// database has seen.
+    /// A change, a promotion, or an installed snapshot carried a term lower than `seen_term`, the
+    /// highest term this database has seen, or a promotion carried `seen_term` itself before
+    /// this database's history held it.
     #[non_exhaustive]
     Fenced {
         /// The highest term this database has seen.

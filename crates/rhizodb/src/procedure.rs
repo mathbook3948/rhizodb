@@ -143,7 +143,8 @@ pub(crate) struct Signature {
 /// A named routine written in Rust that queries run with `CALL`.
 ///
 /// A procedure sees only its arguments, never the graph. A query calls it once per incoming row
-/// and gets one row per row the body returns. The `db` namespace is reserved for the procedures
+/// and gets one row per row the body returns, or, for a procedure without outputs, the incoming
+/// row once, whatever the body returns. The `db` namespace is reserved for the procedures
 /// the engine provides, such as `db.index.keyword.queryNodes`.
 ///
 /// The body runs on the thread that runs the query, since a query that calls a host procedure

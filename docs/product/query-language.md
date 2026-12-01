@@ -66,7 +66,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - A `CALL` query may update the graph, and then it may end without `RETURN`, which keeps each incoming row once whatever the query gives.
 - A `CALL` query that does not update the graph must end with `RETURN`.
 - A `CALL` query runs to its end for one incoming row before it runs for the next, so each run sees the writes of the runs before it.
-- A `CALL` whose query updates the graph is an updating clause, so a reading clause after it needs a `WITH` between them.
+- A `CALL` whose query updates the graph is an updating clause, so a `MATCH`, `UNWIND`, or `CALL` after it needs a `WITH` between them.
 - A query inside `EXISTS`, `COUNT`, or `COLLECT` cannot update the graph, even through a `CALL` inside it.
 - An element that a `CALL` query deletes is returned after the `CALL` as it was when deleted, under the rules for elements deleted earlier in the same query.
 - A `CALL` query may join single queries with `UNION` or `UNION ALL`, under the column rule of a top-level `UNION`.
@@ -125,7 +125,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - Inside an expression, a single `-` between parenthesized terms is always subtraction.
 - A malformed number literal is an invalid number where a value is expected, and an unexpected token anywhere else.
 - Parameters are data and never take part in the type checks made on the query text.
-- A database binds each query text once and reuses the plan for later runs with other parameter values.
+- A database keeps the bound plans of a fixed number of recently run query texts and reuses a kept plan for later runs with other parameter values.
 - Registering a procedure forgets every bound plan.
 - An element deleted earlier in the same query is returned as it was when deleted.
 - Reading the properties of an element deleted earlier in the same query fails.
@@ -152,7 +152,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - Operators, indexing, slicing, and label tests fall under the early type-error rule for every operand whose type the query text fixes, including node, relationship, and path variables.
 - The type the query text fixes leaves out null, so an operand that may be null, such as a comparison or an `OPTIONAL MATCH` variable, still fails early when no value of its type fits.
 - Aggregate arguments, pattern properties and filters, pattern predicates, and pattern comprehensions fall under the early type-error rule.
-- A reading clause that follows an updating clause needs a `WITH` between them.
+- A `MATCH`, `UNWIND`, or `CALL` that follows an updating clause needs a `WITH` between them, while `FILTER` and `LET` may follow one directly.
 - `FILTER` keeps the rows whose condition is true, with or without `WHERE` after the keyword, and keeps every variable in scope.
 - A `FILTER` condition is a `WHERE` in every rule above, so it may hold a pattern predicate and may not aggregate.
 - `FILTER` is a reading clause, so it cannot end a query and does not separate an updating clause from a reading clause after it.
@@ -208,8 +208,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - `CAST` reads text as the conversion function of the target type does, such as `toInteger` for `INTEGER` and `date` for `DATE`.
 - `IS TRUE`, `IS FALSE`, and `IS UNKNOWN` test a boolean, where null is unknown, never give null, and fail on any other type.
 - `IS DISTINCT FROM` compares two values as `DISTINCT` does, so two nulls are not distinct, and it never gives null.
-- `normalize(text [, form])` and `text IS [form] NORMALIZED` take the form `NFC`, `NFD`, `NFKC`, or `NFKD`, as a bare word or a string, with `NFC` by default.
-- `NFC`, `NFD`, `NFKC`, and `NFKD` are read as forms only as the last argument of `normalize`, so they still work as names elsewhere.
+- `normalize(text [, form])` takes the form `NFC`, `NFD`, `NFKC`, or `NFKD` as a bare word or a string, and `text IS [form] NORMALIZED` takes it as a bare word, both with `NFC` by default.
+- `NFC`, `NFD`, `NFKC`, and `NFKD` are read as forms only as the last argument of `normalize` and right before `NORMALIZED`, so they still work as names elsewhere.
 - `=~` is true when the regular expression on its right matches the whole string on its left.
 - Regular expressions follow the syntax of the Rust `regex` crate, so lookaround and backreferences are not accepted.
 - Matching takes time linear in the length of the string, whatever the pattern.

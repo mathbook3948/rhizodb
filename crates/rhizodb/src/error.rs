@@ -42,7 +42,7 @@ pub enum ErrorKind {
     ColumnNameConflict,
     /// A `WITH` item that is not a plain variable has no alias.
     NoExpressionAlias,
-    /// `RETURN *` or `WITH *` with no variable in scope.
+    /// `RETURN *` with no variable in scope.
     NoVariablesInScope,
     /// Clauses in an order the language does not allow, such as `RETURN` before another clause or
     /// a query that ends with a reading clause.
@@ -81,7 +81,7 @@ pub enum ErrorKind {
     RelationshipUniquenessViolation,
     /// A function name that does not exist.
     UnknownFunction,
-    /// A function called with the wrong number of arguments.
+    /// A function or procedure called with the wrong number of arguments.
     InvalidNumberOfArguments,
     /// `CALL` names a procedure that is not registered.
     ProcedureNotFound,
@@ -99,9 +99,10 @@ pub enum ErrorKind {
     InvalidArgumentType,
     /// An operator or clause got a value of a type it does not accept from the data it read.
     TypeMismatch,
-    /// A function or aggregate got an argument it cannot use, found by evaluating the query
-    /// rather than read off its text: an argument of the wrong type, such as `toUpper(x)` for a
-    /// number `x`, or a percentile that differs between the rows of one group.
+    /// A function, aggregate, or procedure got an argument it cannot use, found by evaluating the
+    /// query rather than read off its text: an argument of the wrong type, such as `toUpper(x)`
+    /// for a number `x`, a percentile that differs between the rows of one group, a negative
+    /// limit for an index search, or a query vector of another dimension than its index.
     /// [`Database::promote`](crate::Database::promote) fails with it too for a term of 0 or a
     /// writer id that is empty or longer than 64 bytes.
     InvalidArgumentValue,
@@ -123,11 +124,13 @@ pub enum ErrorKind {
     InvalidPropertyType,
     /// Integer arithmetic left the 64-bit signed range.
     IntegerOverflow,
-    /// Integer division or modulo by zero.
+    /// Integer division or modulo by zero, or a duration divided by zero.
     DivisionByZero,
     /// The pattern of `=~` is not a valid regular expression, or compiles past the size limit.
     InvalidRegex,
-    /// A numeric argument outside the range the function accepts.
+    /// A numeric argument outside the range the function accepts, or a value a query builds
+    /// that passes [`OpenOptions::max_value_items`](crate::OpenOptions::max_value_items) or
+    /// [`OpenOptions::max_value_bytes`](crate::OpenOptions::max_value_bytes).
     NumberOutOfRange,
     /// A query would hold more bytes of rows at once than
     /// [`OpenOptions::max_query_bytes`](crate::OpenOptions::max_query_bytes) allows.
@@ -155,9 +158,12 @@ pub enum ErrorKind {
     TransactionAborted,
     /// A call that begins a write, or that runs upkeep such as [`Database::compact`], ran on a
     /// thread that already holds the open write transaction, which it would otherwise wait for
-    /// forever.
+    /// forever. [`Database::acknowledge`] and [`Database::changes_since`] fail with it on that
+    /// thread for a position of a newer term, after it has fenced the writer.
     ///
     /// [`Database::compact`]: crate::Database::compact
+    /// [`Database::acknowledge`]: crate::Database::acknowledge
+    /// [`Database::changes_since`]: crate::Database::changes_since
     WriteTransactionOnThisThread,
     /// An index search names an index that does not exist, one of another kind, or one over the
     /// other kind of element.
@@ -245,7 +251,9 @@ pub enum ErrorKind {
     /// its writer's upgrade, or once the host promotes it, which upgrades it.
     FormatUpgradePending,
     /// A change, a promotion, or a snapshot to install carries a term lower than the highest
-    /// term this database has seen, so it comes from a writer that a later one replaced.
+    /// term this database has seen, so it comes from a writer that a later one replaced. A
+    /// promotion fails with it too for the highest term seen when the history does not hold that
+    /// term yet, and when another call fenced the database while it ran.
     Fenced,
     /// Two databases hold different changes at the same place of their history: a change, or
     /// a [`Position`](crate::Position), names another writer, term, or chain hash than this

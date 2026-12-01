@@ -636,6 +636,38 @@ fn the_bounded_check_reports_a_label_set_that_no_group_names() {
 }
 
 #[test]
+fn the_bounded_check_reports_a_stored_label_set_that_counts_no_group() {
+    let violations = bounded_after(|write| {
+        let key = meta::label_set_key(&[Token::new(9)]);
+        write
+            .put(Table::LabelSets, &40u32.to_be_bytes(), &key)
+            .unwrap();
+        write
+            .put(
+                Table::LabelSetByTokens,
+                &key,
+                &meta::encode_set_uses(LabelSetId(40), 0),
+            )
+            .unwrap();
+    });
+    assert_eq!(
+        violations,
+        [
+            IntegrityViolation::UnnamedToken { tag: 0, id: 9 },
+            IntegrityViolation::LabelSetUses {
+                set: 40,
+                stored: 0,
+                actual: 0,
+            },
+            IntegrityViolation::CounterNotAboveAllocated {
+                counter: Counter::LabelSetId,
+                highest: 40,
+            },
+        ]
+    );
+}
+
+#[test]
 fn the_bounded_check_holds_no_more_parts_with_more_label_sets_than_one_window() {
     let graph = Graph::open(test_engine::in_memory()).unwrap();
     let mut write = graph.write().unwrap();

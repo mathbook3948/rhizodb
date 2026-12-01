@@ -88,6 +88,7 @@ struct State {
     sides: BTreeMap<usize, Arc<SimSide>>,
     refuse_sides: bool,
     unshared_sides: bool,
+    unreserved_sides: bool,
 }
 
 // ast-grep-ignore
@@ -454,6 +455,12 @@ impl SimFs {
     /// leaves the file and then fails, and an open of one fails, both as unsupported.
     pub(crate) fn refuse_side_sharing(&self) {
         lock(&self.state).unshared_sides = true;
+    }
+
+    /// Makes every later growth of a side file fail as unsupported, as `fallocate` does on a
+    /// local file system that cannot reserve blocks.
+    pub(crate) fn refuse_side_blocks(&self) {
+        lock(&self.state).unreserved_sides = true;
     }
 
     fn side(&self, state: &mut State, name: &str, inode: usize) -> SimSideHandle {
@@ -1056,7 +1063,13 @@ impl SideFile for SimSideHandle {
         Ok(())
     }
 
-    fn map(&self, _grow: bool) -> io::Result<Box<dyn SideWords>> {
+    fn map(&self, grow: bool) -> io::Result<Box<dyn SideWords>> {
+        if grow && lock(&self.state).unreserved_sides {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the simulated file system cannot reserve blocks for a file",
+            ));
+        }
         Ok(Box::new(SimWords(Arc::clone(&self.side))))
     }
 }

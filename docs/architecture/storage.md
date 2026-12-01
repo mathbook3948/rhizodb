@@ -13,7 +13,7 @@ The graph layer needs ordered key-value tables that survive a crash. A storage t
 - A scan of the storage trait can leave each value the store keeps apart from its key unread and give its length instead, for a read that needs few of a range's large values.
 - Values are stored as bytes in a format RhizoDB defines, and the format carries a version.
 - Each format version can hold everything the older versions hold.
-- Opening a path with no file, or an empty one, writes the new database under a staging name in the same directory, syncs it, and moves it into place, so a power loss during creation leaves either no database or a whole empty one.
+- Opening a path with no file, or an empty one with no log beside it, writes the new database under a staging name in the same directory, syncs it, and moves it into place, so a power loss during creation leaves either no database or a whole empty one.
 - The staging file's own lock decides which of several concurrent opens creates the database, and the others wait for it instead of replacing it.
 - Opening an existing file that the engine cannot read never rewrites it, since it may be a damaged database.
 - Opening a database written in an older format version as its writer upgrades it before anything else reads it, in a sequence of steps that each run in commits of bounded size, so a file of any size upgrades within bounded memory and log records.
@@ -42,7 +42,7 @@ The graph layer needs ordered key-value tables that survive a crash. A storage t
 - On Windows that rename is `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, whose unsafe call lives in `rhizodb-shm`, since `std::fs::rename` replaces the target there, and it is atomic, not durable on return.
 - That call takes both paths absolute in the verbatim `\\?\` form, as `std::fs` passes a long path, so a path past `MAX_PATH` is renamed instead of falling back to a link.
 - A backup on a file system without such a rename is hard-linked into place and its staging name removed, and fails as a storage error where there are no hard links either.
-- Once the link exists the backup succeeds, removes its staging name again a few times with a growing pause while that removal fails, and leaves the staging name behind after the last failure, since the copy is whole at the target and a failed backup would make a retry refuse the target as existing.
+- Once the link exists, the backup removes its staging name again a few times with a growing pause while that removal fails, and leaves the staging name behind after the last failure rather than fail, since the copy is whole at the target and a failed backup would make a retry refuse the target as existing.
 - A backup whose directory fails to sync once the copy lies at the target removes the target again while it is still the copy, by its volume, file number, change time, and length read just after it took the name, and fails, so a retry is not refused as one whose target exists, and it leaves a target that is not the copy.
 - On Windows the directory needs no sync, so a backup never removes its target there.
 - An open that refuses a file with more than one hard link names the file's other names in its directory, found by comparing file identities rather than name patterns, so a live backup's staging file, a leftover copy, and a name in another letter case are never mistaken for the second link.
