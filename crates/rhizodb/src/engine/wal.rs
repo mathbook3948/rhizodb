@@ -1028,9 +1028,15 @@ fn new_segment<F: FileSystem>(
     let file = fs.create(&name, wal_block()?)?;
     let mut first = header.encode();
     first.resize(RECORD_UNIT, 0);
-    file.write(0, &first)?;
-    file.sync()?;
-    fs.sync_names()?;
+    let written = file
+        .write(0, &first)
+        .and_then(|()| file.sync())
+        .and_then(|()| fs.sync_names());
+    if let Err(error) = written {
+        drop(file);
+        let _ = fs.remove(&name);
+        return Err(error.into());
+    }
     Ok((file, header))
 }
 
