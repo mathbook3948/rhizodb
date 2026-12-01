@@ -172,7 +172,10 @@ impl OpenOptions {
     /// join a running session with `DatabaseAlreadyOpen`, and an open that finds every slot of
     /// the session taken fails with
     /// [`ErrorKind::TooManyProcesses`](crate::ErrorKind::TooManyProcesses). A read-only open of
-    /// an earlier release refuses a file while a side file lies beside it.
+    /// an earlier release refuses a file while a side file lies beside it. On macOS, where these
+    /// locks are classic `fcntl` locks, opening and closing the database file or its side file
+    /// anywhere else in the process drops this process's locks on it, so copy an open database
+    /// with [`Database::backup_to`] rather than through its path.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -217,8 +220,11 @@ impl OpenOptions {
     /// slot of the session taken fails with
     /// [`ErrorKind::TooManyProcesses`](crate::ErrorKind::TooManyProcesses). A writer that
     /// closes while read-only processes still have the file open leaves its log for the next
-    /// open that writes, which replays it, and writes nothing else. It has no effect on a
-    /// database in memory or one opened read-only.
+    /// open that writes, which replays it, and writes nothing else. On macOS, where the
+    /// session's locks are classic `fcntl` locks, opening and closing the database file or its
+    /// side file anywhere else in the process drops this process's locks on it, so copy an open
+    /// database with [`Database::backup_to`] rather than through its path. It has no effect on
+    /// a database in memory or one opened read-only.
     ///
     /// ```
     /// use rhizodb::Database;
