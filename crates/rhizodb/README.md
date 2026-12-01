@@ -66,7 +66,7 @@ cargo add rhizodb
 * Multi-process access, opted into with `OpenOptions::multi_process`: several processes on one machine open one database file at once, any number of them read it, and one write transaction at a time, from any of them, writes it. It needs a local file system with byte-range locks and shared mappings.
 * Limits on what one query takes: its rows held at once, 1 GiB by default, its running time, and its thread stack, so a runaway query fails with an error of its own instead of exhausting the host, and `Database::interrupt` stops the queries running on a handle.
 * Procedures that the host program registers and queries run with `CALL`.
-* No `unsafe` code in `rhizodb`, which forbids it. The only unsafe code in the library is in the small `rhizodb-shm` crate: platform calls for file mapping, byte-range locks and file identity, and on Windows for file-system queries and a rename that never replaces a file.
+* No `unsafe` code in `rhizodb`, which forbids it. The library's only unsafe code of its own is in the small `rhizodb-shm` crate: the atomic view of a shared file mapping and the byte-range lock calls, and on Windows the calls for file identity, file-system queries, and a rename that never replaces a file.
 
 ## Benchmarks
 
