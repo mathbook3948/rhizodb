@@ -256,15 +256,19 @@ impl SideWords for OsWords {
 
 impl OsSide {
     fn boxed(file: File, path: PathBuf) -> io::Result<Box<dyn SideFile>> {
-        if !rhizodb_shm::is_local(&file)? {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "processes on other machines share no memory, so a session needs a local file \
-                 system",
-            ));
-        }
+        local(&file)?;
         Ok(Box::new(Self { file, path }))
     }
+}
+
+fn local(file: &File) -> io::Result<()> {
+    if !rhizodb_shm::is_local(file)? {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "processes on other machines share no memory, so a session needs a local file system",
+        ));
+    }
+    Ok(())
 }
 
 impl SideFile for OsSide {
@@ -355,7 +359,16 @@ impl FileSystem for OsFs {
             let mode = metadata.permissions().mode() & 0o666;
             let _ = file.set_permissions(fs::Permissions::from_mode(mode | ((mode & 0o444) >> 1)));
         }
-        OsSide::boxed(file, path)
+        let side = OsSide { file, path };
+        match local(&side.file) {
+            Err(error) if error.kind() != io::ErrorKind::Unsupported => {
+                if matches!(side.is_named(), Ok(true)) {
+                    let _ = side.unlink();
+                }
+                Err(error)
+            }
+            checked => checked.map(|()| Box::new(side) as Box<dyn SideFile>),
+        }
     }
 
     fn create(&self, name: &str, size: BlockSize) -> io::Result<OsFile> {
