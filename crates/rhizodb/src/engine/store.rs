@@ -33,6 +33,7 @@ use super::check;
 use super::check::CheckReport;
 use super::checkpoint::Checkpointer;
 use super::checkpoint::Finished;
+use super::checkpoint::LongValues;
 use super::checkpoint::load_catalog;
 use super::crash_point;
 use super::error::EngineError;
@@ -3626,6 +3627,7 @@ impl<F: FileSystem + 'static> Shared<F> {
 
     fn compact(&self) -> Result<(), EngineError> {
         let mut copied = 0;
+        let mut copy: Option<(Arc<Tree>, BTreeMap<TableId, LongValues>)> = None;
         for pass in 0..2 {
             self.wait_for_others_to_adopt();
             if self.copy_would_only_grow() {
@@ -3645,11 +3647,21 @@ impl<F: FileSystem + 'static> Shared<F> {
             let mut checkpointer = Checkpointer::new(&self.pages, extents, lsn, generation);
             checkpointer.evacuate();
             let old = Arc::clone(&durable.tree);
+            let mut known = copy
+                .take()
+                .filter(|(tree, _)| Arc::ptr_eq(tree, &old))
+                .map(|(_, long)| long);
             let mut roots = BTreeMap::new();
+            let mut written = BTreeMap::new();
             for table in old.roots.keys() {
-                if let Some(root) = checkpointer.rebuild(*table, &old)? {
+                let long = known
+                    .as_mut()
+                    .map(|known| known.remove(table).unwrap_or_default());
+                let mut wrote = Vec::new();
+                if let Some(root) = checkpointer.rebuild(*table, &old, long, &mut wrote)? {
                     roots.insert(*table, root);
                 }
+                written.insert(*table, wrote);
             }
             let finished = checkpointer.finish(roots.clone(), &[])?;
             let job = Job {
@@ -3666,6 +3678,7 @@ impl<F: FileSystem + 'static> Shared<F> {
                 &job,
                 Stage::Whole { clean: false },
             )?;
+            copy = Some((Arc::clone(&tree), written));
             drop(durable);
             drop(old);
             self.publish_tree(tree);
