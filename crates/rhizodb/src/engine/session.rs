@@ -277,13 +277,17 @@ fn missing_side() {
 fn alone_unless_held(
     file: &impl BlockFile,
 ) -> Result<Result<Box<dyn SideFile>, Joined>, EngineError> {
+    alone(file).map(Err)
+}
+
+fn alone(file: &impl BlockFile) -> Result<Joined, EngineError> {
     if file.held_elsewhere()? {
         return Err(already_open(
             "another process writes the database file or shares it in a session, which this \
              open cannot join from here",
         ));
     }
-    Ok(Err(Joined::Alone { recheck: false }))
+    Ok(Joined::Alone { recheck: false })
 }
 
 // ast-grep-ignore
@@ -397,10 +401,18 @@ pub(crate) fn join<F: FileSystem>(
         let words = match side.map(first) {
             Ok(words) => words,
             Err(error) => {
+                let removed = if first { side.unlink() } else { Ok(()) };
                 if first {
                     side.unlock(SideLock::Gate)?;
                 }
                 side.unlock(SideLock::Session)?;
+                if first {
+                    file.unlock()?;
+                }
+                removed?;
+                if first && error.kind() == io::ErrorKind::Unsupported {
+                    return alone(file);
+                }
                 if !first && error.kind() == io::ErrorKind::InvalidInput {
                     return Err(already_open(
                         "the -shm file of the database file is shorter than this build maps, as \

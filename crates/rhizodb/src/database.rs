@@ -165,9 +165,10 @@ impl OpenOptions {
     /// their session, created with the database file's permissions and write access for each
     /// class that may read it, since every such process writes that state. The last of them to
     /// close removes it, and it is never needed to read the database. Where the directory refuses
-    /// to create it, as on read-only media, or on a file system that is not local, the open reads
-    /// the file alone instead, leaves no side file, and still shares the file with any number
-    /// of such opens. A process of another build fails to
+    /// to create it, as on read-only media, or on a file system that is not local or cannot
+    /// reserve the side file's blocks, the open reads the file alone instead, leaves no side
+    /// file, and still shares the file with any number of such opens. A process of another
+    /// build fails to
     /// join a running session with `DatabaseAlreadyOpen`, and an open that finds every slot of
     /// the session taken fails with
     /// [`ErrorKind::TooManyProcesses`](crate::ErrorKind::TooManyProcesses). A read-only open of

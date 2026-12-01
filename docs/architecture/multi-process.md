@@ -63,8 +63,9 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - The replication role is not part of the identity, since `promote` and `demote` change it while the session runs.
 - The side file grows by `fallocate` on Linux, by `F_PREALLOCATE` followed by `ftruncate` on macOS, and by writing a non-zero pattern on Windows, never by setting its length alone, so a full disk fails the growth instead of a later store into a mapped page that has no block, which raises `SIGBUS`.
 - On Linux the engine calls `fallocate` itself rather than `posix_fallocate`, whose fallback in glibc writes zeros, and refuses multi-process access where it fails with `EOPNOTSUPP`.
+- A first process whose growth fails so treats its file system as one that refuses multi-process access: it removes the side file, and a read-only open then opens as in phase 1.
 - The side file never grows by writing zeros, since zeros reserve no space on a compressing file system such as ZFS or compressed btrfs.
-- An open whose growth of the side file fails is refused.
+- An open whose growth of the side file fails otherwise is refused, and it removes the side file first, so it leaves none that would refuse later opens.
 - Every process maps the side file into memory and reads and writes it with atomic operations, as SQLite maps its wal-index and LMDB its lock file.
 - A record of several words sits behind a sequence number that is odd while it changes, so a reader retries a torn read instead of taking a lock.
 - Each such record keeps two copies, each behind its own sequence number, and a version word that names the newer copy, so a writer fills the older copy and only then moves the version, and a writer that dies mid-write leaves the newer copy whole for every reader instead of a sequence that stays odd forever.
