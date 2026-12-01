@@ -1420,8 +1420,10 @@ impl Database {
     /// when the calling thread holds a write transaction.
     ///
     /// It also checks a database that waits for its writer's upgrade, as
-    /// [`ErrorKind::FormatUpgradePending`](crate::ErrorKind::FormatUpgradePending) describes,
-    /// whose relationship chunks and tables it skips, since an older format stored them otherwise.
+    /// [`ErrorKind::FormatUpgradePending`](crate::ErrorKind::FormatUpgradePending) describes. It
+    /// skips the graph's invariants while the graph format or the keyword index tokenizer waits
+    /// for that upgrade, and the relationship chunks only while the graph format does, since an
+    /// older format stored them otherwise.
     pub fn check(&self) -> Result<(), Error> {
         self.graph.maintain(Maintenance::check)??;
         self.graph.check_relationship_chunks()?;

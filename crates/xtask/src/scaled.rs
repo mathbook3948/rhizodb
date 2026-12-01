@@ -6,7 +6,7 @@ use std::process::Command;
 const MISE: &str = "mise.toml";
 const LIB_TASK: &str = "storage-deep";
 const INTEGRATION_TASK: &str = "random-deep";
-const CRATE_ROOT: &str = "crates/rhizodb";
+const CRATES: &str = "crates/";
 const SOURCE_ROOT: &str = "crates/rhizodb/src/";
 const TEST_ROOT: &str = "crates/rhizodb/tests/";
 const SCALE_HELPER: &str = "crates/rhizodb/src/test_scale.rs";
@@ -22,6 +22,7 @@ pub struct Selection<'a> {
     pub filters: Vec<&'a str>,
     pub skips: Vec<&'a str>,
     pub tests: Vec<&'a str>,
+    pub packages: Vec<&'a str>,
 }
 
 pub fn task_commands<'a>(mise: &'a str, task: &str) -> Option<Vec<&'a str>> {
@@ -44,18 +45,32 @@ pub fn selection<'a>(commands: &[&'a str]) -> Selection<'a> {
     for command in commands {
         let (cargo_args, test_args) = command.split_once(" -- ").unwrap_or((command, ""));
         let mut cargo_args = cargo_args.split_whitespace();
+        let mut package = None;
+        let mut whole = true;
         while let Some(arg) = cargo_args.next() {
-            if arg == "--test" {
-                selection.tests.extend(cargo_args.next());
+            match arg {
+                "--test" => {
+                    whole = false;
+                    selection.tests.extend(cargo_args.next());
+                }
+                "--package" | "-p" => package = cargo_args.next(),
+                "--lib" | "--bin" | "--bins" | "--example" | "--examples" | "--bench"
+                | "--benches" | "--doc" => whole = false,
+                _ => {}
             }
         }
         let mut test_args = test_args.split_whitespace();
         while let Some(arg) = test_args.next() {
             if arg == "--skip" {
+                whole = false;
                 selection.skips.extend(test_args.next());
             } else if !arg.starts_with('-') {
+                whole = false;
                 selection.filters.push(arg);
             }
+        }
+        if whole {
+            selection.packages.extend(package);
         }
     }
     selection
@@ -118,10 +133,14 @@ fn calls_scaled_cases(text: &str) -> bool {
         })
 }
 
+/// The problems with the tests in `sources` that scale their cases but that the deep tasks do
+/// not run. `packages` names the package of each crate directory other than `rhizodb`'s whose
+/// integration tests may scale.
 pub fn unscaled_problems(
     sources: &[Source],
     lib: &Selection,
     integration: &Selection,
+    packages: &[(&str, &str)],
 ) -> Vec<String> {
     let declarations: Vec<(String, String)> = sources.iter().flat_map(path_declarations).collect();
     let mut problems = Vec::new();
@@ -164,9 +183,43 @@ pub fn unscaled_problems(
                 "{} scales its cases with {SCALE_ENV}, but `mise run {INTEGRATION_TASK}` does not pass `--test {name}`, so the nightly never runs it at scale",
                 source.path
             ));
+        } else if let Some((directory, file)) = source
+            .path
+            .strip_prefix(CRATES)
+            .and_then(|rest| rest.split_once("/tests/"))
+            && !source.path.starts_with(TEST_ROOT)
+            && let Some(name) = file.strip_suffix(".rs").filter(|name| !name.contains('/'))
+            && source.text.contains(SCALE_ENV)
+        {
+            let package = packages
+                .iter()
+                .find(|(dir, _)| *dir == directory)
+                .map_or(directory, |(_, package)| *package);
+            if !integration.packages.contains(&package) && !integration.tests.contains(&name) {
+                problems.push(format!(
+                    "{} scales its cases with {SCALE_ENV}, but `mise run {INTEGRATION_TASK}` neither runs every test of package `{package}` nor passes `--test {name}`, so the nightly never runs it at scale",
+                    source.path
+                ));
+            }
         }
     }
     problems
+}
+
+fn package_name(manifest: &str) -> Option<&str> {
+    manifest
+        .lines()
+        .skip_while(|line| line.trim() != "[package]")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .find_map(|line| {
+            let value = line
+                .trim()
+                .strip_prefix("name")?
+                .trim_start()
+                .strip_prefix('=')?;
+            value.trim().strip_prefix('"')?.strip_suffix('"')
+        })
 }
 
 pub fn check(workspace_root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
@@ -184,7 +237,7 @@ pub fn check(workspace_root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
             "--cached",
             "--others",
             "--exclude-standard",
-            CRATE_ROOT,
+            CRATES,
         ])
         .output()?;
     if !listing.status.success() {
@@ -201,7 +254,19 @@ pub fn check(workspace_root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
         .iter()
         .map(|(path, text)| Source { path, text })
         .collect();
-    Ok(unscaled_problems(&sources, &lib, &integration))
+    let mut manifests = Vec::new();
+    for entry in fs::read_dir(workspace_root.join(CRATES))? {
+        let entry = entry?;
+        let Ok(manifest) = fs::read_to_string(entry.path().join("Cargo.toml")) else {
+            continue;
+        };
+        manifests.push((entry.file_name().to_string_lossy().into_owned(), manifest));
+    }
+    let packages: Vec<(&str, &str)> = manifests
+        .iter()
+        .filter_map(|(directory, manifest)| Some((directory.as_str(), package_name(manifest)?)))
+        .collect();
+    Ok(unscaled_problems(&sources, &lib, &integration, &packages))
 }
 
 #[cfg(test)]

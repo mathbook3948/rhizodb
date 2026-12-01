@@ -776,21 +776,36 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
 
     /// Writes every entry of `table` as `tree` holds it into new, full pages, copying each long
     /// value into a run of its own.
+    /// `known` is the long values of `table` in key order with where `tree` keeps them, when the
+    /// copy that wrote `tree` recorded them, so the copy need not walk the table to find them, and
+    /// `written` receives the long values this copy writes, in key order.
     pub(crate) fn rebuild(
         &mut self,
         table: TableId,
         tree: &Tree,
+        known: Option<LongValues>,
+        written: &mut LongValues,
     ) -> Result<Option<Root>, EngineError> {
         if !tree.roots.contains_key(&table) {
             return Ok(None);
         }
-        let mut long = Vec::new();
-        tree.scan_long_values::<StorageError>(table, &mut |key, value| {
-            if let CellValue::External(blob) = value {
-                long.push((Bytes::from(key), blob));
+        let walk = |tree: &Tree| -> Result<LongValues, EngineError> {
+            let mut long = Vec::new();
+            tree.scan_long_values::<StorageError>(table, &mut |key, value| {
+                if let CellValue::External(blob) = value {
+                    long.push((Bytes::from(key), blob));
+                }
+                Ok(())
+            })?;
+            Ok(long)
+        };
+        let long = match known {
+            Some(long) => {
+                debug_assert_eq!(walk(tree)?, long);
+                long
             }
-            Ok(())
-        })?;
+            None => walk(tree)?,
+        };
         let file = self.pages.file_bytes()?;
         let claimed = long
             .iter()
@@ -829,8 +844,9 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         let mut moved = BTreeMap::new();
         for ((key, blob), runs) in long.into_iter().zip(planned) {
             let value = load_blob(&*tree.source, &blob, Role::Value)?;
-            let written = self.write_runs(&runs, Role::Value, table, &key, &value)?;
-            moved.insert(key, StoredValue::External(written));
+            let blob = self.write_runs(&runs, Role::Value, table, &key, &value)?;
+            written.push((key.clone(), blob));
+            moved.insert(key, StoredValue::External(blob));
         }
         let mut builder = Builder::default();
         tree.scan::<EngineError>(
@@ -852,6 +868,9 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         builder.finish(self, table)
     }
 }
+
+/// The long values of a table, in key order, with the blob that keeps each.
+pub(crate) type LongValues = Vec<(Bytes, BlobRef)>;
 
 /// What a checkpoint wrote: the catalog's runs, the extent table it records, and the slots of
 /// the extents it dropped.

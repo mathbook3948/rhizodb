@@ -2154,10 +2154,15 @@ fn a_fence_between_the_read_and_the_change_of_the_role_word_fails_the_promotion(
             fencer.fence_role();
         }
     });
+    let refused = first.promote(3, b"first").unwrap_err();
+    let EngineError::Replication(refusal) = &refused else {
+        panic!("the promotion failed with {refused}, not a refusal");
+    };
     assert_eq!(
-        kind(first.promote(3, b"first").unwrap_err()),
-        ErrorKind::Fenced
+        refusal.failure,
+        Some(crate::engine::error::Failure::Fenced { seen_term: 3 })
     );
+    assert_eq!(kind(refused), ErrorKind::Fenced);
     assert_eq!(first.role(), Role::Fenced);
     assert_eq!(second.role(), Role::Fenced);
     first.on_role_step(|_| {});
@@ -3839,4 +3844,69 @@ fn a_first_copy_beside_a_peer_that_adopts_nothing_takes_the_free_slots_it_may_re
     );
     assert_eq!(round_seen(&b, 4), 6);
     a.check().unwrap();
+}
+
+fn with_corrupt_headers(fs: &SimFs) {
+    let file = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    for slot in 0..2 {
+        file.write(slot, &[7; BLOCK]).unwrap();
+    }
+}
+
+#[test]
+fn a_first_process_that_fails_before_it_finishes_leaves_no_side_file() {
+    let fs = written(1);
+    with_corrupt_headers(&fs);
+    assert_eq!(kind(reader(&fs, 0).unwrap_err()), ErrorKind::CorruptData);
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "a read-only open left a side file"
+    );
+    assert_eq!(
+        kind(writer(&fs, EngineOptions::default()).unwrap_err()),
+        ErrorKind::CorruptData
+    );
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "an open with multi-process access left a side file"
+    );
+}
+
+#[test]
+fn a_joiner_that_fails_before_it_finishes_leaves_the_session_to_its_members() {
+    let fs = written(1);
+    let member = reader(&fs, 0).unwrap();
+    assert_eq!(
+        kind(reader(&fs, 1).unwrap_err()),
+        ErrorKind::DatabaseAlreadyOpen
+    );
+    assert!(fs.names().unwrap().contains(&side_name(NAME)));
+    let second = reader(&fs, 0).unwrap();
+    assert_eq!(second.session_slot(), Some(1));
+    drop((member, second));
+    assert!(!fs.names().unwrap().contains(&side_name(NAME)));
+}
+
+#[test]
+fn a_first_process_that_cannot_lock_the_database_file_removes_the_side_file_it_elected_over() {
+    let fs = written(1);
+    fs.create(
+        &side_name(NAME),
+        crate::engine::store::block_size().unwrap(),
+    )
+    .unwrap();
+    let holder = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    holder.lock().unwrap();
+    assert_eq!(
+        kind(reader(&fs, 0).unwrap_err()),
+        ErrorKind::DatabaseAlreadyOpen
+    );
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "left the side file"
+    );
 }

@@ -809,15 +809,17 @@ impl<F: FileSystem + 'static> Engine<F> {
         let shared = &*self.shared;
         shared.role_step("read");
         if let Err(found) = shared.change_role(read, read.with_role(Role::Writer)) {
-            return Err(refuse(
-                if found.role() == Some(Role::Fenced) {
-                    ErrorKind::Fenced
-                } else {
-                    ErrorKind::WriterBusy
-                },
-                format!("another call changed the role while term {term} was promoted"),
-                None,
-            ));
+            let message = format!("another call changed the role while term {term} was promoted");
+            return Err(if found.role() == Some(Role::Fenced) {
+                let seen_term = self.seen_term().max(shared.observed_term());
+                refuse(
+                    ErrorKind::Fenced,
+                    message,
+                    Some(Failure::Fenced { seen_term }),
+                )
+            } else {
+                refuse(ErrorKind::WriterBusy, message, None)
+            });
         }
         shared.role_step("changed");
         let observed = shared.observed_term();

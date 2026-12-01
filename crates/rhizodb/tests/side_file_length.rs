@@ -351,10 +351,10 @@ fn a_first_process_whose_growth_of_the_side_file_fails_leaves_a_file_the_next_op
     );
     let left = std::fs::metadata(side(&path)).map(|m| m.len()).ok();
     if status.signal().is_some() {
-        assert_eq!(
-            left,
-            Some(0),
-            "a growth that a signal stops leaves an empty side file"
+        assert!(
+            matches!(left, None | Some(0)),
+            "a growth that a signal stops leaves an empty side file, or none where the growth \
+             failed and the file was removed before the signal arrived"
         );
     } else {
         assert_eq!(left, None, "a growth that fails removes the side file");

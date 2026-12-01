@@ -767,5 +767,5 @@ fn rebuild_claiming(lengths: impl Fn(u64) -> Vec<u64>) -> Result<Option<Root>, E
         Arc::clone(&store.pages) as Arc<dyn PageSource>,
     );
     let mut compactor = Checkpointer::new(&store.pages, writer.extents.clone(), 2, 3);
-    compactor.rebuild(TABLE, &tree)
+    compactor.rebuild(TABLE, &tree, None, &mut Vec::new())
 }

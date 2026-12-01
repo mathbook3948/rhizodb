@@ -672,3 +672,78 @@ fn a_power_loss_at_any_sync_around_a_preallocation_keeps_each_acknowledged_recor
     }
     assert!(extended, "no append reached past the first preallocation");
 }
+
+#[test]
+fn a_new_log_whose_first_segment_fails_to_get_ready_leaves_no_segment() {
+    let total = {
+        let fs = SimFs::new();
+        drop(fresh(&fs));
+        fs.operations()
+    };
+    for fail_at in 0..total {
+        let fs = SimFs::new();
+        fs.fail_after(fail_at, Failure::Once);
+        let created = Wal::create(
+            Arc::new(fs.clone()),
+            BASE,
+            identity(),
+            1,
+            1,
+            0,
+            TARGET,
+            Vec::new(),
+        );
+        fs.heal();
+        if created.is_err() {
+            assert_eq!(
+                segment_files(&fs, BASE).unwrap(),
+                Vec::<u64>::new(),
+                "fail at {fail_at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_roll_over_whose_next_segment_fails_to_get_ready_leaves_no_segment() {
+    let appended = |records: u64| {
+        let fs = SimFs::new();
+        let mut wal = fresh(&fs);
+        for lsn in 1..=records {
+            wal.append(record(lsn), lsn).unwrap();
+        }
+        (fs, wal)
+    };
+    let before = (1..)
+        .find(|records| {
+            let (fs, mut wal) = appended(*records);
+            let segments = segment_files(&fs, BASE).unwrap().len();
+            wal.append(record(records + 1), records + 1).unwrap();
+            segment_files(&fs, BASE).unwrap().len() > segments
+        })
+        .unwrap();
+    let total = {
+        let (fs, mut wal) = appended(before);
+        let start = fs.operations();
+        wal.append(record(before + 1), before + 1).unwrap();
+        fs.operations() - start
+    };
+    for fail_at in 0..total {
+        let (fs, mut wal) = appended(before);
+        fs.fail_after(fail_at, Failure::Once);
+        let rolled = wal.append(record(before + 1), before + 1);
+        fs.heal();
+        if rolled.is_err() {
+            let tracked: Vec<u64> = wal
+                .segments_oldest_first
+                .iter()
+                .map(Segment::sequence)
+                .collect();
+            assert_eq!(
+                segment_files(&fs, BASE).unwrap(),
+                tracked,
+                "fail at {fail_at}"
+            );
+        }
+    }
+}

@@ -223,9 +223,14 @@ pub(crate) fn side_name(name: &str) -> String {
     format!("{name}-shm")
 }
 
-/// An open that elected itself or joined, before it read the database file.
+/// An open that elected itself or joined, before it read the database file, which gives up
+/// its locks when dropped before [`Elected::finish`], and as the first process also removes the
+/// side file, since no process of the session can be using it.
 #[derive(Debug)]
-pub(crate) struct Elected {
+pub(crate) struct Elected(Option<Held>);
+
+#[derive(Debug)]
+struct Held {
     side: Box<dyn SideFile>,
     words: Box<dyn SideWords>,
     first: bool,
@@ -391,8 +396,10 @@ pub(crate) fn join<F: FileSystem>(
         let first = side.try_upgrade(SideLock::Session)?;
         if first {
             if let Err(error) = file.lock() {
+                let removed = side.unlink();
                 side.unlock(SideLock::Session)?;
                 side.unlock(SideLock::Gate)?;
+                removed?;
                 return Err(error.into());
             }
         } else {
@@ -425,12 +432,12 @@ pub(crate) fn join<F: FileSystem>(
         if first {
             words.word(Field::Magic.index()).store(0, Ordering::SeqCst);
         }
-        return Ok(Joined::Session(Elected {
+        return Ok(Joined::Session(Elected(Some(Held {
             side,
             words,
             first,
             writing: false,
-        }));
+        }))));
     }
     Err(already_open(
         "the -shm file of the database file kept being removed while it was opened",
@@ -467,25 +474,26 @@ impl Elected {
     /// Takes the session's write lock, waiting while another process writes, so the open reads
     /// the log's tail that no other process moves until it gives the lock up.
     pub(crate) fn lock_write(&mut self) -> Result<(), EngineError> {
-        self.side.lock(SideLock::Write, Lock::Exclusive)?;
-        self.writing = true;
+        let held = self.0.as_mut().ok_or_else(ended)?;
+        held.side.lock(SideLock::Write, Lock::Exclusive)?;
+        held.writing = true;
         Ok(())
     }
 
     /// The end of the session's log that its last writer published, or `None` when no writer
     /// of the session has appended to it, so the log still needs a recovery.
     pub(crate) fn published_tail(&self) -> Option<Tail> {
-        read_tail(&*self.words)
+        self.0.as_ref().and_then(|held| read_tail(&*held.words))
     }
 
     /// Whether this open is the session's first process.
     pub(crate) fn is_first(&self) -> bool {
-        self.first
+        self.0.as_ref().is_some_and(|held| held.first)
     }
 
     /// The newest durable header that the session published, or `None` before any.
     pub(crate) fn published_header(&self) -> Result<Option<Header>, EngineError> {
-        published_header(&*self.words)
+        published_header(&*self.0.as_ref().ok_or_else(ended)?.words)
     }
 
     /// Ends the election once the open read the database file: the first process resets the
@@ -493,32 +501,21 @@ impl Elected {
     /// the session, and either takes `file`'s session lock and a slot for a process whose tree
     /// is of `generation`.
     pub(crate) fn finish(
-        self,
+        mut self,
         file: &impl BlockFile,
         identity: Identity,
         generation: u64,
     ) -> Result<Session, EngineError> {
-        let Elected {
-            side,
-            words,
-            first,
-            writing,
-        } = self;
-        let unlock_write = |side: &dyn SideFile| {
-            if writing {
-                let _ = side.unlock(SideLock::Write);
-            }
-        };
-        if first {
-            reset(&*words, identity);
+        let held = self.0.as_ref().ok_or_else(ended)?;
+        let words = &*held.words;
+        if held.first {
+            reset(words, identity);
         } else {
             let magic = words.word(Field::Magic.index()).load(Ordering::SeqCst);
             let theirs =
                 Field::IDENTITY.map(|field| words.word(field.index()).load(Ordering::SeqCst));
             let ours = identity.words();
             if magic != MAGIC || theirs != ours {
-                unlock_write(&*side);
-                side.unlock(SideLock::Session)?;
                 return Err(already_open(
                     if magic != MAGIC || theirs[..3] != ours[..3] {
                         "a multi-process session of another build or layout holds the database file"
@@ -530,21 +527,14 @@ impl Elected {
                 ));
             }
         }
-        let held = file
-            .lock_session(first)
-            .map_err(EngineError::from)
-            .and_then(|()| claim_slot(&*side, &*words, generation));
-        let slot = match held {
-            Ok(slot) => slot,
-            Err(error) => {
-                unlock_write(&*side);
-                if first {
-                    let _ = side.unlock(SideLock::Gate);
-                }
-                let _ = side.unlock(SideLock::Session);
-                return Err(error);
-            }
-        };
+        file.lock_session(held.first)?;
+        let slot = claim_slot(&*held.side, words, generation)?;
+        let Held {
+            side,
+            words,
+            first,
+            writing,
+        } = self.0.take().ok_or_else(ended)?;
         Ok(Session {
             side,
             words,
@@ -557,6 +547,30 @@ impl Elected {
             leaving: AtomicBool::new(false),
             importing: AtomicBool::new(false),
         })
+    }
+}
+
+fn ended() -> EngineError {
+    EngineError::corrupt("the open's election of the multi-process session already ended")
+}
+
+// ast-grep-ignore
+// The first process holds the gate and the session lock exclusively from its election on, so no process of the session can be using the side file it removes.
+impl Drop for Elected {
+    fn drop(&mut self) {
+        let Some(held) = self.0.take() else {
+            return;
+        };
+        if held.writing {
+            let _ = held.side.unlock(SideLock::Write);
+        }
+        if held.first {
+            let _ = held.side.unlink();
+        }
+        let _ = held.side.unlock(SideLock::Session);
+        if held.first {
+            let _ = held.side.unlock(SideLock::Gate);
+        }
     }
 }
 

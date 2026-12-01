@@ -1063,3 +1063,35 @@ fn a_time_limit_past_what_the_clock_reaches_never_releases_an_export() {
     let mut first = vec![0; 100];
     assert_eq!(export.read_at(0, &mut first).unwrap(), 100);
 }
+
+#[test]
+fn an_install_that_fails_at_any_step_leaves_no_staging_file_and_a_retry_installs() {
+    let (_fs, source, expected) = loaded_source(1, 8);
+    let bytes = read_all(&source.export(&[]).unwrap(), 1 << 16);
+    let (base, _) = old_target();
+    let total = {
+        let copy = base.crash(Crash::DropUnsynced);
+        let before = copy.operations();
+        drop(install_bytes(&copy, &bytes).unwrap());
+        copy.operations() - before
+    };
+    for fail_at in 0..=total {
+        let copy = base.crash(Crash::DropUnsynced);
+        copy.fail_after(fail_at, Failure::Once);
+        let installed = install_bytes(&copy, &bytes);
+        copy.heal();
+        if installed.is_ok() {
+            continue;
+        }
+        let staged: Vec<String> = copy
+            .names()
+            .unwrap()
+            .into_iter()
+            .filter(|name| name.ends_with(".creating"))
+            .collect();
+        assert!(staged.is_empty(), "fail at {fail_at} left {staged:?}");
+        let retried = install_bytes(&copy, &bytes)
+            .unwrap_or_else(|error| panic!("retry after fail at {fail_at}: {error}"));
+        assert_eq!(dump(&retried), expected, "retry after fail at {fail_at}");
+    }
+}

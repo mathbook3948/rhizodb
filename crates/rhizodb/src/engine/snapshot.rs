@@ -618,7 +618,11 @@ pub(crate) fn install<F: FileSystem + 'static>(
             return Err(error);
         }
     };
-    fs.rename(&staging, name)?;
+    if let Err(error) = fs.rename(&staging, name) {
+        drop(loaded);
+        let _ = fs.remove(&staging);
+        return Err(error.into());
+    }
     fs.sync_names()?;
     drop(held);
     drop(existing);

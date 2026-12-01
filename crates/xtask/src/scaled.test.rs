@@ -10,6 +10,8 @@ run = "cargo test --release --package rhizodb --lib -- storage:: graph::meta --i
 [tasks.random-deep]
 run = [
   "cargo test --release --package rhizodb --test isolation --test backup -- --include-ignored",
+  "cargo test --release --package interleavings -- --include-ignored",
+  "cargo test --release --package rhizodb-shm --test one_process -- --include-ignored",
   { task = "parallel-deep" },
 ]
 
@@ -25,15 +27,21 @@ fn integration() -> Selection<'static> {
     selection(&task_commands(MISE, "random-deep").unwrap())
 }
 
+const PACKAGES: &[(&str, &str)] = &[("interleavings", "interleavings"), ("shm", "rhizodb-shm")];
+
 fn problems(sources: &[Source]) -> Vec<String> {
-    unscaled_problems(sources, &lib(), &integration())
+    unscaled_problems(sources, &lib(), &integration(), PACKAGES)
 }
 
 #[test]
 fn reads_the_cargo_test_commands_of_one_task_only() {
     assert_eq!(
         task_commands(MISE, "random-deep").unwrap(),
-        vec!["--release --package rhizodb --test isolation --test backup -- --include-ignored"]
+        vec![
+            "--release --package rhizodb --test isolation --test backup -- --include-ignored",
+            "--release --package interleavings -- --include-ignored",
+            "--release --package rhizodb-shm --test one_process -- --include-ignored",
+        ]
     );
     assert_eq!(task_commands(MISE, "missing"), None);
 }
@@ -46,9 +54,14 @@ fn splits_a_command_into_filters_skips_and_test_targets() {
             filters: vec!["storage::", "graph::meta"],
             skips: vec!["engine::bench_tests::"],
             tests: vec![],
+            packages: vec![],
         }
     );
-    assert_eq!(integration().tests, vec!["isolation", "backup"]);
+    assert_eq!(
+        integration().tests,
+        vec!["isolation", "backup", "one_process"]
+    );
+    assert_eq!(integration().packages, vec!["interleavings"]);
 }
 
 #[test]
@@ -126,7 +139,7 @@ fn reports_a_scaled_module_that_a_skip_drops() {
     };
 
     assert_eq!(
-        unscaled_problems(&sources, &skipping, &integration()).len(),
+        unscaled_problems(&sources, &skipping, &integration(), PACKAGES).len(),
         1
     );
 }
@@ -166,4 +179,58 @@ fn reports_a_scaled_integration_test_the_deep_task_leaves_out() {
             "crates/rhizodb/tests/own_scale.rs scales its cases with RHIZODB_TEST_SCALE, but `mise run random-deep` does not pass `--test own_scale`, so the nightly never runs it at scale",
         ]
     );
+}
+
+#[test]
+fn accepts_a_scaled_test_of_another_crate_whose_package_the_deep_task_runs_whole() {
+    let sources = [
+        Source {
+            path: "crates/interleavings/tests/writer_claim.rs",
+            text: "fn f() { std::env::var(\"RHIZODB_TEST_SCALE\"); }",
+        },
+        Source {
+            path: "crates/shm/tests/one_process.rs",
+            text: "fn f() { std::env::var(\"RHIZODB_TEST_SCALE\"); }",
+        },
+        Source {
+            path: "crates/shm/tests/unscaled.rs",
+            text: "fn f() {}",
+        },
+    ];
+
+    assert_eq!(problems(&sources), Vec::<String>::new());
+}
+
+#[test]
+fn reports_a_scaled_test_of_another_crate_the_deep_task_leaves_out() {
+    let sources = [Source {
+        path: "crates/shm/tests/processes.rs",
+        text: "fn f() { std::env::var(\"RHIZODB_TEST_SCALE\"); }",
+    }];
+
+    assert_eq!(
+        problems(&sources),
+        vec![
+            "crates/shm/tests/processes.rs scales its cases with RHIZODB_TEST_SCALE, but `mise run random-deep` neither runs every test of package `rhizodb-shm` nor passes `--test processes`, so the nightly never runs it at scale"
+        ]
+    );
+}
+
+#[test]
+fn a_filter_or_a_target_keeps_a_package_from_counting_as_run_whole() {
+    let selected = selection(&[
+        "--release --package a -- --include-ignored",
+        "--release --package b -- some_filter",
+        "--release --package c --lib -- --include-ignored",
+        "--release -p d --test one",
+    ]);
+    assert_eq!(selected.packages, vec!["a"]);
+}
+
+#[test]
+fn reads_the_name_of_a_package_from_its_manifest() {
+    let manifest =
+        "[package]\nname = \"rhizodb-shm\"\nversion = \"0.1.0\"\n\n[dependencies]\nname = \"x\"\n";
+    assert_eq!(package_name(manifest), Some("rhizodb-shm"));
+    assert_eq!(package_name("[workspace]\nmembers = []\n"), None);
 }

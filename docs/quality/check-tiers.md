@@ -14,10 +14,11 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - A deterministic test stays in `mise run check` however long it takes.
 - `mise run random` runs every ignored test outside the TCK crate except the engine benchmarks, at the case counts that a scale of one gives.
 - The child process entry points of the kill tests are ignored too, and they do nothing without the environment variable their parent sets.
+- Every pull request and push to `main` also fuzzes each fuzz target for a fixed time and compares query results with LadybugDB, beside running every benchmark workload at a tiny scale.
 - Every push to `main` runs `mise run random` on Linux, macOS, and Windows.
 - The nightly workflow runs the ignored storage and integration tests at a hundred times the cases, beside the soak, advisory, and fuzz jobs.
 - A deep test whose cases at a hundred times would keep its nightly job past its timeout stops at a bound of its own, which a scale of one never reaches.
-- Every test of the `rhizodb` crate that scales its cases with `RHIZODB_TEST_SCALE` is selected by the nightly's deep tasks, and a check fails when one is not.
+- Every test that scales its cases with `RHIZODB_TEST_SCALE` is selected by the nightly's deep tasks, and a check fails when one is not.
 - A workflow job that sets up mise installs its tools only in that step, and its `mise run` steps never install one.
 - A failed run of the random or nightly workflow on `main` opens an issue labelled `bug` for each failing test, or comments on the open issue of the same title, with the seed it ran and a link to the run.
 - An issue title names the test binary with the test, and more than five failing tests in one run share one issue whose title names no count.

@@ -145,37 +145,65 @@ reached it. A method's
 own docs leave these out and name only the kinds it adds, and a method whose docs name none fails
 only with these.
 
-Most kinds are decided by the query and the data, and running the same query on the same data
-fails the same way, so retrying does not help. These are the syntax and binding errors, type
-errors, value errors such as [`ErrorKind::IntegerOverflow`], and misuse such as
-[`ErrorKind::ReadOnlyTransaction`] or [`ErrorKind::WriteTransactionOnThisThread`].
-[`ErrorKind::QueryTimedOut`] and [`ErrorKind::QueryInterrupted`] are decided by the host instead,
-through [`OpenOptions::max_query_time`] or [`Database::interrupt`], and a write query they stop
-rolls back, so running it again is safe and is the host's choice.
+Most kinds are decided by the query and the data, and running the same query on the same data fails
+the same way, so retrying does not help. These are the syntax and binding errors, type errors, value
+errors such as [`ErrorKind::IntegerOverflow`], and misuse such as [`ErrorKind::ReadOnlyTransaction`]
+or [`ErrorKind::WriteTransactionOnThisThread`], which succeeds from another thread or once that
+thread's write transaction ends. [`ErrorKind::QueryTimedOut`] and [`ErrorKind::QueryInterrupted`]
+are decided by the host instead, through [`OpenOptions::max_query_time`] or [`Database::interrupt`],
+and a write query they stop rolls back, so running it again is safe and is the host's choice.
+
+A few kinds also clear once another open has run. [`ErrorKind::ReadOnly`] from a read-only open or
+from [`Database::snapshot`] can mean the file needs a recovery or an upgrade that only an open that
+writes performs, and clears once any open that writes, in this process or another, has opened the
+file. [`ErrorKind::DatabaseNotFound`] from a read-only open, or one that may not create the file,
+clears once another process creates it.
 
 The kinds a host may retry are these.
 
-- [`ErrorKind::Storage`]: the file system failed, such as a full disk or an I/O error. After a
-  write or sync of the database fails, that `Database` keeps serving reads but refuses every
-  later write until the file is opened again. Once the cause is gone, drop it, open the file
-  again, and retry the whole transaction. A failed commit may or may not have taken effect, so
-  retry only a transaction that is safe to run twice, such as one built with `MERGE`, or read
-  the graph first to find out.
-- [`ErrorKind::TransactionAborted`]: a query failed earlier in the same write transaction. Begin
-  a new transaction and run all of its queries again, after fixing what made the first query
-  fail.
-- [`ErrorKind::Io`]: the reader or writer of an export, an import, or a snapshot install failed.
-- [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file, in this process or
-  another, or processes of another build share it. Open it again once that one is dropped, or,
-  for another process of this build, open every `Database` that writes the file with
-  [`OpenOptions::multi_process`] to share it.
+- [`ErrorKind::Storage`]: the file system failed, such as a full disk or an I/O error. After a write
+  or sync of the database fails, that `Database` keeps serving reads but refuses every later write
+  until the file is opened again. Once the cause is gone, drop it, open the file again, and retry
+  the whole transaction. A failed commit may or may not have taken effect, so retry only a
+  transaction that is safe to run twice, such as one built with `MERGE`, or read the graph first to
+  find out. Some causes never clear by retrying, and the message names them: a write transaction
+  whose changes pass the 1 GiB the log holds in one record, a database or backup path that names no
+  file, passes through too many symlinks, or reaches a file with more than one hard link,
+  permissions that refuse the file or its directory, log segments the message says to move or remove
+  by hand, and a file system that lacks what the call needs, as [`ErrorKind`] describes.
+- [`ErrorKind::TransactionAborted`]: a query failed earlier in the same write transaction. Begin a
+  new transaction and run all of its queries again, after fixing what made the first query fail. The
+  first query's error decides whether that can succeed: retry only when the query was at fault or
+  its kind is itself one to retry, and open the file again first after [`ErrorKind::Storage`].
+- [`ErrorKind::Io`]: the reader or writer of an export, an import, or a snapshot install failed. An
+  import that failed leaves its file holding part of the dump, so import into a new file again, as
+  [`Database::import`] describes.
+- [`ErrorKind::DatabaseAlreadyOpen`]: another `Database` holds the file, in this process or another,
+  or processes of another build share it, or processes still hold a file that this path named before
+  the file was replaced, or another open or snapshot install is creating the file. Open it again
+  once that one is dropped, or, for another process of this build, open every `Database` that writes
+  the file with [`OpenOptions::multi_process`] to share it. On Windows a read or write of an open
+  `Database` that another process's lock holds up for seconds fails this way too: drop that
+  `Database`, open the file again, and retry the transaction, as for [`ErrorKind::Storage`]. Some
+  causes never clear by retrying: a `-shm` side file that another user's process left beside the
+  file and whose permissions refuse this user, which that user or an administrator removes, a `-shm`
+  side file beside a file on a file system that cannot share a session, such as a network mount,
+  even one a crashed process left, which is removed once no process of any machine has the file
+  open, and an open with [`OpenOptions::multi_process`] in a directory that refuses this user a new
+  file, which clears once that user may create the `-shm` side file there.
 - [`ErrorKind::TooManyProcesses`]: every slot of the file's multi-process session is taken by a
   process that has it open. Open it again once one of them closes it.
-- [`ErrorKind::WriterBusy`]: a demotion waited past its limit for an open write transaction, or
-  another call changed the role during a promotion. Call it again.
+- [`ErrorKind::WriterBusy`]: a demotion waited past its limit for an open write transaction, in this
+  process or another of its multi-process session, or another call changed the role during a
+  promotion. Call it again.
+- [`ErrorKind::ImportIncomplete`] on a replica, or in a multi-process session, while the import of
+  another process is still running: call it again once that import has finished, or the replica has
+  applied its last batch.
 
-[`ErrorKind::CorruptData`] means a page of the file fails its checksum or breaks an invariant
-the file records. Restore from a backup when opening the file again does not clear it.
+[`ErrorKind::CorruptData`] means a page of the file fails its checksum or breaks an invariant the
+file records. Restore from a backup when opening the file again does not clear it. In a
+multi-process session an open, a read, or a snapshot that keeps losing a race with the checkpoints
+of other processes fails with it too, so call it again before taking the file for damaged.
 [`ErrorKind::UnsupportedFormatVersion`] means a newer build wrote the file, or a pre-release
 build wrote it in a format older than any this build upgrades.
 
