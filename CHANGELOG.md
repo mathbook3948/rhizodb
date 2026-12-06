@@ -4,6 +4,14 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Upgrading from 0.3.x
+
+- The `-shm` side file's layout changes, so a process of this release fails with `ErrorKind::DatabaseAlreadyOpen` to join a multi-process session that a process of 0.3.0 holds, and the other way around. Upgrade every process that opens one file together.
+
+### Fixed
+
+- A compaction in a multi-process session waited for the other processes to adopt each checkpoint it wrote for only a poll and a half of their follow threads, and gave up on a process whose poll fell later, as on a loaded machine. Its next copy then landed in new space, so the compaction grew the file instead of shrinking it. Each process now records in the side file which checkpoint it adopted, and a compaction waits until every other process adopted its checkpoint, for at most a second.
+
 ## 0.3.0
 
 Released on 2026-12-01.

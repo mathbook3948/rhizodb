@@ -1226,7 +1226,7 @@ fn the_checkpoint_lock_is_a_byte_of_its_own_that_one_holder_at_a_time_takes() {
 // A build of another layout reads these words where this one wrote others, so any change here must bump LAYOUT too.
 #[test]
 fn the_side_file_layout_is_pinned_to_its_version() {
-    assert_eq!(LAYOUT, 4);
+    assert_eq!(LAYOUT, 5);
     let fields = [
         Field::Magic,
         Field::Layout,
@@ -1254,7 +1254,7 @@ fn the_side_file_layout_is_pinned_to_its_version() {
         (1060, 4, 1070)
     );
     assert_eq!((PEERS.base, PEERS.len, PEERS.end()), (1070, 321, 1714));
-    assert_eq!((SLOT_BASE, SLOT_WORDS, WORDS), (3840, 2, 4096));
+    assert_eq!((SLOT_BASE, SLOT_WORDS, WORDS), (3712, 3, 4096));
     let offsets = [
         SideLock::Gate,
         SideLock::Session,
@@ -3755,6 +3755,66 @@ fn compactions_beside_a_peer_that_holds_an_older_tree_never_grow_the_file() {
     );
     b.catch_up().unwrap();
     assert_eq!(round_seen(&b, 4), 20);
+    a.check().unwrap();
+}
+
+// ast-grep-ignore
+// A peer whose follow thread runs late adopts each copy only after half the wait has passed, which is no reason to give up on it, so the compaction still shrinks the file as far as one alone.
+#[test]
+fn compactions_beside_a_peer_that_adopts_late_shrink_the_file_as_far_as_one_alone() {
+    let blocks = |fs: &SimFs| {
+        fs.open(NAME, crate::engine::store::block_size().unwrap())
+            .unwrap()
+            .block_count()
+            .unwrap()
+    };
+    let alone = {
+        let fs = SimFs::new();
+        let a = writer(&fs, EngineOptions::default()).unwrap();
+        put_round(&a, 0, 4);
+        a.compact().unwrap();
+        blocks(&fs)
+    };
+    let fs = SimFs::new();
+    let a = writer(&fs, EngineOptions::default()).unwrap();
+    let b = writer(&fs, EngineOptions::default()).unwrap();
+    let (ask, asked) = mpsc::channel::<mpsc::Sender<()>>();
+    let since = std::sync::Mutex::new(None::<Instant>);
+    a.on_adoption_wait(Some(Arc::new(move || {
+        let first = *since.lock().unwrap().get_or_insert_with(Instant::now);
+        if first.elapsed() > crate::engine::store::ADOPTION_WAIT / 2 {
+            let (done, adopted) = mpsc::channel();
+            ask.send(done).unwrap();
+            adopted.recv().unwrap();
+            *since.lock().unwrap() = None;
+        } else {
+            thread::sleep(Duration::from_millis(1));
+        }
+    })));
+    let mut seen = Vec::new();
+    for round in 0..4 {
+        put_round(&a, round, 4);
+        b.catch_up().unwrap();
+        thread::scope(|scope| {
+            let mut held = b.hold_catch_up();
+            let compaction = scope.spawn(|| a.compact().unwrap());
+            while !compaction.is_finished() {
+                if let Ok(done) = asked.recv_timeout(Duration::from_millis(1)) {
+                    drop(held);
+                    b.catch_up().unwrap();
+                    held = b.hold_catch_up();
+                    done.send(()).unwrap();
+                }
+            }
+        });
+        seen.push(blocks(&fs));
+    }
+    a.on_adoption_wait(None);
+    assert!(
+        seen.iter().all(|blocks| *blocks <= alone + 64),
+        "compactions beside a peer that adopted each copy late left more of the file than one \
+         alone, {alone} blocks: {seen:?}"
+    );
     a.check().unwrap();
 }
 
