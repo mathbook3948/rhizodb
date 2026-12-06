@@ -43,24 +43,30 @@ jobs:
           for l in sys.stdin:
               m=json.loads(l)
               if m.get('executable') and m['target']['name']=='rhizodb': print(m['executable'])" > bin.txt
-      - name: Sample memory
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          Start-Process pwsh -ArgumentList '-NoProfile','-Command','while ($true) { $os = Get-CimInstance Win32_OperatingSystem; $pf = (Get-CimInstance Win32_PageFileUsage | Measure-Object CurrentUsage -Sum).Sum; $cpu = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average; "$(Get-Date -Format HH:mm:ss) free=$([math]::Round($os.FreePhysicalMemory/1024))MB commitfree=$([math]::Round($os.FreeVirtualMemory/1024))MB pagefile=$($pf)MB cpu=$cpu%" | Add-Content samples.txt; Start-Sleep 30 }'
-      - name: Sample memory
-        if: runner.os == 'Linux'
+      - name: Build with mimalloc
         shell: bash
         run: |
-          while true; do echo "$(date +%T) $(free -m | tr -s ' ' | grep -E 'Mem|Swap' | tr '\n' ' ') load=$(cut -d' ' -f1 /proc/loadavg)"; sleep 30; done >> samples.txt &
-          disown
-      - name: Engine crash tests at nightly scale
+          RUSTFLAGS="--cfg rhizodb_probe_mimalloc" cargo test --release --package rhizodb --lib --no-run --target-dir target/mi --message-format=json \
+            | python -c "import sys,json
+          for l in sys.stdin:
+              m=json.loads(l)
+              if m.get('executable') and m['target']['name']=='rhizodb': print(m['executable'])" > bin-mi.txt
+      - name: Four heavy crash tests, threads against processes against mimalloc
         shell: bash
+        timeout-minutes: 150
         run: |
-          bin="$(cat bin.txt)"
-          s=$(date +%s%3N)
-          RHIZODB_TEST_SCALE=100 "$bin" engine::crash_tests::every_failure --include-ignored 2>&1 | while IFS= read -r line; do echo "$(date +%T) $line"; done | tee -a timings.txt
-          echo "engine crash every_failure scale=100: $(( $(date +%s%3N) - s )) ms" | tee -a timings.txt
+          bin="$(cat bin.txt)"; mi="$(cat bin-mi.txt)"
+          export RHIZODB_TEST_SCALE=20
+          tests="engine::crash_tests::every_failure_reopening_a_clean_database_then_power_loss_keeps_each_acknowledged_commit engine::crash_tests::every_failure_reopening_an_unclean_database_then_power_loss_keeps_each_acknowledged_commit engine::crash_tests::every_failure_then_power_loss_keeps_each_acknowledged_commit engine::crash_tests::every_failure_then_power_loss_keeps_each_commit_checkpointed_at_once"
+          now() { date +%s%3N; }
+          s=$(now); RUST_TEST_THREADS=1 "$bin" $tests --exact --include-ignored -q > /dev/null
+          echo "one thread, one after another: $(( $(now) - s )) ms" | tee -a timings.txt
+          s=$(now); for t in $tests; do "$bin" $t --exact --include-ignored -q > /dev/null & done; wait
+          echo "four processes at once: $(( $(now) - s )) ms" | tee -a timings.txt
+          s=$(now); "$mi" $tests --exact --include-ignored -q > /dev/null
+          echo "four threads at once, mimalloc: $(( $(now) - s )) ms" | tee -a timings.txt
+          s=$(now); "$bin" $tests --exact --include-ignored -q > /dev/null
+          echo "four threads at once, system allocator: $(( $(now) - s )) ms" | tee -a timings.txt
       - name: Results
         if: always()
         shell: bash
