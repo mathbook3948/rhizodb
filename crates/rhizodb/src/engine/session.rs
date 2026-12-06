@@ -29,7 +29,7 @@ pub(crate) const WORDS: usize = 4096;
 /// How many processes a session holds at once.
 pub(crate) const SLOTS: usize = 128;
 
-const SLOT_WORDS: usize = 3;
+const SLOT_WORDS: usize = 4;
 const SLOT_BASE: usize = WORDS - SLOTS * SLOT_WORDS;
 const MAGIC: u64 = u64::from_le_bytes(*b"rhizoshm");
 const LAYOUT: u64 = 5;
@@ -811,6 +811,9 @@ fn claim_slot(
                 .word(SLOT_BASE + slot * SLOT_WORDS + 2)
                 .store(generation, Ordering::SeqCst);
             words
+                .word(SLOT_BASE + slot * SLOT_WORDS + 3)
+                .store(0, Ordering::SeqCst);
+            words
                 .word(SLOT_BASE + slot * SLOT_WORDS)
                 .store(generation, Ordering::SeqCst);
             return Ok(slot);
@@ -925,9 +928,15 @@ impl Session {
 
     /// Takes the session's checkpoint lock, waiting while another process holds it when
     /// `wait`, and returns whether it got it. The caller holds its process's checkpoint mutex.
+    /// The slot records the wait, since the holder may wait for this process to adopt its
+    /// checkpoint, which it cannot do before it takes the lock.
     pub(crate) fn lock_checkpoint(&self, wait: bool) -> Result<bool, EngineError> {
         if wait {
-            self.side.lock(SideLock::Checkpoint, Lock::Exclusive)?;
+            let waiting = self.words.word(SLOT_BASE + self.slot * SLOT_WORDS + 3);
+            waiting.store(1, Ordering::SeqCst);
+            let locked = self.side.lock(SideLock::Checkpoint, Lock::Exclusive);
+            waiting.store(0, Ordering::SeqCst);
+            locked?;
         } else if !self.side.try_lock(SideLock::Checkpoint, Lock::Exclusive)? {
             return Ok(false);
         }
@@ -1222,12 +1231,15 @@ impl Session {
             .store(generation, Ordering::SeqCst);
     }
 
-    /// Whether every other live process adopted the header of `generation` or a later one.
+    /// Whether every other live process adopted the header of `generation` or a later one, or
+    /// waits for the checkpoint lock, which this process holds, and so adopts nothing until it
+    /// takes the lock.
     pub(crate) fn others_adopted(&self, generation: u64) -> bool {
         (0..SLOTS).filter(|slot| *slot != self.slot).all(|slot| {
             let base = SLOT_BASE + slot * SLOT_WORDS;
             self.words.word(base).load(Ordering::SeqCst) == 0
                 || self.words.word(base + 2).load(Ordering::SeqCst) >= generation
+                || self.words.word(base + 3).load(Ordering::SeqCst) != 0
                 || self.clear_if_dead(slot)
         })
     }

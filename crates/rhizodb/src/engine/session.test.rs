@@ -1254,7 +1254,7 @@ fn the_side_file_layout_is_pinned_to_its_version() {
         (1060, 4, 1070)
     );
     assert_eq!((PEERS.base, PEERS.len, PEERS.end()), (1070, 321, 1714));
-    assert_eq!((SLOT_BASE, SLOT_WORDS, WORDS), (3712, 3, 4096));
+    assert_eq!((SLOT_BASE, SLOT_WORDS, WORDS), (3584, 4, 4096));
     let offsets = [
         SideLock::Gate,
         SideLock::Session,
@@ -3816,6 +3816,49 @@ fn compactions_beside_a_peer_that_adopts_late_shrink_the_file_as_far_as_one_alon
          alone, {alone} blocks: {seen:?}"
     );
     a.check().unwrap();
+}
+
+// ast-grep-ignore
+// A process that waits for the checkpoint lock adopts no checkpoint before it takes the lock, so the compaction that holds the lock must not wait for it to adopt one, or the two wait for each other until the compaction's bound runs out.
+#[test]
+fn a_process_that_waits_for_the_checkpoint_lock_counts_as_adopted_until_it_takes_it() {
+    let fs = written(1);
+    let (holder, _file) = first_session(&fs);
+    let file = fs
+        .open(NAME, crate::engine::store::block_size().unwrap())
+        .unwrap();
+    let Joined::Session(elected) = join(&fs, NAME, &file).unwrap() else {
+        panic!("a sim directory takes side files");
+    };
+    let header = crate::engine::store::read_header(&file).unwrap().0;
+    let identity = Identity {
+        build: 0,
+        database_id: header.database_id,
+        file: file.identity().unwrap(),
+    };
+    let waiter = elected.finish(&file, identity, header.generation).unwrap();
+    let later = header.generation + 1;
+    assert!(!holder.others_adopted(later));
+    assert!(holder.lock_checkpoint(false).unwrap());
+    thread::scope(|scope| {
+        let waiting = scope.spawn(|| waiter.lock_checkpoint(true).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !holder.others_adopted(later) && Instant::now() < deadline {
+            thread::yield_now();
+        }
+        let counted = holder.others_adopted(later);
+        holder.unlock_checkpoint().unwrap();
+        assert!(waiting.join().unwrap());
+        assert!(
+            counted,
+            "a process waiting for the checkpoint lock still held up the holder's wait"
+        );
+    });
+    assert!(
+        !holder.others_adopted(later),
+        "a process that took the checkpoint lock still counted as waiting for it"
+    );
+    waiter.unlock_checkpoint().unwrap();
 }
 
 #[test]

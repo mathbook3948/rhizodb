@@ -3570,7 +3570,7 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits for them rather than land only in new space. It stops once each has adopted it, since a process that still holds an older tree then holds it for a read of its own, which waiting does not end, and a bounded time lets a stalled process hold up no compaction for long.
+    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits for them rather than land only in new space. It stops once each has adopted it or waits for the checkpoint lock this process holds, since a process that still holds an older tree then holds it for a read of its own, and one that waits for the lock adopts nothing before it takes it, which waiting does not end either, and a bounded time lets a stalled process hold up no compaction for long.
     fn wait_for_others_to_adopt(&self) {
         let Some(session) = &self.session else {
             return;

@@ -10,7 +10,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Fixed
 
-- A compaction in a multi-process session waited for the other processes to adopt each checkpoint it wrote for only a poll and a half of their follow threads, and gave up on a process whose poll fell later, as on a loaded machine. Its next copy then landed in new space, so the compaction grew the file instead of shrinking it. Each process now records in the side file which checkpoint it adopted, and a compaction waits until every other process adopted its checkpoint, for at most a second.
+- A compaction in a multi-process session waited for the other processes to adopt each checkpoint it wrote for only a poll and a half of their follow threads, and gave up on a process whose poll fell later, as on a loaded machine. Its next copy then landed in new space, so the compaction grew the file instead of shrinking it. Each process now records in the side file which checkpoint it adopted, and a compaction waits until every other process adopted its checkpoint or waits for the checkpoint lock, for at most a second.
 
 ## 0.3.0
 
