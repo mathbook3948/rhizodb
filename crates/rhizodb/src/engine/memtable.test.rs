@@ -308,3 +308,41 @@ proptest! {
         prop_assert_eq!(ranged, expected);
     }
 }
+
+#[test]
+fn the_filter_appears_once_enough_keys_arrive_and_still_finds_the_earlier_ones() {
+    let memtable = Memtable::default();
+    let keys: Vec<[u8; 8]> = (0..2 * FILTER_KEYS as u64).map(u64::to_be_bytes).collect();
+    for (lsn, key) in (1u64..).zip(&keys) {
+        memtable.apply(lsn, [put(key, key)], 0);
+        assert_eq!(
+            memtable.filter.words.get().is_some(),
+            lsn as usize >= FILTER_KEYS
+        );
+    }
+    for key in &keys {
+        assert_eq!(
+            memtable.get(TABLE, key, u64::MAX),
+            Lookup::Found(bytes(key))
+        );
+    }
+    assert_eq!(memtable.get(TABLE, b"absent", u64::MAX), Lookup::Absent);
+    let kept = memtable.after(FILTER_KEYS as u64 / 2);
+    assert!(kept.filter.words.get().is_some());
+    for key in &keys[FILTER_KEYS / 2..] {
+        assert_eq!(kept.get(TABLE, key, u64::MAX), Lookup::Found(bytes(key)));
+    }
+    assert!(
+        memtable
+            .after(2 * FILTER_KEYS as u64 - 10)
+            .filter
+            .words
+            .get()
+            .is_none()
+    );
+}
+
+#[test]
+fn an_empty_memtable_holds_no_filter() {
+    assert!(Memtable::default().filter.words.get().is_none());
+}
