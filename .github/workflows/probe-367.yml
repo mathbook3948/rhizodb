@@ -1,0 +1,70 @@
+name: probe-367
+
+on:
+  push:
+    branches: [claude/project-thread-vovc5w]
+    paths: [.github/workflows/probe-367.yml]
+
+permissions:
+  contents: read
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+  TEST: engine::crash_tests::every_failure_reopening_an_unclean_database_then_power_loss_keeps_each_acknowledged_commit
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: probe-367
+      - name: Build
+        shell: bash
+        run: |
+          cargo test --release --package rhizodb --lib --no-run --message-format=json \
+            | python -c "import sys,json
+          for l in sys.stdin:
+              m=json.loads(l)
+              if m.get('executable') and m['target']['name']=='rhizodb': print(m['executable'])" > bin.txt
+          cat bin.txt
+      - name: One run alone, then four at once
+        shell: bash
+        run: |
+          bin="$(cat bin.txt)"
+          for scale in 1 3; do
+            start=$(date +%s%3N)
+            RHIZODB_TEST_SCALE=$scale "$bin" "$TEST" --exact --include-ignored -q > /dev/null
+            echo "alone scale=$scale: $(( $(date +%s%3N) - start )) ms" | tee -a timings.txt
+          done
+          start=$(date +%s%3N)
+          for i in 1 2 3 4; do RHIZODB_TEST_SCALE=3 "$bin" "$TEST" --exact --include-ignored -q > /dev/null & done
+          wait
+          echo "four at once scale=3: $(( $(date +%s%3N) - start )) ms" | tee -a timings.txt
+      - name: Profile
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo install samply --version 0.13.1 --locked
+          bin="$(cat bin.txt)"
+          RHIZODB_TEST_SCALE=1 samply record --save-only --unstable-presymbolicate -o profile.json.gz -- "$bin" "$TEST" --exact --include-ignored -q
+          ls -la
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: probe-${{ matrix.os }}
+          path: |
+            timings.txt
+            profile.json.gz
+            profile.json.syms.json
+          if-no-files-found: ignore
