@@ -18,12 +18,12 @@ mod storage;
 mod temporal;
 #[cfg(test)]
 mod test_scale;
+mod transaction;
+mod value;
 
 #[cfg(all(test, windows))]
 #[global_allocator]
 static TEST_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-mod transaction;
-mod value;
 
 pub use database::Database;
 pub use database::DatabaseStats;
