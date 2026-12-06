@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 use std::sync::atomic::AtomicU64;
@@ -171,17 +172,11 @@ const FILTER_BLOCKS: usize = 1 << 14;
 
 const FILTER_PROBES: u32 = 4;
 
-#[derive(Debug)]
-struct Filter {
-    words: Box<[AtomicU64]>,
-}
+const FILTER_KEYS: usize = 1024;
 
-impl Default for Filter {
-    fn default() -> Self {
-        Self {
-            words: (0..FILTER_BLOCKS * 8).map(|_| AtomicU64::new(0)).collect(),
-        }
-    }
+#[derive(Debug, Default)]
+struct Filter {
+    words: OnceLock<Box<[AtomicU64]>>,
 }
 
 fn filter_hash(table: TableId, key: &[u8]) -> u64 {
@@ -198,8 +193,14 @@ impl Filter {
     }
 
     fn insert_under_write_lock(&self, hash: u64) {
+        if let Some(words) = self.words.get() {
+            Self::set(words, hash);
+        }
+    }
+
+    fn set(words: &[AtomicU64], hash: u64) {
         for (word, mask) in Self::bits(hash) {
-            let word = &self.words[word];
+            let word = &words[word];
             let bits = word.load(Ordering::Relaxed);
             if bits & mask == 0 {
                 word.store(bits | mask, Ordering::Relaxed);
@@ -207,8 +208,28 @@ impl Filter {
         }
     }
 
+    fn cover_under_write_lock(&self, chains: &Chains) {
+        if self.words.get().is_some()
+            || chains.values().map(BTreeMap::len).sum::<usize>() < FILTER_KEYS
+        {
+            return;
+        }
+        self.words.get_or_init(|| {
+            let words: Box<[AtomicU64]> =
+                (0..FILTER_BLOCKS * 8).map(|_| AtomicU64::new(0)).collect();
+            for (table, keys) in chains {
+                for key in keys.keys() {
+                    Self::set(&words, filter_hash(*table, &key.bytes));
+                }
+            }
+            words
+        });
+    }
+
     fn may_hold(&self, hash: u64) -> bool {
-        Self::bits(hash).all(|(word, mask)| self.words[word].load(Ordering::Relaxed) & mask != 0)
+        self.words.get().is_none_or(|words| {
+            Self::bits(hash).all(|(word, mask)| words[word].load(Ordering::Relaxed) & mask != 0)
+        })
     }
 }
 
@@ -317,6 +338,7 @@ impl Memtable {
                 }
             }
         }
+        self.filter.cover_under_write_lock(&chains);
         drop(chains);
         self.bytes.fetch_add(added, Ordering::Relaxed);
         self.bytes
@@ -368,8 +390,6 @@ impl Memtable {
                     let Some(version) = chain.last().filter(|version| version.lsn > lsn) else {
                         continue;
                     };
-                    kept.filter
-                        .insert_under_write_lock(filter_hash(*table, &key.bytes));
                     added += cost(&key.bytes, &version.slot);
                     into.entry(*table).or_default().insert(
                         Key::new(Arc::clone(&key.bytes)),
@@ -380,6 +400,7 @@ impl Memtable {
                     );
                 }
             }
+            kept.filter.cover_under_write_lock(&into);
         }
         kept.bytes.store(added, Ordering::Relaxed);
         kept
