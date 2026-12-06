@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use proptest::prelude::*;
@@ -686,6 +687,23 @@ fn version_of(read: &GraphTx<impl ReadTransaction>) -> usize {
     }
 }
 
+/// Holds the writer until every reader has read a snapshot at `version` or later, so each reader
+/// overlaps the commits still to come however the threads are scheduled. A reader that stopped
+/// early ends the wait, and its join reports why.
+pub(super) fn wait_for_readers_to_see(
+    seen: &[AtomicUsize],
+    readers: &[thread::ScopedJoinHandle<'_, ()>],
+    version: usize,
+) {
+    while seen
+        .iter()
+        .any(|seen| seen.load(Ordering::Acquire) < version)
+        && !readers.iter().any(|reader| reader.is_finished())
+    {
+        thread::yield_now();
+    }
+}
+
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn readers_during_writes_see_the_snapshot_they_began_at() {
@@ -700,25 +718,25 @@ fn readers_during_writes_see_the_snapshot_they_began_at() {
         create(&mut write, &mut model, labels_of(slot), None);
     }
     write.commit().unwrap();
-    let versions = Mutex::new(vec![model.clone()]);
+    let versions = Mutex::new(vec![Arc::new(model.clone())]);
     let commits = test_scale::cases(120) as usize;
     let done = AtomicBool::new(false);
+    let seen: [AtomicUsize; 3] = Default::default();
     thread::scope(|scope| {
-        let readers: Vec<_> = (0..3)
-            .map(|_| {
+        let readers: Vec<_> = seen
+            .iter()
+            .map(|seen| {
                 scope.spawn(|| {
-                    let mut seen = 0;
                     while !done.load(Ordering::Acquire) {
                         let read = graph.read().unwrap();
                         let version = version_of(&read);
-                        let expected = lock(&versions)[version].clone();
+                        let expected = Arc::clone(&lock(&versions)[version]);
                         check(&read, &expected).unwrap();
                         thread::yield_now();
                         assert_eq!(version_of(&read), version);
                         check(&read, &expected).unwrap();
-                        seen = seen.max(version);
+                        seen.fetch_max(version, Ordering::Release);
                     }
-                    seen
                 })
             })
             .collect();
@@ -764,12 +782,16 @@ fn readers_during_writes_see_the_snapshot_they_began_at() {
                 .set_node_property(NodeId(0), key, PropertyValue::Integer(version as i64))
                 .unwrap();
             model.nodes.get_mut(&0).unwrap().1 = Some(version as i64);
-            lock(&versions).push(model.clone());
+            let snapshot = Arc::new(model.clone());
+            lock(&versions).push(snapshot);
             write.commit().unwrap();
+            if version == commits / 2 {
+                wait_for_readers_to_see(&seen, &readers, version);
+            }
         }
         done.store(true, Ordering::Release);
         for reader in readers {
-            assert!(reader.join().unwrap() > 0, "a reader saw a later version");
+            reader.join().unwrap();
         }
     });
 }
