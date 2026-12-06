@@ -225,7 +225,7 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A scan reads its first MiB of pages, and apart from them its first MiB of long values, as lookups do, and keeps what it reads after that only in free room of the block cache, so a scan longer than the cache pushes out at most those first MiB of entries the hand finds unused, and a scan whose data fits the free room is served from the cache the next time.
 - `check` and the copies of `compact` read values from the file without the cache, so a check reads what the file holds and a compaction does not push hot pages out.
 - Each tree pins the root page of every table it holds and, once read, each page a root points to, so no read takes the block cache or a reference count for the top two levels.
-- Each memtable keeps a blocked Bloom filter of its keys, so a read of a key the memtable lacks takes neither its lock nor its search.
+- A memtable keeps a blocked Bloom filter of its keys once it holds enough keys for the filter to pay for its memory, so a read of a key it lacks takes neither its lock nor its search, while the small memtables that opens and checkpoints start allocate none.
 - The memtable orders keys by their first 16 bytes held beside the key, so most comparisons read no key bytes.
 - Every test of `Database` and of the graph layer runs on the engine.
 - `check` walks every tree from the durable header and compares key order, key ranges, entry counts, and each extent's live blocks with what it reaches.
