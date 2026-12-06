@@ -23,9 +23,11 @@ workspace = true
 test-hooks = []
 
 [dev-dependencies]
-mimalloc = "0.1"
 proptest = "1.12.0"
 tempfile = "3.27.0"
+
+[target.'cfg(windows)'.dev-dependencies]
+mimalloc = "0.1.52"
 
 [dependencies]
 crc32fast = "1.5.5"

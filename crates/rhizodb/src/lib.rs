@@ -19,9 +19,9 @@ mod temporal;
 #[cfg(test)]
 mod test_scale;
 
-#[cfg(all(test, rhizodb_probe_mimalloc))]
+#[cfg(all(test, windows))]
 #[global_allocator]
-static PROBE_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static TEST_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod transaction;
 mod value;
 
