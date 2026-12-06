@@ -688,12 +688,12 @@ const FOLLOW_POLL: Duration = Duration::from_millis(100);
 const FOLLOW_POLL: Duration = Duration::from_millis(10);
 
 // ast-grep-ignore
-// A copy waits three polls for the other processes to adopt its checkpoint, and in a unit test five, at least 50 ms, which leaves a coarse system timer room for the 10 ms poll, so the half of the wait after which it stops covers a poll and a half or more, and an idle process whose poll falls late still adopts within it.
+// A copy stops waiting as soon as every other process adopted its checkpoint, so this bound only ends the wait for a process whose follow thread does not run, ten polls past the one it missed, and in a unit test five, at least 50 ms, which leaves a coarse system timer room for the 10 ms poll.
 #[cfg(not(test))]
-const ADOPTION_WAIT: Duration = Duration::from_millis(300);
+const ADOPTION_WAIT: Duration = Duration::from_secs(1);
 
 #[cfg(test)]
-const ADOPTION_WAIT: Duration = Duration::from_millis(50);
+pub(crate) const ADOPTION_WAIT: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
 thread_local! {
@@ -3481,10 +3481,12 @@ impl<F: FileSystem + 'static> Shared<F> {
     // The slot names the oldest tree of this process, so no checkpoint in another process reuses a block it reaches.
     fn hold_own_trees(&self) {
         if let Some(session) = &self.session {
+            let adopted = lock(&self.durable).header.generation;
             let oldest = self.own_oldest_tree();
             if oldest != u64::MAX {
                 session.hold_generation(oldest);
             }
+            session.record_adoption(adopted);
         }
     }
 
@@ -3568,25 +3570,18 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
-    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits a bounded time for them rather than land only in new space, and stops once half its time, a poll and a half in a build that is not a test, moved none of them, since a process that holds an older tree for a read of its own adopts nothing that frees it.
+    // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits for them rather than land only in new space. It stops once each has adopted it or waits for the checkpoint lock this process holds, since a process that still holds an older tree then holds it for a read of its own, and one that waits for the lock adopts nothing before it takes it, which waiting does not end either, and a bounded time lets a stalled process hold up no compaction for long.
     fn wait_for_others_to_adopt(&self) {
         let Some(session) = &self.session else {
             return;
         };
         let generation = lock(&self.durable).tree.generation;
         let deadline = Instant::now() + ADOPTION_WAIT;
-        let mut oldest = session.oldest_other_generation();
-        let mut moved = Instant::now();
-        while oldest < generation && Instant::now() < deadline {
-            if moved.elapsed() > ADOPTION_WAIT / 2 {
-                return;
-            }
+        while session.oldest_other_generation() < generation
+            && !session.others_adopted(generation)
+            && Instant::now() < deadline
+        {
             self.pause_for_adoption();
-            let now = session.oldest_other_generation();
-            if now != oldest {
-                oldest = now;
-                moved = Instant::now();
-            }
         }
     }
 
