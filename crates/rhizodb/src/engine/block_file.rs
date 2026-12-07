@@ -80,6 +80,14 @@ pub(crate) trait BlockFile: Send + Sync + fmt::Debug {
         ))
     }
 
+    /// Marks this handle, open for writing in a multi-process session, as one of the session's
+    /// writers through a lock on a byte of its `slot`, which no other process of the session
+    /// takes, so a reader whose whole-file lock a mount forwards as a range lock keeps it out.
+    fn lock_writer_slot(&self, slot: usize) -> io::Result<()> {
+        let _ = slot;
+        Ok(())
+    }
+
     /// Gives up the exclusive lock this handle holds.
     fn unlock(&self) -> io::Result<()> {
         Ok(())
@@ -88,7 +96,10 @@ pub(crate) trait BlockFile: Send + Sync + fmt::Debug {
     /// Whether another handle holds the session lock on the file, which every process of a
     /// multi-process session does, through any path or link to it. It tests the lock without
     /// taking it, answers `false` where the file takes no locks, and off Linux also counts a
-    /// whole-file lock another handle holds, which such a test cannot see past.
+    /// whole-file lock another handle holds, which such a test cannot see past. On Linux it
+    /// counts nothing while the only range locks over every byte are shared ones, which are
+    /// readers' whole-file locks that mounts forwarded, this handle's own among them, since the
+    /// test cannot tell those apart and they keep out every process that writes.
     fn held_elsewhere(&self) -> io::Result<bool>;
 
     /// The identity of the file this handle reaches, the same through every path and link.

@@ -211,6 +211,15 @@ impl BlockFile for AnyFile {
         }
     }
 
+    fn lock_writer_slot(&self, slot: usize) -> io::Result<()> {
+        match self {
+            AnyFile::Os(file) => file.lock_writer_slot(slot),
+            AnyFile::Memory(file) => file.lock_writer_slot(slot),
+            #[cfg(test)]
+            AnyFile::Sim(file) => file.lock_writer_slot(slot),
+        }
+    }
+
     fn unlock(&self) -> io::Result<()> {
         match self {
             AnyFile::Os(file) => file.unlock(),

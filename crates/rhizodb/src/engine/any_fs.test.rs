@@ -505,58 +505,56 @@ fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
 }
 
 // ast-grep-ignore
-// An open that holds the file alone, of a file a read-only open or a session of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process.
+// An open that holds the file alone, of a file a read-only open or a session of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process. A read-only open stands for both, since it joins a session on Linux, while a process of a session that writes keeps that whole-file range lock out, as it keeps out a reader whose mount forwards one.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_exclusive_open_refused_by_an_open_of_this_process_keeps_its_classic_locks() {
-    for holder in ["a read-only open", "a session"] {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("graph.rhizodb");
-        open_path(&path, EngineOptions::default())
-            .unwrap()
-            .close()
-            .unwrap();
-        let held = if holder == "a session" {
-            open_path_shared(&path, EngineOptions::default()).unwrap()
-        } else {
-            open_path_read_only(&path, EngineOptions::default()).unwrap()
-        };
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
-        let other = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&path)
-            .unwrap();
-        let locked =
-            || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    let held = open_path_read_only(&path, EngineOptions::default()).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    let other = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let locked =
+        || rhizodb_shm::held_elsewhere(&other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap();
+    assert!(
+        locked(),
+        "the classic lock is visible from another description"
+    );
+    for (what, refused) in [
+        (
+            "an exclusive open",
+            open_path(&path, EngineOptions::default()).err(),
+        ),
+        (
+            "an install",
+            install_path(&path, io::empty(), EngineOptions::default(), true).err(),
+        ),
+    ] {
+        let refused =
+            refused.unwrap_or_else(|| panic!("{what} opened a file a read-only open holds"));
+        assert!(
+            is_held(&refused),
+            "{what} beside a read-only open: {refused}"
+        );
         assert!(
             locked(),
-            "the classic lock is visible from another description"
+            "{what} beside a read-only open closed a descriptor of the file"
         );
-        for (what, refused) in [
-            (
-                "an exclusive open",
-                open_path(&path, EngineOptions::default()).err(),
-            ),
-            (
-                "an install",
-                install_path(&path, io::empty(), EngineOptions::default(), true).err(),
-            ),
-        ] {
-            let refused = refused.unwrap_or_else(|| panic!("{what} opened a file {holder} holds"));
-            assert!(is_held(&refused), "{what} beside {holder}: {refused}");
-            assert!(
-                locked(),
-                "{what} beside {holder} closed a descriptor of the file"
-            );
-        }
-        drop(held);
     }
+    drop(held);
 }
 
 // ast-grep-ignore

@@ -154,13 +154,25 @@ fn a_read_only_open_alone_on_a_foreign_mount_opens_or_is_refused_as_its_locks_al
             if mount.alone_opens {
                 let reader = options.open(&mounted).unwrap();
                 assert_eq!(counted(&reader), int(50), "{}", mount.name);
-                let error = Database::open(&source).unwrap_err();
-                assert_eq!(
-                    error.kind(),
-                    ErrorKind::DatabaseAlreadyOpen,
-                    "{}: {error}",
-                    mount.name
-                );
+                for (writer, writing, path) in [
+                    ("a local writer", OpenOptions::new(), &source),
+                    (
+                        "a local writer of a session",
+                        OpenOptions::new().multi_process(true),
+                        &source,
+                    ),
+                    ("a writer through the mount", OpenOptions::new(), &mounted),
+                ] {
+                    match writing.open(path) {
+                        Ok(_) => panic!("{}: {writer} opened beside the reader", mount.name),
+                        Err(error) => assert_eq!(
+                            error.kind(),
+                            ErrorKind::DatabaseAlreadyOpen,
+                            "{}: {writer}: {error}",
+                            mount.name
+                        ),
+                    }
+                }
             } else {
                 refused(&options, &mounted, &mount);
             }

@@ -132,7 +132,8 @@ impl From<EngineError> for StorageError {
             StorageError::of_kind(refusal.kind, error)
         } else if error.is_corrupt() {
             StorageError::corrupt(error)
-        } else if matches!(&error, EngineError::Io(io) if io.kind() == io::ErrorKind::WouldBlock) {
+        } else if matches!(&error, EngineError::Io(io) if matches!(io.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ResourceBusy))
+        {
             StorageError::of_kind(ErrorKind::DatabaseAlreadyOpen, error)
         } else if matches!(&error, EngineError::ReadOnly(_)) {
             StorageError::of_kind(ErrorKind::ReadOnly, error)
