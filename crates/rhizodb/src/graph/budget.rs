@@ -14,6 +14,11 @@ pub(crate) const BUDGET: usize = 8 << 20;
 /// few hundred thousand nodes.
 pub(crate) const SHARED_META_BUDGET: usize = 1 << 20;
 
+/// How many bytes of committed property column segments the readers of one graph share between
+/// statements. A segment part takes from a few hundred bytes to a few KiB, so this holds a few
+/// thousand of them.
+pub(crate) const SHARED_PARTS_BUDGET: usize = 4 << 20;
+
 /// What a cached value costs to hold, in bytes, besides its entry.
 pub(crate) trait Weigh {
     fn weight(&self) -> usize;
@@ -138,6 +143,10 @@ impl Hasher for KeyHasher {
 
     fn write_u32(&mut self, value: u32) {
         self.write_u64(u64::from(value));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
     }
 
     fn write_u64(&mut self, value: u64) {

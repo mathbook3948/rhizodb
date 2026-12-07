@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::storage::Peek;
 use crate::storage::ReadTransaction;
@@ -8,10 +9,12 @@ use crate::storage::Table;
 use crate::storage::WriteTransaction;
 use crate::value::PropertyValue;
 
+use super::CheckedPart;
 use super::GraphError;
 use super::GraphTx;
 use super::LabelReader;
 use super::NodeId;
+use super::PartId;
 use super::Properties;
 use super::columns;
 use super::columns::Cached;
@@ -327,9 +330,7 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<R, GraphError> {
         let segment = slot / SEGMENT_SLOTS;
         let at = slot % SEGMENT_SLOTS;
-        let key = columns::segment_key(group, token, segment, 0);
-        let first = self.with_part(&key, |bytes| {
-            let part = SegmentRef::parse(&key, bytes)?;
+        let first = self.with_segment_part((group, token, segment, 0), |part| {
             Ok::<_, GraphError>(match part.part_of(at) {
                 0 => Ok(read(part.cell_at(at)?)?),
                 other => Err(other),
@@ -340,13 +341,46 @@ impl<T: ReadTransaction> GraphTx<T> {
             Some(Ok(done)) => return Ok(done),
             Some(Err(part)) => part,
         };
-        let key = columns::segment_key(group, token, segment, part);
-        match self.with_part(&key, |bytes| {
-            read(SegmentRef::parse(&key, bytes)?.cell_at(at)?)
+        match self.with_segment_part((group, token, segment, part), |part| {
+            read(part.cell_at(at)?)
         })? {
             Some(done) => Ok(done),
             None => read(None),
         }
+    }
+
+    fn with_segment_part<R>(
+        &self,
+        id: PartId,
+        read: impl FnOnce(SegmentRef<'_>) -> Result<R, GraphError>,
+    ) -> Result<Option<R>, GraphError> {
+        let (group, token, segment, part) = id;
+        let key = columns::segment_key(group, token, segment, part);
+        let Some((at, states)) = self.committed_groups() else {
+            return self.with_part(&key, |bytes| read(SegmentRef::parse(&key, bytes)?));
+        };
+        let shared = states
+            .try_lock()
+            .ok()
+            .and_then(|mut states| states.part_at(id, at));
+        let bytes = match shared {
+            Some(bytes) => bytes,
+            None => {
+                #[cfg(test)]
+                super::tests::note(super::tests::Read::PartLoad);
+                let checked: CheckedPart = self.with_part(&key, |bytes| {
+                    SegmentRef::parse(&key, bytes)?;
+                    Ok::<_, GraphError>(Arc::from(bytes))
+                })?;
+                if let Ok(mut states) = states.try_lock() {
+                    states.learn_part(id, at, &checked);
+                }
+                checked
+            }
+        };
+        bytes
+            .map(|bytes| read(SegmentRef::trusted(&key, &bytes)?))
+            .transpose()
     }
 
     fn with_part<R>(

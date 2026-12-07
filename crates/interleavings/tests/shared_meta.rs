@@ -8,7 +8,9 @@
 //! through a catch-up that a reader follows by starting the states over at the position it then
 //! reads, as the column delta counts beside them do. A commit without a position and work
 //! outside graph transactions follow the same protocol, which the `delta_counts` model explores,
-//! so this model leaves them out.
+//! so this model leaves them out. Readers share segment parts of property columns by the same
+//! rule against the group's last column change, except that a commit leaves the parts shared
+//! for the group in place, so the model runs both with and without the drop.
 
 use shuttle::sync::Arc;
 use shuttle::sync::Mutex;
@@ -33,6 +35,7 @@ struct States {
     changed: Option<Option<u64>>,
     meta: Option<(u64, u64)>,
     share: Share,
+    drops: bool,
 }
 
 impl States {
@@ -44,7 +47,9 @@ impl States {
 
     fn committed(&mut self, at: u64) {
         self.changed = Some(Some(at));
-        self.meta = None;
+        if self.drops {
+            self.meta = None;
+        }
     }
 
     fn meta_at(&self, at: u64) -> Option<u64> {
@@ -144,8 +149,9 @@ fn load(shared: &Shared, at: u64) {
 
 /// A writer of this process and another process each change the group's node meta while two
 /// readers each take a snapshot, load the group in it later, and load it again in a newer
-/// snapshot, and all node meta a reader takes must be what its snapshot holds.
-fn shares(share: Share) {
+/// snapshot, and all node meta a reader takes must be what its snapshot holds. With `drops`
+/// false a commit keeps what readers shared for the group, as it does for segment parts.
+fn shares(share: Share, drops: bool) {
     let shared = Arc::new(Shared {
         position: AtomicU64::new(0),
         truth: Mutex::new(BTreeMap::from([(0, 0)])),
@@ -154,6 +160,7 @@ fn shares(share: Share) {
             changed: None,
             meta: None,
             share,
+            drops,
         }),
         gate: RwLock::new(()),
         epoch: AtomicU64::new(0),
@@ -193,14 +200,28 @@ fn shares(share: Share) {
 #[ignore = "left out of mise run check, run by mise run random"]
 #[should_panic(expected = "took shared node meta")]
 fn sharing_meta_whatever_snapshot_loaded_it_gives_a_newer_reader_meta_a_commit_changed() {
-    shuttle::check_random(|| shares(Share::IgnoresLoadedAt), schedules());
+    shuttle::check_random(|| shares(Share::IgnoresLoadedAt, true), schedules());
 }
 
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn a_reader_takes_only_the_node_meta_its_snapshot_holds() {
-    shuttle::check_random(|| shares(Share::ChecksLoadedAt), schedules());
-    shuttle::check_pct(|| shares(Share::ChecksLoadedAt), schedules(), 3);
+    shuttle::check_random(|| shares(Share::ChecksLoadedAt, true), schedules());
+    shuttle::check_pct(|| shares(Share::ChecksLoadedAt, true), schedules(), 3);
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+#[should_panic(expected = "took shared node meta")]
+fn sharing_parts_whatever_snapshot_read_them_gives_a_newer_reader_parts_a_commit_changed() {
+    shuttle::check_random(|| shares(Share::IgnoresLoadedAt, false), schedules());
+}
+
+#[test]
+#[ignore = "left out of mise run check, run by mise run random"]
+fn a_reader_takes_only_the_segment_parts_its_snapshot_holds_though_a_commit_keeps_them() {
+    shuttle::check_random(|| shares(Share::ChecksLoadedAt, false), schedules());
+    shuttle::check_pct(|| shares(Share::ChecksLoadedAt, false), schedules(), 3);
 }
 
 /// 10000 schedules, times the scale that `RHIZODB_TEST_SCALE` sets for nightly runs.

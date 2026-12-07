@@ -88,7 +88,7 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - `compare_lineage` finds the first LSN where two histories differ, comparing each term's writer id, first LSN, and the incarnation that began it, and tells whether this database is the same as, behind, ahead of, or diverged from another one.
 - Errors of the kinds `Fenced`, `Diverged`, `TooFarBehind`, `Gap`, and `DifferentDatabase` carry the terms, positions, LSNs, or database ids behind them, which `Error::replication_failure` returns.
 - After an `apply` that touches index definitions, the graph reloads them before any reader begins, so no reader sees data and definitions of different commits.
-- `apply` keeps readers from trusting the cached counts of column deltas, which writers and readers keep, or the node meta readers share, until its changes have published and both have started over, and `promote` starts them over too.
+- `apply` keeps readers from trusting the cached counts of column deltas, which writers and readers keep, or the node meta and segment parts readers share, until its changes have published and both have started over, and `promote` starts them over too.
 - Committed tokens, label sets, the next IDs, and query plans need no refresh after `apply`, since tokens and label sets never change and the rest are read per transaction or bound without data.
 - Replication reports its own error kinds: `Fenced`, `Diverged`, `DifferentDatabase`, `TooFarBehind`, `Gap`, `NotReplica`, `NotWriter`, `WriterBusy`, `InvalidPeerId`, and `TooManyPeers`.
 

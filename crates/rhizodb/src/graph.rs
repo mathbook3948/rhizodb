@@ -47,6 +47,7 @@ mod relationships;
 mod tokenize;
 mod upgrade;
 mod value_key;
+mod written;
 
 pub(crate) use adjacency::AdjacencyReader;
 pub(crate) use budget::KeyHasher;
@@ -94,6 +95,7 @@ use adjacency::Side;
 use adjacency::SlotRead;
 use budget::Budgeted;
 use budget::SHARED_META_BUDGET;
+use budget::SHARED_PARTS_BUDGET;
 use budget::Weigh;
 use columns::ColumnsEdit;
 use index::Element;
@@ -113,6 +115,8 @@ use relationships::SCANNED_KEYS;
 use upgrade::UPGRADE_BATCH_BYTES;
 use upgrade::UpgradeBudget;
 use upgrade::UpgradeStep;
+use written::Recorded;
+use written::Written;
 
 pub(crate) const FORMAT_VERSION: u32 = 17;
 
@@ -356,7 +360,26 @@ pub(crate) struct GroupStates {
     floor: Option<u64>,
     groups: BTreeMap<u64, GroupState>,
     meta: Budgeted<u64, LoadedAt>,
+    parts: Budgeted<PartId, PartAt>,
     outside: usize,
+}
+
+/// A part of a property column segment: its group, key, segment, and part.
+pub(crate) type PartId = (u64, Token<PropertyKey>, usize, usize);
+
+/// The bytes of a stored segment part, checked, or `None` when nothing is stored under its key.
+pub(crate) type CheckedPart = Option<Arc<[u8]>>;
+
+#[derive(Debug)]
+struct PartAt {
+    at: u64,
+    bytes: CheckedPart,
+}
+
+impl Weigh for PartAt {
+    fn weight(&self) -> usize {
+        self.bytes.as_ref().map_or(0, |bytes| bytes.len())
+    }
 }
 
 #[derive(Debug)]
@@ -384,6 +407,7 @@ impl GroupStates {
             floor,
             groups: BTreeMap::new(),
             meta: Budgeted::new(SHARED_META_BUDGET),
+            parts: Budgeted::new(SHARED_PARTS_BUDGET),
             outside: 0,
         }
     }
@@ -395,6 +419,7 @@ impl GroupStates {
         self.floor = floor.filter(|_| self.outside == 0);
         self.groups.clear();
         self.meta = Budgeted::new(SHARED_META_BUDGET);
+        self.parts = Budgeted::new(SHARED_PARTS_BUDGET);
     }
 
     /// Forgets every count and leaves none for a reader to trust until each work outside graph
@@ -416,21 +441,31 @@ impl GroupStates {
         self.groups.get(&group).and_then(|state| state.deltas)
     }
 
-    /// Records the deltas each group holds after a commit at position `at`, and the groups whose
-    /// node meta it changed, or, when the commit has no position, forgets what a reader could
-    /// trust.
+    /// Records the groups whose columns or node meta a commit at position `at` wrote, and the
+    /// deltas each group holds after it, or, when the commit has no position, forgets what a
+    /// reader could trust. A commit that wrote a range spanning groups starts the states over
+    /// from its position.
     pub(crate) fn committed(
         &mut self,
         at: Option<u64>,
         counts: BTreeMap<u64, usize>,
-        meta: BTreeSet<u64>,
+        written: Written,
     ) {
+        if written.spanning {
+            self.reset(at);
+            return;
+        }
         if at.is_none() {
             self.floor = None;
         }
-        for group in meta {
+        for group in written.meta {
             self.groups.entry(group).or_default().meta_changed = Some(at);
             self.meta.remove(&group);
+        }
+        for group in written.columns {
+            let state = self.groups.entry(group).or_default();
+            state.columns_changed = Some(at);
+            state.deltas = None;
         }
         for (group, deltas) in counts {
             let state = self.groups.entry(group).or_default();
@@ -482,6 +517,48 @@ impl GroupStates {
             None => {}
         }
         Some(loaded.meta.clone())
+    }
+
+    /// The segment part `part` in the snapshot at position `at`, when a reader read it in a
+    /// snapshot that holds the same columns of its group.
+    pub(crate) fn part_at(&mut self, part: PartId, at: u64) -> Option<CheckedPart> {
+        if self.floor.is_none_or(|floor| floor > at) {
+            return None;
+        }
+        let changed = self
+            .groups
+            .get(&part.0)
+            .and_then(|state| state.columns_changed);
+        let read = self.parts.get(&part)?;
+        match changed {
+            Some(Some(changed)) if changed <= at && changed <= read.at => {}
+            Some(_) => return None,
+            None => {}
+        }
+        Some(read.bytes.clone())
+    }
+
+    /// Keeps `bytes` as segment part `part`, read in the snapshot at position `at`, when no
+    /// change to its group's columns this process knows of came after that snapshot.
+    pub(crate) fn learn_part(&mut self, part: PartId, at: u64, bytes: &CheckedPart) {
+        if self.floor.is_none_or(|floor| floor > at) {
+            return;
+        }
+        if let Some(changed) = self
+            .groups
+            .get(&part.0)
+            .and_then(|state| state.columns_changed)
+            && changed.is_none_or(|changed| changed > at)
+        {
+            return;
+        }
+        self.parts.insert(
+            part,
+            PartAt {
+                at,
+                bytes: bytes.clone(),
+            },
+        );
     }
 
     /// Keeps `meta` as the node meta of `group`, loaded in the snapshot at position `at`, when
@@ -1212,7 +1289,7 @@ impl<S: Storage> Graph<S> {
 /// The graph operations over one storage transaction. Reads need a read transaction, writes a write transaction.
 #[derive(Debug)]
 pub(crate) struct GraphTx<T> {
-    transaction: T,
+    transaction: Recorded<T>,
     _writer: Option<WriterClaim>,
     index_definitions: OnceLock<Arc<[Vec<u8>]>>,
     catalog: Option<Catalog>,
@@ -1227,7 +1304,6 @@ pub(crate) struct GraphTx<T> {
     labels: LabelReader,
     committed: Option<Arc<SharedGroupStates>>,
     own_column_deltas: BTreeMap<u64, usize>,
-    own_meta: BTreeSet<u64>,
     adjacency: BTreeMap<SegmentId, SegmentEdit>,
     relationship_chunks: BTreeMap<u64, ChunkEdit>,
     relationship_bytes: usize,
@@ -1258,7 +1334,7 @@ impl<T> GraphTx<T> {
             committed,
         } = shared;
         Self {
-            transaction,
+            transaction: Recorded::new(transaction),
             _writer: writer,
             index_definitions,
             catalog,
@@ -1273,7 +1349,6 @@ impl<T> GraphTx<T> {
             labels: LabelReader::default(),
             committed,
             own_column_deltas: BTreeMap::new(),
-            own_meta: BTreeSet::new(),
             adjacency: BTreeMap::new(),
             relationship_chunks: BTreeMap::new(),
             relationship_bytes: 0,
@@ -2405,15 +2480,14 @@ impl<T: WriteTransaction> GraphTx<T> {
             shared.changes.fetch_add(1, Ordering::SeqCst);
             publishing
         });
+        let written = self.transaction.take_written();
         let mut states = self.committed.as_ref().map(|shared| lock(shared));
         let committed = self.transaction.commit_at();
         if let Some(states) = &mut states {
             match &committed {
-                Ok(at) => states.committed(
-                    *at,
-                    std::mem::take(&mut self.own_column_deltas),
-                    std::mem::take(&mut self.own_meta),
-                ),
+                Ok(at) => {
+                    states.committed(*at, std::mem::take(&mut self.own_column_deltas), written)
+                }
                 Err(_) => states.reset(None),
             }
         }
@@ -2444,7 +2518,6 @@ impl<T: WriteTransaction> GraphTx<T> {
         self.expect_commit();
         let mut changes: BTreeMap<LabelSetId, i64> = BTreeMap::new();
         for (group, edit) in std::mem::take(&mut self.meta) {
-            self.own_meta.insert(group);
             let (flush, references) = edit.flush()?;
             for set in &references.added {
                 *changes.entry(*set).or_default() += 1;
@@ -3270,6 +3343,10 @@ mod delta_counts_tests;
 #[cfg(test)]
 #[path = "graph/shared_meta.test.rs"]
 mod shared_meta_tests;
+
+#[cfg(test)]
+#[path = "graph/shared_parts.test.rs"]
+mod shared_parts_tests;
 
 #[cfg(test)]
 #[path = "graph/columns_crash.test.rs"]

@@ -91,6 +91,17 @@ pub(crate) fn group_prefix(group: u64) -> [u8; 9] {
     prefix
 }
 
+/// The row group whose node meta a key holds a chunk or a delta of, or `None` for an entry of
+/// another kind.
+pub(crate) fn group_of_key(key: &[u8]) -> Option<u64> {
+    if key.len() != KEY || key[8] != META_KIND {
+        return None;
+    }
+    let mut group = [0u8; 8];
+    group.copy_from_slice(&key[..8]);
+    Some(u64::from_be_bytes(group))
+}
+
 /// What a node meta key names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part {

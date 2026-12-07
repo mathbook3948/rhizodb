@@ -12,6 +12,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.
 - Readers share the node meta of the row groups a statement loaded with later statements, until a commit changes it, so a short traversal no longer loads each neighbour's node meta again in every statement. A process holds at most 1 MiB of it.
+- Readers share the segment parts of property columns that a statement read with later statements the same way, so a short traversal no longer reads and checks the parts that its neighbours' properties live in again in every statement. A process holds at most 4 MiB of them.
 - `count(DISTINCT ...)` and the other distinct aggregates over nodes or relationships hash their IDs with a cheaper hash, and a traversal reuses the lists it reads the relationships of each node into, so multi-hop and variable-length traversals take less time.
 
 ### Fixed
