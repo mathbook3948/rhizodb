@@ -114,7 +114,7 @@ fn a_data_sync_keeps_what_was_written_and_the_length_it_grew_to() {
     let mut handle = &*file;
     handle.seek(std::io::SeekFrom::Start(8_192)).unwrap();
     handle.write_all(b"written").unwrap();
-    rhizodb_shm::sync_data(&file).unwrap();
+    rhizodb_shm::DataSync::of(&file).sync(&file).unwrap();
     let read = std::fs::read(&path).unwrap();
     assert_eq!(read.len(), 8_199);
     assert_eq!(&read[8_192..], b"written");

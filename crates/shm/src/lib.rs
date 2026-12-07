@@ -30,12 +30,12 @@ pub use lock::try_lock;
 pub use lock::unlock;
 pub use map::Mapping;
 pub use rename::rename_without_replacing;
+pub use space::DataSync;
 pub use space::FileId;
 pub use space::file_id;
 pub use space::is_local;
 pub use space::link_count;
 pub use space::reserve;
-pub use space::sync_data;
 pub use space::sync_directory;
 
 fn check_range(offset: u64, len: u64) -> io::Result<()> {

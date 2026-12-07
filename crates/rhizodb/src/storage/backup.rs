@@ -130,7 +130,7 @@ fn publish(
     fs::OpenOptions::new()
         .write(true)
         .open(staging)
-        .and_then(|file| rhizodb_shm::sync_data(&file))
+        .and_then(|file| rhizodb_shm::DataSync::of(&file).sync(&file))
         .map_err(|error| failed("sync the backup for", error))?;
     match rename(staging, path) {
         Ok(()) => {}
