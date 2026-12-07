@@ -7,6 +7,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Upgrading from 0.3.x
 
 - The `-shm` side file's layout changes, so a process of this release fails with `ErrorKind::DatabaseAlreadyOpen` to join a multi-process session that a process of 0.3.0 holds, and the other way around. Upgrade every process that opens one file together.
+- On Linux a read-only open through an SMB mount now opens, as the entry under Fixed describes, and it sees a writer only by a lock that writers of this release take, so it opens beside a writer of 0.3.0 or earlier that holds the file. Upgrade every process that opens one file together.
 
 ### Changed
 
@@ -15,6 +16,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Fixed
 
 - On macOS and Windows, a `multi_process` open that resolved its path while another process created the file under another letter case could fail with `ErrorKind::DatabaseAlreadyOpen` once that process had started its session. It took the session's own log, under the file's stored name, for a log to move under the spelling it was given. An open now judges the file's other names from the same look at the path that resolved its name, and joins the session.
+- On Linux a read-only open through an SMB mount always failed with `ErrorKind::DatabaseAlreadyOpen`, even when no other process had the file open, since the mount forwards the open's own whole-file lock as a range lock that its test for other processes found. Every open that writes now also holds a range lock that such a forwarded lock conflicts with, so the read-only open opens alone and beside other readers, and it and a writer, local or through the mount, still keep each other out. A writer through the mount that such a reader kept out failed with `ErrorKind::Storage`, and now fails with `ErrorKind::DatabaseAlreadyOpen`.
 - A compaction in a multi-process session waited for the other processes to adopt each checkpoint it wrote for only a poll and a half of their follow threads, and gave up on a process whose poll fell later, as on a loaded machine. Its next copy then landed in new space, so the compaction grew the file instead of shrinking it. Each process now records in the side file which checkpoint it adopted, and a compaction waits until every other process adopted its checkpoint or waits for the checkpoint lock, for at most a second.
 
 ## 0.3.0

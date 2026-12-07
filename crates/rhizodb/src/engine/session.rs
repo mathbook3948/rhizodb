@@ -499,7 +499,7 @@ impl Elected {
     /// Ends the election once the open read the database file: the first process resets the
     /// side file for `identity` and lets others join, a later one checks that it agrees with
     /// the session, and either takes `file`'s session lock and a slot for a process whose tree
-    /// is of `generation`.
+    /// is of `generation`, and marks `file` as a writer of that slot when it is open for writing.
     pub(crate) fn finish(
         mut self,
         file: &impl BlockFile,
@@ -535,7 +535,7 @@ impl Elected {
             first,
             writing,
         } = self.0.take().ok_or_else(ended)?;
-        Ok(Session {
+        let session = Session {
             side,
             words,
             slot,
@@ -546,7 +546,9 @@ impl Elected {
             peering: AtomicBool::new(false),
             leaving: AtomicBool::new(false),
             importing: AtomicBool::new(false),
-        })
+        };
+        file.lock_writer_slot(slot)?;
+        Ok(session)
     }
 }
 
