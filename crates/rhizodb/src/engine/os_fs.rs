@@ -16,6 +16,10 @@ use std::time::Instant;
 use super::block_file::BlockFile;
 use super::block_file::BlockSize;
 use super::block_file::FileSystem;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use super::block_file::RangeLockHeldError;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+use super::session::SLOTS;
 use super::session::SideFile;
 use super::session::SideLock;
 use super::session::SideWords;
@@ -159,11 +163,20 @@ const LOCK_PATIENCE: Duration = Duration::from_millis(500);
 
 const LONGEST_LOCK_PAUSE: Duration = Duration::from_millis(10);
 
+// ast-grep-ignore
+// An SMB mount reports a lock its server refuses as EACCES, which a local flock never returns.
+fn refused_by_server(error: &io::Error) -> bool {
+    cfg!(unix) && error.kind() == io::ErrorKind::PermissionDenied
+}
+
 fn lock_patiently(try_lock: impl Fn() -> Result<(), TryLockError>) -> io::Result<()> {
     let start = Instant::now();
     let mut pause = Duration::from_micros(100);
     loop {
-        match try_lock() {
+        match try_lock().map_err(|error| match error {
+            TryLockError::Error(error) if refused_by_server(&error) => TryLockError::WouldBlock,
+            error => error,
+        }) {
             Ok(()) => return Ok(()),
             Err(TryLockError::WouldBlock) if start.elapsed() < LOCK_PATIENCE => {
                 thread::sleep(pause);
@@ -198,6 +211,21 @@ const SESSION_BYTE: u64 = 1 << 62;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const READER_BYTE: u64 = SESSION_BYTE + 1;
 
+// ast-grep-ignore
+// Linux never makes flock and range locks conflict, so a writer marks itself with a range lock that a reader's flock forwarded by a mount as a range lock keeps out.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const WRITER_BYTE: u64 = SESSION_BYTE + 2;
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn slot_byte(slot: usize) -> u64 {
+    WRITER_BYTE + 1 + slot as u64
+}
+
+// ast-grep-ignore
+// No process locks this byte by itself, so only a range lock over every byte covers it, which is a whole-file lock that a mount forwarded.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const UNLOCKED_BYTE: u64 = WRITER_BYTE + 1 + SLOTS as u64;
+
 fn try_range(file: &File, at: u64, kind: Lock) -> Result<(), TryLockError> {
     match rhizodb_shm::try_lock(file, at, 1, kind) {
         Ok(true) => Ok(()),
@@ -206,11 +234,18 @@ fn try_range(file: &File, at: u64, kind: Lock) -> Result<(), TryLockError> {
     }
 }
 
-fn held_by_others(file: &File, len: u64) -> io::Result<bool> {
-    match rhizodb_shm::held_elsewhere(file, SESSION_BYTE, len, Lock::Exclusive) {
+fn held_by_others(file: &File, at: u64, len: u64, kind: Lock) -> io::Result<bool> {
+    match rhizodb_shm::held_elsewhere(file, at, len, kind) {
         Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(false),
         outcome => outcome,
     }
+}
+
+// ast-grep-ignore
+// Not WouldBlock, which an open with multi-process access takes for a creator of the file and waits out.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn forwarded_reader() -> io::Error {
+    io::Error::new(io::ErrorKind::ResourceBusy, RangeLockHeldError)
 }
 
 #[cfg(unix)]
@@ -439,7 +474,34 @@ impl FileSystem for OsFs {
 impl OsFile {
     /// Locks the file for this handle alone, failing where the file system has no locks.
     pub(crate) fn lock_or_refuse_where_unsupported(&self) -> io::Result<()> {
-        lock_patiently(|| self.file.try_lock())
+        lock_patiently(|| self.file.try_lock())?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Err(error) = self.mark_writer(WRITER_BYTE) {
+            let _ = self.file.unlock();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    // ast-grep-ignore
+    // A local file system never forwards a flock as a range lock, and on a mount that does, a writer's own forwarded lock already keeps out every range lock, while a range lock over it would refuse its own.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn mark_writer(&self, at: u64) -> io::Result<()> {
+        if self.read_only
+            || (!rhizodb_shm::is_local(&self.file)?
+                && held_by_others(&self.file, UNLOCKED_BYTE, 1, Lock::Exclusive)?)
+        {
+            return Ok(());
+        }
+        lock_or_skip_where_unsupported(|| try_range(&self.file, at, Lock::Exclusive)).map_err(
+            |error| {
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    forwarded_reader()
+                } else {
+                    error
+                }
+            },
+        )
     }
 
     /// Another handle to the file, as blocks of `size`, that shares this one's lock, so reads
@@ -476,12 +538,43 @@ impl BlockFile for OsFile {
         Ok(self.file.metadata()?.len() == 0)
     }
 
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn lock(&self) -> io::Result<()> {
         lock_or_skip_where_unsupported(|| self.file.try_lock())
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn lock(&self) -> io::Result<()> {
+        lock_or_skip_where_unsupported(|| self.file.try_lock())?;
+        if let Err(error) = self.mark_writer(WRITER_BYTE) {
+            let _ = self.file.unlock();
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     fn held_elsewhere(&self) -> io::Result<bool> {
-        held_by_others(&self.file, 1)
+        held_by_others(&self.file, SESSION_BYTE, 1, Lock::Exclusive)
+    }
+
+    // ast-grep-ignore
+    // Shared range locks over every byte are readers' whole-file locks that mounts forwarded, this handle's own among them, which hide the session byte from the test and keep out every writer's marking lock.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn held_elsewhere(&self) -> io::Result<bool> {
+        let forwarded_readers_only = held_by_others(&self.file, UNLOCKED_BYTE, 1, Lock::Exclusive)?
+            && !held_by_others(&self.file, UNLOCKED_BYTE, 1, Lock::Shared)?;
+        Ok(
+            !forwarded_readers_only
+                && held_by_others(&self.file, SESSION_BYTE, 1, Lock::Exclusive)?,
+        )
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn lock_writer_slot(&self, slot: usize) -> io::Result<()> {
+        self.mark_writer(slot_byte(slot))?;
+        let _ = rhizodb_shm::unlock(&self.file, WRITER_BYTE, 1);
+        Ok(())
     }
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -511,7 +604,7 @@ impl BlockFile for OsFile {
     fn lock_session(&self, first: bool) -> io::Result<()> {
         self.file.unlock()?;
         lock_or_skip_where_unsupported(|| try_range(&self.file, SESSION_BYTE, Lock::Shared))?;
-        if first && held_by_others(&self.file, 2)? {
+        if first && held_by_others(&self.file, SESSION_BYTE, 2, Lock::Exclusive)? {
             let _ = rhizodb_shm::unlock(&self.file, SESSION_BYTE, 1);
             return Err(another_session());
         }
@@ -531,6 +624,8 @@ impl BlockFile for OsFile {
         self.file.unlock()?;
         #[cfg(not(windows))]
         let _ = rhizodb_shm::unlock(&self.file, SESSION_BYTE, 1);
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let _ = rhizodb_shm::unlock(&self.file, WRITER_BYTE, 1);
         Ok(())
     }
 

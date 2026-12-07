@@ -459,3 +459,54 @@ fn a_read_only_open_after_a_writer_exits_without_closing_replays_its_commits_whe
     });
     assert_eq!(count(&reopened.unwrap()), 150);
 }
+
+/// A range lock over every byte of the file, which a mount that forwards a whole-file lock as a
+/// range lock takes on the file it serves, keeps out a writer, a writer that joins a session
+/// included, while it is a reader's shared one, and a writer keeps it out in turn. A read-only open
+/// opens beside such a reader and is refused beside such a writer.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_whole_file_lock_that_a_mount_forwards_as_a_range_lock_keeps_writers_out() {
+    use rhizodb_shm::Lock;
+    let (_directory, path) = graph_file();
+    let forwarded = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let every_byte = i64::MAX as u64;
+    let take = |kind| rhizodb_shm::try_lock(&forwarded, 0, every_byte, kind).unwrap();
+    let refused = |options: OpenOptions, what: &str| {
+        let error = options
+            .open(&path)
+            .err()
+            .unwrap_or_else(|| panic!("{what} opened beside a forwarded lock"));
+        assert_eq!(
+            error.kind(),
+            ErrorKind::DatabaseAlreadyOpen,
+            "{what}: {error}"
+        );
+    };
+    let writer = Database::open(&path).unwrap();
+    assert!(
+        !take(Lock::Shared),
+        "a reader through a mount locked the file beside a writer"
+    );
+    drop(writer);
+    assert!(take(Lock::Exclusive));
+    refused(
+        read_only(),
+        "a read-only open beside a writer through a mount",
+    );
+    assert!(take(Lock::Shared));
+    refused(OpenOptions::new(), "a writer");
+    assert_eq!(count(&read_only().open(&path).unwrap()), 100);
+    let session = Holder::spawn(&path, "read");
+    refused(
+        OpenOptions::new().multi_process(true),
+        "a writer of the session",
+    );
+    rhizodb_shm::unlock(&forwarded, 0, every_byte).unwrap();
+    drop(OpenOptions::new().multi_process(true).open(&path).unwrap());
+    session.close();
+}
