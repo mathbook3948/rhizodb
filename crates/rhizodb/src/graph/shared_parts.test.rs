@@ -236,8 +236,8 @@ fn a_commit_that_writes_a_segment_part_straight_through_its_transaction_ends_its
     write.commit().unwrap();
     let (result, reads) = counted(|| db.execute(READ, &Parameters::from([("id", 7)])));
     assert!(result.is_err(), "the damaged part is read again and fails");
-    assert!(
-        reads.part_loads >= 1,
-        "the part is read from storage, not shared"
+    assert_eq!(
+        reads.part_loads, 2,
+        "read from storage, not shared, by the projected run and again in turn"
     );
 }

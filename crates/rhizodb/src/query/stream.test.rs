@@ -815,3 +815,31 @@ fn a_projected_seek_that_fails_raises_the_error_applying_the_clauses_in_turn_rai
         "each match is projected in place"
     );
 }
+
+#[test]
+fn a_projected_seek_counts_the_values_it_keeps_against_the_budget() {
+    let db = OpenOptions::new()
+        .threads(1)
+        .max_query_bytes(64 << 10)
+        .in_memory()
+        .unwrap();
+    db.execute(
+        "CREATE (a {k: 0}) WITH a UNWIND range(1, 40) AS i CREATE (a)-[:R]->({s: toString(i)})",
+        &none(),
+    )
+    .unwrap();
+    let text = "MATCH (a)-[:R]->(b) WHERE id(a) = 0 RETURN b.s + $pad AS s";
+    let small = Parameters::new().with("pad", "x".repeat(10));
+    let large = Parameters::new().with("pad", "x".repeat(4 << 10));
+    let before = PROJECTED.with(Cell::get);
+    let (fits, _) = counted(false, || db.execute(text, &small));
+    assert_eq!(fits.map(|rows| rows.len()), Ok(40));
+    assert!(
+        PROJECTED.with(Cell::get) > before,
+        "the seek is projected in place"
+    );
+    let (held, _) = counted(false, || db.execute(text, &large));
+    let (in_turn, _) = counted(true, || db.execute(text, &large));
+    assert_eq!(held, Err(ErrorKind::QueryMemoryExceeded));
+    assert_eq!(held, in_turn);
+}

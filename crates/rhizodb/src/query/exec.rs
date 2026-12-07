@@ -20,6 +20,7 @@ use crate::storage::WriteTransaction;
 use crate::temporal::Clocks;
 
 use super::aggregate::Groups;
+use super::budget::result_row_bytes;
 use super::budget::row_bytes;
 use super::budget::rows_bytes;
 use super::compare::sort_order;
@@ -251,6 +252,7 @@ fn run<C>(
             }
             row.clear();
             row.append(&mut taken);
+            row.shrink_to_fit();
             part_rows.push(row);
         }
         results.push(part_rows);
@@ -398,7 +400,7 @@ fn materialize<T: ReadTransaction>(
     rows: Vec<Vec<Datum>>,
 ) -> Result<QueryResult, Error> {
     env.charge(rows.iter().fold(0, |bytes: usize, row| {
-        bytes.saturating_add(row_bytes(row, false))
+        bytes.saturating_add(result_row_bytes(row))
     }))?;
     let rows = rows
         .into_iter()

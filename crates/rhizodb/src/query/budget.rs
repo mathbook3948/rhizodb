@@ -18,6 +18,16 @@ pub(crate) fn row_bytes(row: &[Datum], deep: bool) -> usize {
     walked_bytes(row, deep)
 }
 
+/// The bytes a row of the result takes before it becomes values: [`row_bytes`] of its slots,
+/// and the spare slots its buffer holds past them, so a row that kept a wider buffer counts
+/// the memory it holds.
+pub(crate) fn result_row_bytes(row: &Row) -> usize {
+    let spare = row.capacity().saturating_sub(row.len());
+    #[cfg(test)]
+    tests::spared(spare);
+    row_bytes(row, false).saturating_add(spare.saturating_mul(size_of::<Datum>()))
+}
+
 fn walked_bytes(row: &[Datum], deep: bool) -> usize {
     row.iter().fold(
         size_of::<Row>().saturating_add(row.len().saturating_mul(size_of::<Datum>())),
