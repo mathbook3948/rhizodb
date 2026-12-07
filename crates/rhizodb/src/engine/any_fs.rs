@@ -261,10 +261,13 @@ const MEMORY_NAME: &str = "memory";
 
 const MOST_SYMLINKS: usize = 40;
 
+// ast-grep-ignore
+// One look at the path: `stored` says whether the file was there, so `real` is its stored name rather than the spelling the path gave, and every answer about the file's other names comes from that look, never from a later one that another process's creation can make disagree with it.
 #[derive(Debug)]
 struct Resolved {
     real: Place,
     given: Place,
+    stored: bool,
 }
 
 impl Resolved {
@@ -298,13 +301,20 @@ impl Resolved {
     // ast-grep-ignore
     // Only a symlink had a log of its own, so a path that is no symlink counts as the file it names, under the file's stored name.
     fn reaching(path: &Path, file: &Path) -> io::Result<Self> {
-        let real = Place::of_file(file)?;
+        let (real, stored) = match Place::of_stored_file(file)? {
+            Some(real) => (real, true),
+            None => (Place::of(&std::path::absolute(file)?)?, false),
+        };
         let given = if file == path {
             real.clone()
         } else {
             Place::of(path)?
         };
-        Ok(Self { real, given })
+        Ok(Self {
+            real,
+            given,
+            stored,
+        })
     }
 
     fn fs(&self) -> Arc<AnyFs> {
@@ -327,9 +337,10 @@ impl Resolved {
         if self.given != self.real && !self.given.segments()?.is_empty() {
             strays.push(self.given.clone());
         }
-        let Ok(file) = std::fs::canonicalize(self.real.path()) else {
+        if !self.stored {
             return Ok(strays);
-        };
+        }
+        let file = self.real.path();
         let mut directories = vec![&self.real.directory];
         if self.given.directory != self.real.directory {
             directories.push(&self.given.directory);
@@ -566,14 +577,12 @@ pub(crate) fn open_path_deferred(
 ) -> Result<Engine<AnyFs>, EngineError> {
     let mut resolved = Resolved::of(path)?;
     super::crash_point::reached("exclusive-open-named");
-    if resolved.strays()?.is_empty() {
-        if !resolved.real.path().exists() {
-            super::store::create_database_if_missing(
-                &OsFs::new(&resolved.real.directory),
-                &resolved.real.name,
-            )?;
-        }
-        resolved.real = Place::of_file(&resolved.real.path())?;
+    if !resolved.stored && resolved.strays()?.is_empty() {
+        super::store::create_database_if_missing(
+            &OsFs::new(&resolved.real.directory),
+            &resolved.real.name,
+        )?;
+        resolved = Resolved::of(path)?;
     }
     let damaged = reconcile(&resolved, options)?;
     let open = || Engine::open_deferred(resolved.exclusive_fs()?, &resolved.real.name, options);
@@ -599,7 +608,7 @@ pub(crate) fn open_path_shared(
     let resolved = Resolved::of(path)?;
     super::crash_point::reached("shared-open-named");
     let real = &resolved.real;
-    let creating = !real.directory.join(&real.name).exists();
+    let creating = !resolved.stored;
     super::crash_point::reached("shared-open-resolved");
     if resolved.needs_reconciling()? {
         match open_path(path, options) {
