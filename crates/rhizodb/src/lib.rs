@@ -21,6 +21,10 @@ mod test_scale;
 mod transaction;
 mod value;
 
+#[cfg(all(test, windows))]
+#[global_allocator]
+static TEST_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub use database::Database;
 pub use database::DatabaseStats;
 pub use database::OpenOptions;
