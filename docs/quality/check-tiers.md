@@ -31,6 +31,8 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - On Windows every test job keeps its temporary files on the runner's temporary drive rather than the system drive, since a sync on the system drive takes about fifteen times as long.
 - A Linux workflow mounts a FUSE view that forwards locks and an SMB share of local directories over the loopback and runs the multi-process refusal tests through both, nightly, on demand, and on pull requests that change the code it tests.
 - The same workflow shares a local directory over SMB on Windows and runs those tests through the loopback path of the share.
+- On macOS it exports a local directory over NFS, mounts it through the loopback, and runs those tests through the mount.
+- macOS has no FUSE job, since macFUSE needs a kernel or file system extension that a hosted runner cannot approve.
 - That workflow installs bindfs, Samba, and cifs-utils from the runner's packages, since mise provides none of them, and a failed run on `main` reports as the random workflow does.
 - The runs of every ignored test leave out the foreign file system tests, which fail without the mounts that workflow sets up.
 - A failure found on `main` is fixed in a new pull request.

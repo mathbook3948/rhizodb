@@ -1,9 +1,13 @@
 //! Opens database files on file systems the engine does not know to be local, such as a FUSE or
-//! an SMB mount, or an SMB share of the machine itself on Windows, which the
+//! an SMB mount, an SMB share of the machine itself on Windows, or an NFS mount on macOS, which the
 //! `foreign-file-systems` workflow sets up over a local directory, and
 //! checks that multi-process access is refused there without leaving a side file behind, and
 //! that a read-only open opens alone or is refused as the mount's locks allow, but never beside a
 //! local writer.
+//!
+//! A lock manager may answer a conflicting lock with "no locks available" instead of a conflict,
+//! as the one macOS serves NFS with does after it has refused some requests, so on macOS a refusal
+//! with that answer counts as refused too. Every other check holds whether or not it answers so.
 
 mod support;
 
@@ -86,6 +90,14 @@ fn written(path: &Path) {
 fn refused(options: &OpenOptions, path: &Path, mount: &Mount) {
     match options.open(path) {
         Ok(_) => panic!("{}: a read-only open through the mount opened", mount.name),
+        Err(error) if cfg!(target_os = "macos") && error.kind() == ErrorKind::Storage => {
+            assert_eq!(
+                os_error(&error),
+                Some(libc::ENOLCK),
+                "{}: {error:?}",
+                mount.name
+            )
+        }
         Err(error) => assert_eq!(
             error.kind(),
             ErrorKind::DatabaseAlreadyOpen,
@@ -93,6 +105,12 @@ fn refused(options: &OpenOptions, path: &Path, mount: &Mount) {
             mount.name
         ),
     }
+}
+
+fn os_error(error: &rhizodb::Error) -> Option<i32> {
+    std::error::Error::source(error)?
+        .downcast_ref::<std::io::Error>()?
+        .raw_os_error()
 }
 
 fn counted(db: &Database) -> rhizodb::Value {

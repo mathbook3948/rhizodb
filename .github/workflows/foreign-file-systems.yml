@@ -116,8 +116,50 @@ jobs:
           path: foreign.log
           if-no-files-found: ignore
 
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: cargo test --release --package rhizodb --test foreign_file_systems --no-run
+      - name: Export a local directory over NFS and mount it through the loopback
+        run: |
+          source=/private/tmp/rhizodb-nfs-source
+          mkdir -p "$source" "$RUNNER_TEMP/nfs"
+          echo "$source -mapall=$(id -u):$(id -g) 127.0.0.1" | sudo tee /etc/exports
+          sudo nfsd checkexports
+          sudo nfsd enable
+          sudo nfsd restart
+          for _ in $(seq 30); do showmount -e 127.0.0.1 | grep -q "$source" && break; sleep 1; done
+          showmount -e 127.0.0.1
+          sudo mount -t nfs -o vers=3,resvport,noac 127.0.0.1:"$source" "$RUNNER_TEMP/nfs"
+          mount | grep nfs
+          echo "NFS_SOURCE=$source" >> "$GITHUB_ENV"
+      - name: Run the refusal tests through the NFS mount
+        shell: bash
+        run: cargo test --release --package rhizodb --test foreign_file_systems -- --ignored --test-threads=1 2>&1 | tee -a foreign.log
+        env:
+          RHIZODB_FOREIGN_MOUNTS: nfs=${{ runner.temp }}/nfs|${{ env.NFS_SOURCE }}|opens
+      - if: failure()
+        run: mount | grep nfs || true
+      - name: Unmount the NFS view and stop nfsd
+        if: always()
+        run: |
+          sudo umount "$RUNNER_TEMP/nfs" || true
+          sudo nfsd disable || true
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: log-foreign-file-systems-macos
+          path: foreign.log
+          if-no-files-found: ignore
+
   report:
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     if: failure() && github.ref == 'refs/heads/main'
     permissions:
       contents: read
