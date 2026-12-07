@@ -198,3 +198,43 @@ fn every_column_key_and_range_bound_of_a_group_names_that_group() {
         );
     }
 }
+
+#[test]
+fn a_commit_that_writes_a_segment_part_straight_through_its_transaction_ends_its_sharing() {
+    use crate::storage::ReadTransaction;
+    use crate::storage::Table;
+    use crate::storage::WriteTransaction;
+    let db = graph();
+    assert_eq!(read(&db, 7), Some(Value::Integer(7)));
+    let (key, mut bytes) = db
+        .graph()
+        .read()
+        .unwrap()
+        .transaction
+        .scan_prefix(Table::NodeColumns, &[])
+        .unwrap()
+        .into_iter()
+        .find(|(key, _)| {
+            matches!(
+                super::columns::parse_key(key),
+                Ok(super::columns::ColumnKey::Segment {
+                    group: 0,
+                    segment: 0,
+                    part: 0,
+                    ..
+                })
+            )
+        })
+        .unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x01;
+    let mut write = db.graph().write().unwrap();
+    write
+        .transaction
+        .put(Table::NodeColumns, &key, &bytes)
+        .unwrap();
+    write.commit().unwrap();
+    let (result, reads) = counted(|| db.execute(READ, &Parameters::from([("id", 7)])));
+    assert!(result.is_err(), "the damaged part is read again and fails");
+    assert_eq!(reads.part_loads, 1);
+}

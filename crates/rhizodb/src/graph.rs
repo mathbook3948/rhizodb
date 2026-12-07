@@ -396,9 +396,35 @@ impl Weigh for LoadedAt {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct GroupState {
-    columns_changed: Option<Option<u64>>,
+    columns_changed: Change,
     deltas: Option<usize>,
-    meta_changed: Option<Option<u64>>,
+    meta_changed: Change,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum Change {
+    #[default]
+    Unrecorded,
+    Unplaced,
+    At(u64),
+}
+
+impl Change {
+    fn of(at: Option<u64>) -> Self {
+        at.map_or(Self::Unplaced, Self::At)
+    }
+
+    fn seen_by(self, at: u64) -> bool {
+        match self {
+            Self::Unrecorded => true,
+            Self::Unplaced => false,
+            Self::At(changed) => changed <= at,
+        }
+    }
+
+    fn shares(self, at: u64, read: u64) -> bool {
+        self.seen_by(at) && self.seen_by(read)
+    }
 }
 
 impl GroupStates {
@@ -459,19 +485,31 @@ impl GroupStates {
             self.floor = None;
         }
         for group in written.meta {
-            self.groups.entry(group).or_default().meta_changed = Some(at);
+            self.groups.entry(group).or_default().meta_changed = Change::of(at);
             self.meta.remove(&group);
         }
         for group in written.columns {
             let state = self.groups.entry(group).or_default();
-            state.columns_changed = Some(at);
+            state.columns_changed = Change::of(at);
             state.deltas = None;
         }
         for (group, deltas) in counts {
             let state = self.groups.entry(group).or_default();
-            state.columns_changed = Some(at);
+            state.columns_changed = Change::of(at);
             state.deltas = Some(deltas);
         }
+    }
+
+    fn columns_changed(&self, group: u64) -> Change {
+        self.groups
+            .get(&group)
+            .map_or(Change::Unrecorded, |state| state.columns_changed)
+    }
+
+    fn meta_changed(&self, group: u64) -> Change {
+        self.groups
+            .get(&group)
+            .map_or(Change::Unrecorded, |state| state.meta_changed)
     }
 
     /// The deltas of `group` in the snapshot at position `at`, when nothing this process does not
@@ -482,7 +520,7 @@ impl GroupStates {
         }
         let state = self.groups.get(&group)?;
         match state.columns_changed {
-            Some(Some(changed)) if changed <= at => state.deltas,
+            Change::At(changed) if changed <= at => state.deltas,
             _ => None,
         }
     }
@@ -494,10 +532,11 @@ impl GroupStates {
             return;
         };
         let state = self.groups.entry(group).or_default();
-        if state
-            .columns_changed
-            .get_or_insert(Some(floor))
-            .is_some_and(|changed| changed <= at)
+        if let Change::Unrecorded = state.columns_changed {
+            state.columns_changed = Change::At(floor);
+        }
+        if let Change::At(changed) = state.columns_changed
+            && changed <= at
         {
             state.deltas = Some(deltas);
         }
@@ -509,14 +548,9 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return None;
         }
-        let changed = self.groups.get(&group).and_then(|state| state.meta_changed);
+        let changed = self.meta_changed(group);
         let loaded = self.meta.get(&group)?;
-        match changed {
-            Some(Some(changed)) if changed <= at && changed <= loaded.at => {}
-            Some(_) => return None,
-            None => {}
-        }
-        Some(loaded.meta.clone())
+        changed.shares(at, loaded.at).then(|| loaded.meta.clone())
     }
 
     /// The segment part `part` in the snapshot at position `at`, when a reader read it in a
@@ -525,17 +559,9 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return None;
         }
-        let changed = self
-            .groups
-            .get(&part.0)
-            .and_then(|state| state.columns_changed);
+        let changed = self.columns_changed(part.0);
         let read = self.parts.get(&part)?;
-        match changed {
-            Some(Some(changed)) if changed <= at && changed <= read.at => {}
-            Some(_) => return None,
-            None => {}
-        }
-        Some(read.bytes.clone())
+        changed.shares(at, read.at).then(|| read.bytes.clone())
     }
 
     /// Keeps `bytes` as segment part `part`, read in the snapshot at position `at`, when no
@@ -544,12 +570,7 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return;
         }
-        if let Some(changed) = self
-            .groups
-            .get(&part.0)
-            .and_then(|state| state.columns_changed)
-            && changed.is_none_or(|changed| changed > at)
-        {
+        if !self.columns_changed(part.0).seen_by(at) {
             return;
         }
         self.parts.insert(
@@ -567,9 +588,7 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return;
         }
-        if let Some(changed) = self.groups.get(&group).and_then(|state| state.meta_changed)
-            && changed.is_none_or(|changed| changed > at)
-        {
+        if !self.meta_changed(group).seen_by(at) {
             return;
         }
         self.meta.insert(
