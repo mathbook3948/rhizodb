@@ -214,6 +214,8 @@ pub(crate) struct Names<T> {
 
 const FEW_NAMES: usize = 8;
 
+static NULL: Datum = Datum::Null;
+
 impl<T> Default for Names<T> {
     fn default() -> Self {
         Self {
@@ -567,7 +569,23 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     fn tracked(&self, expr: &Expr, row: &Row) -> Result<(Datum, Taint), Error> {
+        if self.check.is_none() {
+            return match self.leaf_value(expr, row) {
+                Some(value) => Ok((value.clone(), Taint::Clean)),
+                None => self.eval_node(expr, row),
+            };
+        }
         self.tolerated(self.eval_node(expr, row))
+    }
+
+    fn leaf_value<'v>(&'v self, expr: &'v Expr, row: &'v Row) -> Option<&'v Datum> {
+        let value = match expr {
+            Expr::Slot(slot) => row.get(*slot),
+            Expr::Parameter(index) => self.parameters.get(*index),
+            Expr::Constant(value) => Some(value),
+            _ => return None,
+        };
+        Some(value.unwrap_or(&NULL))
     }
 
     fn tolerated(&self, result: Result<(Datum, Taint), Error>) -> Result<(Datum, Taint), Error> {
@@ -803,6 +821,12 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     #[inline(never)]
     fn indexed(&self, base: &Expr, index: &Expr, row: &Row) -> Result<(Datum, Taint), Error> {
+        if self.check.is_none()
+            && let Some(base) = self.leaf_value(base, row)
+            && let Some(index) = self.leaf_value(index, row)
+        {
+            return Ok((self.index(base, index)?, Taint::Clean));
+        }
         if let Expr::Parameter(at) = base {
             return self.parameter_indexed(*at, index, row);
         }
@@ -814,7 +838,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             base_taint.at(&base, &index)
         };
         settle(
-            self.index(&base, index),
+            self.index(&base, &index),
             base_taint.is_whole() || index_taint.is_whole(),
             taint,
         )
@@ -831,7 +855,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         let (index, index_taint) = self.tracked(index, row)?;
         let whole = index_taint.is_whole();
         settle(
-            self.index(base, index),
+            self.index(base, &index),
             whole,
             Taint::when(index_taint.is_tainted()),
         )
@@ -1397,10 +1421,10 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
     }
 
-    fn index(&self, base: &Datum, index: Datum) -> Result<Datum, Error> {
+    fn index(&self, base: &Datum, index: &Datum) -> Result<Datum, Error> {
         match (base, index) {
             (Datum::Null, _) | (_, Datum::Null) => Ok(Datum::Null),
-            (Datum::List(items), Datum::Integer(index)) => Ok(list_position(items.len(), index)
+            (Datum::List(items), Datum::Integer(index)) => Ok(list_position(items.len(), *index)
                 .and_then(|position| items.get(position).cloned())
                 .unwrap_or(Datum::Null)),
             (Datum::List(_), other) => Err(Error::new(
@@ -1414,7 +1438,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Ok(entries.get(key.as_str()).cloned().unwrap_or(Datum::Null))
             }
             (base @ (Datum::Node(_) | Datum::Relationship(_)), Datum::String(key)) => {
-                self.property(base, &key)
+                self.property(base, key)
             }
             (Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_), other) => Err(Error::new(
                 ErrorKind::MapElementAccessByNonString,
