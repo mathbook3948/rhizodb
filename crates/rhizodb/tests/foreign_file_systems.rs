@@ -6,8 +6,8 @@
 //! local writer.
 //!
 //! A lock manager may answer a conflicting lock with "no locks available" instead of a conflict,
-//! as the one macOS serves NFS with does after it has refused some requests, so a refusal with
-//! that answer counts as refused too. Every other check holds whether or not it answers so.
+//! as the one macOS serves NFS with does after it has refused some requests, so on macOS a refusal
+//! with that answer counts as refused too. Every other check holds whether or not it answers so.
 
 mod support;
 
@@ -90,12 +90,14 @@ fn written(path: &Path) {
 fn refused(options: &OpenOptions, path: &Path, mount: &Mount) {
     match options.open(path) {
         Ok(_) => panic!("{}: a read-only open through the mount opened", mount.name),
-        Err(error) if error.kind() == ErrorKind::Storage => assert_eq!(
-            os_error(&error),
-            Some(libc::ENOLCK),
-            "{}: {error:?}",
-            mount.name
-        ),
+        Err(error) if cfg!(target_os = "macos") && error.kind() == ErrorKind::Storage => {
+            assert_eq!(
+                os_error(&error),
+                Some(libc::ENOLCK),
+                "{}: {error:?}",
+                mount.name
+            )
+        }
         Err(error) => assert_eq!(
             error.kind(),
             ErrorKind::DatabaseAlreadyOpen,
