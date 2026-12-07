@@ -88,6 +88,7 @@ use adjacency::Entries;
 use adjacency::Entry;
 use adjacency::Lazy;
 use adjacency::SegmentEdit;
+use adjacency::SegmentEdits;
 use adjacency::SegmentId;
 use adjacency::Side;
 use adjacency::SlotRead;
@@ -1162,7 +1163,7 @@ pub(crate) struct GraphTx<T> {
     labels: LabelReader,
     column_deltas: Option<Arc<ColumnDeltas>>,
     own_column_deltas: BTreeMap<u64, usize>,
-    adjacency: BTreeMap<SegmentId, SegmentEdit>,
+    adjacency: SegmentEdits,
     relationship_chunks: BTreeMap<u64, ChunkEdit>,
     relationship_bytes: usize,
     record_buffer: Vec<u8>,
@@ -1207,7 +1208,7 @@ impl<T> GraphTx<T> {
             labels: LabelReader::default(),
             column_deltas,
             own_column_deltas: BTreeMap::new(),
-            adjacency: BTreeMap::new(),
+            adjacency: SegmentEdits::default(),
             relationship_chunks: BTreeMap::new(),
             relationship_bytes: 0,
             record_buffer: Vec::new(),
@@ -2410,7 +2411,7 @@ impl<T: WriteTransaction> GraphTx<T> {
 
     fn flush_adjacency(&mut self) -> Result<(), GraphError> {
         self.expect_commit();
-        for (id, edit) in std::mem::take(&mut self.adjacency) {
+        for (id, edit) in self.adjacency.take() {
             let flush = edit.flush(&id, &|key| fetch_adjacency(&self.transaction, key))?;
             for key in flush.delete {
                 self.transaction.delete(Table::Adjacency, &key)?;
@@ -3228,23 +3229,19 @@ fn fetch_adjacency(
 }
 
 fn adjacency_edit<'a>(
-    adjacency: &'a mut BTreeMap<SegmentId, SegmentEdit>,
+    adjacency: &'a mut SegmentEdits,
     transaction: &impl ReadTransaction,
     id: SegmentId,
 ) -> Result<&'a mut SegmentEdit, GraphError> {
-    match adjacency.entry(id) {
-        btree_map::Entry::Occupied(held) => Ok(held.into_mut()),
-        btree_map::Entry::Vacant(vacant) => {
-            let (start, end) = id.range();
-            let mut entries = Vec::new();
-            transaction.visit_range_peek(Table::Adjacency, &start, &end, |key, value| {
-                entries.push((Box::from(key), Lazy::of(value)));
-                Ok::<(), GraphError>(())
-            })?;
-            let edit = SegmentEdit::load(&id, entries, &|key| fetch_adjacency(transaction, key))?;
-            Ok(vacant.insert(edit))
-        }
-    }
+    adjacency.get_or_load(id, || {
+        let (start, end) = id.range();
+        let mut entries = Vec::new();
+        transaction.visit_range_peek(Table::Adjacency, &start, &end, |key, value| {
+            entries.push((Box::from(key), Lazy::of(value)));
+            Ok::<(), GraphError>(())
+        })?;
+        SegmentEdit::load(&id, entries, &|key| fetch_adjacency(transaction, key))
+    })
 }
 
 fn typed(rel_type: u32, emit: &mut impl FnMut(Adjacent)) -> impl FnMut(Edge) + '_ {

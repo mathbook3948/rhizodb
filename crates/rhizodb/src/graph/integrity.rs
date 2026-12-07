@@ -570,7 +570,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 }
             }
         }
-        for (id, edit) in &self.adjacency {
+        for (id, edit) in self.adjacency.iter() {
             for (position, edges) in
                 edit.slots(&|key| super::fetch_adjacency(&self.transaction, key))?
             {

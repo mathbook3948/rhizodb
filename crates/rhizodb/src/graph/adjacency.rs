@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+use std::ops::RangeInclusive;
 
 use crate::storage::Peek;
 use crate::value::DecodeError;
 
 use super::GraphError;
+use super::budget::KeyHasher;
 use super::ids::NodeId;
 use super::ids::RelationshipId;
 use super::meta;
@@ -935,6 +939,76 @@ impl SlotRead {
     }
 }
 
+/// The segments a write transaction edits. A relationship it creates or deletes finds the
+/// edits of its two ends by hash, since a bulk load edits thousands of segments and finds one
+/// twice per relationship, and only reads of a node's segments and the commit walk them in order.
+#[derive(Debug, Default)]
+pub(crate) struct SegmentEdits {
+    at: HashMap<SegmentId, usize, BuildHasherDefault<KeyHasher>>,
+    ordered: BTreeMap<SegmentId, usize>,
+    edits: Vec<(SegmentId, SegmentEdit)>,
+}
+
+impl SegmentEdits {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.edits.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, id: &SegmentId) -> bool {
+        self.at.contains_key(id)
+    }
+
+    pub(crate) fn get(&self, id: &SegmentId) -> Option<&SegmentEdit> {
+        self.at.get(id).map(|at| &self.edits[*at].1)
+    }
+
+    /// The edit of `id`, made by `load` when the transaction has not edited it yet.
+    pub(crate) fn get_or_load<E>(
+        &mut self,
+        id: SegmentId,
+        load: impl FnOnce() -> Result<SegmentEdit, E>,
+    ) -> Result<&mut SegmentEdit, E> {
+        let at = match self.at.get(&id) {
+            Some(at) => *at,
+            None => {
+                let at = self.edits.len();
+                self.edits.push((id, load()?));
+                self.at.insert(id, at);
+                self.ordered.insert(id, at);
+                at
+            }
+        };
+        Ok(&mut self.edits[at].1)
+    }
+
+    /// The edits of the segments in `range`, in order.
+    pub(crate) fn range(
+        &self,
+        range: RangeInclusive<SegmentId>,
+    ) -> impl Iterator<Item = (&SegmentId, &SegmentEdit)> {
+        self.ordered
+            .range(range)
+            .map(|(id, at)| (id, &self.edits[*at].1))
+    }
+
+    #[cfg(test)]
+    /// Every edit, in segment order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&SegmentId, &SegmentEdit)> {
+        self.ordered.iter().map(|(id, at)| (id, &self.edits[*at].1))
+    }
+
+    /// Takes every edit, in segment order, and leaves none.
+    pub(crate) fn take(&mut self) -> Vec<(SegmentId, SegmentEdit)> {
+        self.at.clear();
+        self.ordered.clear();
+        let mut edits = std::mem::take(&mut self.edits);
+        edits.sort_unstable_by_key(|(id, _)| *id);
+        edits
+    }
+}
+
 /// One segment of one relationship type in a write transaction: its stored parts and deltas,
 /// and what this transaction changed, kept as each slot's change against the stored parts. A part
 /// larger than a part may be holds one slot, and the edit reads it only when it needs that slot.
@@ -945,7 +1019,6 @@ pub(crate) struct SegmentEdit {
     span: usize,
     changes: BTreeMap<usize, Change>,
     stored_deltas: BTreeSet<usize>,
-    touched: BTreeSet<usize>,
     stored_slots: BTreeMap<usize, Vec<Edge>>,
 }
 
@@ -1101,7 +1174,6 @@ impl SegmentEdit {
     }
 
     pub(crate) fn add(&mut self, position: usize, edge: Edge) {
-        self.touched.insert(position);
         self.changes
             .entry(position)
             .or_default()
@@ -1116,7 +1188,6 @@ impl SegmentEdit {
         relationship: RelationshipId,
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
-        self.touched.insert(position);
         if let Some(change) = self.changes.get_mut(&position)
             && change.added.remove(&relationship).is_some()
         {
@@ -1178,11 +1249,10 @@ impl SegmentEdit {
             .values()
             .filter(|change| !change.is_empty())
             .count();
-        let oversized = self.touched.iter().any(|position| {
-            self.changes
-                .get(position)
-                .is_some_and(|change| change.encoded_len() > self.delta_bound(*position))
-        });
+        let oversized = self
+            .changes
+            .iter()
+            .any(|(position, change)| change.encoded_len() > self.delta_bound(*position));
         if self.parts.is_empty() || deltas > MAX_DELTAS || oversized {
             let kept = self.kept_deltas();
             let layout = self.lay_out_again(id, &kept, fetch)?;
@@ -1195,14 +1265,12 @@ impl SegmentEdit {
             }
         }
         let mut flush = Flush::default();
-        for position in &self.touched {
+        for (position, change) in &self.changes {
             let key = id.delta_key(*position);
-            match self.changes.get(position) {
-                Some(change) if !change.is_empty() => {
-                    flush.put.push((key.to_vec(), change.encode(&key)));
-                }
-                _ if self.stored_deltas.contains(position) => flush.delete.push(key.to_vec()),
-                _ => {}
+            if !change.is_empty() {
+                flush.put.push((key.to_vec(), change.encode(&key)));
+            } else if self.stored_deltas.contains(position) {
+                flush.delete.push(key.to_vec());
             }
         }
         Ok(flush)
@@ -1340,7 +1408,7 @@ impl SegmentEdit {
         for position in self.stored_deltas.difference(kept) {
             flush.delete.push(id.delta_key(*position).to_vec());
         }
-        for position in kept.intersection(&self.touched) {
+        for position in kept {
             if let Some(change) = self.changes.get(position) {
                 let key = id.delta_key(*position);
                 flush.put.push((key.to_vec(), change.encode(&key)));

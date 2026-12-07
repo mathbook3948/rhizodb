@@ -11,6 +11,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- A write transaction finds the adjacency segments it edits by hash rather than in an ordered map, and no longer keeps a second set of the slots it changed beside its changes. Creating relationships between nodes given as lists of IDs runs about 8% fewer instructions again.
 - A match of one node by its ID, as in `UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i]`, keeps the row it reads rather than a copy of it, and a variable, parameter, or constant is read in place rather than evaluated, as is an index into one by another, such as `$from[i]`. Creating relationships between nodes given as lists of IDs runs about 13% fewer instructions.
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.
 
