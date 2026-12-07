@@ -1139,10 +1139,7 @@ fn admit_arguments(function: Function, args: &[Datum]) -> Result<(), Error> {
 
 /// The integers `range()` gives for `args`, one at a time, or `None` when it gives null. It
 /// fails exactly where `range()` does.
-pub(crate) fn range_items(
-    args: Vec<Datum>,
-    limits: Limits,
-) -> Result<Option<impl Iterator<Item = i64>>, Error> {
+pub(crate) fn range_items(args: Vec<Datum>, limits: Limits) -> Result<Option<RangeItems>, Error> {
     admit_arguments(Function::Range, &args)?;
     let mut args = args.into_iter();
     let start = args.next().unwrap_or(Datum::Null);
@@ -1157,7 +1154,7 @@ fn range_span(
     end: Option<Datum>,
     step: Option<Datum>,
     limits: Limits,
-) -> Result<Option<impl Iterator<Item = i64>>, Error> {
+) -> Result<Option<RangeItems>, Error> {
     let integer = |value: Option<Datum>| match value {
         Some(Datum::Integer(value)) => Ok(Some(value)),
         Some(Datum::Null) => Ok(None),
@@ -1193,9 +1190,40 @@ fn range_span(
             format!("range() would build more than {} elements", limits.items),
         ));
     }
-    Ok(Some((0..length).map_while(move |index| {
-        i64::try_from(i128::from(start) + index * i128::from(step)).ok()
-    })))
+    Ok(Some(RangeItems {
+        next: i128::from(start),
+        step: i128::from(step),
+        left: length,
+    }))
+}
+
+/// The integers of `range()`, from `next` on by `step`, `left` of them, ending early at the
+/// first one past the integer range.
+pub(crate) struct RangeItems {
+    next: i128,
+    step: i128,
+    left: i128,
+}
+
+impl Iterator for RangeItems {
+    type Item = i64;
+
+    fn next(&mut self) -> Option<i64> {
+        if self.left <= 0 {
+            return None;
+        }
+        self.left -= 1;
+        let item = i64::try_from(self.next).ok();
+        if item.is_none() {
+            self.left = 0;
+        }
+        self.next += self.step;
+        item
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (0, usize::try_from(self.left).ok())
+    }
 }
 
 fn to_integer(value: Datum) -> Result<Datum, Error> {
