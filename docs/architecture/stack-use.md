@@ -21,7 +21,7 @@ A host calls RhizoDB on threads of its own, often with the 2 MiB stack Rust give
 - A value in a query nests lists and maps at most 128 levels deep.
 - A parameter, a procedure result, or a list or map a query builds past that depth fails with `ErrorKind::NestingTooDeep`.
 - A parameter's depth is checked with a loop before it is converted, and a procedure result that is too deep is dropped with a loop, so a host value of any depth is refused without recursing over it.
-- The streamed runs on one thread hold a bounded number of clauses between them, nested runs included, since each keeps frames on the stack while a row passes through it, and a run that would pass the bound applies its clauses one at a time instead, so a long run of clauses costs memory for its rows rather than stack.
+- A streamed run drives its clauses from a loop over a stack of cursors on the heap, one for each clause that may give several rows for a row it reads, so neither the number of clauses in a run nor the runs nested in its subqueries deepens the call stack beyond what the parser's nesting allows.
 - Pattern matching keeps its search on a stack on the heap, so neither the number of steps in a pattern nor the length of a variable-length path deepens the call stack.
 - A regular expression nests its syntax at most 64 levels deep, each group, repetition, alternation, and class adding a level, and fails past that with `ErrorKind::InvalidRegex`.
 - Stored property values keep their own, lower nesting limit.

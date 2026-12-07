@@ -11,6 +11,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Changed
 
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.
+- A run of read clauses that streams into a `LIMIT` or an aggregate now streams whatever its length, counting the runs it is nested in, instead of applying its clauses one at a time past 32 clauses. Such a run now stops at its `LIMIT` once it has its rows, and an aggregate at its end holds its groups rather than every row its input gives, so a query that failed with `ErrorKind::QueryMemoryExceeded` or ran to the end of its input may now finish early. A streamed run also counts a step toward `OpenOptions::max_query_time` and `Database::interrupt` for each clause each row reaches, as a run of clauses applied one at a time does.
 
 ### Fixed
 

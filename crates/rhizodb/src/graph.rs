@@ -1855,7 +1855,7 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Option<(u64, Vec<NodeId>)>, GraphError> {
         let mut found = None;
         self.visit_node_groups(from, label, |group, ids| {
-            found = Some((group, ids.to_vec()));
+            found = Some((group, std::mem::take(ids)));
             Ok::<_, GraphError>(false)
         })?;
         Ok(found)
@@ -1863,12 +1863,12 @@ impl<T: ReadTransaction> GraphTx<T> {
 
     /// Calls `visit` with each row group from `from` on that holds a live node, one that
     /// carries `label` when it is given, and those nodes in ascending ID order, until it
-    /// returns false.
+    /// returns false. `visit` may take the nodes.
     pub(crate) fn visit_node_groups<E: From<GraphError>>(
         &self,
         from: u64,
         label: Option<Token<Label>>,
-        mut visit: impl FnMut(u64, &[NodeId]) -> Result<bool, E>,
+        mut visit: impl FnMut(u64, &mut Vec<NodeId>) -> Result<bool, E>,
     ) -> Result<(), E> {
         let mut ids = Vec::new();
         let mut current = None;
@@ -1881,7 +1881,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             if current != Some(at) {
                 if let Some(done) = current
                     && !ids.is_empty()
-                    && !visit(done, &ids).map_err(Flow::Failed)?
+                    && !visit(done, &mut ids).map_err(Flow::Failed)?
                 {
                     return Err(Flow::Stop);
                 }
@@ -1902,7 +1902,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         if let Some(done) = current
             && !ids.is_empty()
         {
-            visit(done, &ids)?;
+            visit(done, &mut ids)?;
         }
         Ok(())
     }

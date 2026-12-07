@@ -82,6 +82,15 @@ struct Search<'s, 'e, T: ReadTransaction> {
     fixed: Fixed<'s>,
 }
 
+/// A search for the extensions of a row that match a list of patterns, which gives them one at
+/// a time from a stack of frames on the heap.
+pub(crate) struct Matches<'s, 'e, T: ReadTransaction> {
+    search: Search<'s, 'e, T>,
+    row: Row,
+    frames: Vec<Frame>,
+    begun: bool,
+}
+
 struct Trail<'s> {
     part: &'s PatternPart,
     nodes: Vec<NodeId>,
@@ -164,32 +173,44 @@ enum WalkState {
     },
 }
 
-impl<T: ReadTransaction> Env<'_, T> {
-    /// Calls `emit` with every extension of `row` that matches all `patterns`.
+impl<'e, T: ReadTransaction> Env<'e, T> {
+    /// The extensions of `row` that match all `patterns`, read one at a time.
+    pub(crate) fn matches<'s>(
+        &'s self,
+        patterns: &'s [PatternPart],
+        row: Row,
+    ) -> Matches<'s, 'e, T> {
+        Matches {
+            search: Search {
+                env: self,
+                patterns,
+                used: Vec::new(),
+                trails: patterns
+                    .iter()
+                    .map(|part| Trail {
+                        part,
+                        nodes: Vec::new(),
+                        relationships: Vec::new(),
+                        split: 0,
+                    })
+                    .collect(),
+                fixed: Fixed::default(),
+            },
+            row,
+            frames: Vec::new(),
+            begun: false,
+        }
+    }
+
+    /// Calls `emit` with every extension of `row` that matches all `patterns`, until it returns
+    /// false.
     pub(crate) fn match_patterns(
         &self,
         patterns: &[PatternPart],
         row: &Row,
         emit: &mut Emit<'_>,
     ) -> Result<(), Error> {
-        let mut search = Search {
-            env: self,
-            patterns,
-            used: Vec::new(),
-            trails: patterns
-                .iter()
-                .map(|part| Trail {
-                    part,
-                    nodes: Vec::new(),
-                    relationships: Vec::new(),
-                    split: 0,
-                })
-                .collect(),
-            fixed: Fixed::default(),
-        };
-        let mut row = row.clone();
-        search.run(&mut row, emit)?;
-        Ok(())
+        self.matches(patterns, row.clone()).each(emit)
     }
 
     /// Matches a pattern predicate or comprehension from `row`, applying its filter.
@@ -586,28 +607,58 @@ fn label_scan_decides(pattern: &NodePattern) -> bool {
     !pattern.bound && matches!(pattern.labels, Some(LabelExpr::Name(_)))
 }
 
-impl<T: ReadTransaction> Search<'_, '_, T> {
-    fn run(&mut self, row: &mut Row, emit: &mut Emit<'_>) -> Result<bool, Error> {
-        let mut frames = Vec::new();
-        if !self.begin_part(0, row, &mut frames, emit)? {
-            return Ok(false);
+impl<T: ReadTransaction> Matches<'_, '_, T> {
+    /// The next extension of the row that matches all the patterns and that `keep` keeps, or
+    /// `None` once there are no more.
+    pub(crate) fn next_kept(
+        &mut self,
+        keep: &mut dyn FnMut(&Row) -> Result<bool, Error>,
+    ) -> Result<Option<&Row>, Error> {
+        if self.drive(&mut |matched| Ok(!keep(matched)?))? {
+            return Ok(Some(&self.row));
         }
-        while let Some(frame) = frames.last_mut() {
-            if self.env.stops(1) {
-                return self.env.stopped();
+        Ok(None)
+    }
+
+    /// Passes each extension of the row that matches all the patterns to `emit` until it
+    /// returns false, without a call to [`Matches::next_kept`] for each.
+    pub(crate) fn each(&mut self, emit: &mut Emit<'_>) -> Result<(), Error> {
+        self.drive(emit)?;
+        Ok(())
+    }
+
+    /// Searches on, passing each match to `on_match` until it returns false, and says whether
+    /// it stopped at a match rather than at the end of the search.
+    pub(crate) fn drive(&mut self, on_match: &mut Emit<'_>) -> Result<bool, Error> {
+        let Self {
+            search,
+            row,
+            frames,
+            begun,
+        } = self;
+        if !std::mem::replace(begun, true) && search.begin_part(0, row, frames)? && !on_match(row)?
+        {
+            return Ok(true);
+        }
+        loop {
+            let Some(frame) = frames.last_mut() else {
+                return Ok(false);
+            };
+            if search.env.stops(1) {
+                return search.env.stopped();
             }
-            let more = match frame {
+            let matched = match frame {
                 Frame::Part {
                     index,
                     candidates,
                     known,
                 } => {
                     let (index, known) = (*index, *known);
-                    match candidates.next(self.env)? {
-                        Some(id) => self.start(index, id, known, row, &mut frames, emit)?,
+                    match candidates.next(search.env)? {
+                        Some(id) => search.start(index, id, known, row, frames)?,
                         None => {
                             frames.pop();
-                            true
+                            false
                         }
                     }
                 }
@@ -619,17 +670,17 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
                 } => {
                     let (index, step_index) = (*index, *step_index);
                     if std::mem::take(extended) {
-                        self.retract(index);
+                        search.retract(index);
                     }
-                    match self.next_hop(index, step_index, adjacents, row)? {
+                    match search.next_hop(index, step_index, adjacents, row)? {
                         Some(adjacent) => {
                             *extended = true;
-                            self.extend(index, &adjacent);
-                            self.arrive(index, step_index, adjacent.other, row, &mut frames, emit)?
+                            search.extend(index, &adjacent);
+                            search.arrive(index, step_index, adjacent.other, row, frames)?
                         }
                         None => {
                             frames.pop();
-                            true
+                            false
                         }
                     }
                 }
@@ -643,48 +694,37 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
                 } => {
                     let (index, step_index, hops, base, node) =
                         (*index, *step_index, *hops, *base, *node);
-                    let depth = self.trails[index].relationships.len() - base;
+                    let depth = search.trails[index].relationships.len() - base;
                     match state {
                         WalkState::Arriving => {
                             *state = WalkState::Arrived;
-                            if (depth as u64) < hops.min {
-                                true
-                            } else {
-                                self.walk_end(
-                                    index,
-                                    step_index,
-                                    base,
-                                    node,
-                                    row,
-                                    &mut frames,
-                                    emit,
-                                )?
-                            }
+                            (depth as u64) >= hops.min
+                                && search.walk_end(index, step_index, base, node, row, frames)?
                         }
                         WalkState::Arrived => {
                             if hops.max.is_some_and(|max| depth as u64 >= max) {
                                 frames.pop();
                             } else {
                                 let relationship =
-                                    &self.trails[index].part.steps[step_index].relationship;
+                                    &search.trails[index].part.steps[step_index].relationship;
                                 *state = WalkState::Expanding {
-                                    adjacents: self.env.expand(node, relationship)?.into_iter(),
+                                    adjacents: search.env.expand(node, relationship)?.into_iter(),
                                     extended: false,
                                 };
                             }
-                            true
+                            false
                         }
                         WalkState::Expanding {
                             adjacents,
                             extended,
                         } => {
                             if std::mem::take(extended) {
-                                self.retract(index);
+                                search.retract(index);
                             }
-                            match self.next_walk(index, step_index, adjacents, row)? {
+                            match search.next_walk(index, step_index, adjacents, row)? {
                                 Some(adjacent) => {
                                     *extended = true;
-                                    self.extend(index, &adjacent);
+                                    search.extend(index, &adjacent);
                                     frames.push(Frame::Walk {
                                         index,
                                         step_index,
@@ -698,29 +738,29 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
                                     frames.pop();
                                 }
                             }
-                            true
+                            false
                         }
                     }
                 }
             };
-            if !more {
-                return Ok(false);
+            if matched && !on_match(row)? {
+                return Ok(true);
             }
         }
-        Ok(true)
     }
+}
 
+impl<T: ReadTransaction> Search<'_, '_, T> {
     fn begin_part(
         &mut self,
         index: usize,
         row: &mut Row,
         frames: &mut Vec<Frame>,
-        emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
         let Some(part) = self.patterns.get(index) else {
             #[cfg(test)]
             super::stream::produced();
-            return emit(row);
+            return Ok(true);
         };
         let (walked, candidates, known) = self.env.start_candidates(part, row)?;
         self.trails[index].part = walked;
@@ -729,7 +769,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             candidates,
             known,
         });
-        Ok(true)
+        Ok(false)
     }
 
     fn start(
@@ -739,21 +779,20 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         known: Known,
         row: &mut Row,
         frames: &mut Vec<Frame>,
-        emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
         let start = &self.trails[index].part.start;
         if !self
             .env
             .node_matches(id, start, known, row, Some(&self.fixed))?
         {
-            return Ok(true);
+            return Ok(false);
         }
         set(row, start.slot, Datum::Node(id));
         let trail = &mut self.trails[index];
         trail.nodes.clear();
         trail.nodes.push(id);
         trail.relationships.clear();
-        self.begin_step(index, 0, id, row, frames, emit)
+        self.begin_step(index, 0, id, row, frames)
     }
 
     fn begin_step(
@@ -763,7 +802,6 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         current: NodeId,
         row: &mut Row,
         frames: &mut Vec<Frame>,
-        emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
         let part = self.trails[index].part;
         let current = if step_index == part.left && step_index > 0 {
@@ -776,7 +814,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             if let Some(path) = part.path {
                 set(row, path, Datum::Path(self.path(index)));
             }
-            return self.begin_part(index + 1, row, frames, emit);
+            return self.begin_part(index + 1, row, frames);
         };
         frames.push(match step.relationship.length {
             None => Frame::Hop {
@@ -794,7 +832,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
                 state: WalkState::Arriving,
             },
         });
-        Ok(true)
+        Ok(false)
     }
 
     fn next_hop(
@@ -911,7 +949,6 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         node: NodeId,
         row: &mut Row,
         frames: &mut Vec<Frame>,
-        emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
         let part = self.trails[index].part;
         let relationship = &part.steps[step_index].relationship;
@@ -926,11 +963,11 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
                 walked.collect()
             });
             if relationship.bound && row.get(relationship.slot) != Some(&value) {
-                return Ok(true);
+                return Ok(false);
             }
             set(row, relationship.slot, value);
         }
-        self.arrive(index, step_index, node, row, frames, emit)
+        self.arrive(index, step_index, node, row, frames)
     }
 
     fn arrive(
@@ -940,13 +977,12 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         node: NodeId,
         row: &mut Row,
         frames: &mut Vec<Frame>,
-        emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
         let part = self.trails[index].part;
         let pattern = &part.steps[step_index].node;
         if pattern.bound {
             if row.get(pattern.slot) != Some(&Datum::Node(node)) {
-                return Ok(true);
+                return Ok(false);
             }
         } else {
             set(row, pattern.slot, Datum::Node(node));
@@ -955,9 +991,9 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             .env
             .node_matches(node, pattern, Known::NOTHING, row, Some(&self.fixed))?
         {
-            return Ok(true);
+            return Ok(false);
         }
-        self.begin_step(index, step_index + 1, node, row, frames, emit)
+        self.begin_step(index, step_index + 1, node, row, frames)
     }
 }
 
