@@ -842,18 +842,13 @@ impl<T: ReadTransaction> Env<'_, T> {
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
         for mut row in rows {
-            let by_id = match found.optional {
-                true => None,
-                false => self.node_by_id(found, &mut row)?,
-            };
-            match by_id {
+            match self.node_by_id(found, &mut row)? {
                 Some(true) => {
                     self.hold(&row)?;
                     out.push(row);
                 }
-                Some(false) => {}
-                None => {
-                    self.match_row(found, row, &mut |matched| {
+                by_id => {
+                    self.match_row_from(found, row, by_id, &mut |matched| {
                         self.hold(matched)?;
                         out.push(matched.clone());
                         Ok(true)
@@ -872,14 +867,29 @@ impl<T: ReadTransaction> Env<'_, T> {
         mut row: Row,
         emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
+        let by_id = self.node_by_id(found, &mut row)?;
+        self.match_row_from(found, row, by_id, emit)
+    }
+
+    fn match_row_from(
+        &self,
+        found: &MatchClause,
+        mut row: Row,
+        by_id: Option<bool>,
+        emit: &mut Emit<'_>,
+    ) -> Result<bool, Error> {
         let mut emitted = false;
         let mut counted = |matched: &Row| {
             emitted = true;
             emit(matched)
         };
-        let more = match self.match_by_id(found, &mut row, &mut counted)? {
-            Some(more) => more,
-            None => self.match_filtered(found, &row, &mut counted)?,
+        let more = match by_id {
+            Some(true) => counted(&row)?,
+            Some(false) => true,
+            None => match self.match_by_id(found, &mut row, &mut counted)? {
+                Some(more) => more,
+                None => self.match_filtered(found, &row, &mut counted)?,
+            },
         };
         if found.optional && !emitted {
             for slot in &found.introduced {
@@ -890,22 +900,13 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(more)
     }
 
-    /// [`Env::match_row`] through the ID lookup of `found`, or `None` when it has none or its
-    /// value fails, so the patterns of `found` match as written.
     #[inline(never)]
-    pub(crate) fn match_by_id(
+    fn match_by_id(
         &self,
         found: &MatchClause,
         row: &mut Row,
         emit: &mut Emit<'_>,
     ) -> Result<Option<bool>, Error> {
-        if let Some(kept) = self.node_by_id(found, row)? {
-            return if kept {
-                emit(row).map(Some)
-            } else {
-                Ok(Some(true))
-            };
-        }
         let Some(by_id) = found.by_id.as_deref() else {
             return Ok(None);
         };

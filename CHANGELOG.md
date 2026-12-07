@@ -10,7 +10,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Changed
 
-- A match of one node by its ID, as in `UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i]`, keeps the row it reads rather than a copy of it, and an item of a list parameter at a variable's position, such as `$from[i]`, is read without evaluating the variable as an expression. Creating relationships between nodes given as lists of IDs runs about 15% fewer instructions.
+- A match of one node by its ID, as in `UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i]`, keeps the row it reads rather than a copy of it, and a variable, parameter, or constant is read in place rather than evaluated, as is an index into one by another, such as `$from[i]`. Creating relationships between nodes given as lists of IDs runs about 13% fewer instructions.
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.
 
 ### Fixed
