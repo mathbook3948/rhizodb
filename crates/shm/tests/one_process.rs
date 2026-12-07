@@ -105,6 +105,32 @@ fn a_file_counts_its_hard_links_through_every_name() {
 }
 
 #[test]
+fn a_data_sync_keeps_what_was_written_and_the_length_it_grew_to() {
+    use std::io::Seek as _;
+    use std::io::Write as _;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("synced");
+    let file = open(&path);
+    let mut handle = &*file;
+    handle.seek(std::io::SeekFrom::Start(8_192)).unwrap();
+    handle.write_all(b"written").unwrap();
+    rhizodb_shm::sync_data(&file).unwrap();
+    let read = std::fs::read(&path).unwrap();
+    assert_eq!(read.len(), 8_199);
+    assert_eq!(&read[8_192..], b"written");
+}
+
+#[test]
+fn a_directory_syncs_after_a_create_and_a_rename_and_stays_removable() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(&dir.path().join("created")));
+    std::fs::rename(dir.path().join("created"), dir.path().join("renamed")).unwrap();
+    rhizodb_shm::sync_directory(dir.path()).unwrap();
+    assert!(dir.path().join("renamed").exists());
+    dir.close().unwrap();
+}
+
+#[test]
 fn a_temporary_directory_is_local() {
     let dir = tempfile::tempdir().unwrap();
     assert!(rhizodb_shm::is_local(&open(&dir.path().join("here"))).unwrap());

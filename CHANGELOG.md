@@ -11,9 +11,11 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Changed
 
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.
+- A commit, a checkpoint, and a backup sync only the data of their files and the length it needs, as `fdatasync` does, rather than their times as well. On Windows on NTFS this cuts the cost of a commit's sync by two fifths to a half.
 
 ### Fixed
 
+- On Windows a name the engine created or renamed, such as a new log segment, a database file, or a finished backup or install, was durable only once NTFS wrote its metadata journal, which it does on its own schedule, so a power loss soon after could lose a commit that had returned. The engine now syncs the directory on Windows as it does on Unix.
 - A compaction in a multi-process session waited for the other processes to adopt each checkpoint it wrote for only a poll and a half of their follow threads, and gave up on a process whose poll fell later, as on a loaded machine. Its next copy then landed in new space, so the compaction grew the file instead of shrinking it. Each process now records in the side file which checkpoint it adopted, and a compaction waits until every other process adopted its checkpoint or waits for the checkpoint lock, for at most a second.
 
 ## 0.3.0

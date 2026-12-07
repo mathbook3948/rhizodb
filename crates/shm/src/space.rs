@@ -1,5 +1,6 @@
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
 /// Which file a handle refers to, the same for every path and hard link that reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -37,6 +38,29 @@ pub fn file_id(file: &File) -> io::Result<FileId> {
 /// How many hard links the file `file` refers to has: one for a file with a single name.
 pub fn link_count(file: &File) -> io::Result<u64> {
     sys::link_count(file)
+}
+
+/// Makes what was written to `file` durable together with the metadata needed to read it back,
+/// such as its length, but not its times, as `fdatasync` does, and flushes the device's write
+/// cache as [`File::sync_all`] does. Windows has such a flush only on NTFS, so elsewhere there
+/// it syncs everything.
+pub fn sync_data(file: &File) -> io::Result<()> {
+    #[cfg(unix)]
+    return file.sync_data();
+    #[cfg(windows)]
+    return sys::sync_data(file);
+    #[cfg(not(any(unix, windows)))]
+    return file.sync_all();
+}
+
+/// Makes every create, rename, and remove of a name in `directory` so far durable. Windows opens
+/// a directory only through a handle with backup semantics, and flushes one only through a
+/// handle with write access, so this opens it that way there.
+pub fn sync_directory(directory: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return sys::open_directory(directory)?.sync_all();
+    #[cfg(not(windows))]
+    return File::open(directory)?.sync_all();
 }
 
 #[cfg(unix)]
@@ -158,12 +182,18 @@ mod sys {
 #[cfg(windows)]
 mod sys {
     use std::fs::File;
+    use std::fs::OpenOptions;
     use std::io;
     use std::os::windows::fs::FileExt;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
 
+    use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
     use windows_sys::Win32::Foundation::ERROR_INVALID_PARAMETER;
     use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::Foundation::RtlNtStatusToDosError;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
     use windows_sys::Win32::Storage::FileSystem::FILE_ID_INFO;
     use windows_sys::Win32::Storage::FileSystem::FILE_REMOTE_PROTOCOL_INFO;
     use windows_sys::Win32::Storage::FileSystem::FILE_STANDARD_INFO;
@@ -172,6 +202,8 @@ mod sys {
     use windows_sys::Win32::Storage::FileSystem::FileStandardInfo;
     use windows_sys::Win32::Storage::FileSystem::GetFileInformationByHandleEx;
     use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationByHandleW;
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+    use windows_sys::Win32::System::SystemServices::FLUSH_FLAGS_FILE_DATA_SYNC_ONLY;
 
     use super::FileId;
 
@@ -221,6 +253,11 @@ mod sys {
             Err(error) if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) => {}
             _ => return Ok(false),
         }
+        Ok(file_system(file)
+            .is_some_and(|kind| ["NTFS", "REFS", "FAT", "FAT32", "EXFAT"].contains(&kind.as_str())))
+    }
+
+    fn file_system(file: &File) -> Option<String> {
         let mut name = [0u16; 64];
         // SAFETY: the handle is open for as long as `file` is borrowed, `name` is a writable
         // buffer of the length passed, and the other out pointers are null, which the call
@@ -238,14 +275,46 @@ mod sys {
             )
         };
         if named == 0 {
-            return Ok(false);
+            return None;
         }
         let end = name
             .iter()
             .position(|unit| *unit == 0)
             .unwrap_or(name.len());
-        let kind = String::from_utf16_lossy(&name[..end]).to_ascii_uppercase();
-        Ok(["NTFS", "REFS", "FAT", "FAT32", "EXFAT"].contains(&kind.as_str()))
+        Some(String::from_utf16_lossy(&name[..end]).to_ascii_uppercase())
+    }
+
+    pub(super) fn open_directory(directory: &Path) -> io::Result<File> {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(directory)
+    }
+
+    pub(super) fn sync_data(file: &File) -> io::Result<()> {
+        if file_system(file).as_deref() != Some("NTFS") {
+            return file.sync_all();
+        }
+        // SAFETY: all zero bytes are a valid `IO_STATUS_BLOCK`, a plain C struct.
+        let mut status: IO_STATUS_BLOCK = unsafe { std::mem::zeroed() };
+        // SAFETY: the handle is open for as long as `file` is borrowed, this flag takes no
+        // parameters, which a null pointer of size zero passes, and `status` is a writable
+        // `IO_STATUS_BLOCK`.
+        let flushed = unsafe {
+            NtFlushBuffersFileEx(
+                file.as_raw_handle() as HANDLE,
+                FLUSH_FLAGS_FILE_DATA_SYNC_ONLY,
+                std::ptr::null(),
+                0,
+                &raw mut status,
+            )
+        };
+        if flushed >= 0 {
+            return Ok(());
+        }
+        // SAFETY: the call only maps a status code to an error code.
+        let code = unsafe { RtlNtStatusToDosError(flushed) };
+        Err(io::Error::from_raw_os_error(code as i32))
     }
 
     pub(super) fn file_id(file: &File) -> io::Result<FileId> {

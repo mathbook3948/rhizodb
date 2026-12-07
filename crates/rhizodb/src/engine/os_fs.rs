@@ -425,14 +425,8 @@ impl FileSystem for OsFs {
         Ok(names)
     }
 
-    #[cfg(unix)]
     fn sync_names(&self) -> io::Result<()> {
-        File::open(&self.directory)?.sync_all()
-    }
-
-    #[cfg(not(unix))]
-    fn sync_names(&self) -> io::Result<()> {
-        Ok(())
+        rhizodb_shm::sync_directory(&self.directory)
     }
 }
 
@@ -550,7 +544,7 @@ impl BlockFile for OsFile {
                 "Windows flushes a file only through a handle with write access",
             ));
         }
-        self.file.sync_all()
+        rhizodb_shm::sync_data(&self.file)
     }
 }
 

@@ -130,7 +130,7 @@ fn publish(
     fs::OpenOptions::new()
         .write(true)
         .open(staging)
-        .and_then(|file| file.sync_all())
+        .and_then(|file| rhizodb_shm::sync_data(&file))
         .map_err(|error| failed("sync the backup for", error))?;
     match rename(staging, path) {
         Ok(()) => {}
@@ -279,18 +279,12 @@ fn rename_without_replacing(_from: &Path, _to: &Path) -> io::Result<()> {
     ))
 }
 
-#[cfg(unix)]
 fn sync_directory(path: &Path) -> io::Result<()> {
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
-    fs::File::open(directory)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> io::Result<()> {
-    Ok(())
+    rhizodb_shm::sync_directory(directory)
 }
 
 #[cfg(test)]
