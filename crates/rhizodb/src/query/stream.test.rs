@@ -299,6 +299,36 @@ fn a_limit_stops_the_match_once_it_has_its_rows() {
 }
 
 #[test]
+fn a_limit_stops_a_long_run_of_clauses_once_it_has_its_rows() {
+    let db = chain(500);
+    let withs = " WITH a, b WHERE b.k >= 0".repeat(200);
+    let passed = " WITH b".repeat(200);
+    for (text, most) in [
+        (format!("MATCH (a)-[:R]->(b){withs} RETURN a.k LIMIT 3"), 3),
+        (
+            format!("MATCH (a)-[:R]->(b){passed} MATCH (b)-[:R]->(c) RETURN c.k LIMIT 2"),
+            4,
+        ),
+        (
+            format!("RETURN EXISTS {{ MATCH (a)-[:R]->(b){withs} RETURN a }} AS found"),
+            1,
+        ),
+    ] {
+        let (read, all) = matches_produced(&db, &text);
+        assert!(
+            read <= most,
+            "{} produced {read} matches, more than {most}",
+            &text[..80]
+        );
+        assert!(
+            all > 100,
+            "{} produced only {all} matches in turn",
+            &text[..80]
+        );
+    }
+}
+
+#[test]
 fn a_limit_reads_every_match_when_a_later_row_could_fail() {
     let db = chain(500);
     for text in [
