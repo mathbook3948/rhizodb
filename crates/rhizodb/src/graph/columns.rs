@@ -362,6 +362,27 @@ pub(crate) fn deltas_range(group: u64) -> ([u8; DELTA_KEY], [u8; DELTA_KEY]) {
     (delta_key(group, 0), delta_key(group, SLOTS))
 }
 
+/// The row group a column key, or the bound of a range of column keys, belongs to, or `None`
+/// when it names no group.
+pub(crate) fn group_of_key(key: &[u8]) -> Option<u64> {
+    let bytes = match *key.first()? {
+        DELTA_KIND => key.get(1..9)?,
+        SEGMENT_KIND => {
+            let len = usize::from(*key.get(1)?);
+            if len > 8 {
+                return None;
+            }
+            key.get(2..2 + len)?
+        }
+        _ => return None,
+    };
+    Some(
+        bytes
+            .iter()
+            .fold(0, |group, byte| (group << 8) | u64::from(*byte)),
+    )
+}
+
 /// What a column key names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColumnKey {
@@ -1048,6 +1069,18 @@ impl<'a> SegmentRef<'a> {
         }
         if crc(&[key, &bytes[KIND_AT..]]) != u32_le(bytes, CHECKSUM_AT) {
             return Err(CHECKSUM_MISMATCH);
+        }
+        Ok(Self {
+            bytes,
+            layout: Layout::of(part_of_key(key), bytes)?,
+        })
+    }
+
+    /// The part of a segment stored under `key`, whose bytes [`SegmentRef::parse`] checked
+    /// when they were read.
+    pub(crate) fn trusted(key: &[u8], bytes: &'a [u8]) -> Result<Self, GraphError> {
+        if bytes.len() < BITMAP_AT || key.first() != Some(&SEGMENT_KIND) {
+            return Err(UNKNOWN_LAYOUT);
         }
         Ok(Self {
             bytes,
