@@ -1019,6 +1019,7 @@ pub(crate) struct SegmentEdit {
     span: usize,
     changes: BTreeMap<usize, Change>,
     stored_deltas: BTreeSet<usize>,
+    touched: BTreeSet<usize>,
     stored_slots: BTreeMap<usize, Vec<Edge>>,
 }
 
@@ -1174,6 +1175,7 @@ impl SegmentEdit {
     }
 
     pub(crate) fn add(&mut self, position: usize, edge: Edge) {
+        self.touched.insert(position);
         self.changes
             .entry(position)
             .or_default()
@@ -1188,6 +1190,7 @@ impl SegmentEdit {
         relationship: RelationshipId,
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
+        self.touched.insert(position);
         if let Some(change) = self.changes.get_mut(&position)
             && change.added.remove(&relationship).is_some()
         {
@@ -1249,10 +1252,11 @@ impl SegmentEdit {
             .values()
             .filter(|change| !change.is_empty())
             .count();
-        let oversized = self
-            .changes
-            .iter()
-            .any(|(position, change)| change.encoded_len() > self.delta_bound(*position));
+        let oversized = self.touched.iter().any(|position| {
+            self.changes
+                .get(position)
+                .is_some_and(|change| change.encoded_len() > self.delta_bound(*position))
+        });
         if self.parts.is_empty() || deltas > MAX_DELTAS || oversized {
             let kept = self.kept_deltas();
             let layout = self.lay_out_again(id, &kept, fetch)?;
@@ -1265,12 +1269,14 @@ impl SegmentEdit {
             }
         }
         let mut flush = Flush::default();
-        for (position, change) in &self.changes {
+        for position in &self.touched {
             let key = id.delta_key(*position);
-            if !change.is_empty() {
-                flush.put.push((key.to_vec(), change.encode(&key)));
-            } else if self.stored_deltas.contains(position) {
-                flush.delete.push(key.to_vec());
+            match self.changes.get(position) {
+                Some(change) if !change.is_empty() => {
+                    flush.put.push((key.to_vec(), change.encode(&key)));
+                }
+                _ if self.stored_deltas.contains(position) => flush.delete.push(key.to_vec()),
+                _ => {}
             }
         }
         Ok(flush)
@@ -1408,7 +1414,7 @@ impl SegmentEdit {
         for position in self.stored_deltas.difference(kept) {
             flush.delete.push(id.delta_key(*position).to_vec());
         }
-        for position in kept {
+        for position in kept.intersection(&self.touched) {
             if let Some(change) = self.changes.get(position) {
                 let key = id.delta_key(*position);
                 flush.put.push((key.to_vec(), change.encode(&key)));
