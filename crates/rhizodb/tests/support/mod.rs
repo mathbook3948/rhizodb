@@ -227,7 +227,9 @@ pub fn isolated(test: &str, limit: std::time::Duration) -> bool {
 /// Waits for `child` to exit and returns its status with what it wrote to its piped stdout and
 /// stderr, or kills it and returns `None` once `limit` passes. It wakes as the child closes its
 /// pipes rather than polling, since a sleep on Windows lasts at least a timer tick of about 15 ms,
-/// which a test that runs thousands of children pays on each.
+/// which a test that runs thousands of children pays on each. Only then does it check for the
+/// exit, yielding rather than sleeping between checks, as the exit follows the closing of the
+/// pipes at once, and a child that closed its pipes yet lives on must still exit within `limit`.
 pub fn finish_within(
     child: &mut std::process::Child,
     limit: std::time::Duration,
@@ -247,14 +249,23 @@ pub fn finish_within(
     std::thread::spawn(move || {
         let _ = closed.send((stdout.join().unwrap(), stderr.join().unwrap()));
     });
-    match done.recv_timeout(limit) {
-        Ok((out, err)) => Some((child.wait().unwrap(), out, err)),
-        Err(_) => {
-            child.kill().ok();
-            child.wait().ok();
-            None
+    let started = std::time::Instant::now();
+    let finished = done.recv_timeout(limit).ok().and_then(|(out, err)| {
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                return Some((status, out, err));
+            }
+            if started.elapsed() > limit {
+                return None;
+            }
+            std::thread::yield_now();
         }
+    });
+    if finished.is_none() {
+        child.kill().ok();
+        child.wait().ok();
     }
+    finished
 }
 
 /// Runs `work` on a thread with 1 MiB of stack, the most a query may use, which leaves a host
