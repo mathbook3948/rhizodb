@@ -1297,6 +1297,8 @@ fn batch_only() -> bool {
 use tests::batch_only;
 #[cfg(test)]
 pub(crate) use tests::produced;
+#[cfg(test)]
+pub(crate) use tests::projected;
 
 #[cfg(test)]
 #[path = "stream.test.rs"]

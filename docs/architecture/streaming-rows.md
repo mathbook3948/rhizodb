@@ -9,6 +9,10 @@ The executor applied each clause to every row before the next clause began, so `
 ## Decisions
 
 - A run of read clauses that ends at the last projection with a `LIMIT` or an aggregate before a table-wise `CALL` streams, passing each row on to the next clause as it comes.
+- A match that seeks its start and the plain projection without `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter that ends the pipeline after it project each match into one row reused for every match and keep only the output values, so a short traversal neither copies each matched row whole nor holds it until the projection reads it.
+- Such a match and projection start over with each clause applied in turn on any error but a stop, as a streamed run does, since projecting each match as it comes may raise an item error before a later match fails.
+- Such a match and projection count the output values of each match against the budget, which is what they hold, and not the matched rows, which they never keep.
+- The output values of a pipeline's rows reuse each row's own buffer, cut down to the values, so the result counts exactly what its rows hold.
 - The run stops at any updating clause, so a write before a `LIMIT` applies to every row it would have applied to, and only the read clauses after it stream.
 - A projection with `ORDER BY` or an aggregate holds what it needs until its input ends and then passes its rows on, and an aggregate holds one state per group.
 - A projection with `ORDER BY` evaluates the sort keys of each row as it arrives and, under a `LIMIT`, holds only the `SKIP` plus `LIMIT` rows that rank first so far in a bounded heap.

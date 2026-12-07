@@ -11,6 +11,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- A match that seeks its start node, followed by a plain `RETURN`, projects each match as it comes instead of copying every matched row and projecting them afterwards, and the result rows reuse each row's buffer, so a one-hop traversal runs about a tenth fewer instructions. Such a query holds only the output values of each match rather than every matched row, so it counts less against `OpenOptions::max_query_bytes`, and the result rows count exactly the slots they hold.
 - A write transaction finds the adjacency segments it edits by hash rather than in an ordered map. Creating relationships between nodes given as lists of IDs runs about 6% fewer instructions again.
 - A match of one node by its ID, as in `UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i]`, keeps the row it reads rather than a copy of it, and a variable, parameter, or constant is read in place rather than evaluated, as is an index into one by another, such as `$from[i]`. Creating relationships between nodes given as lists of IDs runs about 13% fewer instructions.
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.

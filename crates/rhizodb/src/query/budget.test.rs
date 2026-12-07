@@ -5,6 +5,11 @@ use crate::Parameters;
 
 thread_local! {
     static VISITED: Cell<usize> = const { Cell::new(0) };
+    static SPARED: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(super) fn spared(slots: usize) {
+    SPARED.with(|spared| spared.set(spared.get().saturating_add(slots)));
 }
 
 pub(super) fn visited(slots: usize) {
@@ -70,5 +75,25 @@ fn rows_a_let_a_filter_or_a_projection_changed_count_what_they_hold() {
          count(*) AS n RETURN k, n",
     ] {
         db.execute(text, &Parameters::new()).unwrap();
+    }
+}
+
+#[test]
+fn the_rows_of_a_result_hold_no_slots_past_their_values() {
+    let db = OpenOptions::new().threads(1).in_memory().unwrap();
+    db.execute(
+        "UNWIND range(0, 9) AS i CREATE (:N {k: i})-[:R]->(:M {k: i})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    for text in [
+        "UNWIND range(1, 50) AS i WITH i, i + 1 AS a, i + 2 AS b, i + 3 AS c RETURN i",
+        "MATCH (n:N)-[r:R]->(m) WITH n, r, m, n.k AS a, m.k AS b RETURN a",
+        "MATCH (n)-[:R]->(m) WHERE id(n) = 0 RETURN m.k",
+    ] {
+        SPARED.with(|spared| spared.set(0));
+        let rows = db.execute(text, &Parameters::new()).unwrap().rows().len();
+        assert!(rows > 0, "{text}");
+        assert_eq!(SPARED.with(Cell::get), 0, "{text}");
     }
 }

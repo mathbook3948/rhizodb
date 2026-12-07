@@ -12,10 +12,15 @@ use crate::test_scale;
 thread_local! {
     static BATCH: Cell<bool> = const { Cell::new(false) };
     static PRODUCED: Cell<usize> = const { Cell::new(0) };
+    static PROJECTED: Cell<usize> = const { Cell::new(0) };
 }
 
 pub(crate) fn batch_only() -> bool {
     BATCH.with(Cell::get)
+}
+
+pub(crate) fn projected() {
+    PROJECTED.with(|projected| projected.set(projected.get() + 1));
 }
 
 pub(crate) fn produced() {
@@ -132,13 +137,21 @@ const AGGREGATES: &[&str] = &[
 
 fn query(rng: &mut Rng) -> String {
     let mut parts = Vec::new();
-    match rng.below(5) {
+    match rng.below(7) {
         0 => parts.push("MATCH (a)-[:R]->(b)".to_owned()),
         1 => parts.push("MATCH (a:A)-[:R]->(b)-[:S]->(c)".to_owned()),
         2 => parts.push("MATCH (a) OPTIONAL MATCH (a)-[:S]->(b)".to_owned()),
         3 => parts.push(format!(
             "UNWIND range(0, {}) AS i MATCH (a {{k: i}})-->(b)",
             rng.below(30)
+        )),
+        4 => parts.push(format!(
+            "MATCH (a)-[:R]->(b) WHERE id(a) = {}",
+            rng.below(12)
+        )),
+        5 => parts.push(format!(
+            "MATCH (a)-->(b)-[:R]->(c) WHERE id(a) = {}",
+            rng.below(12)
         )),
         _ => parts.push("MATCH (a:B) MATCH (b) WHERE b.k = a.k + 1".to_owned()),
     }
@@ -774,4 +787,59 @@ fn a_scan_projected_by_a_later_clause_streams_into_a_limit_or_an_aggregate() {
             assert_eq!(result.rows(), [vec![expected]], "{text}");
         }
     }
+}
+
+#[test]
+fn a_projected_seek_that_fails_raises_the_error_applying_the_clauses_in_turn_raises() {
+    let db = build(
+        &[
+            "CREATE (a {k: 0}), (a)-[:R]->({k: 3}), (a)-[:R]->({k: 'x'})".to_owned(),
+            "MATCH (a {k: 0}) CREATE (a)-[:R]->({k: 5})".to_owned(),
+        ],
+        OpenOptions::new().threads(1),
+    );
+    let text = "MATCH (a)-[:R]->(b) WHERE id(a) = 0 AND b.k - 1 > 0 RETURN 6 / (b.k - 3) AS q";
+    let (in_turn, _) = counted(true, || db.execute(text, &none()));
+    let (finished, _) = counted(false, || db.execute(text, &none()));
+    assert!(in_turn.is_err(), "{in_turn:?}");
+    assert_eq!(finished, in_turn);
+    let text = "MATCH (a)-[:R]->(b) WHERE id(a) = 0 AND b.k <> 'x' RETURN b.k, 6 / (b.k - 1) AS q";
+    let (in_turn, _) = counted(true, || db.execute(text, &none()));
+    let before = PROJECTED.with(Cell::get);
+    let (finished, _) = counted(false, || db.execute(text, &none()));
+    assert!(in_turn.is_ok(), "{in_turn:?}");
+    assert_eq!(finished, in_turn);
+    assert_eq!(
+        PROJECTED.with(Cell::get) - before,
+        2,
+        "each match is projected in place"
+    );
+}
+
+#[test]
+fn a_projected_seek_counts_the_values_it_keeps_against_the_budget() {
+    let db = OpenOptions::new()
+        .threads(1)
+        .max_query_bytes(64 << 10)
+        .in_memory()
+        .unwrap();
+    db.execute(
+        "CREATE (a {k: 0}) WITH a UNWIND range(1, 40) AS i CREATE (a)-[:R]->({s: toString(i)})",
+        &none(),
+    )
+    .unwrap();
+    let text = "MATCH (a)-[:R]->(b) WHERE id(a) = 0 RETURN b.s + $pad AS s";
+    let small = Parameters::new().with("pad", "x".repeat(10));
+    let large = Parameters::new().with("pad", "x".repeat(4 << 10));
+    let before = PROJECTED.with(Cell::get);
+    let (fits, _) = counted(false, || db.execute(text, &small));
+    assert_eq!(fits.map(|rows| rows.len()), Ok(40));
+    assert!(
+        PROJECTED.with(Cell::get) > before,
+        "the seek is projected in place"
+    );
+    let (held, _) = counted(false, || db.execute(text, &large));
+    let (in_turn, _) = counted(true, || db.execute(text, &large));
+    assert_eq!(held, Err(ErrorKind::QueryMemoryExceeded));
+    assert_eq!(held, in_turn);
 }
