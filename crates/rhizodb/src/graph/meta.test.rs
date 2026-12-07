@@ -388,11 +388,11 @@ fn a_label_reader_holds_about_its_budget_of_node_meta_chunks() {
                     group,
                     5,
                     || {
-                        Ok(Some((
+                        Ok(Some(Arc::new(CachedMeta::new(
                             vec![0; chunk].into(),
                             Vec::new(),
                             vec![(5, Some(Arc::clone(&labels)))],
-                        )))
+                        ))))
                     },
                     || Ok(Some(Arc::clone(&labels))),
                     <[Token<Label>]>::to_vec,

@@ -144,6 +144,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A query that reads many values of one column of a group loads and checks its segments once, with one prefix scan, and a query that reads only a few, as a traversal does, reads each in place.
 - A query holds what it loaded of columns, deltas, and node meta up to a fixed budget of bytes per kind, and drops what it used longest ago, so its memory does not grow with the groups it reaches.
 - A column or node meta chunk the budget dropped is read in place for the rest of the query, since loading it again would copy it over and over when a traversal reaches more groups than the budget holds.
+- Readers of committed state share the node meta that one statement loaded with later statements, up to a fixed budget of bytes per graph, and take it only when no commit they do not see changed that group's node meta since, so short traversals do not load the same groups' node meta in every statement.
 - A traversal that reads more columns in random group order than the budget holds pays for bounded memory with reads in place, since a larger budget only helps once it holds most of the columns the traversal reads.
 - A query reads only the columns of the properties it reads.
 - Listing a node's properties seeks to the first segment of each column of its group and reads the node's delta.

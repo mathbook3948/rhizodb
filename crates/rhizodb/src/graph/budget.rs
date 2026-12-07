@@ -9,6 +9,11 @@ use std::hash::Hasher;
 /// at most about 9 KiB.
 pub(crate) const BUDGET: usize = 8 << 20;
 
+/// How many bytes of committed node meta the readers of one graph share between statements. A
+/// group's node meta chunk takes at most about 9 KiB for 4096 nodes, so this holds the meta of a
+/// few hundred thousand nodes.
+pub(crate) const SHARED_META_BUDGET: usize = 1 << 20;
+
 /// What a cached value costs to hold, in bytes, besides its entry.
 pub(crate) trait Weigh {
     fn weight(&self) -> usize;
@@ -90,6 +95,12 @@ impl<K: Copy + Eq + Hash, V: Weigh> Budgeted<K, V> {
             })
             .into_mut()
             .value
+    }
+
+    pub(crate) fn remove(&mut self, key: &K) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes -= old.weight;
+        }
     }
 
     fn shrink(&mut self, to: usize) {

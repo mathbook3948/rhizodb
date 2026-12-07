@@ -265,16 +265,16 @@ impl<T: ReadTransaction> GraphTx<T> {
             .get_with(Table::NodeColumns, &key, |bytes| Delta::load(&key, bytes))
     }
 
-    fn counted_deltas(&self) -> Option<(u64, &super::ColumnDeltas)> {
+    pub(crate) fn committed_groups(&self) -> Option<(u64, &super::SharedGroupStates)> {
         if !T::SEES_ONLY_COMMITTED {
             return None;
         }
-        Some((self.transaction.position()?, self.column_deltas.as_deref()?))
+        Some((self.transaction.position()?, self.committed.as_deref()?))
     }
 
     fn learned_deltas(&self, group: u64) -> Result<Deltas, GraphError> {
         let deltas = self.load_deltas(group)?;
-        if let Some((at, counts)) = self.counted_deltas()
+        if let Some((at, counts)) = self.committed_groups()
             && let Ok(mut counts) = counts.try_lock()
         {
             counts.learn(group, at, deltas.len());
@@ -293,7 +293,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Some(Cached::Loaded(self.learned_deltas(group)?))
             }
             Some(_) => None,
-            None => match self.counted_deltas() {
+            None => match self.committed_groups() {
                 Some((at, counts)) => {
                     let known = counts
                         .try_lock()
@@ -1311,7 +1311,7 @@ impl<T: WriteTransaction> GraphTx<T> {
     fn columns_edit(&mut self, group: u64) -> Result<&mut ColumnsEdit, GraphError> {
         if !self.columns.contains_key(&group) {
             let cached = self
-                .column_deltas
+                .committed
                 .as_ref()
                 .and_then(|counts| lock(counts).newest(group));
             let deltas = match cached {
