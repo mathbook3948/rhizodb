@@ -811,6 +811,7 @@ version = "0.3.0"
 dependencies = [
  "crc32fast",
  "jiff",
+ "libc",
  "loom",
  "memchr",
  "mimalloc",
