@@ -80,6 +80,7 @@ struct Search<'s, 'e, T: ReadTransaction> {
     used: Vec<RelationshipId>,
     trails: Vec<Trail<'s>>,
     fixed: Fixed<'s>,
+    spare: Vec<Vec<Adjacent>>,
 }
 
 /// A search for the extensions of a row that match a list of patterns, which gives them one at
@@ -99,6 +100,22 @@ struct Trail<'s> {
 }
 
 #[derive(Debug)]
+struct Adjacents {
+    list: Vec<Adjacent>,
+    tried: usize,
+}
+
+impl Iterator for Adjacents {
+    type Item = Adjacent;
+
+    fn next(&mut self) -> Option<Adjacent> {
+        let next = self.list.get(self.tried).copied()?;
+        self.tried += 1;
+        Some(next)
+    }
+}
+
+#[derive(Debug)]
 enum Frame {
     /// The start nodes of a pattern part not tried yet.
     Part {
@@ -111,7 +128,7 @@ enum Frame {
     Hop {
         index: usize,
         step_index: usize,
-        adjacents: std::vec::IntoIter<Adjacent>,
+        adjacents: Adjacents,
         extended: bool,
     },
     /// One node of a variable-length walk, which began where the trail had `base` relationships.
@@ -168,7 +185,7 @@ enum WalkState {
     Arrived,
     /// The relationships that extend the walk not tried yet.
     Expanding {
-        adjacents: std::vec::IntoIter<Adjacent>,
+        adjacents: Adjacents,
         extended: bool,
     },
 }
@@ -195,6 +212,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     })
                     .collect(),
                 fixed: Fixed::default(),
+                spare: Vec::new(),
             },
             row,
             frames: Vec::new(),
@@ -553,12 +571,6 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
         Ok(())
     }
-
-    fn expand(&self, node: NodeId, pattern: &RelationshipPattern) -> Result<Vec<Adjacent>, Error> {
-        let mut found = Vec::new();
-        self.hop_into(node, pattern, self.hop_read(pattern)?, &mut found)?;
-        Ok(found)
-    }
 }
 
 fn holds<E>(
@@ -679,7 +691,7 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                             search.arrive(index, step_index, adjacent.other, row, frames)?
                         }
                         None => {
-                            frames.pop();
+                            search.recycle(frames.pop());
                             false
                         }
                     }
@@ -705,10 +717,10 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                             if hops.max.is_some_and(|max| depth as u64 >= max) {
                                 frames.pop();
                             } else {
-                                let relationship =
-                                    &search.trails[index].part.steps[step_index].relationship;
+                                let part = search.trails[index].part;
                                 *state = WalkState::Expanding {
-                                    adjacents: search.env.expand(node, relationship)?.into_iter(),
+                                    adjacents: search
+                                        .expand(node, &part.steps[step_index].relationship)?,
                                     extended: false,
                                 };
                             }
@@ -734,9 +746,7 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                                         state: WalkState::Arriving,
                                     });
                                 }
-                                None => {
-                                    frames.pop();
-                                }
+                                None => search.recycle(frames.pop()),
                             }
                             false
                         }
@@ -820,7 +830,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             None => Frame::Hop {
                 index,
                 step_index,
-                adjacents: self.env.expand(current, &step.relationship)?.into_iter(),
+                adjacents: self.expand(current, &step.relationship)?,
                 extended: false,
             },
             Some(hops) => Frame::Walk {
@@ -839,7 +849,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         &self,
         index: usize,
         step_index: usize,
-        adjacents: &mut std::vec::IntoIter<Adjacent>,
+        adjacents: &mut Adjacents,
         row: &mut Row,
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
@@ -875,7 +885,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         &self,
         index: usize,
         step_index: usize,
-        adjacents: &mut std::vec::IntoIter<Adjacent>,
+        adjacents: &mut Adjacents,
         row: &Row,
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
@@ -893,6 +903,28 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             }
         }
         Ok(None)
+    }
+
+    fn expand(&mut self, node: NodeId, pattern: &RelationshipPattern) -> Result<Adjacents, Error> {
+        let mut list = self.spare.pop().unwrap_or_default();
+        self.env
+            .hop_into(node, pattern, self.env.hop_read(pattern)?, &mut list)?;
+        Ok(Adjacents { list, tried: 0 })
+    }
+
+    fn recycle(&mut self, frame: Option<Frame>) {
+        if let Some(
+            Frame::Hop { adjacents, .. }
+            | Frame::Walk {
+                state: WalkState::Expanding { adjacents, .. },
+                ..
+            },
+        ) = frame
+        {
+            let mut list = adjacents.list;
+            list.clear();
+            self.spare.push(list);
+        }
     }
 
     fn path(&self, index: usize) -> PathIds {

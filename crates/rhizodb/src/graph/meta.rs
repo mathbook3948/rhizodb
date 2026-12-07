@@ -91,6 +91,17 @@ pub(crate) fn group_prefix(group: u64) -> [u8; 9] {
     prefix
 }
 
+/// The row group whose node meta a key holds a chunk or a delta of, or `None` for an entry of
+/// another kind.
+pub(crate) fn group_of_key(key: &[u8]) -> Option<u64> {
+    if key.len() != KEY || key[8] != META_KIND {
+        return None;
+    }
+    let mut group = [0u8; 8];
+    group.copy_from_slice(&key[..8]);
+    Some(u64::from_be_bytes(group))
+}
+
 /// What a node meta key names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
@@ -938,14 +949,34 @@ pub(crate) enum Meta<'a> {
     Edited { group: u64, edit: &'a MetaEdit },
 }
 
+/// A stored node meta chunk, checked, with the labels of each set in its dictionary, and the
+/// slots its deltas change with the labels each now holds.
 #[derive(Debug)]
-struct CachedMeta {
+pub(crate) struct CachedMeta {
     bytes: Box<[u8]>,
     sets: Vec<Arc<[Token<Label>]>>,
     deltas: Vec<SlotLabels>,
 }
 
-impl Weigh for Option<CachedMeta> {
+impl CachedMeta {
+    pub(crate) fn new(
+        bytes: Box<[u8]>,
+        sets: Vec<Arc<[Token<Label>]>>,
+        deltas: Vec<SlotLabels>,
+    ) -> Self {
+        Self {
+            bytes,
+            sets,
+            deltas,
+        }
+    }
+}
+
+/// The node meta of a row group as one snapshot reads it, shared by the readers that hold it,
+/// or `None` when the group holds no node.
+pub(crate) type Loaded = Option<Arc<CachedMeta>>;
+
+impl Weigh for Loaded {
     fn weight(&self) -> usize {
         let labels = |set: &Arc<[Token<Label>]>| 2 * size_of::<usize>() + size_of_val(&**set);
         self.as_ref().map_or(0, |cached| {
@@ -968,7 +999,7 @@ impl Weigh for Option<CachedMeta> {
 /// random group order reaches more groups than the budget holds.
 #[derive(Debug, Default)]
 pub(crate) struct LabelReader {
-    groups: Budgeted<u64, Option<CachedMeta>>,
+    groups: Budgeted<u64, Loaded>,
     loaded: Budgeted<u64, ()>,
 }
 
@@ -977,10 +1008,6 @@ impl Weigh for () {
         0
     }
 }
-
-/// A stored node meta chunk, checked, with the labels of each set in its dictionary, and the
-/// slots its deltas change with the labels each now holds.
-pub(crate) type Loaded = (Box<[u8]>, Vec<Arc<[Token<Label>]>>, Vec<SlotLabels>);
 
 /// A slot a delta changes, with the labels of its node now, or `None` when it holds no node.
 pub(crate) type SlotLabels = (usize, Option<Arc<[Token<Label>]>>);
@@ -1011,7 +1038,7 @@ impl LabelReader {
         &mut self,
         group: u64,
         slot: usize,
-        load: impl FnOnce() -> Result<Option<Loaded>, GraphError>,
+        load: impl FnOnce() -> Result<Loaded, GraphError>,
         in_place: impl FnOnce() -> Result<Option<Arc<[Token<Label>]>>, GraphError>,
         read: impl FnOnce(&[Token<Label>]) -> R,
     ) -> Result<Option<R>, GraphError> {
@@ -1021,11 +1048,7 @@ impl LabelReader {
                 return Ok(in_place()?.map(|labels| read(&labels)));
             }
             None => {
-                let loaded = load()?.map(|(bytes, sets, deltas)| CachedMeta {
-                    bytes,
-                    sets,
-                    deltas,
-                });
+                let loaded = load()?;
                 self.loaded.insert(group, ());
                 self.groups.insert(group, loaded)
             }

@@ -307,6 +307,89 @@ fn an_open_that_resolved_before_another_spelling_created_the_file_names_its_file
     );
 }
 
+const SESSION_HOLDER_PATH: &str = "RHIZODB_SESSION_HOLDER_PATH";
+
+#[test]
+#[ignore = "child process of the stale resolution test, selected by RHIZODB_SESSION_HOLDER_PATH"]
+fn session_holder_child() {
+    use std::io::Read as _;
+    let Ok(path) = std::env::var(SESSION_HOLDER_PATH) else {
+        return;
+    };
+    let path = std::path::PathBuf::from(path);
+    let engine = open_path_shared(&path, EngineOptions::default()).unwrap();
+    std::fs::write(path.with_extension("held"), b"").unwrap();
+    let mut rest = Vec::new();
+    std::io::stdin().read_to_end(&mut rest).unwrap();
+    drop(engine);
+}
+
+// ast-grep-ignore
+// An open that resolved the path before another process created the file under another name and started a session on it, with its log, joins that session. Its first resolution saw no file, so it never takes the session's own log for a stray to move under the spelling it was given. A symlink stands in for another letter case where the volume keeps letter case apart.
+#[test]
+fn a_shared_open_that_resolved_before_another_name_started_a_session_joins_it() {
+    use crate::engine::crash_point;
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let stored = directory.join("Graph.rhizodb");
+    let holder = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let spawned = std::sync::Arc::clone(&holder);
+    let held = stored.with_extension("held");
+    crash_point::die_at(Some((
+        "shared-open-named",
+        1,
+        Box::new(move || {
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "engine::any_fs::tests::session_holder_child",
+                    "--exact",
+                    "--ignored",
+                    "--quiet",
+                ])
+                .env(SESSION_HOLDER_PATH, &stored)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            *spawned.lock().unwrap() = Some(child);
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !held.exists() {
+                assert!(
+                    std::time::Instant::now() < until,
+                    "the holder never started its session"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            #[cfg(not(any(windows, target_os = "macos")))]
+            std::os::unix::fs::symlink(&stored, stored.with_file_name("graph.rhizodb")).unwrap();
+        }),
+    )));
+    let joined = open_path_shared(&directory.join("graph.rhizodb"), EngineOptions::default());
+    crash_point::die_at(None);
+    let names: Vec<String> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    let joined = joined.map(drop).map_err(|error| error.to_string());
+    let mut child = holder.lock().unwrap().take().unwrap();
+    drop(child.stdin.take());
+    assert!(child.wait().unwrap().success());
+    joined.unwrap();
+    assert!(
+        names
+            .iter()
+            .any(|name| name.starts_with("Graph.rhizodb-wal-")),
+        "the holder started no log: {names:?}"
+    );
+    assert!(
+        names
+            .iter()
+            .filter(|name| name.contains("-wal-") || name.ends_with("-shm"))
+            .all(|name| name.starts_with("Graph.rhizodb")),
+        "{names:?}"
+    );
+}
+
 // ast-grep-ignore
 // An exclusive open that resolved the path before another process created the file under another letter case names its log after the file as it is stored, so a crash leaves a log that every spelling finds.
 #[cfg(any(windows, target_os = "macos"))]
