@@ -828,6 +828,13 @@ impl<T: ReadTransaction> Env<'_, T> {
         row: &Row,
     ) -> Result<(Datum, Taint), Error> {
         let base = self.parameters.get(at).unwrap_or(&Datum::Null);
+        if self.check.is_none()
+            && let (Datum::List(items), Expr::Slot(slot)) = (base, index)
+            && let Some(Datum::Integer(index)) = row.get(*slot)
+        {
+            let item = list_position(items.len(), *index).and_then(|position| items.get(position));
+            return Ok((item.cloned().unwrap_or(Datum::Null), Taint::Clean));
+        }
         let (index, index_taint) = self.tracked(index, row)?;
         let whole = index_taint.is_whole();
         settle(

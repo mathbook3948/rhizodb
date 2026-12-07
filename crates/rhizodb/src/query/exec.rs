@@ -841,12 +841,25 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
-        for row in rows {
-            self.match_row(found, row, &mut |matched| {
-                self.hold(matched)?;
-                out.push(matched.clone());
-                Ok(true)
-            })?;
+        for mut row in rows {
+            let by_id = match found.optional {
+                true => None,
+                false => self.node_by_id(found, &mut row)?,
+            };
+            match by_id {
+                Some(true) => {
+                    self.hold(&row)?;
+                    out.push(row);
+                }
+                Some(false) => {}
+                None => {
+                    self.match_row(found, row, &mut |matched| {
+                        self.hold(matched)?;
+                        out.push(matched.clone());
+                        Ok(true)
+                    })?;
+                }
+            }
         }
         Ok(out)
     }
@@ -886,6 +899,13 @@ impl<T: ReadTransaction> Env<'_, T> {
         row: &mut Row,
         emit: &mut Emit<'_>,
     ) -> Result<Option<bool>, Error> {
+        if let Some(kept) = self.node_by_id(found, row)? {
+            return if kept {
+                emit(row).map(Some)
+            } else {
+                Ok(Some(true))
+            };
+        }
         let Some(by_id) = found.by_id.as_deref() else {
             return Ok(None);
         };
@@ -895,24 +915,39 @@ impl<T: ReadTransaction> Env<'_, T> {
         let (Some(id), [part]) = (seek::id(&value), by_id.clause.patterns.as_slice()) else {
             return Ok(Some(true));
         };
+        set(row, part.start.slot, Datum::Node(NodeId(id)));
+        self.match_filtered(&by_id.clause, row, emit).map(Some)
+    }
+
+    fn node_by_id(&self, found: &MatchClause, row: &mut Row) -> Result<Option<bool>, Error> {
+        let Some(by_id) = found.by_id.as_deref() else {
+            return Ok(None);
+        };
+        let [part] = by_id.clause.patterns.as_slice() else {
+            return Ok(None);
+        };
+        if !part.steps.is_empty()
+            || part.path.is_some()
+            || part.start.labels.is_some()
+            || part.start.properties.is_some()
+        {
+            return Ok(None);
+        }
+        let Ok(value) = self.eval(&by_id.value, row) else {
+            return Ok(None);
+        };
+        let Some(id) = seek::id(&value) else {
+            return Ok(Some(false));
+        };
         let id = NodeId(id);
         set(row, part.start.slot, Datum::Node(id));
-        if part.steps.is_empty()
-            && part.path.is_none()
-            && part.start.labels.is_none()
-            && part.start.properties.is_none()
-        {
-            let kept = self.with_labels(id, |_| ())?.is_some()
+        Ok(Some(
+            self.with_labels(id, |_| ())?.is_some()
                 && match &by_id.clause.filter {
                     Some(filter) => self.predicate(filter, row)?,
                     None => true,
-                };
-            if kept {
-                return emit(row).map(Some);
-            }
-            return Ok(Some(true));
-        }
-        self.match_filtered(&by_id.clause, row, emit).map(Some)
+                },
+        ))
     }
 
     fn match_filtered(

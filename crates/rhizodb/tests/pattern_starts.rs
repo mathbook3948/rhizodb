@@ -154,3 +154,52 @@ fn a_later_lookup_that_finds_more_nodes_than_the_leftmost_start_does_not_start_t
     let query = "MATCH (s:P)-[:F]->(b:P {id: 5, t: 1 / $zero}) RETURN count(*)";
     assert_eq!(rows(&db, query, &trap), Err(ErrorKind::DivisionByZero));
 }
+
+#[test]
+fn relationships_from_lists_of_ids_skip_the_ids_that_find_no_node() {
+    let db = db();
+    let ids = ints(&run(
+        &db,
+        "UNWIND range(1, 4) AS k INSERT (n {k: k}) RETURN id(n) ORDER BY n.k",
+    ));
+    run(&db, &format!("MATCH (n) WHERE id(n) = {} DELETE n", ids[3]));
+    let load = "UNWIND range(0, size($from) - 1) AS i \
+                MATCH (a) WHERE id(a) = $from[i] MATCH (b) WHERE id(b) = $to[i] \
+                INSERT (a)-[:K {since: $since[i]}]->(b) RETURN i";
+    let parameters = |from: Value, to: Value| {
+        Parameters::new()
+            .with("from", from)
+            .with("to", to)
+            .with("since", list((0..7).map(int)))
+    };
+    let from = list([
+        int(ids[0]),
+        int(ids[0]),
+        int(ids[3]),
+        int(999),
+        Value::Null,
+        string("x"),
+        int(ids[1]),
+    ]);
+    let to = list([ids[1], ids[2], ids[0], ids[0], ids[0], ids[0]].map(int));
+    assert_eq!(
+        rows(&db, load, &parameters(from, to)),
+        Ok(vec![vec![int(0)], vec![int(1)]])
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (a)-[r:K]->(b) RETURN a.k, b.k, r.since ORDER BY r.since"
+        ),
+        vec![vec![int(1), int(2), int(0)], vec![int(1), int(3), int(1)],]
+    );
+    let from = || list([int(ids[0])]);
+    assert_eq!(
+        rows(&db, load, &parameters(from(), map(&[("x", int(0))]))),
+        Err(ErrorKind::MapElementAccessByNonString)
+    );
+    assert_eq!(
+        rows(&db, load, &parameters(from(), string("ab"))),
+        Err(ErrorKind::TypeMismatch)
+    );
+}
