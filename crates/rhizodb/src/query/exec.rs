@@ -880,8 +880,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     Some(filter) => self.predicate(filter, row)?,
                     None => true,
                 };
-            let found = Found::One(kept.then(|| row.clone()));
-            return Ok(Some(found));
+            return Ok(Some(Found::One(kept.then(|| kept_for(found, row)))));
         }
         let matches = self.matches(&by_id.clause.patterns, kept_for(found, row));
         Ok(Some(Found::Search {
