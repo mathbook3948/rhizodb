@@ -1,9 +1,11 @@
 use std::cmp::Ordering;
 use std::collections::HashSet;
+use std::hash::BuildHasherDefault;
 use std::mem::size_of;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::graph::KeyHasher;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::storage::ReadTransaction;
@@ -30,8 +32,8 @@ use super::shape::admits;
 
 #[derive(Default)]
 struct Seen {
-    nodes: HashSet<NodeId>,
-    relationships: HashSet<RelationshipId>,
+    nodes: HashSet<NodeId, BuildHasherDefault<KeyHasher>>,
+    relationships: HashSet<RelationshipId, BuildHasherDefault<KeyHasher>>,
     others: KeySet,
 }
 

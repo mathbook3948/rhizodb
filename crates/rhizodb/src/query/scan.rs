@@ -40,6 +40,7 @@ use super::eval::set;
 use super::keys::KeySet;
 use super::keys::Probe;
 use super::matcher::HopRead;
+use super::parallel::MorselNodes;
 use super::plan::Aggregate;
 use super::plan::Expr;
 use super::plan::Items;
@@ -952,7 +953,7 @@ impl<'d> Chosen<'d> {
     }
 }
 
-impl<T: ReadTransaction> Env<'_, T> {
+impl<'a, T: ReadTransaction> Env<'a, T> {
     pub(crate) fn seek_possible(&self, part: &PatternPart) -> Result<bool, Error> {
         for seek in &part.seeks {
             let SeekKey::Property(key) = &seek.key else {
@@ -1010,99 +1011,66 @@ impl<T: ReadTransaction> Env<'_, T> {
         filter: Option<&Pred>,
         visit: &mut dyn FnMut(&At<'_, '_>, usize) -> Result<bool, Error>,
     ) -> Result<(), Error> {
-        #[cfg(test)]
-        tests::scanned();
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let morsel = self.morsel_of(scan.part);
-        if let ([row], None) = (rows, &morsel) {
-            let label = match scan.label {
-                Some(label) => match self.label_token(label)? {
-                    Some(token) => Some(token),
-                    None => return Ok(()),
-                },
-                None => None,
-            };
-            return self.tx.visit_node_groups(0, label, |_, ids| {
-                let Some(first) = ids.first() else {
-                    return Ok(true);
+        let mut scanned = self.scanned(scan, Input::Many(rows), Cow::Borrowed(tokens))?;
+        while let Some(chunk) = scanned.advance()? {
+            for node in chunk.nodes {
+                let at = At {
+                    group: chunk.group,
+                    node: *node,
+                    row: chunk.row,
                 };
-                let group = self.tx.scan_group(*first, tokens)?;
-                for chunk in ids.chunks(SCAN_STEPS) {
-                    if self.stops(steps(chunk)) {
-                        return self.stopped();
-                    }
-                    for node in chunk {
-                        let at = At {
-                            group: &group,
-                            node: *node,
-                            row,
-                        };
-                        if at.keeps(filter)? {
-                            #[cfg(test)]
-                            super::stream::produced();
-                            if !visit(&at, 0)? {
-                                return Ok(false);
-                            }
-                        }
+                if at.keeps(filter)? {
+                    #[cfg(test)]
+                    super::stream::produced();
+                    if !visit(&at, chunk.input)? {
+                        return Ok(());
                     }
                 }
-                Ok(true)
-            });
-        }
-        let listed;
-        let ids = match &morsel {
-            Some(ids) => ids,
-            None => {
-                listed = self.scanned_ids(scan)?;
-                listed.as_slice()
-            }
-        };
-        let mut groups: Vec<(ScanGroup<'_>, usize)> = Vec::new();
-        for (input, row) in rows.iter().enumerate() {
-            let mut start = 0;
-            let mut held = 0;
-            while let Some(first) = ids.get(start) {
-                if groups.len() == held {
-                    if rows.len() == 1 {
-                        groups.clear();
-                        held = 0;
-                    }
-                    let in_group = crate::graph::row_group(*first);
-                    let end = start
-                        + ids[start..]
-                            .partition_point(|node| crate::graph::row_group(*node) == in_group);
-                    let group = self.tx.scan_nodes(*first, ids[end - 1], tokens)?;
-                    groups.push((group, end));
-                }
-                let Some((group, end)) = groups.get(held) else {
-                    break;
-                };
-                for chunk in ids[start..*end].chunks(SCAN_STEPS) {
-                    if self.stops(steps(chunk)) {
-                        return self.stopped();
-                    }
-                    for node in chunk {
-                        let at = At {
-                            group,
-                            node: *node,
-                            row,
-                        };
-                        if at.keeps(filter)? {
-                            #[cfg(test)]
-                            super::stream::produced();
-                            if !visit(&at, input)? {
-                                return Ok(());
-                            }
-                        }
-                    }
-                }
-                start = *end;
-                held += 1;
             }
         }
         Ok(())
+    }
+
+    fn scanned<'q>(
+        &'q self,
+        scan: &NodeScan<'_>,
+        rows: Input<'q>,
+        tokens: Cow<'q, [Option<Token<PropertyKey>>]>,
+    ) -> Result<Scanned<'q, 'a, T>, Error> {
+        #[cfg(test)]
+        tests::scanned();
+        let mut scanned = Scanned {
+            env: self,
+            tokens,
+            rows,
+            source: Source::Done,
+            chunk: 0..0,
+        };
+        if scanned.rows.rows().is_empty() {
+            return Ok(scanned);
+        }
+        let morsel = self.morsel_of(scan.part);
+        scanned.source = match (scanned.rows.rows(), morsel) {
+            ([_], None) => match scan.label {
+                Some(label) => match self.label_token(label)? {
+                    Some(token) => Source::groups(Some(token)),
+                    None => Source::Done,
+                },
+                None => Source::groups(None),
+            },
+            (_, morsel) => Source::Listed {
+                ids: match morsel {
+                    Some(ids) => Ids::Morsel(ids),
+                    None => Ids::Listed(self.scanned_ids(scan)?),
+                },
+                input: 0,
+                start: 0,
+                held: 0,
+                end: None,
+                groups: Vec::new(),
+            },
+        };
+        Ok(scanned)
     }
 
     fn scan_filter(
@@ -1145,41 +1113,53 @@ impl<T: ReadTransaction> Env<'_, T> {
         found: &MatchClause,
         rows: &[Row],
     ) -> Result<Option<Vec<Row>>, Error> {
+        let Some(plan) = self.scan_plan(scan, found)? else {
+            return Ok(None);
+        };
+        let mut scanned = self.scan_rows(plan, Input::Many(rows))?;
         let mut out = Vec::new();
-        let scanned = self.scan_rows(scan, found, rows, &mut |row| {
+        while let Some(row) = scanned.next()? {
             out.push(row);
-            Ok(true)
-        })?;
-        Ok(scanned.map(|_| out))
+        }
+        Ok(Some(out))
     }
 
-    /// Calls `emit` with each row of [`Env::scan_match`] until it returns false, and says
-    /// whether it did not. `None` when the filter has another form.
-    pub(crate) fn scan_rows(
+    /// What a scan for the rows of [`Env::scan_match`] reads and tests. `None` when the filter
+    /// has another form.
+    pub(crate) fn scan_plan<'q>(
         &self,
-        scan: NodeScan<'_>,
+        scan: NodeScan<'q>,
         found: &MatchClause,
-        rows: &[Row],
-        emit: &mut dyn FnMut(Row) -> Result<bool, Error>,
-    ) -> Result<Option<bool>, Error> {
+    ) -> Result<Option<ScanPlan<'q>>, Error> {
         let mut compiler = Compiler::new(self, scan.slot);
         let Some(filter) = self.scan_filter(&mut compiler, &scan, found)? else {
             return Ok(None);
         };
-        let mut more = true;
-        self.scan(
-            &scan,
-            rows,
-            &compiler.tokens,
-            filter.as_ref(),
-            &mut |at, _| {
-                let mut row = at.row.clone();
-                set(&mut row, scan.slot, Datum::Node(at.node));
-                more = emit(row)?;
-                Ok(more)
-            },
-        )?;
-        Ok(Some(more))
+        Ok(Some(ScanPlan {
+            scan,
+            tokens: compiler.tokens,
+            filter,
+        }))
+    }
+
+    /// The rows of [`Env::scan_match`] from `rows` that `plan` scans for, read one at a time.
+    pub(crate) fn scan_rows<'q>(
+        &'q self,
+        plan: ScanPlan<'_>,
+        rows: Input<'q>,
+    ) -> Result<ScanRows<'q, 'a, T>, Error> {
+        let ScanPlan {
+            scan,
+            tokens,
+            filter,
+        } = plan;
+        let scanned = self.scanned(&scan, rows, Cow::Owned(tokens))?;
+        Ok(ScanRows {
+            slot: scan.slot,
+            filter,
+            scanned,
+            at: 0,
+        })
     }
 
     /// `MATCH` over `scan` fed straight into the plain projection after it, which reads only the
@@ -1683,6 +1663,258 @@ fn pred_reads(pred: &Pred, column: usize) -> bool {
         Pred::Not(operand) => pred_reads(operand, column),
         Pred::Logic(_, lhs, rhs) | Pred::Then(lhs, rhs) => {
             pred_reads(lhs, column) || pred_reads(rhs, column)
+        }
+    }
+}
+
+/// The rows a node scan reads from: those of a clause, or the one row a streamed match reads.
+pub(crate) enum Input<'r> {
+    Many(&'r [Row]),
+    One(Row),
+}
+
+impl Input<'_> {
+    fn rows(&self) -> &[Row] {
+        match self {
+            Self::Many(rows) => rows,
+            Self::One(row) => std::slice::from_ref(row),
+        }
+    }
+}
+
+/// The nodes of a node scan for each of its rows in turn, which [`Scanned::advance`] reads a
+/// chunk at a time.
+pub(crate) struct Scanned<'q, 'a, T: ReadTransaction> {
+    env: &'q Env<'a, T>,
+    tokens: Cow<'q, [Option<Token<PropertyKey>>]>,
+    rows: Input<'q>,
+    source: Source<'a>,
+    /// The chunk the scan stands at, as positions in the nodes of the source's row group.
+    pub(crate) chunk: std::ops::Range<usize>,
+}
+
+/// Where a node scan finds its nodes, and which row group it reads.
+pub(crate) enum Source<'a> {
+    Done,
+    /// The row groups of a label, or of every node, for a single row, read one at a time from
+    /// the group `next` on. `ids` are the nodes of `group`.
+    Groups {
+        label: Option<Token<Label>>,
+        next: Option<u64>,
+        ids: Vec<NodeId>,
+        group: Option<ScanGroup<'a>>,
+    },
+    /// The nodes `ids` for each row from `input` on. The row's scan stands at `start` in `ids`,
+    /// at the start of the `held`th row group it reads, which ends at `end` once the scan began
+    /// it. A scan for more than one row keeps the row groups it read in `groups` for the rows
+    /// after.
+    Listed {
+        ids: Ids<'a>,
+        input: usize,
+        start: usize,
+        held: usize,
+        end: Option<usize>,
+        groups: Vec<(ScanGroup<'a>, usize)>,
+    },
+}
+
+impl Source<'_> {
+    fn groups(label: Option<Token<Label>>) -> Self {
+        Self::Groups {
+            label,
+            next: Some(0),
+            ids: Vec::new(),
+            group: None,
+        }
+    }
+}
+
+/// The nodes of a scan for more than one row: a morsel's, or those listed for the scan.
+pub(crate) enum Ids<'a> {
+    Morsel(MorselNodes<'a>),
+    Listed(Vec<NodeId>),
+}
+
+impl std::ops::Deref for Ids<'_> {
+    type Target = [NodeId];
+
+    fn deref(&self) -> &[NodeId] {
+        match self {
+            Self::Morsel(ids) => ids,
+            Self::Listed(ids) => ids,
+        }
+    }
+}
+
+/// At most [`SCAN_STEPS`] nodes of one row group that a scan reads for one row.
+pub(crate) struct Chunk<'s, 'g> {
+    group: &'s ScanGroup<'g>,
+    nodes: &'s [NodeId],
+    row: &'s Row,
+    /// The position of the row among the rows of the scan.
+    pub(crate) input: usize,
+}
+
+impl<'a, T: ReadTransaction> Scanned<'_, 'a, T> {
+    /// Moves to the next chunk, reading its row group when it begins one, and counts its steps.
+    pub(crate) fn advance(&mut self) -> Result<Option<Chunk<'_, 'a>>, Error> {
+        if !self.step()? {
+            return Ok(None);
+        }
+        Ok(self.current())
+    }
+
+    /// The chunk the scan stands at, or `None` before the first.
+    pub(crate) fn current(&self) -> Option<Chunk<'_, 'a>> {
+        let rows = self.rows.rows();
+        match &self.source {
+            Source::Done => None,
+            Source::Groups { ids, group, .. } => group.as_ref().map(|group| Chunk {
+                group,
+                nodes: &ids[self.chunk.clone()],
+                row: &rows[0],
+                input: 0,
+            }),
+            Source::Listed {
+                ids,
+                input,
+                held,
+                end,
+                groups,
+                ..
+            } => end.map(|_| Chunk {
+                group: &groups[*held].0,
+                nodes: &ids[self.chunk.clone()],
+                row: &rows[*input],
+                input: *input,
+            }),
+        }
+    }
+
+    /// Moves to the next chunk, and says whether there was one.
+    pub(crate) fn step(&mut self) -> Result<bool, Error> {
+        let env = self.env;
+        let rows = self.rows.rows();
+        let chunk = &mut self.chunk;
+        let ids: &[NodeId] = match &mut self.source {
+            Source::Done => return Ok(false),
+            Source::Groups {
+                label,
+                next,
+                ids,
+                group,
+            } => loop {
+                if chunk.end < ids.len() {
+                    break ids;
+                }
+                let Some(from) = *next else {
+                    return Ok(false);
+                };
+                let Some((found, listed)) = env.tx.node_group(from, *label)? else {
+                    *next = None;
+                    return Ok(false);
+                };
+                *next = found.checked_add(1);
+                let Some(first) = listed.first() else {
+                    continue;
+                };
+                *group = Some(env.tx.scan_group(*first, &self.tokens)?);
+                *ids = listed;
+                *chunk = 0..0;
+            },
+            Source::Listed {
+                ids,
+                input,
+                start,
+                held,
+                end,
+                groups,
+            } => loop {
+                if let Some(at) = *end {
+                    if chunk.end < at {
+                        break &ids[..at];
+                    }
+                    *start = at;
+                    *held += 1;
+                    *end = None;
+                    continue;
+                }
+                if *input == rows.len() {
+                    return Ok(false);
+                }
+                let Some(first) = ids.get(*start) else {
+                    *input += 1;
+                    *start = 0;
+                    *held = 0;
+                    continue;
+                };
+                if groups.len() == *held {
+                    if rows.len() == 1 {
+                        groups.clear();
+                        *held = 0;
+                    }
+                    let in_group = crate::graph::row_group(*first);
+                    let at = *start
+                        + ids[*start..]
+                            .partition_point(|node| crate::graph::row_group(*node) == in_group);
+                    let group = env.tx.scan_nodes(*first, ids[at - 1], &self.tokens)?;
+                    groups.push((group, at));
+                }
+                *end = Some(groups[*held].1);
+                *chunk = *start..*start;
+            },
+        };
+        let from = chunk.end;
+        *chunk = from..ids.len().min(from + SCAN_STEPS);
+        if env.stops(steps(&ids[chunk.clone()])) {
+            return env.stopped();
+        }
+        Ok(true)
+    }
+}
+
+/// The node scan of a match whose filter compiles to tests on columns, with the columns it reads.
+pub(crate) struct ScanPlan<'q> {
+    scan: NodeScan<'q>,
+    tokens: Vec<Option<Token<PropertyKey>>>,
+    filter: Option<Pred>,
+}
+
+/// The rows of a match that a node scan answers, which [`ScanRows::next`] reads one at a time.
+pub(crate) struct ScanRows<'q, 'a, T: ReadTransaction> {
+    slot: Slot,
+    filter: Option<Pred>,
+    scanned: Scanned<'q, 'a, T>,
+    /// The position in the current chunk of the next node to test.
+    pub(crate) at: usize,
+}
+
+impl<T: ReadTransaction> ScanRows<'_, '_, T> {
+    /// The next row of the match, or `None` once there are no more.
+    pub(crate) fn next(&mut self) -> Result<Option<Row>, Error> {
+        loop {
+            if let Some(chunk) = self.scanned.current() {
+                let filter = self.filter.as_ref();
+                while let Some(node) = chunk.nodes.get(self.at) {
+                    self.at += 1;
+                    let at = At {
+                        group: chunk.group,
+                        node: *node,
+                        row: chunk.row,
+                    };
+                    if at.keeps(filter)? {
+                        #[cfg(test)]
+                        super::stream::produced();
+                        let mut row = chunk.row.clone();
+                        set(&mut row, self.slot, Datum::Node(*node));
+                        return Ok(Some(row));
+                    }
+                }
+            }
+            if !self.scanned.step()? {
+                return Ok(None);
+            }
+            self.at = 0;
         }
     }
 }

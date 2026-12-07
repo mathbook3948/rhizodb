@@ -20,6 +20,7 @@ use crate::storage::WriteTransaction;
 use crate::temporal::Clocks;
 
 use super::aggregate::Groups;
+use super::budget::result_row_bytes;
 use super::budget::row_bytes;
 use super::budget::rows_bytes;
 use super::compare::sort_order;
@@ -38,7 +39,7 @@ use super::eval::Row;
 use super::eval::set;
 use super::keys::KeyIndex;
 use super::keys::KeySet;
-use super::matcher::Emit;
+use super::matcher::Matches;
 use super::matcher::counted_nodes;
 use super::plan::Aggregate;
 use super::plan::CallClause;
@@ -60,6 +61,7 @@ use super::seek;
 use super::shape::Shape;
 use super::shape::admits;
 use super::shape::procedure_parameter;
+use super::stop::stopped;
 use super::update::Graveyard;
 use super::update::Writer;
 
@@ -144,9 +146,11 @@ pub(crate) fn read_program<T: ReadTransaction>(
     )
     .with_holds(&program.holds);
     env.check_closed(&program.closed)?;
-    let rows = run(program, |clauses, rows| {
-        read(&env, &clauses.iter().collect::<Vec<_>>(), rows)
-    })?;
+    let rows = run(
+        program,
+        |clauses, rows| read(&env, &clauses.iter().collect::<Vec<_>>(), rows),
+        |clauses, rows, output| env.finish_match(clauses, rows, output),
+    )?;
     now.stop.check()?;
     materialize(&env, &graveyard, &program.columns, rows)
 }
@@ -178,7 +182,11 @@ pub(crate) fn run_write<W: WriteTransaction>(
         holds: &program.holds,
         caches: Caches::default(),
     };
-    let rows = run(program, |clauses, rows| writer.step(clauses, rows))?;
+    let rows = run(
+        program,
+        |clauses, rows| writer.step(clauses, rows),
+        |_, rows, _| Ok(Err(rows)),
+    )?;
     for node in &graveyard.deleted_nodes {
         tx.ensure_detached(*node)?;
     }
@@ -187,16 +195,30 @@ pub(crate) fn run_write<W: WriteTransaction>(
     materialize(&env, &graveyard, &program.columns, rows)
 }
 
+type Outputs = Result<Vec<Vec<Datum>>, Vec<Row>>;
+
+type Finishing<'c> = (&'c MatchClause, &'c [(Expr, Slot)]);
+
 fn run<C>(
     program: &Program<C>,
     mut apply: impl FnMut(&[C], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
+    mut finish: impl FnMut(&[C], Vec<Row>, &[Slot]) -> Result<Outputs, Error>,
 ) -> Result<Vec<Vec<Datum>>, Error> {
     let mut results = Vec::new();
-    for part in &program.parts {
+    'parts: for part in &program.parts {
         let mut part_rows = Vec::new();
         let mut rows = vec![vec![Datum::Null; program.slot_count]];
         let mut clauses = part.clauses.as_slice();
         while !clauses.is_empty() {
+            if !part.output.is_empty() {
+                match finish(clauses, rows, &part.output)? {
+                    Ok(outputs) => {
+                        results.push(outputs);
+                        continue 'parts;
+                    }
+                    Err(back) => rows = back,
+                }
+            }
             let (next, applied) = apply(clauses, rows)?;
             rows = next;
             clauses = clauses.get(applied.max(1)..).unwrap_or_default();
@@ -217,18 +239,21 @@ fn run<C>(
                 }
             })
             .collect();
+        let mut taken: Vec<Datum> = Vec::with_capacity(part.output.len());
         for mut row in rows {
-            let mut values: Vec<Datum> = Vec::with_capacity(part.output.len());
             for (slot, earlier) in part.output.iter().zip(&earlier) {
                 let value = match earlier {
-                    Some(earlier) => values[*earlier].clone(),
+                    Some(earlier) => taken[*earlier].clone(),
                     None => row
                         .get_mut(*slot)
                         .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null)),
                 };
-                values.push(value);
+                taken.push(value);
             }
-            part_rows.push(values);
+            row.clear();
+            row.append(&mut taken);
+            row.shrink_to_fit();
+            part_rows.push(row);
         }
         results.push(part_rows);
     }
@@ -375,7 +400,7 @@ fn materialize<T: ReadTransaction>(
     rows: Vec<Vec<Datum>>,
 ) -> Result<QueryResult, Error> {
     env.charge(rows.iter().fold(0, |bytes: usize, row| {
-        bytes.saturating_add(row_bytes(row, false))
+        bytes.saturating_add(result_row_bytes(row))
     }))?;
     let rows = rows
         .into_iter()
@@ -389,7 +414,7 @@ fn materialize<T: ReadTransaction>(
     Ok(QueryResult::new(columns.to_vec(), rows))
 }
 
-impl<T: ReadTransaction> Env<'_, T> {
+impl<'e, T: ReadTransaction> Env<'e, T> {
     /// Applies the first of `clauses`, the rest of the pipeline, and the clauses after it that
     /// it feeds without collecting rows between them: a projection that a match feeds, which
     /// aggregates each match or reads it from a scan, or the run that [`Env::streamed`] takes
@@ -723,23 +748,22 @@ impl<T: ReadTransaction> Env<'_, T> {
     fn call_procedure(&self, call: &CallClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
         for row in rows {
-            self.call_row(call, row, &mut |next| {
+            let mut called = self.call_rows(call, row)?;
+            while let Some(next) = called.next()? {
                 self.hold(&next)?;
                 out.push(next);
-                Ok(true)
-            })?;
+            }
         }
         Ok(out)
     }
 
-    /// Calls `emit` with each row a procedure call gives for `row`, until it returns false, and
-    /// says whether it did not.
-    pub(crate) fn call_row(
-        &self,
-        call: &CallClause,
+    /// The rows a procedure call gives for `row`, read one at a time. The procedure runs here,
+    /// and its rows are checked and filtered as they are read.
+    pub(crate) fn call_rows<'s>(
+        &'s self,
+        call: &'s CallClause,
         row: Row,
-        emit: &mut dyn FnMut(Row) -> Result<bool, Error>,
-    ) -> Result<bool, Error> {
+    ) -> Result<CallRows<'s, 'e, T>, Error> {
         let signature = call.callee.signature();
         let mut args = Vec::new();
         for (arg, (parameter, accepts)) in call.args.iter().zip(&signature.parameters) {
@@ -765,39 +789,13 @@ impl<T: ReadTransaction> Env<'_, T> {
             Callee::Host(procedure) => self.call_host(procedure, args)?,
             Callee::Builtin(builtin) => builtin.call(self.tx, &args)?,
         };
-        if signature.outputs.is_empty() {
-            return emit(row);
-        }
-        for result in results {
-            if self.stops(1) {
-                return self.stopped();
-            }
-            if result.len() != signature.outputs.len() {
-                return Err(Error::new(
-                    ErrorKind::ProcedureFailed,
-                    format!(
-                        "procedure `{}` returned a row of {} values for {} outputs",
-                        signature.name,
-                        result.len(),
-                        signature.outputs.len()
-                    ),
-                ));
-            }
-            let mut next = row.clone();
-            for (index, slot) in &call.yields {
-                if let Some(value) = result.get(*index) {
-                    set(&mut next, *slot, value.clone());
-                }
-            }
-            let keep = match &call.filter {
-                Some(filter) => self.predicate(filter, &next)?,
-                None => true,
-            };
-            if keep && !emit(next)? {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        Ok(CallRows {
+            env: self,
+            call,
+            whole: signature.outputs.is_empty(),
+            row: Some(row),
+            results: results.into_iter(),
+        })
     }
 
     fn call_host(&self, procedure: &Procedure, args: Vec<Datum>) -> Result<Vec<Vec<Datum>>, Error> {
@@ -839,53 +837,135 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(rows)
     }
 
+    /// The values of `output` in each row that `clauses` give from `rows`, when they are the
+    /// last two of a pipeline: a match that seeks its start, and a plain projection without
+    /// `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter. Each match is projected in one row
+    /// reused for every match, so no matched row is copied whole and held until the projection
+    /// reads it. Gives `rows` back when the clauses have another form, when a scan or a split
+    /// across threads reads the match better, or when the run fails with an error that applying
+    /// the clauses in turn might raise differently.
+    pub(crate) fn finish_match(
+        &self,
+        clauses: &[ReadClause],
+        rows: Vec<Row>,
+        output: &[Slot],
+    ) -> Result<Outputs, Error> {
+        let Some((found, items)) = self.finished_by_match(clauses)? else {
+            return Ok(Err(rows));
+        };
+        let held = self.held.get();
+        let mut scratch = Row::new();
+        let mut outputs = Vec::new();
+        let mut each = |matched: &Row| {
+            #[cfg(test)]
+            super::stream::projected();
+            scratch.clone_from(matched);
+            for (expr, slot) in items {
+                let value = self.eval(expr, &scratch)?;
+                set(&mut scratch, *slot, value);
+            }
+            let values: Vec<Datum> = output
+                .iter()
+                .map(|slot| scratch.get(*slot).cloned().unwrap_or(Datum::Null))
+                .collect();
+            self.hold(&values)?;
+            outputs.push(values);
+            Ok(())
+        };
+        let ran = rows.iter().try_for_each(|row| {
+            let mut matched = self.match_rows(found, row.clone())?;
+            while matched.visit_next(&mut each)? {}
+            Ok(())
+        });
+        match ran {
+            Ok(()) => Ok(Ok(outputs)),
+            Err(error) if stopped(&error) => Err(error),
+            Err(_) => {
+                self.held.set(held);
+                Ok(Err(rows))
+            }
+        }
+    }
+
+    fn finished_by_match<'c>(
+        &self,
+        clauses: &'c [ReadClause],
+    ) -> Result<Option<Finishing<'c>>, Error> {
+        let [ReadClause::Match(found), ReadClause::Project(projection)] = clauses else {
+            return Ok(None);
+        };
+        let Items::Plain(items) = &projection.items else {
+            return Ok(None);
+        };
+        if found.optional
+            || projection.distinct
+            || !projection.order_by.is_empty()
+            || projection.skip.is_some()
+            || projection.limit.is_some()
+            || projection.filter.is_some()
+            || !self.streams()
+            || self.morsel.is_some()
+        {
+            return Ok(None);
+        }
+        let seeks = match (&found.by_id, found.patterns.first()) {
+            (Some(_), _) => true,
+            (None, Some(part)) => self.seek_possible(part)?,
+            (None, None) => false,
+        };
+        if !seeks || self.node_scan(found)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some((found, items)))
+    }
+
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
         for row in rows {
-            self.match_row(found, row, &mut |matched| {
-                self.hold(matched)?;
-                out.push(matched.clone());
-                Ok(true)
-            })?;
+            let mut matched = self.match_rows(found, row)?;
+            while let Some(row) = matched.next()? {
+                self.hold(&row)?;
+                out.push(row);
+            }
         }
         Ok(out)
     }
 
-    /// Calls `emit` with each row that `found` gives for `row`, until it returns false, and
-    /// says whether it did not.
-    pub(crate) fn match_row(
-        &self,
-        found: &MatchClause,
+    /// The rows that `found` gives for `row`, read one at a time.
+    pub(crate) fn match_rows<'s>(
+        &'s self,
+        found: &'s MatchClause,
         mut row: Row,
-        emit: &mut Emit<'_>,
-    ) -> Result<bool, Error> {
-        let mut emitted = false;
-        let mut counted = |matched: &Row| {
-            emitted = true;
-            emit(matched)
+    ) -> Result<RowMatches<'s, 'e, T>, Error> {
+        let source = match self.match_by_id(found, &mut row)? {
+            Some(source) => source,
+            None => Found::Search {
+                matches: self.matches(&found.patterns, kept_for(found, &mut row)),
+                filter: found.filter.as_ref(),
+            },
         };
-        let more = match self.match_by_id(found, &mut row, &mut counted)? {
-            Some(more) => more,
-            None => self.match_filtered(found, &row, &mut counted)?,
-        };
-        if found.optional && !emitted {
+        let unmatched = found.optional.then(|| {
             for slot in &found.introduced {
                 set(&mut row, *slot, Datum::Null);
             }
-            return emit(&row);
-        }
-        Ok(more)
+            row
+        });
+        Ok(RowMatches {
+            env: self,
+            source,
+            unmatched,
+        })
     }
 
-    /// [`Env::match_row`] through the ID lookup of `found`, or `None` when it has none or its
-    /// value fails, so the patterns of `found` match as written.
+    /// Where [`Env::match_rows`] finds its rows through the ID lookup of `found`, with the
+    /// filter they pass, or `None` when it has none or its value fails, so the patterns of
+    /// `found` match as written.
     #[inline(never)]
-    pub(crate) fn match_by_id(
-        &self,
-        found: &MatchClause,
+    pub(crate) fn match_by_id<'s>(
+        &'s self,
+        found: &'s MatchClause,
         row: &mut Row,
-        emit: &mut Emit<'_>,
-    ) -> Result<Option<bool>, Error> {
+    ) -> Result<Option<Found<'s, 'e, T>>, Error> {
         let Some(by_id) = found.by_id.as_deref() else {
             return Ok(None);
         };
@@ -893,7 +973,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             return Ok(None);
         };
         let (Some(id), [part]) = (seek::id(&value), by_id.clause.patterns.as_slice()) else {
-            return Ok(Some(true));
+            return Ok(Some(Found::Done));
         };
         let id = NodeId(id);
         set(row, part.start.slot, Datum::Node(id));
@@ -907,30 +987,13 @@ impl<T: ReadTransaction> Env<'_, T> {
                     Some(filter) => self.predicate(filter, row)?,
                     None => true,
                 };
-            if kept {
-                return emit(row).map(Some);
-            }
-            return Ok(Some(true));
+            return Ok(Some(Found::One(kept.then(|| kept_for(found, row)))));
         }
-        self.match_filtered(&by_id.clause, row, emit).map(Some)
-    }
-
-    fn match_filtered(
-        &self,
-        found: &MatchClause,
-        row: &Row,
-        emit: &mut Emit<'_>,
-    ) -> Result<bool, Error> {
-        let mut more = true;
-        self.match_patterns(&found.patterns, row, &mut |matched| {
-            let keep = match &found.filter {
-                Some(filter) => self.predicate(filter, matched)?,
-                None => true,
-            };
-            more = !keep || emit(matched)?;
-            Ok(more)
-        })?;
-        Ok(more)
+        let matches = self.matches(&by_id.clause.patterns, kept_for(found, row));
+        Ok(Some(Found::Search {
+            matches,
+            filter: by_id.clause.filter.as_ref(),
+        }))
     }
 
     fn project(&self, projection: &Projection, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
@@ -1234,5 +1297,155 @@ impl<T: ReadTransaction> Env<'_, T> {
             end: record.target,
             properties: self.map_value(self.property_map(&record.properties)?, graveyard)?,
         })
+    }
+}
+
+/// The rows a procedure call gives for one row, which [`CallRows::next`] reads one at a time.
+pub(crate) struct CallRows<'s, 'e, T: ReadTransaction> {
+    env: &'s Env<'e, T>,
+    call: &'s CallClause,
+    /// Whether the procedure has no outputs, so the call gives the row itself once.
+    pub(crate) whole: bool,
+    /// The row the call extends, until the call gives no more rows.
+    pub(crate) row: Option<Row>,
+    results: std::vec::IntoIter<Vec<Datum>>,
+}
+
+impl<T: ReadTransaction> CallRows<'_, '_, T> {
+    /// The next row of the call, or `None` once there are no more.
+    pub(crate) fn next(&mut self) -> Result<Option<Row>, Error> {
+        if self.whole {
+            return Ok(self.row.take());
+        }
+        let Some(row) = &self.row else {
+            return Ok(None);
+        };
+        let env = self.env;
+        let call = self.call;
+        let signature = call.callee.signature();
+        for result in self.results.by_ref() {
+            if env.stops(1) {
+                return env.stopped();
+            }
+            if result.len() != signature.outputs.len() {
+                return Err(Error::new(
+                    ErrorKind::ProcedureFailed,
+                    format!(
+                        "procedure `{}` returned a row of {} values for {} outputs",
+                        signature.name,
+                        result.len(),
+                        signature.outputs.len()
+                    ),
+                ));
+            }
+            let mut next = row.clone();
+            for (index, slot) in &call.yields {
+                if let Some(value) = result.get(*index) {
+                    set(&mut next, *slot, value.clone());
+                }
+            }
+            let keep = match &call.filter {
+                Some(filter) => env.predicate(filter, &next)?,
+                None => true,
+            };
+            if keep {
+                return Ok(Some(next));
+            }
+        }
+        self.row = None;
+        Ok(None)
+    }
+}
+
+/// The rows a match clause gives for one row, read one at a time.
+pub(crate) struct RowMatches<'s, 'e, T: ReadTransaction> {
+    env: &'s Env<'e, T>,
+    source: Found<'s, 'e, T>,
+    /// The row with the clause's variables null, which an optional match gives when it matches
+    /// nothing.
+    pub(crate) unmatched: Option<Row>,
+}
+
+/// Where the rows of a match clause come from.
+pub(crate) enum Found<'s, 'e, T: ReadTransaction> {
+    Done,
+    /// The row of an ID lookup that needs no search, until it is read.
+    One(Option<Row>),
+    /// A search, whose matches must pass `filter`.
+    Search {
+        matches: Matches<'s, 'e, T>,
+        filter: Option<&'s Expr>,
+    },
+}
+
+impl<T: ReadTransaction> RowMatches<'_, '_, T> {
+    /// Calls `visit` with the next row of the match without copying the row a search holds,
+    /// and says whether there was one.
+    pub(crate) fn visit_next(
+        &mut self,
+        visit: &mut dyn FnMut(&Row) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        match &mut self.source {
+            Found::Done => {}
+            Found::One(row) => {
+                if let Some(row) = row.take() {
+                    self.unmatched = None;
+                    visit(&row)?;
+                    return Ok(true);
+                }
+            }
+            Found::Search { matches, filter } => {
+                let (env, filter) = (self.env, *filter);
+                if let Some(matched) = matches.next_kept(&mut |matched| match filter {
+                    Some(filter) => env.predicate(filter, matched),
+                    None => Ok(true),
+                })? {
+                    visit(matched)?;
+                    self.unmatched = None;
+                    return Ok(true);
+                }
+            }
+        }
+        self.source = Found::Done;
+        match self.unmatched.take() {
+            Some(row) => {
+                visit(&row)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// The next row of the match, or `None` once there are no more.
+    pub(crate) fn next(&mut self) -> Result<Option<Row>, Error> {
+        let found = match &mut self.source {
+            Found::Done => None,
+            Found::One(row) => row.take(),
+            Found::Search { matches, filter } => {
+                let (env, filter) = (self.env, *filter);
+                matches
+                    .next_kept(&mut |matched| match filter {
+                        Some(filter) => env.predicate(filter, matched),
+                        None => Ok(true),
+                    })?
+                    .cloned()
+            }
+        };
+        if found.is_some() {
+            self.unmatched = None;
+            return Ok(found);
+        }
+        self.source = Found::Done;
+        Ok(self.unmatched.take())
+    }
+}
+
+/// The row a search for `found` extends: `row` itself, or a copy when an optional match keeps
+/// `row` to give when it matches nothing.
+pub(crate) fn kept_for(found: &MatchClause, row: &mut Row) -> Row {
+    if found.optional {
+        row.clone()
+    } else {
+        std::mem::take(row)
     }
 }

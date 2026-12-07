@@ -9,6 +9,10 @@ The executor applied each clause to every row before the next clause began, so `
 ## Decisions
 
 - A run of read clauses that ends at the last projection with a `LIMIT` or an aggregate before a table-wise `CALL` streams, passing each row on to the next clause as it comes.
+- A match that seeks its start and the plain projection without `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter that ends the pipeline after it project each match into one row reused for every match and keep only the output values, so a short traversal neither copies each matched row whole nor holds it until the projection reads it.
+- Such a match and projection start over with each clause applied in turn on any error but a stop, as a streamed run does, since projecting each match as it comes may raise an item error before a later match fails.
+- Such a match and projection count the output values of each match against the budget, which is what they hold, and not the matched rows, which they never keep.
+- The output values of a pipeline's rows reuse each row's own buffer, cut down to the values, so the result counts exactly what its rows hold.
 - The run stops at any updating clause, so a write before a `LIMIT` applies to every row it would have applied to, and only the read clauses after it stream.
 - A projection with `ORDER BY` or an aggregate holds what it needs until its input ends and then passes its rows on, and an aggregate holds one state per group.
 - A projection with `ORDER BY` evaluates the sort keys of each row as it arrives and, under a `LIMIT`, holds only the `SKIP` plus `LIMIT` rows that rank first so far in a bounded heap.
@@ -37,7 +41,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A query split across threads that raises the budget error runs again on one thread and gives that run's outcome, since a split may hold rows that one thread streams.
 - A split that holds fewer rows than one thread can give the outcome of applying the clauses in turn where one thread raises the budget error first.
 - A query stops once `Database::interrupt` is called after it started or once `OpenOptions::max_query_time` passes, and it looks every few thousand steps of work: each row a clause reads outside a streamed run, or the clause when it reads none, each row an updating clause writes, the steps of a match, the rows of a scan, the relationships of a fold, the items of `UNWIND` and of list expressions, the rows a procedure returns, and each value of a host procedure's rows as the query reads them in, so a stop while it reads them in skips the rest.
-- A streamed run holds at most 32 clauses and counts the work of each row it reads, so a longer chain of clauses runs in turn and counts each row of each clause.
+- A streamed run counts a step for each clause each row reaches, as applying the clauses in turn counts each row each clause reads, so a run of any length stops within a step of an interrupt.
+- A streamed run takes any number of clauses, so a long run still stops at its `LIMIT` and an aggregate at its end holds its groups rather than its input.
 - A function or operator that builds or reads a long list or string, such as `range`, `tail`, a slice, `+`, `IN`, `split`, `replace`, or `toLower`, does it a few thousand items or a few hundred KiB at a time and looks between the parts, and a short one runs in one go.
 - `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.

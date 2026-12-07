@@ -278,3 +278,19 @@ fn a_sort_counts_a_key_that_names_a_column_of_its_rows_once() {
         }
     }
 }
+
+#[test]
+fn an_aggregate_over_a_long_run_of_clauses_holds_its_groups_rather_than_its_input() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    let withs = " WITH i WHERE i > 0".repeat(100);
+    let rows = db
+        .execute(
+            &format!("UNWIND range(1, 200000) AS i{withs} RETURN count(*)"),
+            &none(),
+        )
+        .unwrap();
+    assert_eq!(rows.rows(), [vec![rhizodb::Value::Integer(200_000)]]);
+}

@@ -9,6 +9,16 @@ use std::hash::Hasher;
 /// at most about 9 KiB.
 pub(crate) const BUDGET: usize = 8 << 20;
 
+/// How many bytes of committed node meta the readers of one graph share between statements. A
+/// group's node meta chunk takes at most about 9 KiB for 4096 nodes, so this holds the meta of a
+/// few hundred thousand nodes.
+pub(crate) const SHARED_META_BUDGET: usize = 1 << 20;
+
+/// How many bytes of committed property column segments the readers of one graph share between
+/// statements. A segment part takes from a few hundred bytes to a few KiB, so this holds a few
+/// thousand of them.
+pub(crate) const SHARED_PARTS_BUDGET: usize = 4 << 20;
+
 /// What a cached value costs to hold, in bytes, besides its entry.
 pub(crate) trait Weigh {
     fn weight(&self) -> usize;
@@ -92,6 +102,12 @@ impl<K: Copy + Eq + Hash, V: Weigh> Budgeted<K, V> {
             .value
     }
 
+    pub(crate) fn remove(&mut self, key: &K) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes -= old.weight;
+        }
+    }
+
     fn shrink(&mut self, to: usize) {
         let mut by_use: Vec<(u64, K, usize)> = self
             .entries
@@ -109,7 +125,8 @@ impl<K: Copy + Eq + Hash, V: Weigh> Budgeted<K, V> {
     }
 }
 
-/// Mixes the integer fields of a key, which are group numbers and tokens.
+/// Mixes the integer fields of a key, such as group numbers, tokens, and element IDs, all of
+/// which the database assigns rather than a query's text or parameters.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct KeyHasher(u64);
 
@@ -126,6 +143,10 @@ impl Hasher for KeyHasher {
 
     fn write_u32(&mut self, value: u32) {
         self.write_u64(u64::from(value));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
     }
 
     fn write_u64(&mut self, value: u64) {

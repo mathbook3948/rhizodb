@@ -16,10 +16,10 @@ use std::io::BufRead;
 use std::io::BufReader;
 use std::io::Write;
 use std::path::Path;
+use std::process::Child;
 use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
-use std::time::Instant;
 
 use rhizodb::Database;
 use rhizodb::IndexTarget;
@@ -370,34 +370,10 @@ fn probe_mode(files: &BTreeMap<String, Vec<u8>>, mode: &str, built: &Built) -> O
     for (name, bytes) in files {
         std::fs::write(directory.path().join(name), bytes).unwrap();
     }
-    let started = Instant::now();
-    let mut child = Command::new("sh")
-        .args([
-            "-c",
-            "ulimit -v 4000000; exec \"$0\" damage_hunt_child --exact --ignored --nocapture",
-        ])
-        .arg(std::env::current_exe().unwrap())
-        .env(DIRECTORY_ENV, directory.path())
-        .env(ROLE_ENV, format!("probe:{mode}"))
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if started.elapsed() > LIMIT {
-            child.kill().ok();
-            child.wait().ok();
-            return Some(format!("{mode}: HANG past {LIMIT:?}"));
-        }
-        std::thread::sleep(Duration::from_millis(5));
+    let Some((status, out, err)) = finish_within(&mut probe_child(directory.path(), mode), LIMIT)
+    else {
+        return Some(format!("{mode}: HANG past {LIMIT:?}"));
     };
-    let mut out = String::new();
-    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut out).unwrap();
-    let mut err = String::new();
-    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err).unwrap();
     if !status.success() {
         let tail: String = err
             .lines()
@@ -472,6 +448,40 @@ fn probe_mode(files: &BTreeMap<String, Vec<u8>>, mode: &str, built: &Built) -> O
         eprintln!("NOTE {mode}: check passed but a read failed: {read}");
     }
     None
+}
+
+/// Starts the child that probes the damaged copy in `directory` in `mode`, under a shell that caps
+/// its address space at about 4 GB, so damage that makes an open allocate without bound fails the
+/// child rather than the machine.
+#[cfg(unix)]
+fn probe_child(directory: &Path, mode: &str) -> Child {
+    Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -v 4000000; exec \"$0\" damage_hunt_child --exact --ignored --nocapture",
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .env(DIRECTORY_ENV, directory)
+        .env(ROLE_ENV, format!("probe:{mode}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Starts the child that probes the damaged copy in `directory` in `mode`. Windows has no `ulimit`
+/// for a native program, and a shell there costs tens of milliseconds a child, so it starts the
+/// test binary itself without a cap.
+#[cfg(not(unix))]
+fn probe_child(directory: &Path, mode: &str) -> Child {
+    Command::new(std::env::current_exe().unwrap())
+        .args(["damage_hunt_child", "--exact", "--ignored", "--nocapture"])
+        .env(DIRECTORY_ENV, directory)
+        .env(ROLE_ENV, format!("probe:{mode}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
 }
 
 fn hunt(shape: &str, trials: u64, seed: u64) -> Vec<String> {

@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::hash::BuildHasherDefault;
+use std::ops::RangeInclusive;
 
 use crate::storage::Peek;
 use crate::value::DecodeError;
 
 use super::GraphError;
+use super::budget::KeyHasher;
 use super::ids::NodeId;
 use super::ids::RelationshipId;
 use super::meta;
@@ -932,6 +936,76 @@ impl SlotRead {
             (Some(change), true, false) => Amended::new(Some(change)).finish(emit),
             _ => Ok(()),
         }
+    }
+}
+
+/// The segments a write transaction edits. A relationship it creates or deletes finds the
+/// edits of its two ends by hash, since a bulk load edits thousands of segments and finds one
+/// twice per relationship, and only reads of a node's segments and the commit walk them in order.
+#[derive(Debug, Default)]
+pub(crate) struct SegmentEdits {
+    at: HashMap<SegmentId, usize, BuildHasherDefault<KeyHasher>>,
+    ordered: BTreeMap<SegmentId, usize>,
+    edits: Vec<(SegmentId, SegmentEdit)>,
+}
+
+impl SegmentEdits {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.edits.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn contains_key(&self, id: &SegmentId) -> bool {
+        self.at.contains_key(id)
+    }
+
+    pub(crate) fn get(&self, id: &SegmentId) -> Option<&SegmentEdit> {
+        self.at.get(id).map(|at| &self.edits[*at].1)
+    }
+
+    /// The edit of `id`, made by `load` when the transaction has not edited it yet.
+    pub(crate) fn get_or_load<E>(
+        &mut self,
+        id: SegmentId,
+        load: impl FnOnce() -> Result<SegmentEdit, E>,
+    ) -> Result<&mut SegmentEdit, E> {
+        let at = match self.at.get(&id) {
+            Some(at) => *at,
+            None => {
+                let at = self.edits.len();
+                self.edits.push((id, load()?));
+                self.at.insert(id, at);
+                self.ordered.insert(id, at);
+                at
+            }
+        };
+        Ok(&mut self.edits[at].1)
+    }
+
+    /// The edits of the segments in `range`, in order.
+    pub(crate) fn range(
+        &self,
+        range: RangeInclusive<SegmentId>,
+    ) -> impl Iterator<Item = (&SegmentId, &SegmentEdit)> {
+        self.ordered
+            .range(range)
+            .map(|(id, at)| (id, &self.edits[*at].1))
+    }
+
+    #[cfg(test)]
+    /// Every edit, in segment order.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&SegmentId, &SegmentEdit)> {
+        self.ordered.iter().map(|(id, at)| (id, &self.edits[*at].1))
+    }
+
+    /// Takes every edit, in segment order, and leaves none.
+    pub(crate) fn take(&mut self) -> Vec<(SegmentId, SegmentEdit)> {
+        self.at.clear();
+        self.ordered.clear();
+        let mut edits = std::mem::take(&mut self.edits);
+        edits.sort_unstable_by_key(|(id, _)| *id);
+        edits
     }
 }
 

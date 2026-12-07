@@ -825,6 +825,7 @@ dependencies = [
  "twox-hash",
  "unicode-normalization",
  "unicode-segmentation",
+ "wait-timeout",
 ]
 
 [[package]]
