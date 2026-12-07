@@ -476,13 +476,24 @@ fn hunt(db: Database, seconds: u64) {
         );
         threads.push(thread::spawn(move || {
             let mut rng = Rng::new(seed ^ stream.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            let (mut runs, mut total, mut longest) = (0u64, Duration::ZERO, Duration::ZERO);
+            let mut stopped_at = None;
             while !stop.load(Ordering::Relaxed) {
+                let began = Instant::now();
                 if let Err(failure) = work(&db, &mut rng, &digests) {
                     failures.lock().unwrap().push(failure);
                     return;
                 }
+                let took = began.elapsed();
+                runs += 1;
+                total += took;
+                longest = longest.max(took);
+                if stop.load(Ordering::Relaxed) && stopped_at.is_none() {
+                    stopped_at = Some(took);
+                }
                 thread::sleep(pause);
             }
+            eprintln!("PROBE {} stream {stream}: {runs} runs, total {total:?}, longest {longest:?}, last {stopped_at:?}", std::thread::current().name().unwrap_or("?"));
         }));
     };
     for reader in 1..=READERS {
@@ -509,10 +520,13 @@ fn hunt(db: Database, seconds: u64) {
             version += 1;
         }
     }
+    let deadline_passed = Instant::now();
+    eprintln!("PROBE writer: {version} commits, overran deadline by {:?}", deadline_passed.saturating_duration_since(deadline));
     stop.store(true, Ordering::Relaxed);
     for thread in threads {
         thread.join().unwrap();
     }
+    eprintln!("PROBE joined {:?} after the writer stopped", deadline_passed.elapsed());
     let failures = failures.lock().unwrap();
     assert!(
         failures.is_empty(),

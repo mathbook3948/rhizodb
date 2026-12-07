@@ -1,0 +1,48 @@
+name: probe-windows
+
+on:
+  push:
+    branches: [claude/probe-windows-slow-1796619116]
+
+permissions:
+  contents: read
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  RHIZODB_TEST_SCALE: "100"
+
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: snapshot_oracle with timings
+        shell: bash
+        run: |
+          cargo test --release --package rhizodb --test snapshot_oracle --test isolation --test damage_hunt --no-run -q
+          s=$(date +%s)
+          cargo test --release --package rhizodb --test snapshot_oracle -- --include-ignored --nocapture 2>&1 | grep -E "PROBE|test |result" || true
+          echo "TIME snapshot_oracle all: $(( $(date +%s) - s )) s"
+      - name: each test alone
+        shell: bash
+        run: |
+          for spec in "isolation concurrent_transactions_in_memory_are_strictly_serializable" "isolation concurrent_transactions_on_a_file_are_strictly_serializable" "damage_hunt damaged_files_fail_with_documented_kinds_in_every_open_mode" "snapshot_oracle snapshots_in_memory_with_query_workers_match_the_model" "snapshot_oracle snapshots_on_a_file_with_query_workers_match_the_model" "snapshot_oracle snapshots_on_a_file_on_one_thread_match_the_model"; do
+            set -- $spec
+            s=$(date +%s%3N)
+            cargo test --release --package rhizodb --test "$1" -q -- --include-ignored --exact "$2" --nocapture 2>&1 | grep -E "PROBE|FAILED|panicked" || true
+            echo "TIME $1 $2: $(( $(date +%s%3N) - s )) ms"
+          done
