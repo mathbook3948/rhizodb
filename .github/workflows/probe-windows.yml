@@ -1,0 +1,80 @@
+name: probe-windows
+
+on:
+  push:
+    branches: [claude/project-thread-vovc5w]
+    paths: [.github/workflows/probe-windows.yml]
+
+permissions:
+  contents: read
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+  BINARIES: query_differential replication_kill damage_hunt memory_growth kill_recovery dump_round_trips backup
+
+jobs:
+  sync:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - shell: bash
+        run: |
+          cd probe/syncbench
+          cargo build --release -q
+          for dir in "$RUNNER_TEMP" "$(python -c 'import tempfile;print(tempfile.gettempdir())')"; do
+            echo "### $dir"
+            ./target/release/syncbench "$dir"
+          done
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Integration tests, system allocator
+        shell: bash
+        env:
+          RHIZODB_TEST_SCALE: "10"
+        run: |
+          args=(); for b in $BINARIES; do args+=(--test "$b"); done
+          cargo test --release --package rhizodb "${args[@]}" --no-run -q
+          for b in $BINARIES; do
+            s=$(date +%s%3N)
+            cargo test --release --package rhizodb --test "$b" -q -- --include-ignored > "out-$b.txt" 2>&1 || echo "$b FAILED"
+            echo "system $b: $(( $(date +%s%3N) - s )) ms" | tee -a timings.txt
+          done
+      - name: Integration tests, mimalloc
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          RHIZODB_TEST_SCALE: "10"
+          RUSTFLAGS: --cfg rhizodb_probe_mimalloc
+          CARGO_TARGET_DIR: target/mi
+        run: |
+          args=(); for b in $BINARIES; do args+=(--test "$b"); done
+          cargo test --release --package rhizodb "${args[@]}" --no-run -q
+          for b in $BINARIES; do
+            s=$(date +%s%3N)
+            cargo test --release --package rhizodb --test "$b" -q -- --include-ignored > "mi-$b.txt" 2>&1 || echo "$b FAILED"
+            echo "mimalloc $b: $(( $(date +%s%3N) - s )) ms" | tee -a timings.txt
+          done
+      - name: Results
+        if: always()
+        shell: bash
+        run: cat timings.txt || true

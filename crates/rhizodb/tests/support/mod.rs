@@ -5,6 +5,10 @@
 
 pub mod history;
 
+#[cfg(rhizodb_probe_mimalloc)]
+#[global_allocator]
+static PROBE_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::collections::BTreeMap;
 use std::io::Write;
 
