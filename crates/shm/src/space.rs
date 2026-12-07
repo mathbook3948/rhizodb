@@ -44,7 +44,8 @@ pub fn link_count(file: &File) -> io::Result<u64> {
 /// metadata needed to read it back, such as its length, but not its times, as `fdatasync` does,
 /// where the file system offers that, and everything where it does not. Either way the sync
 /// flushes the device's write cache as [`File::sync_all`] does. On Windows only a local NTFS
-/// volume offers it.
+/// volume offers it, and a driver that reports itself as one but refuses the data-only flush gets
+/// a full sync instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DataSync {
     data_alone: bool,
@@ -324,15 +325,19 @@ mod sys {
             .open(directory)?
             .sync_all();
         match flushed {
-            Err(error)
-                if [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED]
-                    .map(|code| Some(code as i32))
-                    .contains(&error.raw_os_error()) =>
-            {
-                Ok(())
-            }
+            Err(error) if unsupported(&error) => Ok(()),
             flushed => flushed,
         }
+    }
+
+    fn unsupported(error: &io::Error) -> bool {
+        [
+            ERROR_INVALID_FUNCTION,
+            ERROR_INVALID_PARAMETER,
+            ERROR_NOT_SUPPORTED,
+        ]
+        .map(|code| Some(code as i32))
+        .contains(&error.raw_os_error())
     }
 
     pub(super) fn syncs_data_alone(file: &File) -> bool {
@@ -359,7 +364,10 @@ mod sys {
         }
         // SAFETY: the call only maps a status code to an error code.
         let code = unsafe { RtlNtStatusToDosError(flushed) };
-        Err(io::Error::from_raw_os_error(code as i32))
+        match io::Error::from_raw_os_error(code as i32) {
+            error if unsupported(&error) => file.sync_all(),
+            error => Err(error),
+        }
     }
 
     pub(super) fn file_id(file: &File) -> io::Result<FileId> {
