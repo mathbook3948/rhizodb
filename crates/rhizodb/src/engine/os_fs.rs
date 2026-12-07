@@ -17,6 +17,8 @@ use super::block_file::BlockFile;
 use super::block_file::BlockSize;
 use super::block_file::FileSystem;
 #[cfg(any(target_os = "linux", target_os = "android"))]
+use super::block_file::RangeLockHeldError;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 use super::session::SLOTS;
 use super::session::SideFile;
 use super::session::SideLock;
@@ -243,11 +245,7 @@ fn held_by_others(file: &File, at: u64, len: u64, kind: Lock) -> io::Result<bool
 // Not WouldBlock, which an open with multi-process access takes for a creator of the file and waits out.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn forwarded_reader() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::ResourceBusy,
-        "a reader holds the database file through a mount that forwards its whole-file lock as a \
-         range lock, such as an SMB or NFS mount",
-    )
+    io::Error::new(io::ErrorKind::ResourceBusy, RangeLockHeldError)
 }
 
 #[cfg(unix)]
@@ -476,7 +474,13 @@ impl FileSystem for OsFs {
 impl OsFile {
     /// Locks the file for this handle alone, failing where the file system has no locks.
     pub(crate) fn lock_or_refuse_where_unsupported(&self) -> io::Result<()> {
-        lock_patiently(|| self.file.try_lock())
+        lock_patiently(|| self.file.try_lock())?;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if let Err(error) = self.mark_writer(WRITER_BYTE) {
+            let _ = self.file.unlock();
+            return Err(error);
+        }
+        Ok(())
     }
 
     // ast-grep-ignore

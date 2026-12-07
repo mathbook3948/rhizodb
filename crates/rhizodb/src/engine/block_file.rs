@@ -43,6 +43,23 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
+/// The reason an open that writes is refused when a range lock of another process keeps it from
+/// marking itself a writer, as the whole-file lock of a reader that a mount forwards as a range
+/// lock does, which an open that waits for the creator of a new file never waits for.
+#[derive(Debug)]
+pub(crate) struct RangeLockHeldError;
+
+impl fmt::Display for RangeLockHeldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(
+            "another process holds a range lock on the database file, as a reader through a mount \
+             that forwards its whole-file lock as one, such as an SMB or NFS mount, does",
+        )
+    }
+}
+
+impl std::error::Error for RangeLockHeldError {}
+
 /// A file read and written in whole blocks of one fixed size, addressed by block number.
 pub(crate) trait BlockFile: Send + Sync + fmt::Debug {
     /// Fills `buffer`, which holds whole blocks, with the blocks from `first` on, and fails

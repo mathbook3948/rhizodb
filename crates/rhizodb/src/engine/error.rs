@@ -2,6 +2,7 @@ use std::error::Error;
 use std::fmt;
 use std::io;
 
+use super::block_file::RangeLockHeldError;
 use super::changes::EpochId;
 use crate::error::ErrorKind;
 use crate::storage::StorageError;
@@ -132,7 +133,8 @@ impl From<EngineError> for StorageError {
             StorageError::of_kind(refusal.kind, error)
         } else if error.is_corrupt() {
             StorageError::corrupt(error)
-        } else if matches!(&error, EngineError::Io(io) if matches!(io.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::ResourceBusy))
+        } else if matches!(&error, EngineError::Io(io) if io.kind() == io::ErrorKind::WouldBlock
+            || io.get_ref().is_some_and(|inner| inner.is::<RangeLockHeldError>()))
         {
             StorageError::of_kind(ErrorKind::DatabaseAlreadyOpen, error)
         } else if matches!(&error, EngineError::ReadOnly(_)) {
