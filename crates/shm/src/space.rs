@@ -325,12 +325,18 @@ mod sys {
             .open(directory)?
             .sync_all();
         match flushed {
-            Err(error) if unsupported(&error) => Ok(()),
+            Err(error)
+                if [ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED]
+                    .map(|code| Some(code as i32))
+                    .contains(&error.raw_os_error()) =>
+            {
+                Ok(())
+            }
             flushed => flushed,
         }
     }
 
-    fn unsupported(error: &io::Error) -> bool {
+    fn refuses_data_alone(error: &io::Error) -> bool {
         [
             ERROR_INVALID_FUNCTION,
             ERROR_INVALID_PARAMETER,
@@ -365,7 +371,7 @@ mod sys {
         // SAFETY: the call only maps a status code to an error code.
         let code = unsafe { RtlNtStatusToDosError(flushed) };
         match io::Error::from_raw_os_error(code as i32) {
-            error if unsupported(&error) => file.sync_all(),
+            error if refuses_data_alone(&error) => file.sync_all(),
             error => Err(error),
         }
     }
