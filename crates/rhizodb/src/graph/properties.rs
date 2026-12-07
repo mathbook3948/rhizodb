@@ -274,10 +274,10 @@ impl<T: ReadTransaction> GraphTx<T> {
 
     fn learned_deltas(&self, group: u64) -> Result<Deltas, GraphError> {
         let deltas = self.load_deltas(group)?;
-        if let Some((at, counts)) = self.committed_groups()
-            && let Ok(mut counts) = counts.try_lock()
+        if let Some((at, states)) = self.committed_groups()
+            && let Ok(mut states) = states.try_lock()
         {
-            counts.learn(group, at, deltas.len());
+            states.learn(group, at, deltas.len());
         }
         Ok(deltas)
     }
@@ -294,11 +294,11 @@ impl<T: ReadTransaction> GraphTx<T> {
             }
             Some(_) => None,
             None => match self.committed_groups() {
-                Some((at, counts)) => {
-                    let known = counts
+                Some((at, states)) => {
+                    let known = states
                         .try_lock()
                         .ok()
-                        .and_then(|counts| counts.at(group, at));
+                        .and_then(|states| states.at(group, at));
                     match known {
                         Some(0) => Some(Cached::Loaded(Deltas::new())),
                         Some(_) => Some(Cached::Probed((slot, self.probe_delta(group, slot)?))),
@@ -1313,7 +1313,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             let cached = self
                 .committed
                 .as_ref()
-                .and_then(|counts| lock(counts).newest(group));
+                .and_then(|states| lock(states).newest(group));
             let deltas = match cached {
                 Some(deltas) => deltas,
                 None => self.count_deltas(group)?,

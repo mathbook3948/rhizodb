@@ -6,7 +6,9 @@
 //! snapshot is at or past the floor and the group's last recorded change is at or before both
 //! its snapshot and the one the meta was loaded in. Another process's commits reach this one only
 //! through a catch-up that a reader follows by starting the states over at the position it then
-//! reads, as the column delta counts beside them do.
+//! reads, as the column delta counts beside them do. A commit without a position and work
+//! outside graph transactions follow the same protocol, which the `delta_counts` model explores,
+//! so this model leaves them out.
 
 use shuttle::sync::Arc;
 use shuttle::sync::Mutex;

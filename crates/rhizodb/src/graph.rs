@@ -354,8 +354,7 @@ pub(crate) type SharedGroupStates = Mutex<GroupStates>;
 #[derive(Debug)]
 pub(crate) struct GroupStates {
     floor: Option<u64>,
-    groups: BTreeMap<u64, Counted>,
-    meta_changed: BTreeMap<u64, Option<u64>>,
+    groups: BTreeMap<u64, GroupState>,
     meta: Budgeted<u64, LoadedAt>,
     outside: usize,
 }
@@ -372,10 +371,11 @@ impl Weigh for LoadedAt {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Counted {
-    changed: Option<u64>,
+#[derive(Clone, Copy, Debug, Default)]
+struct GroupState {
+    columns_changed: Option<Option<u64>>,
     deltas: Option<usize>,
+    meta_changed: Option<Option<u64>>,
 }
 
 impl GroupStates {
@@ -383,7 +383,6 @@ impl GroupStates {
         Self {
             floor,
             groups: BTreeMap::new(),
-            meta_changed: BTreeMap::new(),
             meta: Budgeted::new(SHARED_META_BUDGET),
             outside: 0,
         }
@@ -395,7 +394,6 @@ impl GroupStates {
     pub(crate) fn reset(&mut self, floor: Option<u64>) {
         self.floor = floor.filter(|_| self.outside == 0);
         self.groups.clear();
-        self.meta_changed.clear();
         self.meta = Budgeted::new(SHARED_META_BUDGET);
     }
 
@@ -415,7 +413,7 @@ impl GroupStates {
 
     /// The deltas of `group` as the newest state holds them, for the writer, which reads it.
     pub(crate) fn newest(&self, group: u64) -> Option<usize> {
-        self.groups.get(&group).and_then(|counted| counted.deltas)
+        self.groups.get(&group).and_then(|state| state.deltas)
     }
 
     /// Records the deltas each group holds after a commit at position `at`, and the groups whose
@@ -431,17 +429,13 @@ impl GroupStates {
             self.floor = None;
         }
         for group in meta {
-            self.meta_changed.insert(group, at);
+            self.groups.entry(group).or_default().meta_changed = Some(at);
             self.meta.remove(&group);
         }
         for (group, deltas) in counts {
-            self.groups.insert(
-                group,
-                Counted {
-                    changed: at,
-                    deltas: Some(deltas),
-                },
-            );
+            let state = self.groups.entry(group).or_default();
+            state.columns_changed = Some(at);
+            state.deltas = Some(deltas);
         }
     }
 
@@ -451,9 +445,9 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return None;
         }
-        let counted = self.groups.get(&group)?;
-        match counted.changed {
-            Some(changed) if changed <= at => counted.deltas,
+        let state = self.groups.get(&group)?;
+        match state.columns_changed {
+            Some(Some(changed)) if changed <= at => state.deltas,
             _ => None,
         }
     }
@@ -464,12 +458,13 @@ impl GroupStates {
         let Some(floor) = self.floor.filter(|floor| *floor <= at) else {
             return;
         };
-        let counted = self.groups.entry(group).or_insert(Counted {
-            changed: Some(floor),
-            deltas: None,
-        });
-        if counted.changed.is_some_and(|changed| changed <= at) {
-            counted.deltas = Some(deltas);
+        let state = self.groups.entry(group).or_default();
+        if state
+            .columns_changed
+            .get_or_insert(Some(floor))
+            .is_some_and(|changed| changed <= at)
+        {
+            state.deltas = Some(deltas);
         }
     }
 
@@ -479,7 +474,7 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return None;
         }
-        let changed = self.meta_changed.get(&group).copied();
+        let changed = self.groups.get(&group).and_then(|state| state.meta_changed);
         let loaded = self.meta.get(&group)?;
         match changed {
             Some(Some(changed)) if changed <= at && changed <= loaded.at => {}
@@ -495,7 +490,7 @@ impl GroupStates {
         if self.floor.is_none_or(|floor| floor > at) {
             return;
         }
-        if let Some(changed) = self.meta_changed.get(&group)
+        if let Some(changed) = self.groups.get(&group).and_then(|state| state.meta_changed)
             && changed.is_none_or(|changed| changed > at)
         {
             return;
@@ -565,9 +560,9 @@ struct EndOutside<'a, S: Storage>(&'a Graph<S>);
 
 impl<S: Storage> Drop for EndOutside<'_, S> {
     fn drop(&mut self) {
-        let mut counts = lock(&self.0.committed_groups);
+        let mut states = lock(&self.0.committed_groups);
         let floor = self.0.storage.position();
-        counts.end_outside(floor);
+        states.end_outside(floor);
     }
 }
 
@@ -884,9 +879,9 @@ impl<S: Storage> Graph<S> {
     /// writer publishes its commit while it holds them, so no commit falls between the two
     /// unrecorded.
     pub(crate) fn start_groups_over(&self) {
-        let mut counts = lock(&self.committed_groups);
+        let mut states = lock(&self.committed_groups);
         let floor = self.storage.position();
-        counts.reset(floor);
+        states.reset(floor);
     }
 
     /// The violations of the graph's invariants in its committed state, found in memory that
@@ -1034,8 +1029,8 @@ impl<S: Storage> Graph<S> {
     /// definitions of different commits. When `waits` says the work may make the graph wait for
     /// an upgrade, or the graph already waits, the wait ends after the work once the file holds
     /// this build's format, even when the work panics. No reader trusts a column delta count
-    /// while `work` runs, since it publishes changes the counts do not record, and the counts
-    /// start over from the position the store reads once it and every such work beside it has
+    /// or shared node meta while `work` runs, since it publishes changes the group states do not
+    /// record, and the states start over from the position the store reads once it and every such work beside it has
     /// returned or unwound.
     pub(crate) fn apply_outside<R>(
         &self,
@@ -2410,16 +2405,16 @@ impl<T: WriteTransaction> GraphTx<T> {
             shared.changes.fetch_add(1, Ordering::SeqCst);
             publishing
         });
-        let mut counts = self.committed.as_ref().map(|shared| lock(shared));
+        let mut states = self.committed.as_ref().map(|shared| lock(shared));
         let committed = self.transaction.commit_at();
-        if let Some(counts) = &mut counts {
+        if let Some(states) = &mut states {
             match &committed {
-                Ok(at) => counts.committed(
+                Ok(at) => states.committed(
                     *at,
                     std::mem::take(&mut self.own_column_deltas),
                     std::mem::take(&mut self.own_meta),
                 ),
-                Err(_) => counts.reset(None),
+                Err(_) => states.reset(None),
             }
         }
         let committed = committed.map(|_| ());
