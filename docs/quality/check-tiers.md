@@ -26,7 +26,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - An issue body is cut to fit GitHub's limit, and it says how much output it left out.
 - A nightly job that times out or is cancelled counts as failed, so its log is uploaded and reported as a failed job's is.
 - The nightly runs the deep storage tests and the deep integration tests as two jobs, each with its own timeout, so one that runs long never cuts the other off, and each uploads only its own log.
-- The nightly deep jobs on Windows get a longer timeout than on Linux and macOS, sized to how much slower its runners run the deep tests, and run the same case counts.
+- The nightly deep integration job on Windows gets a longer timeout than on Linux and macOS, sized to how much slower its runners run those tests, and runs the same case counts.
 - On Windows the crate's unit tests use mimalloc as their allocator, since the system heap slows several test threads that each copy many large buffers to a crawl, and the library itself leaves the allocator to its host.
 - On Windows every test job keeps its temporary files on the runner's temporary drive rather than the system drive, since a sync on the system drive takes about fifteen times as long.
 - A Linux workflow mounts a FUSE view that forwards locks and an SMB share of local directories over the loopback and runs the multi-process refusal tests through both, nightly, on demand, and on pull requests that change the code it tests.
