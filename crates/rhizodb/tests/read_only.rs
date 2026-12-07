@@ -464,6 +464,8 @@ fn a_read_only_open_after_a_writer_exits_without_closing_replays_its_commits_whe
 /// range lock takes on the file it serves, keeps out a writer, a writer that joins a session
 /// included, while it is a reader's shared one, and a writer keeps it out in turn. A read-only open
 /// opens beside such a reader and is refused beside such a writer.
+/// Where it expects the file free it waits for the lock, since a child that another test spawns
+/// holds a copy of every descriptor of this process until it runs its program.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_whole_file_lock_that_a_mount_forwards_as_a_range_lock_keeps_writers_out() {
@@ -475,7 +477,8 @@ fn a_whole_file_lock_that_a_mount_forwards_as_a_range_lock_keeps_writers_out() {
         .open(&path)
         .unwrap();
     let every_byte = i64::MAX as u64;
-    let take = |kind| rhizodb_shm::try_lock(&forwarded, 0, every_byte, kind).unwrap();
+    let try_take = |kind| rhizodb_shm::try_lock(&forwarded, 0, every_byte, kind).unwrap();
+    let take = |kind| rhizodb_shm::lock(&forwarded, 0, every_byte, kind).unwrap();
     let refused = |options: OpenOptions, what: &str| {
         let error = options
             .open(&path)
@@ -489,16 +492,16 @@ fn a_whole_file_lock_that_a_mount_forwards_as_a_range_lock_keeps_writers_out() {
     };
     let writer = Database::open(&path).unwrap();
     assert!(
-        !take(Lock::Shared),
+        !try_take(Lock::Shared),
         "a reader through a mount locked the file beside a writer"
     );
     drop(writer);
-    assert!(take(Lock::Exclusive));
+    take(Lock::Exclusive);
     refused(
         read_only(),
         "a read-only open beside a writer through a mount",
     );
-    assert!(take(Lock::Shared));
+    take(Lock::Shared);
     refused(OpenOptions::new(), "a writer");
     assert_eq!(count(&read_only().open(&path).unwrap()), 100);
     let session = Holder::spawn(&path, "read");
