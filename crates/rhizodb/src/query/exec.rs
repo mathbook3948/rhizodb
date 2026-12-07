@@ -841,12 +841,20 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
-        for row in rows {
-            self.match_row(found, row, &mut |matched| {
-                self.hold(matched)?;
-                out.push(matched.clone());
-                Ok(true)
-            })?;
+        for mut row in rows {
+            match self.node_by_id(found, &mut row)? {
+                Some(true) => {
+                    self.hold(&row)?;
+                    out.push(row);
+                }
+                by_id => {
+                    self.match_row_from(found, row, by_id, &mut |matched| {
+                        self.hold(matched)?;
+                        out.push(matched.clone());
+                        Ok(true)
+                    })?;
+                }
+            }
         }
         Ok(out)
     }
@@ -859,14 +867,29 @@ impl<T: ReadTransaction> Env<'_, T> {
         mut row: Row,
         emit: &mut Emit<'_>,
     ) -> Result<bool, Error> {
+        let by_id = self.node_by_id(found, &mut row)?;
+        self.match_row_from(found, row, by_id, emit)
+    }
+
+    fn match_row_from(
+        &self,
+        found: &MatchClause,
+        mut row: Row,
+        by_id: Option<bool>,
+        emit: &mut Emit<'_>,
+    ) -> Result<bool, Error> {
         let mut emitted = false;
         let mut counted = |matched: &Row| {
             emitted = true;
             emit(matched)
         };
-        let more = match self.match_by_id(found, &mut row, &mut counted)? {
-            Some(more) => more,
-            None => self.match_filtered(found, &row, &mut counted)?,
+        let more = match by_id {
+            Some(true) => counted(&row)?,
+            Some(false) => true,
+            None => match self.match_by_id(found, &mut row, &mut counted)? {
+                Some(more) => more,
+                None => self.match_filtered(found, &row, &mut counted)?,
+            },
         };
         if found.optional && !emitted {
             for slot in &found.introduced {
@@ -877,10 +900,8 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(more)
     }
 
-    /// [`Env::match_row`] through the ID lookup of `found`, or `None` when it has none or its
-    /// value fails, so the patterns of `found` match as written.
     #[inline(never)]
-    pub(crate) fn match_by_id(
+    fn match_by_id(
         &self,
         found: &MatchClause,
         row: &mut Row,
@@ -895,24 +916,39 @@ impl<T: ReadTransaction> Env<'_, T> {
         let (Some(id), [part]) = (seek::id(&value), by_id.clause.patterns.as_slice()) else {
             return Ok(Some(true));
         };
+        set(row, part.start.slot, Datum::Node(NodeId(id)));
+        self.match_filtered(&by_id.clause, row, emit).map(Some)
+    }
+
+    fn node_by_id(&self, found: &MatchClause, row: &mut Row) -> Result<Option<bool>, Error> {
+        let Some(by_id) = found.by_id.as_deref() else {
+            return Ok(None);
+        };
+        let [part] = by_id.clause.patterns.as_slice() else {
+            return Ok(None);
+        };
+        if !part.steps.is_empty()
+            || part.path.is_some()
+            || part.start.labels.is_some()
+            || part.start.properties.is_some()
+        {
+            return Ok(None);
+        }
+        let Ok(value) = self.eval(&by_id.value, row) else {
+            return Ok(None);
+        };
+        let Some(id) = seek::id(&value) else {
+            return Ok(Some(false));
+        };
         let id = NodeId(id);
         set(row, part.start.slot, Datum::Node(id));
-        if part.steps.is_empty()
-            && part.path.is_none()
-            && part.start.labels.is_none()
-            && part.start.properties.is_none()
-        {
-            let kept = self.with_labels(id, |_| ())?.is_some()
+        Ok(Some(
+            self.with_labels(id, |_| ())?.is_some()
                 && match &by_id.clause.filter {
                     Some(filter) => self.predicate(filter, row)?,
                     None => true,
-                };
-            if kept {
-                return emit(row).map(Some);
-            }
-            return Ok(Some(true));
-        }
-        self.match_filtered(&by_id.clause, row, emit).map(Some)
+                },
+        ))
     }
 
     fn match_filtered(

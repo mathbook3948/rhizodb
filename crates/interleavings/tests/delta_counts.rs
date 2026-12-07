@@ -1,4 +1,4 @@
-//! How readers trust the column delta counts of a row group, in `DeltaCounts` in
+//! How readers trust the column delta counts of a row group, in `GroupStates` in
 //! `crates/rhizodb/src/graph.rs`: a writer of this process holds the counts while it commits and
 //! records each group it changed at the commit's position, another process's commits reach this
 //! one only through a catch-up that a reader follows by starting the counts over at the position
@@ -46,7 +46,7 @@ enum Outside {
     /// Each work outside graph transactions forgets the counts as it begins and starts them
     /// over as it ends, whatever other such work still runs.
     Uncounted,
-    /// What `DeltaCounts::begin_outside` and `end_outside` do: the counts start over only once
+    /// What `GroupStates::begin_outside` and `end_outside` do: the counts start over only once
     /// every such work begun has ended.
     Counted,
 }

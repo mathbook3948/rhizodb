@@ -209,14 +209,14 @@ fn outside_work_that_panics_leaves_the_counts_trusted_again() {
     }));
     assert!(caught.is_err());
     {
-        let counts = super::lock(&db.graph.committed_column_deltas);
+        let counts = super::lock(&db.graph.committed_groups);
         assert_eq!(counts.outside, 0);
         assert!(counts.floor.is_some());
     }
     learn(&db);
     let position = crate::storage::Storage::position(&db.graph.storage).unwrap();
     assert_eq!(
-        super::lock(&db.graph.committed_column_deltas).at(0, position),
+        super::lock(&db.graph.committed_groups).at(0, position),
         Some(0)
     );
     assert_eq!(value(read(&db, 7)), Some(Value::Integer(7)));
