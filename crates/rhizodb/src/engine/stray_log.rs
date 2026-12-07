@@ -59,8 +59,14 @@ impl Place {
     pub(crate) fn of_file(path: &Path) -> io::Result<Self> {
         match Self::of_stored_file(path)? {
             Some(stored) => Ok(stored),
-            None => Self::of(&std::path::absolute(path)?),
+            None => Self::of_missing_file(path),
         }
+    }
+
+    /// The place of the file `path` names where there is no file yet, under the name `path`
+    /// gives, as the operating system normalizes it, which is the name its creation stores.
+    pub(crate) fn of_missing_file(path: &Path) -> io::Result<Self> {
+        Self::of(&std::path::absolute(path)?)
     }
 
     /// The place of the file `path` names, which is no symlink, under the name the file system

@@ -303,7 +303,7 @@ impl Resolved {
     fn reaching(path: &Path, file: &Path) -> io::Result<Self> {
         let (real, stored) = match Place::of_stored_file(file)? {
             Some(real) => (real, true),
-            None => (Place::of(&std::path::absolute(file)?)?, false),
+            None => (Place::of_missing_file(file)?, false),
         };
         let given = if file == path {
             real.clone()
