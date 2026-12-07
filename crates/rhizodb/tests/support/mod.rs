@@ -208,25 +208,9 @@ pub fn isolated(test: &str, limit: std::time::Duration) -> bool {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    let mut stderr = child.stderr.take().unwrap();
-    let reader = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
-        text
-    });
-    let started = std::time::Instant::now();
-    let status = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status;
-        }
-        if started.elapsed() > limit {
-            child.kill().unwrap();
-            child.wait().unwrap();
-            panic!("{test} did not finish within {limit:?}");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    let Some((status, _, stderr)) = finish_within(&mut child, limit) else {
+        panic!("{test} did not finish within {limit:?}");
     };
-    let stderr = reader.join().unwrap();
     let tail: String = stderr
         .lines()
         .rev()
@@ -238,6 +222,39 @@ pub fn isolated(test: &str, limit: std::time::Duration) -> bool {
         .join("\n");
     assert!(status.success(), "{test} ended with {status}:\n{tail}");
     false
+}
+
+/// Waits for `child` to exit and returns its status with what it wrote to its piped stdout and
+/// stderr, or kills it and returns `None` once `limit` passes. It wakes as the child closes its
+/// pipes rather than polling, since a sleep on Windows lasts at least a timer tick of about 15 ms,
+/// which a test that runs thousands of children pays on each.
+pub fn finish_within(
+    child: &mut std::process::Child,
+    limit: std::time::Duration,
+) -> Option<(std::process::ExitStatus, String, String)> {
+    fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<String> {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            if let Some(mut pipe) = pipe {
+                let _ = pipe.read_to_string(&mut text);
+            }
+            text
+        })
+    }
+    let stdout = drain(child.stdout.take());
+    let stderr = drain(child.stderr.take());
+    let (closed, done) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = closed.send((stdout.join().unwrap(), stderr.join().unwrap()));
+    });
+    match done.recv_timeout(limit) {
+        Ok((out, err)) => Some((child.wait().unwrap(), out, err)),
+        Err(_) => {
+            child.kill().ok();
+            child.wait().ok();
+            None
+        }
+    }
 }
 
 /// Runs `work` on a thread with 1 MiB of stack, the most a query may use, which leaves a host
