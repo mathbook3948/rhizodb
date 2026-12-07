@@ -49,6 +49,7 @@ mod upgrade;
 mod value_key;
 
 pub(crate) use adjacency::AdjacencyReader;
+pub(crate) use budget::KeyHasher;
 pub(crate) use columns::Cell;
 pub(crate) use columns::ColumnReader;
 pub(crate) use columns::Quick;

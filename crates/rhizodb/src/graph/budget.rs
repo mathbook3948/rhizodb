@@ -109,7 +109,8 @@ impl<K: Copy + Eq + Hash, V: Weigh> Budgeted<K, V> {
     }
 }
 
-/// Mixes the integer fields of a key, which are group numbers and tokens.
+/// Mixes the integer fields of a key, such as group numbers, tokens, and element IDs, all of
+/// which the database assigns rather than a query's text or parameters.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct KeyHasher(u64);
 
