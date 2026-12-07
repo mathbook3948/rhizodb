@@ -7,14 +7,17 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Upgrading from 0.3.x
 
 - The `-shm` side file's layout changes, so a process of this release fails with `ErrorKind::DatabaseAlreadyOpen` to join a multi-process session that a process of 0.3.0 holds, and the other way around. Upgrade every process that opens one file together.
+- On Linux a read-only open through an SMB mount now opens, as the entry under Fixed describes, and it sees a writer only by a lock that writers of this release take, so it opens beside a writer of 0.3.0 or earlier that holds the file. Upgrade every process that opens one file together.
 
 ### Changed
 
+- A match of one node by its ID, as in `UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i]`, keeps the row it reads rather than a copy of it, and a variable, parameter, or constant is read in place rather than evaluated, as is an index into one by another, such as `$from[i]`. Creating relationships between nodes given as lists of IDs runs about 13% fewer instructions.
 - A memtable builds its key filter once it holds 1024 keys rather than when it is made, so an open, a checkpoint, or a read view whose memtable holds fewer keys no longer allocates and zeroes 1 MiB for it.
 - A run of read clauses that streams into a `LIMIT` or an aggregate now streams whatever its length, counting the runs it is nested in, instead of applying its clauses one at a time past 32 clauses. Such a run now stops at its `LIMIT` once it has its rows, and an aggregate at its end holds its groups rather than every row its input gives, so a query that failed with `ErrorKind::QueryMemoryExceeded` or ran to the end of its input may now finish early. A streamed run also counts a step toward `OpenOptions::max_query_time` and `Database::interrupt` for each clause each row reaches, as a run of clauses applied one at a time does.
 
 ### Fixed
 
+- On Linux a read-only open through an SMB mount always failed with `ErrorKind::DatabaseAlreadyOpen`, even when no other process had the file open, since the mount forwards the open's own whole-file lock as a range lock that its test for other processes found. Every open that writes now also holds a range lock that such a forwarded lock conflicts with, so the read-only open opens alone and beside other readers, and it and a writer, local or through the mount, still keep each other out. A writer through the mount that such a reader kept out failed with `ErrorKind::Storage`, and now fails with `ErrorKind::DatabaseAlreadyOpen`.
 - A compaction in a multi-process session waited for the other processes to adopt each checkpoint it wrote for only a poll and a half of their follow threads, and gave up on a process whose poll fell later, as on a loaded machine. Its next copy then landed in new space, so the compaction grew the file instead of shrinking it. Each process now records in the side file which checkpoint it adopted, and a compaction waits until every other process adopted its checkpoint or waits for the checkpoint lock, for at most a second.
 
 ## 0.3.0
