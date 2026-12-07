@@ -530,7 +530,7 @@ fn a_log_that_keeps_an_older_logs_segments_for_a_peer_is_the_files_log_under_ano
 }
 
 // ast-grep-ignore
-// An open of a session or a read-only open holds the file with classic fcntl locks off Linux, which a process loses when it closes any descriptor of the file, so while this process holds the file the checks of a stray log refuse rather than open and close one; a classic whole-file lock on the holder's descriptor stands in for those locks.
+// An open of a session or a read-only open holds the file with classic fcntl locks off Linux, which a process loses when it closes any descriptor of the file, so while this process holds the file the checks of a stray log refuse rather than open and close one; a classic whole-file lock on the holder's descriptor stands in for those locks. The stand-in waits for its lock, since a child that another test spawns keeps a copy of every descriptor of this process, a closed writer's among them, until it runs its program.
 #[cfg(target_os = "linux")]
 #[test]
 fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
@@ -552,7 +552,7 @@ fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
         .write(true)
         .open(&path)
         .unwrap();
-    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::LockShared).unwrap();
     let other = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -588,7 +588,7 @@ fn the_checks_of_a_stray_log_keep_the_processs_classic_locks_on_the_file() {
 }
 
 // ast-grep-ignore
-// An open that holds the file alone, of a file a read-only open or a session of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process. A read-only open stands for both, since it joins a session on Linux, while a process of a session that writes keeps that whole-file range lock out, as it keeps out a reader whose mount forwards one.
+// An open that holds the file alone, of a file a read-only open or a session of this process holds, is refused, and must be refused before it opens a descriptor of the file, since off Linux the read-only open holds classic fcntl locks that closing any descriptor drops. A classic whole-file lock on another descriptor stands in for those locks on Linux, where `held_elsewhere` sees a lock of this process. A read-only open stands for both, since it joins a session on Linux, while a process of a session that writes keeps that whole-file range lock out, as it keeps out a reader whose mount forwards one. The stand-in waits for its lock, since a child that another test spawns keeps a copy of every descriptor of this process, a closed writer's among them, until it runs its program.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_exclusive_open_refused_by_an_open_of_this_process_keeps_its_classic_locks() {
@@ -604,7 +604,7 @@ fn an_exclusive_open_refused_by_an_open_of_this_process_keeps_its_classic_locks(
         .write(true)
         .open(&path)
         .unwrap();
-    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::LockShared).unwrap();
     let other = std::fs::OpenOptions::new()
         .read(true)
         .write(true)

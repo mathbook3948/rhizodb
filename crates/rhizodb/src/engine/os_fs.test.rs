@@ -77,7 +77,7 @@ fn claiming_a_file_keeps_the_processs_classic_locks_on_it_even_when_the_claim_is
 }
 
 // ast-grep-ignore
-// The creation step of an open looks at whatever database already lies at its name, which another thread of this process may hold a session on, whose byte-range locks are classic fcntl locks off Linux that the process loses when it closes any descriptor of the file, so the look must never open and close one. A classic whole-file lock on another descriptor stands in for those locks here, and it must survive the look.
+// The creation step of an open looks at whatever database already lies at its name, which another thread of this process may hold a session on, whose byte-range locks are classic fcntl locks off Linux that the process loses when it closes any descriptor of the file, so the look must never open and close one. A classic whole-file lock on another descriptor stands in for those locks here, and it must survive the look. The stand-in waits for its lock, since a child that another test spawns keeps a copy of every descriptor of this process, a closed writer's among them, until it runs its program.
 #[test]
 fn creating_a_database_that_lies_at_the_name_keeps_the_processs_classic_locks_on_it() {
     let directory = tempfile::tempdir().unwrap();
@@ -89,7 +89,7 @@ fn creating_a_database_that_lies_at_the_name_keeps_the_processs_classic_locks_on
         .write(true)
         .open(&path)
         .unwrap();
-    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::NonBlockingLockShared).unwrap();
+    rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::LockShared).unwrap();
     let other = fs::OpenOptions::new()
         .read(true)
         .write(true)
