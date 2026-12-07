@@ -41,7 +41,7 @@ A replica starts from a copy of the database file and then follows the log from 
 - A snapshot's position names the term and writer that the pinned tree's history records for its LSN, and the chain hash its header records.
 - Acknowledging a position of a newer term fences a writer as a promotion elsewhere would.
 - Install keeps the old database and the staging file open and locked across the rename on every platform, Windows included, which renames over a file that handles hold open and locked, so no other open takes the file in between.
-- Off Unix the engine cannot sync a directory, so whether a crash keeps a finished install's rename rests on the file system's own journal of names.
+- The engine syncs the directory after a finished install's rename on Unix and on Windows alike, so a crash keeps the rename.
 - A damaged or truncated stream fails the install as corrupt data, and a failing reader fails it as an I/O error.
 - The log keeps every segment that holds a record after the oldest position an acknowledged peer or a snapshot in progress pins.
 - Peers are named by bytes the host gives, and acknowledging a peer again replaces its position.

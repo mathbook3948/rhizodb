@@ -530,6 +530,22 @@ fn small_commits_write_deltas_until_the_segment_would_keep_too_many() {
 }
 
 #[test]
+fn a_commit_beside_stored_deltas_writes_only_the_delta_it_changed() {
+    let mut stored = store(encode(&[(0, vec![edge(0, 0)])]));
+    for position in 1..MAX_DELTAS {
+        let mut edit = load(&stored);
+        edit.add(position, edge(position as u64, 1));
+        apply(&mut stored, edit);
+    }
+    let mut edit = load(&stored);
+    edit.add(MAX_DELTAS, edge(100, 1));
+    let flush = edit.flush(&ID, &fetch_from(&stored)).unwrap();
+    assert!(flush.delete.is_empty());
+    let written: Vec<Vec<u8>> = flush.put.into_iter().map(|(key, _)| key).collect();
+    assert_eq!(written, vec![ID.delta_key(MAX_DELTAS).to_vec()]);
+}
+
+#[test]
 fn a_delta_that_grows_past_its_bound_folds_into_the_parts() {
     let mut stored = store(encode(&[(0, vec![edge(0, 0)])]));
     let mut next = 1u64;

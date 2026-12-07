@@ -13,6 +13,8 @@ use std::thread;
 use std::time::Duration;
 use std::time::Instant;
 
+use rhizodb_shm::DataSync;
+
 use super::block_file::BlockFile;
 use super::block_file::BlockSize;
 use super::block_file::FileSystem;
@@ -157,6 +159,7 @@ pub(crate) struct OsFile {
     file: File,
     size: BlockSize,
     read_only: bool,
+    sync: DataSync,
 }
 
 const LOCK_PATIENCE: Duration = Duration::from_millis(500);
@@ -414,6 +417,7 @@ impl FileSystem for OsFs {
             .create_new(true)
             .open(self.directory.join(name))?;
         Ok(OsFile {
+            sync: DataSync::of(&file),
             file,
             size,
             read_only: false,
@@ -426,6 +430,7 @@ impl FileSystem for OsFs {
             .write(!self.read_only)
             .open(self.directory.join(name))?;
         Ok(OsFile {
+            sync: DataSync::of(&file),
             file,
             size,
             read_only: self.read_only,
@@ -460,14 +465,8 @@ impl FileSystem for OsFs {
         Ok(names)
     }
 
-    #[cfg(unix)]
     fn sync_names(&self) -> io::Result<()> {
-        File::open(&self.directory)?.sync_all()
-    }
-
-    #[cfg(not(unix))]
-    fn sync_names(&self) -> io::Result<()> {
-        Ok(())
+        rhizodb_shm::sync_directory(&self.directory)
     }
 }
 
@@ -511,6 +510,7 @@ impl OsFile {
             file: self.file.try_clone()?,
             size,
             read_only: self.read_only,
+            sync: self.sync,
         })
     }
 }
@@ -645,7 +645,7 @@ impl BlockFile for OsFile {
                 "Windows flushes a file only through a handle with write access",
             ));
         }
-        self.file.sync_all()
+        self.sync.sync(&self.file)
     }
 }
 
