@@ -60,6 +60,7 @@ use super::seek;
 use super::shape::Shape;
 use super::shape::admits;
 use super::shape::procedure_parameter;
+use super::stop::stopped;
 use super::update::Graveyard;
 use super::update::Writer;
 
@@ -144,9 +145,11 @@ pub(crate) fn read_program<T: ReadTransaction>(
     )
     .with_holds(&program.holds);
     env.check_closed(&program.closed)?;
-    let rows = run(program, |clauses, rows| {
-        read(&env, &clauses.iter().collect::<Vec<_>>(), rows)
-    })?;
+    let rows = run(
+        program,
+        |clauses, rows| read(&env, &clauses.iter().collect::<Vec<_>>(), rows),
+        |clauses, rows, output| env.finish_match(clauses, rows, output),
+    )?;
     now.stop.check()?;
     materialize(&env, &graveyard, &program.columns, rows)
 }
@@ -178,7 +181,11 @@ pub(crate) fn run_write<W: WriteTransaction>(
         holds: &program.holds,
         caches: Caches::default(),
     };
-    let rows = run(program, |clauses, rows| writer.step(clauses, rows))?;
+    let rows = run(
+        program,
+        |clauses, rows| writer.step(clauses, rows),
+        |_, rows, _| Ok(Err(rows)),
+    )?;
     for node in &graveyard.deleted_nodes {
         tx.ensure_detached(*node)?;
     }
@@ -187,16 +194,30 @@ pub(crate) fn run_write<W: WriteTransaction>(
     materialize(&env, &graveyard, &program.columns, rows)
 }
 
+type Outputs = Result<Vec<Vec<Datum>>, Vec<Row>>;
+
+type Finishing<'c> = (&'c MatchClause, &'c [(Expr, Slot)]);
+
 fn run<C>(
     program: &Program<C>,
     mut apply: impl FnMut(&[C], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
+    mut finish: impl FnMut(&[C], Vec<Row>, &[Slot]) -> Result<Outputs, Error>,
 ) -> Result<Vec<Vec<Datum>>, Error> {
     let mut results = Vec::new();
-    for part in &program.parts {
+    'parts: for part in &program.parts {
         let mut part_rows = Vec::new();
         let mut rows = vec![vec![Datum::Null; program.slot_count]];
         let mut clauses = part.clauses.as_slice();
         while !clauses.is_empty() {
+            if !part.output.is_empty() {
+                match finish(clauses, rows, &part.output)? {
+                    Ok(outputs) => {
+                        results.push(outputs);
+                        continue 'parts;
+                    }
+                    Err(back) => rows = back,
+                }
+            }
             let (next, applied) = apply(clauses, rows)?;
             rows = next;
             clauses = clauses.get(applied.max(1)..).unwrap_or_default();
@@ -217,18 +238,20 @@ fn run<C>(
                 }
             })
             .collect();
+        let mut taken: Vec<Datum> = Vec::with_capacity(part.output.len());
         for mut row in rows {
-            let mut values: Vec<Datum> = Vec::with_capacity(part.output.len());
             for (slot, earlier) in part.output.iter().zip(&earlier) {
                 let value = match earlier {
-                    Some(earlier) => values[*earlier].clone(),
+                    Some(earlier) => taken[*earlier].clone(),
                     None => row
                         .get_mut(*slot)
                         .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null)),
                 };
-                values.push(value);
+                taken.push(value);
             }
-            part_rows.push(values);
+            row.clear();
+            row.append(&mut taken);
+            part_rows.push(row);
         }
         results.push(part_rows);
     }
@@ -812,6 +835,88 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         Ok(rows)
     }
 
+    /// The values of `output` in each row that `clauses` give from `rows`, when they are the
+    /// last two of a pipeline: a match that seeks its start, and a plain projection without
+    /// `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter. Each match is projected in one row
+    /// reused for every match, so no matched row is copied whole and held until the projection
+    /// reads it. Gives `rows` back when the clauses have another form, when a scan or a split
+    /// across threads reads the match better, or when the run fails with an error that applying
+    /// the clauses in turn might raise differently.
+    pub(crate) fn finish_match(
+        &self,
+        clauses: &[ReadClause],
+        rows: Vec<Row>,
+        output: &[Slot],
+    ) -> Result<Outputs, Error> {
+        let Some((found, items)) = self.finished_by_match(clauses)? else {
+            return Ok(Err(rows));
+        };
+        let held = self.held.get();
+        let mut scratch = Row::new();
+        let mut outputs = Vec::new();
+        let mut each = |matched: &Row| {
+            #[cfg(test)]
+            super::stream::projected();
+            scratch.clone_from(matched);
+            for (expr, slot) in items {
+                let value = self.eval(expr, &scratch)?;
+                set(&mut scratch, *slot, value);
+            }
+            let values: Vec<Datum> = output
+                .iter()
+                .map(|slot| scratch.get(*slot).cloned().unwrap_or(Datum::Null))
+                .collect();
+            self.hold(&values)?;
+            outputs.push(values);
+            Ok(())
+        };
+        let ran = rows.iter().try_for_each(|row| {
+            let mut matched = self.match_rows(found, row.clone())?;
+            while matched.visit_next(&mut each)? {}
+            Ok(())
+        });
+        match ran {
+            Ok(()) => Ok(Ok(outputs)),
+            Err(error) if stopped(&error) => Err(error),
+            Err(_) => {
+                self.held.set(held);
+                Ok(Err(rows))
+            }
+        }
+    }
+
+    fn finished_by_match<'c>(
+        &self,
+        clauses: &'c [ReadClause],
+    ) -> Result<Option<Finishing<'c>>, Error> {
+        let [ReadClause::Match(found), ReadClause::Project(projection)] = clauses else {
+            return Ok(None);
+        };
+        let Items::Plain(items) = &projection.items else {
+            return Ok(None);
+        };
+        if found.optional
+            || projection.distinct
+            || !projection.order_by.is_empty()
+            || projection.skip.is_some()
+            || projection.limit.is_some()
+            || projection.filter.is_some()
+            || !self.streams()
+            || self.morsel.is_some()
+        {
+            return Ok(None);
+        }
+        let seeks = match (&found.by_id, found.patterns.first()) {
+            (Some(_), _) => true,
+            (None, Some(part)) => self.seek_possible(part)?,
+            (None, None) => false,
+        };
+        if !seeks || self.node_scan(found)?.is_some() {
+            return Ok(None);
+        }
+        Ok(Some((found, items)))
+    }
+
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
         for row in rows {
@@ -1272,6 +1377,43 @@ pub(crate) enum Found<'s, 'e, T: ReadTransaction> {
 }
 
 impl<T: ReadTransaction> RowMatches<'_, '_, T> {
+    /// Calls `visit` with the next row of the match without copying the row a search holds,
+    /// and says whether there was one.
+    pub(crate) fn visit_next(
+        &mut self,
+        visit: &mut dyn FnMut(&Row) -> Result<(), Error>,
+    ) -> Result<bool, Error> {
+        match &mut self.source {
+            Found::Done => {}
+            Found::One(row) => {
+                if let Some(row) = row.take() {
+                    self.unmatched = None;
+                    visit(&row)?;
+                    return Ok(true);
+                }
+            }
+            Found::Search { matches, filter } => {
+                let (env, filter) = (self.env, *filter);
+                if let Some(matched) = matches.next_kept(&mut |matched| match filter {
+                    Some(filter) => env.predicate(filter, matched),
+                    None => Ok(true),
+                })? {
+                    visit(matched)?;
+                    self.unmatched = None;
+                    return Ok(true);
+                }
+            }
+        }
+        self.source = Found::Done;
+        match self.unmatched.take() {
+            Some(row) => {
+                visit(&row)?;
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
     /// The next row of the match, or `None` once there are no more.
     pub(crate) fn next(&mut self) -> Result<Option<Row>, Error> {
         let found = match &mut self.source {
