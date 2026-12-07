@@ -225,15 +225,15 @@ pub fn isolated(test: &str, limit: std::time::Duration) -> bool {
 }
 
 /// Waits for `child` to exit and returns its status with what it wrote to its piped stdout and
-/// stderr, or kills it and returns `None` once `limit` passes. It wakes as the child closes its
-/// pipes rather than polling, since a sleep on Windows lasts at least a timer tick of about 15 ms,
-/// which a test that runs thousands of children pays on each. Only then does it check for the
-/// exit, yielding rather than sleeping between checks, as the exit follows the closing of the
-/// pipes at once, and a child that closed its pipes yet lives on must still exit within `limit`.
+/// stderr, or kills it and returns `None` once `limit` passes. It blocks until the exit or the
+/// limit rather than polling, since a sleep on Windows lasts at least a timer tick of about 15 ms,
+/// which a test that runs thousands of children pays on each. The pipes are read to their end
+/// after the exit, so no descendant of the child may hold them open.
 pub fn finish_within(
     child: &mut std::process::Child,
     limit: std::time::Duration,
 ) -> Option<(std::process::ExitStatus, String, String)> {
+    use wait_timeout::ChildExt;
     fn drain(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<String> {
         std::thread::spawn(move || {
             let mut text = String::new();
@@ -245,27 +245,12 @@ pub fn finish_within(
     }
     let stdout = drain(child.stdout.take());
     let stderr = drain(child.stderr.take());
-    let (closed, done) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let _ = closed.send((stdout.join().unwrap(), stderr.join().unwrap()));
-    });
-    let started = std::time::Instant::now();
-    let finished = done.recv_timeout(limit).ok().and_then(|(out, err)| {
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                return Some((status, out, err));
-            }
-            if started.elapsed() > limit {
-                return None;
-            }
-            std::thread::yield_now();
-        }
-    });
-    if finished.is_none() {
+    let Some(status) = child.wait_timeout(limit).unwrap() else {
         child.kill().ok();
         child.wait().ok();
-    }
-    finished
+        return None;
+    };
+    Some((status, stdout.join().unwrap(), stderr.join().unwrap()))
 }
 
 /// Runs `work` on a thread with 1 MiB of stack, the most a query may use, which leaves a host
