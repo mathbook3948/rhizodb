@@ -517,7 +517,16 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     fn element_property(&self, value: &Datum, key: &str) -> Result<Option<Datum>, Error> {
-        let token = self.property_key(key)?;
+        self.element_property_by(value, self.property_key(key)?)
+    }
+
+    /// The property whose key has the token `token`, or none when the key has no token, of
+    /// the node or relationship `value`, or `None` when `value` is neither.
+    pub(crate) fn element_property_by(
+        &self,
+        value: &Datum,
+        token: Option<Token<PropertyKey>>,
+    ) -> Result<Option<Datum>, Error> {
         let stored = match (value, token) {
             (Datum::Node(id), token) => self.node_property(*id, token)?,
             (Datum::Relationship(id), Some(token)) => self.tx.relationship_property(*id, token)?,

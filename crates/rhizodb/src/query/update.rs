@@ -371,11 +371,14 @@ impl<W: WriteTransaction> Writer<'_, W> {
 
     fn merge(&mut self, merge: &MergeClause, row: Row, out: &mut Vec<Row>) -> Result<(), Error> {
         let mut matches = Vec::new();
-        self.env()
-            .match_patterns(std::slice::from_ref(&merge.pattern), &row, &mut |found| {
+        self.env().match_patterns(
+            std::slice::from_ref(&merge.pattern),
+            &row,
+            &mut |found: &Row| {
                 matches.push(found.clone());
                 Ok(true)
-            })?;
+            },
+        )?;
         if matches.is_empty() {
             let mut row = row;
             self.create(&merge.pattern, &mut row, true)?;

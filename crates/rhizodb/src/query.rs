@@ -8,6 +8,7 @@ mod compare;
 mod datum;
 mod eval;
 mod exec;
+mod finish;
 mod functions;
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzz;
