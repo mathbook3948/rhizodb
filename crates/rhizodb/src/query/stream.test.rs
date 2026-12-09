@@ -115,6 +115,10 @@ const CONDITIONS: &[&str] = &[
     "a.b + 1 > 2",
     "EXISTS { MATCH (a)-[:S]->() }",
     "COUNT { MATCH (a)-->() } > 1",
+    "id(a) < id(b)",
+    "id(b) % 3 = 0",
+    "elementId(a) <> elementId(b)",
+    "id(CASE WHEN a.k > 6 THEN a.k ELSE a END) >= 0",
 ];
 
 const ITEMS: &[&str] = &[
@@ -125,6 +129,7 @@ const ITEMS: &[&str] = &[
     "a.b + 1 AS c",
     "b.k AS k",
     "a.k, toInteger(a.b) AS t",
+    "id(a), elementId(b) AS e",
 ];
 
 const AGGREGATES: &[&str] = &[
@@ -348,6 +353,7 @@ fn a_limit_reads_every_match_when_a_later_row_could_fail() {
         "MATCH (a)-[:R]->(b) RETURN 10 / (b.k - 1000) AS q LIMIT 3",
         "MATCH (a)-[:R]->(b) WHERE 10 / (b.k - 1000) < 0 RETURN a.k LIMIT 3",
         "MATCH (a)-[:R]->(b) RETURN a.k + b.k AS s LIMIT 0",
+        "MATCH (a)-[:R]->(b) RETURN id(CASE WHEN b.k > 1000 THEN b.k ELSE b END) LIMIT 3",
     ] {
         let (read, all) = matches_produced(&db, text);
         assert_eq!(read, all, "{text}");
@@ -359,6 +365,13 @@ fn a_limit_reads_every_match_when_a_later_row_could_fail() {
         )
     });
     assert_eq!(error, Err(ErrorKind::DivisionByZero));
+    let (error, _) = counted(false, || {
+        db.execute(
+            "MATCH (a)-[:R]->(b) RETURN id(CASE WHEN b.k > 400 THEN b.k ELSE b END) LIMIT 3",
+            &none(),
+        )
+    });
+    assert_eq!(error, Err(ErrorKind::InvalidArgumentValue));
 }
 
 #[test]
@@ -842,4 +855,27 @@ fn a_projected_seek_counts_the_values_it_keeps_against_the_budget() {
     let (in_turn, _) = counted(true, || db.execute(text, &large));
     assert_eq!(held, Err(ErrorKind::QueryMemoryExceeded));
     assert_eq!(held, in_turn);
+}
+
+#[test]
+fn an_aggregate_right_after_a_match_raises_the_error_the_match_raises_on_a_later_row() {
+    let writes = [
+        "UNWIND range(0, 30) AS i CREATE (n {k: i, a: i % 5})".to_owned(),
+        "MATCH (n) WHERE n.k % 2 = 1 SET n:B".to_owned(),
+        "MATCH (a), (b) WHERE b.k = a.k + 1 CREATE (a)-[:R]->(b)".to_owned(),
+    ];
+    let serial = build(&writes, OpenOptions::new().threads(1));
+    let split = build(&writes, OpenOptions::new().threads(4).parallel_threshold(2));
+    let fails = "id(CASE WHEN a.k > 6 THEN a.k ELSE a END) >= 0";
+    let late = format!("b.k = a.k + 1 AND {fails}");
+    for text in [
+        format!("MATCH (a:B) MATCH (b) WHERE {late} RETURN a.a AS g, max(a.k / (b.k - 2))"),
+        format!("MATCH (a:B), (b) WHERE {late} RETURN collect(a.k / (b.k - 2))"),
+        format!("MATCH (a:B)-->(b) WHERE {fails} RETURN sum(1 / (a.k - 1))"),
+    ] {
+        for (batch, db) in [(true, &serial), (false, &serial), (false, &split)] {
+            let (outcome, _) = counted(batch, || db.execute(&text, &none()));
+            assert_eq!(outcome, Err(ErrorKind::InvalidArgumentValue), "{text}");
+        }
+    }
 }
