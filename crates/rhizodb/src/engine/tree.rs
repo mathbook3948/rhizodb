@@ -19,6 +19,7 @@ use super::node::CellKey;
 use super::node::CellValue;
 use super::node::ChildRef;
 use super::node::Node;
+use super::node::compare_parts;
 use super::page::PageKind;
 use super::pages::PageSource;
 use super::pages::load_blob;
@@ -65,70 +66,83 @@ struct Leaf {
 
 #[derive(Debug, Default)]
 struct Bounds {
-    low: Vec<u8>,
-    high: Vec<u8>,
-    capped: bool,
-}
-
-impl Bounds {
-    fn covers(&self, target: &[u8]) -> bool {
-        self.low.as_slice() <= target && (!self.capped || target < self.high.as_slice())
-    }
-
-    fn high(&self) -> Option<&[u8]> {
-        self.capped.then_some(self.high.as_slice())
-    }
+    low: Option<Edge>,
+    high: Option<Edge>,
 }
 
 #[derive(Debug)]
+struct Edge {
+    page: CachedPage,
+    index: usize,
+}
+
+impl Edge {
+    fn with_key<R>(
+        &self,
+        table: TableId,
+        read: impl FnOnce(&[u8], &[u8]) -> R,
+    ) -> Result<Option<R>, EngineError> {
+        let node = Node::parse(&self.page.header, &self.page.bytes, table)?;
+        Ok(match node.key(self.index)? {
+            CellKey::Inline { prefix, suffix } => Some(read(prefix, suffix)),
+            CellKey::Long { .. } => None,
+        })
+    }
+}
+
+impl Bounds {
+    fn covers(&self, table: TableId, target: &[u8]) -> Result<bool, EngineError> {
+        if let Some(edge) = &self.low
+            && edge.with_key(table, |prefix, suffix| {
+                compare_parts(prefix, suffix, target) != Ordering::Greater
+            })? != Some(true)
+        {
+            return Ok(false);
+        }
+        Ok(match &self.high {
+            Some(edge) => {
+                edge.with_key(table, |prefix, suffix| {
+                    compare_parts(prefix, suffix, target) == Ordering::Greater
+                })? == Some(true)
+            }
+            None => true,
+        })
+    }
+
+    fn high(&self, table: TableId) -> Result<Option<Vec<u8>>, EngineError> {
+        match &self.high {
+            Some(edge) => edge.with_key(table, |prefix, suffix| [prefix, suffix].concat()),
+            None => Ok(None),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 struct Seek {
     bounds: Bounds,
     leaf: Option<CachedPage>,
-    exact: bool,
-}
-
-fn set_key(out: &mut Vec<u8>, key: CellKey<'_>) -> bool {
-    match key {
-        CellKey::Inline { prefix, suffix } => {
-            out.clear();
-            out.extend_from_slice(prefix);
-            out.extend_from_slice(suffix);
-            true
-        }
-        CellKey::Long { .. } => false,
-    }
 }
 
 impl Seek {
-    fn reusing(leaf: Option<Leaf>) -> Self {
-        let mut bounds = leaf.map(|leaf| leaf.bounds).unwrap_or_default();
-        bounds.low.clear();
-        bounds.capped = false;
-        Self {
-            bounds,
-            leaf: None,
-            exact: true,
-        }
-    }
-
-    fn narrow(&mut self, node: &Node<'_>, index: usize) -> Result<(), EngineError> {
-        if index > 0 && !set_key(&mut self.bounds.low, node.key(index)?) {
-            self.exact = false;
+    fn narrow(&mut self, page: &CachedPage, node: &Node<'_>, index: usize) {
+        if index > 0 {
+            self.bounds.low = Some(Edge {
+                page: Arc::clone(page),
+                index,
+            });
         }
         if index + 1 < node.cells() {
-            self.bounds.capped = true;
-            if !set_key(&mut self.bounds.high, node.key(index + 1)?) {
-                self.exact = false;
-            }
+            self.bounds.high = Some(Edge {
+                page: Arc::clone(page),
+                index: index + 1,
+            });
         }
-        Ok(())
     }
 
     fn into_leaf(self, table: TableId) -> Option<Leaf> {
-        let page = self.leaf.filter(|_| self.exact)?;
         Some(Leaf {
             table,
-            page,
+            page: self.leaf?,
             bounds: self.bounds,
         })
     }
@@ -395,10 +409,13 @@ impl Tree {
             Bound::Unbounded => None,
         };
         let mut resume = None;
-        if let Some(leaf) = held
-            .as_ref()
-            .filter(|leaf| leaf.table == table && target.is_some_and(|t| leaf.bounds.covers(t)))
-        {
+        let near = match (held.as_ref(), target) {
+            (Some(leaf), Some(target)) if leaf.table == table => {
+                leaf.bounds.covers(table, target).map_err(lift)?
+            }
+            _ => false,
+        };
+        if let Some(leaf) = held.as_ref().filter(|_| near) {
             let range = Range {
                 start,
                 end,
@@ -410,13 +427,13 @@ impl Tree {
             {
                 return Ok(());
             }
-            match leaf.bounds.high() {
-                Some(high) if !ends_before(end, high) => resume = Some(high.to_vec()),
+            match leaf.bounds.high(table).map_err(lift)? {
+                Some(high) if !ends_before(end, &high) => resume = Some(high),
                 _ => return Ok(()),
             }
         }
         let start = resume.as_deref().map_or(start, Bound::Included);
-        let mut seek = Seek::reusing(held.take());
+        let mut seek = Seek::default();
         let outcome = self.descend(
             table,
             root,
@@ -571,7 +588,7 @@ impl Tree {
             };
             let mut child_seek = seek.take();
             if let Some(seek) = child_seek.as_deref_mut() {
-                seek.narrow(&node, index).map_err(lift)?;
+                seek.narrow(cached, &node, index);
             }
             let held = match pinned {
                 Some(pinned) => self
