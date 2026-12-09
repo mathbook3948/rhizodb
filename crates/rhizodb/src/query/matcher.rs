@@ -31,10 +31,81 @@ use super::plan::PatternPart;
 use super::plan::PatternQuery;
 use super::plan::RelationshipPattern;
 use super::plan::Slot;
+use super::plan::Step;
 use super::seek::Sought;
 
 /// Receives each complete match. Returning `false` stops the search.
 pub(crate) type Emit<'a> = dyn FnMut(&Row) -> Result<bool, Error> + 'a;
+
+/// Matches that share everything but the relationship and the node of their last hop: `row`
+/// with each of `adjacents` put in turn in the `relationship` and `node` slots.
+#[derive(Clone, Copy)]
+pub(crate) struct LastHops<'a> {
+    row: &'a Row,
+    relationship: Slot,
+    node: Slot,
+    adjacents: &'a [Adjacent],
+}
+
+fn complete(row: &mut Row, (relationship, node): (Slot, Slot), adjacent: &Adjacent) {
+    set(
+        row,
+        relationship,
+        Datum::Relationship(adjacent.relationship),
+    );
+    set(row, node, Datum::Node(adjacent.other));
+}
+
+/// A [`Sink`] that takes every match, each run of [`LastHops`] at once, and passes each to
+/// `each` in a row it reuses.
+pub(crate) struct EachMatch<F> {
+    row: Row,
+    each: F,
+}
+
+impl<F: FnMut(&Row) -> Result<(), Error>> EachMatch<F> {
+    /// Passes every match to `each`.
+    pub(crate) fn new(each: F) -> Self {
+        Self {
+            row: Row::new(),
+            each,
+        }
+    }
+}
+
+impl<F: FnMut(&Row) -> Result<(), Error>> Sink for EachMatch<F> {
+    fn row(&mut self, row: &Row) -> Result<bool, Error> {
+        (self.each)(row)?;
+        Ok(true)
+    }
+
+    fn hops<'h>(&mut self, hops: LastHops<'h>) -> Result<Option<LastHops<'h>>, Error> {
+        self.row.clone_from(hops.row);
+        for adjacent in hops.adjacents {
+            complete(&mut self.row, (hops.relationship, hops.node), adjacent);
+            (self.each)(&self.row)?;
+        }
+        Ok(None)
+    }
+}
+
+/// Receives the matches of a search: one at a time, or a run of [`LastHops`] at once.
+pub(crate) trait Sink {
+    /// Takes one complete match, and says whether to go on.
+    fn row(&mut self, row: &Row) -> Result<bool, Error>;
+
+    /// Takes every match of `hops`, or says it takes them one at a time with
+    /// [`Sink::row`] by giving them back.
+    fn hops<'h>(&mut self, hops: LastHops<'h>) -> Result<Option<LastHops<'h>>, Error> {
+        Ok(Some(hops))
+    }
+}
+
+impl<F: FnMut(&Row) -> Result<bool, Error> + ?Sized> Sink for F {
+    fn row(&mut self, row: &Row) -> Result<bool, Error> {
+        self(row)
+    }
+}
 
 type ExpectedProperties = Vec<(Option<Token<PropertyKey>>, Datum)>;
 
@@ -131,6 +202,15 @@ enum Frame {
         adjacents: Adjacents,
         extended: bool,
     },
+    /// The relationships of the last single-hop step of the last pattern part that lead to a
+    /// node the step's node pattern matches, given from `adjacents.tried` on, and the error the
+    /// relationship after them raised, if any.
+    Last {
+        index: usize,
+        step_index: usize,
+        adjacents: Adjacents,
+        failure: Option<Error>,
+    },
     /// One node of a variable-length walk, which began where the trail had `base` relationships.
     Walk {
         index: usize,
@@ -220,15 +300,15 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
     }
 
-    /// Calls `emit` with every extension of `row` that matches all `patterns`, until it returns
-    /// false.
+    /// Passes every extension of `row` that matches all `patterns` to `sink`, until it says to
+    /// stop.
     pub(crate) fn match_patterns(
         &self,
         patterns: &[PatternPart],
         row: &Row,
-        emit: &mut Emit<'_>,
+        sink: &mut (impl Sink + ?Sized),
     ) -> Result<(), Error> {
-        self.matches(patterns, row.clone()).each(emit)
+        self.matches(patterns, row.clone()).each(sink)
     }
 
     /// Matches a pattern predicate or comprehension from `row`, applying its filter.
@@ -238,10 +318,14 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         row: &Row,
         emit: &mut Emit<'_>,
     ) -> Result<(), Error> {
-        self.match_patterns(&query.patterns, row, &mut |matched| match &query.filter {
-            Some(filter) if !self.predicate(filter, matched)? => Ok(true),
-            _ => emit(matched),
-        })
+        self.match_patterns(
+            &query.patterns,
+            row,
+            &mut |matched: &Row| match &query.filter {
+                Some(filter) if !self.predicate(filter, matched)? => Ok(true),
+                _ => emit(matched),
+            },
+        )
     }
 
     fn expected_properties(&self, expected: &Expr, row: &Row) -> Result<ExpectedProperties, Error> {
@@ -573,6 +657,22 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     }
 }
 
+enum Arrival<'p> {
+    Any,
+    Named(&'p str, Option<Option<Token<Label>>>),
+    Tested(&'p LabelExpr),
+}
+
+impl<'p> Arrival<'p> {
+    fn of(labels: Option<&'p LabelExpr>) -> Self {
+        match labels {
+            None => Self::Any,
+            Some(LabelExpr::Name(name)) => Self::Named(&name.0, None),
+            Some(labels) => Self::Tested(labels),
+        }
+    }
+}
+
 fn holds<E>(
     expected: &ExpectedProperties,
     skipped: Option<Token<PropertyKey>>,
@@ -626,7 +726,7 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
         &mut self,
         keep: &mut dyn FnMut(&Row) -> Result<bool, Error>,
     ) -> Result<Option<&Row>, Error> {
-        if self.drive(&mut |matched| Ok(!keep(matched)?))? {
+        if self.drive(&mut |matched: &Row| Ok(!keep(matched)?))? {
             return Ok(Some(&self.row));
         }
         Ok(None)
@@ -634,21 +734,23 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
 
     /// Passes each extension of the row that matches all the patterns to `emit` until it
     /// returns false, without a call to [`Matches::next_kept`] for each.
-    pub(crate) fn each(&mut self, emit: &mut Emit<'_>) -> Result<(), Error> {
-        self.drive(emit)?;
+    pub(crate) fn each(&mut self, sink: &mut (impl Sink + ?Sized)) -> Result<(), Error> {
+        self.drive(sink)?;
         Ok(())
     }
 
-    /// Searches on, passing each match to `on_match` until it returns false, and says whether
-    /// it stopped at a match rather than at the end of the search.
-    pub(crate) fn drive(&mut self, on_match: &mut Emit<'_>) -> Result<bool, Error> {
+    /// Searches on, passing each match to `sink` until it says to stop, and says whether it
+    /// stopped at a match rather than at the end of the search.
+    pub(crate) fn drive(&mut self, sink: &mut (impl Sink + ?Sized)) -> Result<bool, Error> {
         let Self {
             search,
             row,
             frames,
             begun,
         } = self;
-        if !std::mem::replace(begun, true) && search.begin_part(0, row, frames)? && !on_match(row)?
+        if !std::mem::replace(begun, true)
+            && search.begin_part(0, row, frames)?
+            && !sink.row(row)?
         {
             return Ok(true);
         }
@@ -692,6 +794,48 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                         }
                         None => {
                             search.recycle(frames.pop());
+                            false
+                        }
+                    }
+                }
+                Frame::Last {
+                    index,
+                    step_index,
+                    adjacents,
+                    failure,
+                } => {
+                    let step = &search.trails[*index].part.steps[*step_index];
+                    let hops = LastHops {
+                        row,
+                        relationship: step.relationship.slot,
+                        node: step.node.slot,
+                        adjacents: &adjacents.list[adjacents.tried..],
+                    };
+                    let next = match sink.hops(hops)? {
+                        None => {
+                            #[cfg(test)]
+                            hops.adjacents
+                                .iter()
+                                .for_each(|_| super::stream::produced());
+                            adjacents.tried = adjacents.list.len();
+                            None
+                        }
+                        Some(hops) => hops.adjacents.first().copied(),
+                    };
+                    match next {
+                        Some(adjacent) => {
+                            adjacents.tried += 1;
+                            complete(row, (step.relationship.slot, step.node.slot), &adjacent);
+                            #[cfg(test)]
+                            super::stream::produced();
+                            true
+                        }
+                        None => {
+                            let failure = failure.take();
+                            search.recycle(frames.pop());
+                            if let Some(failure) = failure {
+                                return Err(failure);
+                            }
                             false
                         }
                     }
@@ -753,14 +897,14 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                     }
                 }
             };
-            if matched && !on_match(row)? {
+            if matched && !sink.row(row)? {
                 return Ok(true);
             }
         }
     }
 }
 
-impl<T: ReadTransaction> Search<'_, '_, T> {
+impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     fn begin_part(
         &mut self,
         index: usize,
@@ -827,6 +971,16 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
             return self.begin_part(index + 1, row, frames);
         };
         frames.push(match step.relationship.length {
+            None if self.ends(index, step_index) => {
+                let mut adjacents = self.expand(current, &step.relationship)?;
+                let failure = self.keep_arrivals(step, &mut adjacents.list, row).err();
+                Frame::Last {
+                    index,
+                    step_index,
+                    adjacents,
+                    failure,
+                }
+            }
             None => Frame::Hop {
                 index,
                 step_index,
@@ -881,6 +1035,86 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
         Ok(None)
     }
 
+    fn ends(&self, index: usize, step_index: usize) -> bool {
+        let part = self.trails[index].part;
+        let step = &part.steps[step_index];
+        index + 1 == self.patterns.len()
+            && step_index + 1 == part.steps.len()
+            && part.path.is_none()
+            && !step.node.bound
+            && step.node.properties.is_none()
+            && step.relationship.properties.as_ref().is_none_or(row_free)
+    }
+
+    fn keep_arrivals(
+        &self,
+        step: &'s Step,
+        list: &mut Vec<Adjacent>,
+        row: &Row,
+    ) -> Result<(), Error> {
+        let mut labels = Arrival::of(step.node.labels.as_ref());
+        let mut kept = 0;
+        for at in 0..list.len() {
+            let adjacent = list[at];
+            match self.arrives(step, &adjacent, &mut labels, row) {
+                Ok(false) => {}
+                Ok(true) => {
+                    list[kept] = adjacent;
+                    kept += 1;
+                }
+                Err(error) => {
+                    list.truncate(kept);
+                    return Err(error);
+                }
+            }
+        }
+        list.truncate(kept);
+        Ok(())
+    }
+
+    fn arrives(
+        &self,
+        step: &'s Step,
+        adjacent: &Adjacent,
+        labels: &mut Arrival<'s>,
+        row: &Row,
+    ) -> Result<bool, Error> {
+        if self.env.stops(1) {
+            return self.env.stopped();
+        }
+        let relationship = &step.relationship;
+        if self.used.contains(&adjacent.relationship)
+            || relationship.bound
+                && row.get(relationship.slot) != Some(&Datum::Relationship(adjacent.relationship))
+            || !self.env.relationship_matches(
+                adjacent.relationship,
+                relationship,
+                row,
+                &self.fixed,
+            )?
+        {
+            return Ok(false);
+        }
+        let node = adjacent.other;
+        let labelled = match labels {
+            Arrival::Any => self.env.with_labels(node, |_| true)?,
+            Arrival::Named(name, token) => {
+                let label = match token {
+                    Some(label) => *label,
+                    None => *token.insert(self.env.label_token(name)?),
+                };
+                self.env.with_labels(node, |found| {
+                    label.is_some_and(|label| found.binary_search(&label).is_ok())
+                })?
+            }
+            Arrival::Tested(labels) => self
+                .env
+                .with_labels(node, |found| self.env.node_has_labels(found, labels))?
+                .transpose()?,
+        };
+        Ok(labelled == Some(true))
+    }
+
     fn next_walk(
         &self,
         index: usize,
@@ -915,6 +1149,7 @@ impl<T: ReadTransaction> Search<'_, '_, T> {
     fn recycle(&mut self, frame: Option<Frame>) {
         if let Some(
             Frame::Hop { adjacents, .. }
+            | Frame::Last { adjacents, .. }
             | Frame::Walk {
                 state: WalkState::Expanding { adjacents, .. },
                 ..

@@ -9,7 +9,11 @@ The executor applied each clause to every row before the next clause began, so `
 ## Decisions
 
 - A run of read clauses that ends at the last projection with a `LIMIT` or an aggregate before a table-wise `CALL` streams, passing each row on to the next clause as it comes.
-- A match that seeks its start and the plain projection without `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter that ends the pipeline after it project each match into one row reused for every match and keep only the output values, so a short traversal neither copies each matched row whole nor holds it until the projection reads it.
+- A match that seeks its start and the plain projection without `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter that ends the pipeline after it project each match as it comes and keep only the output values, so a short traversal neither copies each matched row whole nor holds it until the projection reads it.
+- Such a projection reads an item that is a variable, or a property of a variable that no item sets, straight from the match with the property key looked up once, and copies the match into one reused row only when it has another kind of item.
+- A search gives the matches of the last single hop of its last pattern part together when the part binds no path, the hop's node pattern is not bound and names no properties, and its relationship pattern names no properties or only ones no row decides.
+- Such a hop reads its node's relationships, tests each one's type, properties, and end labels in order with the end's label looked up once, and stops at the first error, which it raises only after it gave the matches before it.
+- The plain projection above and an aggregate over a match take such a hop's matches at once and complete each in one reused row, and every other reader of a match takes them one at a time.
 - Such a match and projection start over with each clause applied in turn on any error but a stop, as a streamed run does, since projecting each match as it comes may raise an item error before a later match fails.
 - Such a match and projection count the output values of each match against the budget, which is what they hold, and not the matched rows, which they never keep.
 - The output values of a pipeline's rows reuse each row's own buffer, cut down to the values, so the result counts exactly what its rows hold.

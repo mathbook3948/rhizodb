@@ -222,3 +222,99 @@ fn a_map_no_row_decides_is_evaluated_once_per_search() {
         assert_eq!(small == large, fixed, "{query}: {small} then {large}");
     }
 }
+
+fn hub(spokes: i64) -> (Database, Parameters) {
+    let db = Database::in_memory().unwrap();
+    let id = db
+        .execute(
+            "INSERT (h:H {k: 1}) WITH h \
+             UNWIND range(1, $spokes) AS i \
+             INSERT (h)-[:R {w: i % 3}]->(:B {k: CASE i % 7 WHEN 0 THEN 0 WHEN 5 THEN 'x' ELSE i END}) \
+             RETURN DISTINCT id(h)",
+            &Parameters::from([("spokes", spokes)]),
+        )
+        .unwrap()
+        .rows()[0][0]
+        .clone();
+    db.execute(
+        "MATCH (h:H) INSERT (h)-[:R {w: 1}]->(h), (h)-[:S]->(:A:B {k: 2}), (h)-[:S]->(:A {k: 3}) \
+         WITH h MATCH (h)-[:R]->(b:B {k: 2}) INSERT (h)-[:R {w: 2}]->(b)",
+        &Parameters::new(),
+    )
+    .unwrap();
+    (db, Parameters::from([("id", id)]))
+}
+
+type Outcome = Result<Vec<Vec<Value>>, ErrorKind>;
+
+fn outcome(db: &Database, query: &str, parameters: &Parameters) -> Outcome {
+    db.execute(query, parameters)
+        .map(|result| result.rows().to_vec())
+        .map_err(|error| error.kind())
+}
+
+#[test]
+fn a_last_hop_gives_the_matches_and_errors_of_a_walk_one_relationship_at_a_time() {
+    let (db, parameters) = hub(30);
+    let endings = [
+        "-[:R]->(b:B)",
+        "-[r:R]->(b)",
+        "-[r]-(b)",
+        "<-[r]-(b)",
+        "-[r:R|S]->(b:A|B)",
+        "-[r:R {w: 1}]->(b)",
+        "-[r:R {w: $id}]->(b:B)",
+        "-[r:S]->(b:!B)",
+        "-[r:Missing]->(b)",
+        "-[r]->(b:Missing)",
+    ];
+    let projections = [
+        "RETURN b.k",
+        "RETURN b, r.w, b.k AS k, b.absent",
+        "RETURN 10 / b.k",
+        "RETURN b.k + 1 AS k, h.k",
+        "RETURN count(DISTINCT b), collect(b.k)",
+    ];
+    let mut failed = 0;
+    for ending in endings {
+        for projection in projections {
+            let ending = ending.replace("-[:R]", "-[r:R]");
+            let at_once = format!("MATCH (h){ending} WHERE id(h) = $id {projection}");
+            let walked = format!("MATCH p = (h){ending} WHERE id(h) = $id {projection}");
+            let filtered = format!("MATCH (h){ending} WHERE id(h) = $id AND r.w <> 2 {projection}");
+            let walked_filtered =
+                format!("MATCH p = (h){ending} WHERE id(h) = $id AND r.w <> 2 {projection}");
+            let expected = outcome(&db, &walked, &parameters);
+            failed += usize::from(expected.is_err());
+            assert_eq!(outcome(&db, &at_once, &parameters), expected, "{at_once}");
+            assert_eq!(
+                outcome(&db, &filtered, &parameters),
+                outcome(&db, &walked_filtered, &parameters),
+                "{filtered}"
+            );
+        }
+    }
+    assert!(failed > 0, "no projection failed");
+}
+
+#[test]
+fn a_last_hop_looks_up_names_without_tokens_as_often_however_many_relationships_it_reads() {
+    let (small, small_id) = hub(10);
+    let (large, large_id) = hub(40);
+    for query in [
+        "MATCH (h)-[:R]->(b:Missing) WHERE id(h) = $id RETURN b.k",
+        "MATCH (h)-[:R]->(b:B) WHERE id(h) = $id RETURN b.absent",
+        "MATCH (h)-[r:R]->(b:B) WHERE id(h) = $id RETURN r.absent",
+    ] {
+        let lookups = |db: &Database, parameters: &Parameters| {
+            counted(|| outcome(db, query, parameters).unwrap())
+                .1
+                .token_lookups
+        };
+        assert_eq!(
+            lookups(&small, &small_id),
+            lookups(&large, &large_id),
+            "{query}"
+        );
+    }
+}
