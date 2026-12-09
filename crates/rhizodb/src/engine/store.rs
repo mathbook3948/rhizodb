@@ -688,12 +688,50 @@ const FOLLOW_POLL: Duration = Duration::from_millis(100);
 const FOLLOW_POLL: Duration = Duration::from_millis(10);
 
 // ast-grep-ignore
-// A copy stops waiting as soon as every other process adopted its checkpoint, so this bound only ends the wait for a process whose follow thread does not run, ten polls past the one it missed, and in a unit test five, at least 50 ms, which leaves a coarse system timer room for the 10 ms poll.
+// A copy stops waiting as soon as every other process adopted its checkpoint, so this bound only ends the wait for a process whose follow thread does not run, ten polls past the one it missed.
 #[cfg(not(test))]
 const ADOPTION_WAIT: Duration = Duration::from_secs(1);
 
+// ast-grep-ignore
+// In a unit test the wait counts its pauses rather than time, so how long a loaded machine takes over each pause decides nothing: a test that has a peer adopt after some of the pauses sees the same outcome on every run. Fifty pauses of at least 1 ms each still span five of the 10 ms polls.
 #[cfg(test)]
-pub(crate) const ADOPTION_WAIT: Duration = Duration::from_millis(50);
+pub(crate) const ADOPTION_PAUSES: u32 = 50;
+
+// ast-grep-ignore
+// How long a copy has waited for the other processes to adopt its checkpoint.
+#[cfg(not(test))]
+struct AdoptionWait(Instant);
+
+#[cfg(not(test))]
+impl AdoptionWait {
+    fn start() -> Self {
+        Self(Instant::now() + ADOPTION_WAIT)
+    }
+
+    fn is_over(&self) -> bool {
+        Instant::now() >= self.0
+    }
+
+    fn paused(&mut self) {}
+}
+
+#[cfg(test)]
+struct AdoptionWait(u32);
+
+#[cfg(test)]
+impl AdoptionWait {
+    fn start() -> Self {
+        Self(0)
+    }
+
+    fn is_over(&self) -> bool {
+        self.0 >= ADOPTION_PAUSES
+    }
+
+    fn paused(&mut self) {
+        self.0 += 1;
+    }
+}
 
 #[cfg(test)]
 thread_local! {
@@ -3576,12 +3614,13 @@ impl<F: FileSystem + 'static> Shared<F> {
             return;
         };
         let generation = lock(&self.durable).tree.generation;
-        let deadline = Instant::now() + ADOPTION_WAIT;
+        let mut wait = AdoptionWait::start();
         while session.oldest_other_generation() < generation
             && !session.others_adopted(generation)
-            && Instant::now() < deadline
+            && !wait.is_over()
         {
             self.pause_for_adoption();
+            wait.paused();
         }
     }
 
