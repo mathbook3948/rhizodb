@@ -2440,10 +2440,22 @@ impl<T: ReadTransaction> GraphTx<T> {
         &self,
         name: &str,
     ) -> Result<Option<Token<K>>, GraphError> {
+        Ok(self.find_token(name)?.map(|(token, _)| token))
+    }
+
+    /// The token of `name` as [`GraphTx::lookup_token`] finds it, and whether it is committed,
+    /// so that any later transaction of the database may take it as it is.
+    pub(crate) fn find_token<K: TokenKind>(
+        &self,
+        name: &str,
+    ) -> Result<Option<(Token<K>, bool)>, GraphError> {
         #[cfg(test)]
         tests::note(tests::Read::TokenLookup);
-        if let Some(token) = self.tokens.get(name).or_else(|| self.own_tokens.get(name)) {
-            return Ok(Some(token));
+        if let Some(token) = self.tokens.get(name) {
+            return Ok(Some((token, true)));
+        }
+        if let Some(token) = self.own_tokens.get(name) {
+            return Ok(Some((token, T::SEES_ONLY_COMMITTED)));
         }
         let bytes = self
             .transaction
@@ -2454,7 +2466,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         if let Some(token) = token {
             self.remember_token(Arc::from(name), token);
         }
-        Ok(token)
+        Ok(token.map(|token| (token, T::SEES_ONLY_COMMITTED)))
     }
 
     pub(crate) fn token_name<K: TokenKind>(&self, token: Token<K>) -> Result<Arc<str>, GraphError> {

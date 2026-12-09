@@ -12,6 +12,7 @@ use crate::engine::any_fs::open_path;
 use crate::engine::store::EngineOptions;
 use crate::graph::Graph;
 use crate::graph::IndexTarget;
+use crate::graph::Label;
 use crate::graph::NodeRecord;
 use crate::graph::Properties;
 

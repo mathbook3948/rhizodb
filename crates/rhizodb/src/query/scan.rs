@@ -965,10 +965,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             let Some(label) = part.start.labels.as_ref().and_then(LabelExpr::required) else {
                 continue;
             };
-            let Some(label) = self.tx.lookup_token::<Label>(&label.0)? else {
+            let Some(label) = self.label_token(&label.0)? else {
                 continue;
             };
-            let Some(property) = self.tx.lookup_token::<PropertyKey>(key)? else {
+            let Some(property) = self.property_key(key)? else {
                 continue;
             };
             if self

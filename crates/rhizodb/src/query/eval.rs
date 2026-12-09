@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::ops::Deref;
 use std::sync::Arc;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
@@ -29,6 +31,7 @@ use crate::graph::RelationshipRecord;
 use crate::graph::RelationshipType;
 use crate::graph::Target;
 use crate::graph::Token;
+use crate::graph::TokenKind;
 use crate::storage::ReadTransaction;
 use crate::temporal::Clocks;
 
@@ -84,6 +87,8 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     pub(crate) graveyard: &'a Graveyard,
     /// The regular expressions the query compiled so far.
     pub(crate) patterns: &'a Patterns,
+    /// The committed tokens of the names the program reads, found by earlier runs of it.
+    pub(crate) tokens: &'a Tokens,
     /// How large a value the query builds may grow.
     pub(crate) limits: Limits,
     /// Set when evaluation only looks for the type errors the query text fixes.
@@ -114,6 +119,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         Self { holds, ..self }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the program's tokens join the inputs of every environment"
+    )]
     pub(crate) fn new(
         tx: &'a GraphTx<T>,
         slots: usize,
@@ -121,6 +130,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         now: &'a Clocks,
         graveyard: &'a Graveyard,
         patterns: &'a Patterns,
+        tokens: &'a Tokens,
         limits: Limits,
     ) -> Self {
         Self::holding(
@@ -130,6 +140,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             now,
             graveyard,
             patterns,
+            tokens,
             limits,
             Held::Own(Box::default()),
         )
@@ -151,6 +162,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         now: &'a Clocks,
         graveyard: &'a Graveyard,
         patterns: &'a Patterns,
+        tokens: &'a Tokens,
         limits: Limits,
         caches: &'a Caches,
     ) -> Self {
@@ -161,6 +173,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             now,
             graveyard,
             patterns,
+            tokens,
             limits,
             Held::Shared(caches),
         )
@@ -177,6 +190,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         now: &'a Clocks,
         graveyard: &'a Graveyard,
         patterns: &'a Patterns,
+        tokens: &'a Tokens,
         limits: Limits,
         caches: Held<'a>,
     ) -> Self {
@@ -187,6 +201,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             now,
             graveyard,
             patterns,
+            tokens,
             limits,
             check: None,
             caches,
@@ -240,6 +255,36 @@ impl<T: Copy> Names<T> {
         } else {
             self.many.insert(name.into(), token);
         }
+    }
+}
+
+/// The committed tokens of the names one program reads, each kept by the first run that finds
+/// it. A committed token never changes and no element of an older snapshot refers to it, so every
+/// later run of the program, in any transaction of the database, reads the token kept here.
+#[derive(Debug, Default)]
+pub(crate) struct Tokens {
+    labels: RwLock<Names<Token<Label>>>,
+    rel_types: RwLock<Names<Token<RelationshipType>>>,
+    keys: RwLock<Names<Token<PropertyKey>>>,
+}
+
+impl Clone for Tokens {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+fn kept_token<T: Copy>(names: &RwLock<Names<T>>, name: &str) -> Option<T> {
+    names
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(name)
+}
+
+fn keep_token<T: Copy>(names: &RwLock<Names<T>>, name: &str, token: T) {
+    let mut names = names.write().unwrap_or_else(PoisonError::into_inner);
+    if names.get(name).is_none() {
+        names.insert(name, token);
     }
 }
 
@@ -346,28 +391,39 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     pub(crate) fn label_token(&self, name: &str) -> Result<Option<Token<Label>>, Error> {
-        if let Some(token) = self.caches.label_tokens.borrow().get(name) {
-            return Ok(Some(token));
-        }
-        let token = self.tx.lookup_token::<Label>(name)?;
-        if let Some(token) = token {
-            self.caches.label_tokens.borrow_mut().insert(name, token);
-        }
-        Ok(token)
+        self.token(name, &self.tokens.labels, &self.caches.label_tokens)
     }
 
     pub(crate) fn rel_type_token(
         &self,
         name: &str,
     ) -> Result<Option<Token<RelationshipType>>, Error> {
-        if let Some(token) = self.caches.rel_type_tokens.borrow().get(name) {
+        self.token(name, &self.tokens.rel_types, &self.caches.rel_type_tokens)
+    }
+
+    fn token<K: TokenKind>(
+        &self,
+        name: &str,
+        program: &RwLock<Names<Token<K>>>,
+        own: &RefCell<Names<Token<K>>>,
+    ) -> Result<Option<Token<K>>, Error> {
+        if let Some(token) = kept_token(program, name) {
             return Ok(Some(token));
         }
-        let token = self.tx.lookup_token::<RelationshipType>(name)?;
-        if let Some(token) = token {
-            self.caches.rel_type_tokens.borrow_mut().insert(name, token);
+        if let Some(token) = own.borrow().get(name) {
+            return Ok(Some(token));
         }
-        Ok(token)
+        Ok(match self.tx.find_token::<K>(name)? {
+            Some((token, true)) => {
+                keep_token(program, name, token);
+                Some(token)
+            }
+            Some((token, false)) => {
+                own.borrow_mut().insert(name, token);
+                Some(token)
+            }
+            None => None,
+        })
     }
 
     /// The ID of the property index over `property` of the elements `target` covers, if any.
@@ -506,14 +562,7 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     #[inline]
     pub(crate) fn property_key(&self, key: &str) -> Result<Option<Token<PropertyKey>>, Error> {
-        if let Some(token) = self.caches.keys.borrow().get(key) {
-            return Ok(Some(token));
-        }
-        let token = self.tx.lookup_token::<PropertyKey>(key)?;
-        if let Some(token) = token {
-            self.caches.keys.borrow_mut().insert(key, token);
-        }
-        Ok(token)
+        self.token(key, &self.tokens.keys, &self.caches.keys)
     }
 
     fn element_property(&self, value: &Datum, key: &str) -> Result<Option<Datum>, Error> {

@@ -189,6 +189,60 @@ fn a_query_run_again_without_a_parameter_it_reads_fails() {
 }
 
 #[test]
+fn a_query_run_again_finds_the_names_written_after_its_first_run() {
+    let db = db();
+    let query = "MATCH (a:Later)-[:LINKS]->(b) RETURN b.mark AS mark";
+    assert!(
+        db.execute(query, &Parameters::new())
+            .unwrap()
+            .rows()
+            .is_empty()
+    );
+    db.execute("CREATE (:Later)-[:LINKS]->({mark: 7})", &Parameters::new())
+        .unwrap();
+    assert_eq!(
+        db.execute(query, &Parameters::new()).unwrap().rows(),
+        [vec![int(7)]]
+    );
+}
+
+#[test]
+fn a_query_run_again_forgets_the_names_a_rolled_back_transaction_wrote() {
+    let db = db();
+    let property = "MATCH (n) RETURN n.lost AS lost";
+    let label = "MATCH (n:Gone) RETURN count(n) AS gone";
+    let mut transaction = db.begin_write().unwrap();
+    transaction
+        .execute("CREATE (:Gone {lost: 1})", &Parameters::new())
+        .unwrap();
+    assert_eq!(
+        transaction
+            .execute(property, &Parameters::new())
+            .unwrap()
+            .rows(),
+        [vec![int(1)]]
+    );
+    assert_eq!(
+        transaction
+            .execute(label, &Parameters::new())
+            .unwrap()
+            .rows(),
+        [vec![int(1)]]
+    );
+    transaction.rollback().unwrap();
+    db.execute("CREATE (:Kept {held: 2})", &Parameters::new())
+        .unwrap();
+    assert_eq!(
+        db.execute(property, &Parameters::new()).unwrap().rows(),
+        [vec![Value::Null]]
+    );
+    assert_eq!(
+        db.execute(label, &Parameters::new()).unwrap().rows(),
+        [vec![int(0)]]
+    );
+}
+
+#[test]
 fn opening_without_create_refuses_an_empty_file_and_leaves_it_empty() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");

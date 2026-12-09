@@ -34,6 +34,7 @@ use super::datum::to_property;
 use super::eval::Caches;
 use super::eval::Env;
 use super::eval::Row;
+use super::eval::Tokens;
 use super::eval::set;
 use super::eval::type_error;
 use super::exec::branch_rows;
@@ -69,6 +70,7 @@ pub(crate) struct Writer<'a, W> {
     pub(crate) parameters: &'a [Datum],
     pub(crate) now: &'a Clocks,
     pub(crate) patterns: &'a Patterns,
+    pub(crate) program_tokens: &'a Tokens,
     pub(crate) graveyard: &'a mut Graveyard,
     pub(crate) limits: Limits,
     /// Per token kind tag, the tokens written so far by name, past the first few `recent` holds.
@@ -207,6 +209,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             self.now,
             &*self.graveyard,
             self.patterns,
+            self.program_tokens,
             self.limits,
             &self.caches,
         )
