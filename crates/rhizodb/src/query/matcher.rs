@@ -122,6 +122,8 @@ impl<F: FnMut(&Row) -> Result<bool, Error> + ?Sized> Sink for F {
 
 type ExpectedProperties = Vec<(Option<Token<PropertyKey>>, Datum)>;
 
+const FEW_ENTRIES: usize = 8;
+
 #[derive(Default)]
 struct Fixed<'s>(RefCell<Vec<(&'s Expr, ExpectedProperties)>>);
 
@@ -343,6 +345,18 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     fn expected_properties(&self, expected: &Expr, row: &Row) -> Result<ExpectedProperties, Error> {
         #[cfg(test)]
         tests::evaluated();
+        if let Expr::Map(entries) = expected
+            && entries.len() <= FEW_ENTRIES
+        {
+            let mut properties = ExpectedProperties::with_capacity(entries.len());
+            for (at, (key, value)) in entries.iter().enumerate() {
+                let value = self.eval(value, row)?;
+                if entries[at + 1..].iter().all(|(later, _)| later != key) {
+                    properties.push((self.property_key(key)?, value));
+                }
+            }
+            return Ok(properties);
+        }
         let entries = match self.eval(expected, row)? {
             Datum::Map(entries) => entries,
             other => {
