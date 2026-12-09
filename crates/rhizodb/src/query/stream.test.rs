@@ -856,3 +856,26 @@ fn a_projected_seek_counts_the_values_it_keeps_against_the_budget() {
     assert_eq!(held, Err(ErrorKind::QueryMemoryExceeded));
     assert_eq!(held, in_turn);
 }
+
+#[test]
+fn an_aggregate_right_after_a_match_raises_the_error_the_match_raises_on_a_later_row() {
+    let writes = [
+        "UNWIND range(0, 30) AS i CREATE (n {k: i, a: i % 5})".to_owned(),
+        "MATCH (n) WHERE n.k % 2 = 1 SET n:B".to_owned(),
+        "MATCH (a), (b) WHERE b.k = a.k + 1 CREATE (a)-[:R]->(b)".to_owned(),
+    ];
+    let serial = build(&writes, OpenOptions::new().threads(1));
+    let split = build(&writes, OpenOptions::new().threads(4).parallel_threshold(2));
+    let fails = "id(CASE WHEN a.k > 6 THEN a.k ELSE a END) >= 0";
+    let late = format!("b.k = a.k + 1 AND {fails}");
+    for text in [
+        format!("MATCH (a:B) MATCH (b) WHERE {late} RETURN a.a AS g, max(a.k / (b.k - 2))"),
+        format!("MATCH (a:B), (b) WHERE {late} RETURN collect(a.k / (b.k - 2))"),
+        format!("MATCH (a:B)-->(b) WHERE {fails} RETURN sum(1 / (a.k - 1))"),
+    ] {
+        for (batch, db) in [(true, &serial), (false, &serial), (false, &split)] {
+            let (outcome, _) = counted(batch, || db.execute(&text, &none()));
+            assert_eq!(outcome, Err(ErrorKind::InvalidArgumentValue), "{text}");
+        }
+    }
+}

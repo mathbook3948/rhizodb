@@ -62,6 +62,8 @@ use super::seek;
 use super::shape::Shape;
 use super::shape::admits;
 use super::shape::procedure_parameter;
+use super::stop;
+use super::stream::Sure;
 use super::update::Graveyard;
 use super::update::Writer;
 
@@ -504,7 +506,12 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 finals,
             } = &projection.items
         {
-            let groups = self.match_groups(found, keys, aggregates, &rows)?;
+            let groups = match self.match_groups(found, keys, aggregates, &rows) {
+                Err(error) if !stop::stopped(&error) && !Sure::new(self).matching(found) => {
+                    return Ok((self.in_turn(&clauses[..2], rows)?, 2));
+                }
+                groups => groups?,
+            };
             let rows = groups.finish(self, finals)?;
             return Ok((self.arrange(projection, rows)?, 2));
         }
