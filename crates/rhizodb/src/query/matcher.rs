@@ -79,26 +79,39 @@ impl<F: FnMut(&Row) -> Result<(), Error>> Sink for EachMatch<F> {
         Ok(true)
     }
 
-    fn hops<'h>(&mut self, hops: LastHops<'h>) -> Result<Option<LastHops<'h>>, Error> {
+    fn whole(&mut self) -> Option<&mut dyn WholeHops> {
+        Some(self)
+    }
+}
+
+impl<F: FnMut(&Row) -> Result<(), Error>> WholeHops for EachMatch<F> {
+    fn take(&mut self, hops: LastHops<'_>) -> Result<(), Error> {
         self.row.clone_from(hops.row);
         for adjacent in hops.adjacents {
             complete(&mut self.row, (hops.relationship, hops.node), adjacent);
             (self.each)(&self.row)?;
         }
-        Ok(None)
+        Ok(())
     }
 }
 
-/// Receives the matches of a search: one at a time, or a run of [`LastHops`] at once.
+/// Receives the matches of a search one at a time, and may take the matches of a last hop
+/// all at once.
 pub(crate) trait Sink {
     /// Takes one complete match, and says whether to go on.
     fn row(&mut self, row: &Row) -> Result<bool, Error>;
 
-    /// Takes every match of `hops`, or says it takes them one at a time with
-    /// [`Sink::row`] by giving them back.
-    fn hops<'h>(&mut self, hops: LastHops<'h>) -> Result<Option<LastHops<'h>>, Error> {
-        Ok(Some(hops))
+    /// What takes every match of a last hop at once, which the search then tests whole, or
+    /// none when the matches come one at a time and each is tested only once it is reached.
+    fn whole(&mut self) -> Option<&mut dyn WholeHops> {
+        None
     }
+}
+
+/// Takes every match of a last hop at once.
+pub(crate) trait WholeHops {
+    /// Takes the matches of `hops`.
+    fn take(&mut self, hops: LastHops<'_>) -> Result<(), Error>;
 }
 
 impl<F: FnMut(&Row) -> Result<bool, Error> + ?Sized> Sink for F {
@@ -202,14 +215,13 @@ enum Frame {
         adjacents: Adjacents,
         extended: bool,
     },
-    /// The relationships of the last single-hop step of the last pattern part that lead to a
-    /// node the step's node pattern matches, given from `adjacents.tried` on, and the error the
-    /// relationship after them raised, if any.
+    /// The relationships of the last single-hop step of the last pattern part not tried yet,
+    /// with the token of the end's label once looked up.
     Last {
         index: usize,
         step_index: usize,
         adjacents: Adjacents,
-        failure: Option<Error>,
+        label: Option<Option<Token<Label>>>,
     },
     /// One node of a variable-length walk, which began where the trail had `base` relationships.
     Walk {
@@ -657,22 +669,6 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     }
 }
 
-enum Arrival<'p> {
-    Any,
-    Named(&'p str, Option<Option<Token<Label>>>),
-    Tested(&'p LabelExpr),
-}
-
-impl<'p> Arrival<'p> {
-    fn of(labels: Option<&'p LabelExpr>) -> Self {
-        match labels {
-            None => Self::Any,
-            Some(LabelExpr::Name(name)) => Self::Named(&name.0, None),
-            Some(labels) => Self::Tested(labels),
-        }
-    }
-}
-
 fn holds<E>(
     expected: &ExpectedProperties,
     skipped: Option<Token<PropertyKey>>,
@@ -802,42 +798,41 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                     index,
                     step_index,
                     adjacents,
-                    failure,
+                    label,
                 } => {
                     let step = &search.trails[*index].part.steps[*step_index];
-                    let hops = LastHops {
-                        row,
-                        relationship: step.relationship.slot,
-                        node: step.node.slot,
-                        adjacents: &adjacents.list[adjacents.tried..],
-                    };
-                    let next = match sink.hops(hops)? {
-                        None => {
+                    let slots = (step.relationship.slot, step.node.slot);
+                    match sink.whole() {
+                        Some(whole) => {
+                            let failure = search.keep_arrivals(step, adjacents, label, row).err();
                             #[cfg(test)]
-                            hops.adjacents
+                            adjacents.list[adjacents.tried..]
                                 .iter()
                                 .for_each(|_| super::stream::produced());
-                            adjacents.tried = adjacents.list.len();
-                            None
-                        }
-                        Some(hops) => hops.adjacents.first().copied(),
-                    };
-                    match next {
-                        Some(adjacent) => {
-                            adjacents.tried += 1;
-                            complete(row, (step.relationship.slot, step.node.slot), &adjacent);
-                            #[cfg(test)]
-                            super::stream::produced();
-                            true
-                        }
-                        None => {
-                            let failure = failure.take();
+                            whole.take(LastHops {
+                                row,
+                                relationship: slots.0,
+                                node: slots.1,
+                                adjacents: &adjacents.list[adjacents.tried..],
+                            })?;
                             search.recycle(frames.pop());
                             if let Some(failure) = failure {
                                 return Err(failure);
                             }
                             false
                         }
+                        None => match search.next_arrival(step, adjacents, label, row)? {
+                            Some(adjacent) => {
+                                complete(row, slots, &adjacent);
+                                #[cfg(test)]
+                                super::stream::produced();
+                                true
+                            }
+                            None => {
+                                search.recycle(frames.pop());
+                                false
+                            }
+                        },
                     }
                 }
                 Frame::Walk {
@@ -971,16 +966,12 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             return self.begin_part(index + 1, row, frames);
         };
         frames.push(match step.relationship.length {
-            None if self.ends(index, step_index) => {
-                let mut adjacents = self.expand(current, &step.relationship)?;
-                let failure = self.keep_arrivals(step, &mut adjacents.list, row).err();
-                Frame::Last {
-                    index,
-                    step_index,
-                    adjacents,
-                    failure,
-                }
-            }
+            None if self.ends(index, step_index) => Frame::Last {
+                index,
+                step_index,
+                adjacents: self.expand(current, &step.relationship)?,
+                label: None,
+            },
             None => Frame::Hop {
                 index,
                 step_index,
@@ -1049,14 +1040,15 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     fn keep_arrivals(
         &self,
         step: &'s Step,
-        list: &mut Vec<Adjacent>,
+        adjacents: &mut Adjacents,
+        label: &mut Option<Option<Token<Label>>>,
         row: &Row,
     ) -> Result<(), Error> {
-        let mut labels = Arrival::of(step.node.labels.as_ref());
-        let mut kept = 0;
-        for at in 0..list.len() {
+        let list = &mut adjacents.list;
+        let mut kept = adjacents.tried;
+        for at in adjacents.tried..list.len() {
             let adjacent = list[at];
-            match self.arrives(step, &adjacent, &mut labels, row) {
+            match self.arrives(step, &adjacent, label, row) {
                 Ok(false) => {}
                 Ok(true) => {
                     list[kept] = adjacent;
@@ -1072,13 +1064,30 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         Ok(())
     }
 
+    fn next_arrival(
+        &self,
+        step: &'s Step,
+        adjacents: &mut Adjacents,
+        label: &mut Option<Option<Token<Label>>>,
+        row: &Row,
+    ) -> Result<Option<Adjacent>, Error> {
+        for adjacent in adjacents.by_ref() {
+            if self.arrives(step, &adjacent, label, row)? {
+                return Ok(Some(adjacent));
+            }
+        }
+        Ok(None)
+    }
+
     fn arrives(
         &self,
         step: &'s Step,
         adjacent: &Adjacent,
-        labels: &mut Arrival<'s>,
+        label: &mut Option<Option<Token<Label>>>,
         row: &Row,
     ) -> Result<bool, Error> {
+        #[cfg(test)]
+        tests::arrived();
         if self.env.stops(1) {
             return self.env.stopped();
         }
@@ -1096,18 +1105,18 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             return Ok(false);
         }
         let node = adjacent.other;
-        let labelled = match labels {
-            Arrival::Any => self.env.with_labels(node, |_| true)?,
-            Arrival::Named(name, token) => {
-                let label = match token {
-                    Some(label) => *label,
-                    None => *token.insert(self.env.label_token(name)?),
+        let labelled = match &step.node.labels {
+            None => self.env.with_labels(node, |_| true)?,
+            Some(LabelExpr::Name(name)) => {
+                let token = match label {
+                    Some(token) => *token,
+                    None => *label.insert(self.env.label_token(&name.0)?),
                 };
                 self.env.with_labels(node, |found| {
-                    label.is_some_and(|label| found.binary_search(&label).is_ok())
+                    token.is_some_and(|token| found.binary_search(&token).is_ok())
                 })?
             }
-            Arrival::Tested(labels) => self
+            Some(labels) => self
                 .env
                 .with_labels(node, |found| self.env.node_has_labels(found, labels))?
                 .transpose()?,

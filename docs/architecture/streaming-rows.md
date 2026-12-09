@@ -13,7 +13,8 @@ The executor applied each clause to every row before the next clause began, so `
 - Such a projection reads an item that is a variable, or a property of a variable that no item sets, straight from the match with the property key looked up once, and copies the match into one reused row only when it has another kind of item.
 - A search gives the matches of the last single hop of its last pattern part together when the part binds no path, the hop's node pattern is not bound and names no properties, and its relationship pattern names no properties or only ones no row decides.
 - Such a hop reads its node's relationships, tests each one's type, properties, and end labels in order with the end's label looked up once, and stops at the first error, which it raises only after it gave the matches before it.
-- The plain projection above and an aggregate over a match take such a hop's matches at once and complete each in one reused row, and every other reader of a match takes them one at a time.
+- The plain projection above and an aggregate over a match take such a hop's matches at once, tested together and completed each in one reused row.
+- Every other reader of a match takes such a hop's matches one at a time, and the hop tests a relationship only once the reader asks for its next match, so a `LIMIT` or `EXISTS` that needs one match does not test the rest of a node with many relationships.
 - Such a match and projection start over with each clause applied in turn on any error but a stop, as a streamed run does, since projecting each match as it comes may raise an item error before a later match fails.
 - Such a match and projection count the output values of each match against the budget, which is what they hold, and not the matched rows, which they never keep.
 - The output values of a pipeline's rows reuse each row's own buffer, cut down to the values, so the result counts exactly what its rows hold.

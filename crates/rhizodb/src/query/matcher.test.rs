@@ -10,6 +10,17 @@ const EDGES: i64 = 40;
 
 thread_local! {
     static EVALUATED: Cell<usize> = const { Cell::new(0) };
+    static ARRIVED: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn arrived() {
+    ARRIVED.with(|arrived| arrived.set(arrived.get() + 1));
+}
+
+fn arrivals(run: impl FnOnce()) -> usize {
+    let before = ARRIVED.with(Cell::get);
+    run();
+    ARRIVED.with(Cell::get) - before
 }
 
 pub(crate) fn evaluated() {
@@ -316,5 +327,24 @@ fn a_last_hop_looks_up_names_without_tokens_as_often_however_many_relationships_
             lookups(&large, &large_id),
             "{query}"
         );
+    }
+}
+
+#[test]
+fn a_last_hop_that_needs_only_some_matches_tests_as_many_relationships_however_many_it_reads() {
+    let (small, small_id) = hub(10);
+    let (large, large_id) = hub(40);
+    for query in [
+        "MATCH (h:H {k: 1})-[:R]->(b:B) RETURN b.k LIMIT 1",
+        "MATCH (h:H {k: 1})-[r:R]->(b) RETURN r.w, b LIMIT 2",
+        "MATCH (h:H {k: 1}) WHERE EXISTS { (h)-[:R]->(:B) } RETURN h.k",
+        "MATCH (h) WHERE id(h) = $id RETURN EXISTS { (h)-[:R]->(:B) }",
+    ] {
+        let tested = |db: &Database, parameters: &Parameters| {
+            arrivals(|| _ = outcome(db, query, parameters).unwrap())
+        };
+        let (few, many) = (tested(&small, &small_id), tested(&large, &large_id));
+        assert!(few > 0, "{query}: no relationship tested");
+        assert_eq!(few, many, "{query}");
     }
 }
