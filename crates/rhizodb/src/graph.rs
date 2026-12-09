@@ -1072,7 +1072,8 @@ impl<S: Storage> Graph<S> {
                 tokens: Arc::clone(&self.committed_tokens),
                 label_sets: Arc::clone(&self.committed_label_sets),
                 committed: Some(Arc::clone(&self.committed_groups)),
-                ..Shared::default()
+                writer: None,
+                catalog: None,
             },
         );
         if waited && let Some(found) = Self::pending_in(&tx)? {
