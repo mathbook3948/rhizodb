@@ -970,6 +970,9 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
         match expr {
             Expr::Constant(_) | Expr::Parameter(_) | Expr::Slot(_) => true,
             Expr::Property(base, _) => self.element(base) || self.map_like(base),
+            Expr::Call(Function::Id | Function::ElementId, args) => {
+                matches!(args.as_slice(), [arg] if self.element(arg))
+            }
             Expr::Binary(
                 BinaryOp::Add
                 | BinaryOp::Subtract
@@ -999,6 +1002,7 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
             Expr::Slot(slot) => {
                 (self.env.holds.get(*slot) == Some(&Holds::Integer)).then_some(Number::Integer)
             }
+            Expr::Call(Function::Id, _) => self.value(expr, false).then_some(Number::Integer),
             Expr::UnaryPlus(operand) => self.number(operand),
             Expr::Negate(operand) => match self.number(operand)? {
                 Number::Float => Some(Number::Float),

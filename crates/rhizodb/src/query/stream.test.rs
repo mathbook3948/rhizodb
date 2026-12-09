@@ -115,6 +115,10 @@ const CONDITIONS: &[&str] = &[
     "a.b + 1 > 2",
     "EXISTS { MATCH (a)-[:S]->() }",
     "COUNT { MATCH (a)-->() } > 1",
+    "id(a) < id(b)",
+    "id(b) % 3 = 0",
+    "elementId(a) <> elementId(b)",
+    "id(CASE WHEN a.k > 6 THEN a.k ELSE a END) >= 0",
 ];
 
 const ITEMS: &[&str] = &[
@@ -125,6 +129,7 @@ const ITEMS: &[&str] = &[
     "a.b + 1 AS c",
     "b.k AS k",
     "a.k, toInteger(a.b) AS t",
+    "id(a), elementId(b) AS e",
 ];
 
 const AGGREGATES: &[&str] = &[
@@ -348,6 +353,7 @@ fn a_limit_reads_every_match_when_a_later_row_could_fail() {
         "MATCH (a)-[:R]->(b) RETURN 10 / (b.k - 1000) AS q LIMIT 3",
         "MATCH (a)-[:R]->(b) WHERE 10 / (b.k - 1000) < 0 RETURN a.k LIMIT 3",
         "MATCH (a)-[:R]->(b) RETURN a.k + b.k AS s LIMIT 0",
+        "MATCH (a)-[:R]->(b) RETURN id(CASE WHEN b.k > 1000 THEN b.k ELSE b END) LIMIT 3",
     ] {
         let (read, all) = matches_produced(&db, text);
         assert_eq!(read, all, "{text}");
@@ -359,6 +365,13 @@ fn a_limit_reads_every_match_when_a_later_row_could_fail() {
         )
     });
     assert_eq!(error, Err(ErrorKind::DivisionByZero));
+    let (error, _) = counted(false, || {
+        db.execute(
+            "MATCH (a)-[:R]->(b) RETURN id(CASE WHEN b.k > 400 THEN b.k ELSE b END) LIMIT 3",
+            &none(),
+        )
+    });
+    assert_eq!(error, Err(ErrorKind::InvalidArgumentValue));
 }
 
 #[test]

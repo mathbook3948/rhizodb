@@ -339,6 +339,9 @@ fn a_last_hop_that_needs_only_some_matches_tests_as_many_relationships_however_m
         "MATCH (h:H {k: 1})-[r:R]->(b) RETURN r.w, b LIMIT 2",
         "MATCH (h:H {k: 1}) WHERE EXISTS { (h)-[:R]->(:B) } RETURN h.k",
         "MATCH (h) WHERE id(h) = $id RETURN EXISTS { (h)-[:R]->(:B) }",
+        "MATCH (h)-[:R]->(b:B) WHERE id(h) = $id RETURN b LIMIT 1",
+        "MATCH (h)-[r:R]->(b) WHERE id(h) = $id RETURN id(b) % 5, elementId(r) LIMIT 2",
+        "MATCH (h) WHERE id(h) = $id MATCH (h)-[:R]->(b:B) WHERE id(b) <> id(h) RETURN b.k LIMIT 1",
     ] {
         let tested = |db: &Database, parameters: &Parameters| {
             arrivals(|| _ = outcome(db, query, parameters).unwrap())
