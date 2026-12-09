@@ -584,6 +584,32 @@ impl Batch {
 /// them in bytes. A packed column holds the least value as a varint, zigzag encoded for signed
 /// integers, the width in bits as a byte, and each value's distance from the least in that many
 /// bits, the first in the lowest bits of the first byte.
+/// The stored chunk one query read last, kept checked with the count of chunk writes its
+/// transaction had made by then, so reading the relationships made together reads storage
+/// and checks their chunk once.
+#[derive(Debug, Default)]
+pub(crate) struct ChunkReader {
+    chunk: Option<(u64, u64)>,
+    bytes: Vec<u8>,
+}
+
+impl ChunkReader {
+    /// The chunk kept for `chunk`, unless the transaction wrote chunks since it was read.
+    pub(crate) fn held(&self, chunk: u64, writes: u64) -> Option<ChunkRef<'_>> {
+        if self.chunk != Some((chunk, writes)) {
+            return None;
+        }
+        ChunkRef::unsealed(&self.bytes).ok()
+    }
+
+    /// Keeps `bytes`, which passed [`ChunkRef::parse`], as the chunk `chunk` reads.
+    pub(crate) fn keep(&mut self, chunk: u64, writes: u64, bytes: &[u8]) {
+        self.bytes.clear();
+        self.bytes.extend_from_slice(bytes);
+        self.chunk = Some((chunk, writes));
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ChunkRef<'a> {
     present: u32,

@@ -78,6 +78,7 @@ pub(crate) use records::Properties;
 pub(crate) use records::RelationshipRecord;
 pub(crate) use relationships::Batch as RelationshipBatch;
 pub(crate) use relationships::CHUNK_SLOTS as RELATIONSHIP_CHUNK_SLOTS;
+pub(crate) use relationships::ChunkReader;
 pub(crate) use relationships::SCANNED_KEYS as SCANNED_RELATIONSHIP_KEYS;
 pub(crate) use relationships::slots as relationship_slots;
 pub(crate) use value_key::Bound;
@@ -1328,6 +1329,7 @@ pub(crate) struct GraphTx<T> {
     adjacency: SegmentEdits,
     relationship_chunks: BTreeMap<u64, ChunkEdit>,
     relationship_bytes: usize,
+    chunk_writes: u64,
     record_buffer: Vec<u8>,
     committing: bool,
     postings: postings::Held,
@@ -1373,6 +1375,7 @@ impl<T> GraphTx<T> {
             adjacency: SegmentEdits::default(),
             relationship_chunks: BTreeMap::new(),
             relationship_bytes: 0,
+            chunk_writes: 0,
             record_buffer: Vec::new(),
             committing: false,
             postings: postings::Held::default(),
@@ -1509,10 +1512,12 @@ impl<T: ReadTransaction> GraphTx<T> {
     /// relationship does not exist.
     pub(crate) fn relationship_property(
         &self,
+        reader: &mut ChunkReader,
         id: RelationshipId,
         key: Token<PropertyKey>,
     ) -> Result<Option<Option<PropertyValue>>, GraphError> {
         self.read_relationship(
+            Some(reader),
             id,
             |bytes| Ok(RelationshipRecord::property(bytes, key)?),
             |chunk, slot| chunk.property(slot, key.id()),
@@ -1523,9 +1528,11 @@ impl<T: ReadTransaction> GraphTx<T> {
     /// relationship does not exist.
     pub(crate) fn relationship_type(
         &self,
+        reader: &mut ChunkReader,
         id: RelationshipId,
     ) -> Result<Option<Token<RelationshipType>>, GraphError> {
         self.read_relationship(
+            Some(reader),
             id,
             |bytes| Ok(RelationshipRecord::rel_type(bytes)?),
             |chunk, slot| Ok(chunk.rel_type(slot)?.map(Token::new)),
@@ -1536,9 +1543,11 @@ impl<T: ReadTransaction> GraphTx<T> {
     /// means the relationship does not exist.
     pub(crate) fn relationship_keys(
         &self,
+        reader: &mut ChunkReader,
         id: RelationshipId,
     ) -> Result<Option<Vec<Token<PropertyKey>>>, GraphError> {
         self.read_relationship(
+            Some(reader),
             id,
             |bytes| Ok(RelationshipRecord::keys(bytes)?),
             |chunk, slot| {
@@ -1560,6 +1569,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             return edit.record(slot);
         }
         self.read_relationship(
+            None,
             id,
             |bytes| Ok(RelationshipRecord::decode(bytes)?),
             |chunk, slot| chunk.record(slot),
@@ -1568,6 +1578,7 @@ impl<T: ReadTransaction> GraphTx<T> {
 
     fn read_relationship<R>(
         &self,
+        reader: Option<&mut ChunkReader>,
         id: RelationshipId,
         held: impl FnOnce(&[u8]) -> Result<R, GraphError>,
         stored: impl FnOnce(&ChunkRef<'_>, usize) -> Result<Option<R>, GraphError>,
@@ -1576,11 +1587,21 @@ impl<T: ReadTransaction> GraphTx<T> {
         if let Some(edit) = self.relationship_chunks.get(&chunk) {
             return edit.get(slot)?.map(|record| held(&record)).transpose();
         }
+        if let Some(kept) = reader
+            .as_ref()
+            .and_then(|reader| reader.held(chunk, self.chunk_writes))
+        {
+            return stored(&kept, slot);
+        }
         let key = relationships::chunk_key(chunk);
         Ok(self
             .transaction
             .get_with(Table::RelationshipChunks, &key, |bytes| {
-                stored(&ChunkRef::parse(&key, bytes)?, slot)
+                let found = stored(&ChunkRef::parse(&key, bytes)?, slot)?;
+                if let Some(reader) = reader {
+                    reader.keep(chunk, self.chunk_writes, bytes);
+                }
+                Ok::<_, GraphError>(found)
             })?
             .flatten())
     }
@@ -2628,6 +2649,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             }
         }
         self.relationship_bytes = 0;
+        self.chunk_writes += 1;
         Ok(())
     }
 

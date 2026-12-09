@@ -19,7 +19,9 @@ use crate::gql::ast::Quantifier;
 use crate::gql::ast::TypeExpr;
 use crate::gql::ast::ValueType;
 use crate::graph::AdjacencyReader;
+use crate::graph::ChunkReader;
 use crate::graph::ColumnReader;
+use crate::graph::GraphError;
 use crate::graph::GraphTx;
 use crate::graph::Label;
 use crate::graph::LabelReader;
@@ -304,6 +306,8 @@ pub(crate) struct Caches {
     pub(crate) property_indexes: RefCell<Vec<IndexLookup>>,
     /// The adjacency segments read last.
     pub(crate) adjacency: RefCell<AdjacencyReader>,
+    /// The relationship chunk read last.
+    pub(crate) chunks: RefCell<ChunkReader>,
     /// The relationship types looked up so far that have a token.
     pub(crate) rel_type_tokens: RefCell<Names<Token<RelationshipType>>>,
     /// The steps of work until the query next looks at whether it must stop, which every
@@ -488,6 +492,16 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(self.tx.node_properties(&mut labels, &mut columns, id)?)
     }
 
+    fn with_chunks<R>(
+        &self,
+        read: impl FnOnce(&mut ChunkReader) -> Result<R, GraphError>,
+    ) -> Result<R, Error> {
+        Ok(match self.caches.chunks.try_borrow_mut() {
+            Ok(mut chunks) => read(&mut chunks)?,
+            Err(_) => read(&mut ChunkReader::default())?,
+        })
+    }
+
     pub(crate) fn relationship(&self, id: RelationshipId) -> Result<RelationshipRecord, Error> {
         self.tx.relationship(id)?.ok_or_else(deleted)
     }
@@ -496,7 +510,9 @@ impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn relationship_type(&self, id: RelationshipId) -> Result<Arc<str>, Error> {
         let rel_type = match self.graveyard.relationships.get(&id) {
             Some(record) => record.rel_type,
-            None => self.tx.relationship_type(id)?.ok_or_else(deleted)?,
+            None => self
+                .with_chunks(|chunks| self.tx.relationship_type(chunks, id))?
+                .ok_or_else(deleted)?,
         };
         Ok(self.tx.token_name(rel_type)?)
     }
@@ -538,7 +554,11 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// The property names of the relationship with ID `id`, ascending, read without their
     /// values.
     pub(crate) fn relationship_keys(&self, id: RelationshipId) -> Result<Vec<Arc<str>>, Error> {
-        self.key_names(&self.tx.relationship_keys(id)?.ok_or_else(deleted)?)
+        self.key_names(
+            &self
+                .with_chunks(|chunks| self.tx.relationship_keys(chunks, id))?
+                .ok_or_else(deleted)?,
+        )
     }
 
     fn key_names(&self, keys: &[Token<PropertyKey>]) -> Result<Vec<Arc<str>>, Error> {
@@ -578,7 +598,9 @@ impl<T: ReadTransaction> Env<'_, T> {
     ) -> Result<Option<Datum>, Error> {
         let stored = match (value, token) {
             (Datum::Node(id), token) => self.node_property(*id, token)?,
-            (Datum::Relationship(id), Some(token)) => self.tx.relationship_property(*id, token)?,
+            (Datum::Relationship(id), Some(token)) => {
+                self.with_chunks(|chunks| self.tx.relationship_property(chunks, *id, token))?
+            }
             (Datum::Relationship(id), None) => self.tx.relationship(*id)?.map(|_| None),
             _ => return Ok(None),
         };
