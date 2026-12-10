@@ -9,7 +9,7 @@ English | [한국어](https://github.com/mathbook3948/rhizodb/blob/main/README.k
 
 An embedded, schemaless property graph database for Rust, queried with GQL.
 
-RhizoDB runs inside your program, with no server to set up. A database is one file and its write-ahead log, or lives in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with ISO GQL, the standard graph query language. Cypher's `CREATE` works too.
+RhizoDB runs inside your program, with no server to set up. A database is a single file plus its write-ahead log, or can live entirely in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with ISO GQL, the standard graph query language. Cypher's `CREATE` works too.
 
 ```rust
 use rhizodb::Database;
