@@ -55,8 +55,34 @@ fn edited(edits: Vec<(usize, Option<Vec<u8>>)>) -> (ChunkEdit, BTreeMap<usize, V
             None => model.remove(&slot),
         };
         edit.set(slot, record.as_deref()).unwrap();
+        if let Held::Records(records) = &edit.held {
+            assert!(records.buffer.len() <= 2 * records.live);
+        }
     }
     (edit, model)
+}
+
+#[test]
+fn records_put_again_and_again_keep_their_buffer_within_twice_their_bytes() {
+    let mut edit = ChunkEdit::default();
+    let mut model = BTreeMap::new();
+    for round in 0..3000usize {
+        let slot = round % 3;
+        let record = vec![round as u8; 1 + round * 7 % 400];
+        edit.set(slot, Some(&record)).unwrap();
+        model.insert(slot, record);
+        let Held::Records(records) = &edit.held else {
+            panic!("a chunk edit holds its records once one is put");
+        };
+        assert!(records.buffer.len() <= 2 * records.live);
+    }
+    let held: Vec<(usize, Vec<u8>)> = edit
+        .entries()
+        .unwrap()
+        .into_iter()
+        .map(|(slot, record)| (slot, record.into_owned()))
+        .collect();
+    assert_eq!(held, records_of(&model));
 }
 
 fn records_of(model: &BTreeMap<usize, Vec<u8>>) -> Vec<(usize, Vec<u8>)> {

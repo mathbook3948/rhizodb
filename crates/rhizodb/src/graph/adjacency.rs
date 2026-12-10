@@ -1392,10 +1392,42 @@ pub(crate) struct SegmentEdit {
     parts: Vec<(Box<[u8]>, Lazy)>,
     part_at: Vec<u8>,
     span: usize,
-    changes: BTreeMap<usize, Change>,
-    stored_deltas: BTreeSet<usize>,
-    touched: BTreeSet<usize>,
+    changes: [Change; SEGMENT_SLOTS],
+    stored_deltas: SlotSet,
+    touched: SlotSet,
     stored_slots: BTreeMap<usize, Vec<Edge>>,
+}
+
+/// A set of the slots of one segment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SlotSet(u16);
+
+const _: () = assert!(SEGMENT_SLOTS <= u16::BITS as usize);
+
+impl SlotSet {
+    fn insert(&mut self, position: usize) {
+        self.0 |= 1 << position;
+    }
+
+    fn contains(self, position: usize) -> bool {
+        self.0 & (1 << position) != 0
+    }
+
+    fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+
+    fn iter(self) -> impl Iterator<Item = usize> {
+        (0..SEGMENT_SLOTS).filter(move |position| self.contains(*position))
+    }
 }
 
 /// What commit writes for one edited segment: the entries to store and the keys to delete.
@@ -1408,7 +1440,7 @@ pub(crate) struct Flush {
 #[derive(Debug, PartialEq)]
 struct Layout {
     parts: Vec<Stored>,
-    retained: BTreeSet<usize>,
+    retained: SlotSet,
 }
 
 impl SegmentEdit {
@@ -1437,7 +1469,7 @@ impl SegmentEdit {
                         Lazy::Bytes(bytes) => bytes,
                         Lazy::Apart(_) => fetch(&key)?,
                     };
-                    edit.changes.insert(position, Change::parse(&key, &bytes)?);
+                    edit.changes[position] = Change::parse(&key, &bytes)?;
                     edit.stored_deltas.insert(position);
                 }
                 Entry::Part { span, index } => {
@@ -1458,15 +1490,26 @@ impl SegmentEdit {
                 }
             }
         }
-        if edit.parts.is_empty() && !edit.changes.is_empty() {
+        if edit.parts.is_empty() && !edit.stored_deltas.is_empty() {
             return Err(DELTA_WITHOUT_PARTS);
         }
-        for position in edit.changes.keys() {
-            if !edit.is_apart(*position) {
-                edit.visit(*position, &mut |_| {}, fetch)?;
+        for position in edit.stored_deltas.iter() {
+            if !edit.is_apart(position) {
+                edit.visit(position, &mut |_| {}, fetch)?;
             }
         }
         Ok(edit)
+    }
+
+    fn change(&self, position: usize) -> Option<&Change> {
+        Some(&self.changes[position]).filter(|change| !change.is_empty())
+    }
+
+    fn changed(&self) -> impl Iterator<Item = (usize, &Change)> {
+        self.changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| !change.is_empty())
     }
 
     fn part_of(&self, position: usize) -> Option<(&[u8], &Lazy)> {
@@ -1536,7 +1579,7 @@ impl SegmentEdit {
         found: &mut impl Found,
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
-        let change = self.changes.get(&position);
+        let change = self.change(position);
         let Some(edges) = self.stored_slots.get(&position) else {
             let read = self.with_part(position, fetch, |part| {
                 found.stored(part.encoded(position), change)
@@ -1556,11 +1599,7 @@ impl SegmentEdit {
 
     pub(crate) fn add(&mut self, position: usize, edge: Edge) {
         self.touched.insert(position);
-        self.changes
-            .entry(position)
-            .or_default()
-            .added
-            .insert(edge.relationship, edge);
+        self.changes[position].added.insert(edge.relationship, edge);
     }
 
     /// Drops relationship `relationship` from `position`, which must hold it.
@@ -1571,16 +1610,14 @@ impl SegmentEdit {
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
         self.touched.insert(position);
-        if let Some(change) = self.changes.get_mut(&position)
-            && change.added.remove(&relationship).is_some()
-        {
+        if self.changes[position].added.remove(&relationship).is_some() {
             return Ok(());
         }
         let stored = self
             .stored_cached(position, fetch)?
             .binary_search_by_key(&relationship, |edge| edge.relationship)
             .is_ok();
-        let removed = &mut self.changes.entry(position).or_default().removed;
+        let removed = &mut self.changes[position].removed;
         if stored && removed.insert(relationship) {
             return Ok(());
         }
@@ -1593,7 +1630,7 @@ impl SegmentEdit {
     /// Every slot of the segment as the transaction sees it, for the positions that have
     /// relationships.
     pub(crate) fn slots(&self, fetch: Fetch<'_>) -> Result<Slots, GraphError> {
-        let mut positions: Vec<usize> = self.changes.keys().copied().collect();
+        let mut positions: Vec<usize> = self.changed().map(|(position, _)| position).collect();
         positions.extend(self.held()?);
         positions.sort_unstable();
         positions.dedup();
@@ -1609,13 +1646,13 @@ impl SegmentEdit {
     }
 
     fn may_be_emptied(&self) -> Result<bool, GraphError> {
-        if self.changes.values().any(|change| !change.added.is_empty()) {
+        if self.changes.iter().any(|change| !change.added.is_empty()) {
             return Ok(false);
         }
         Ok(self
             .held()?
             .iter()
-            .all(|position| self.changes.contains_key(position)))
+            .all(|position| self.change(*position).is_some()))
     }
 
     /// What commit stores: deltas beside the stored parts when the segment has parts that keep
@@ -1627,78 +1664,69 @@ impl SegmentEdit {
     /// folds the hub's delta. No other slot fits a part beside such a part, so every part then
     /// covers one slot.
     pub(crate) fn flush(self, id: &SegmentId, fetch: Fetch<'_>) -> Result<Flush, GraphError> {
-        let deltas = self
-            .changes
-            .values()
-            .filter(|change| !change.is_empty())
-            .count();
-        let oversized = self.touched.iter().any(|position| {
-            self.changes
-                .get(position)
-                .is_some_and(|change| change.encoded_len() > self.delta_bound(*position))
-        });
-        if self.parts.is_empty() || deltas > MAX_DELTAS || oversized {
+        let lay_out = self.parts.is_empty()
+            || self.changed().count() > MAX_DELTAS
+            || self.touched.iter().any(|position| {
+                self.change(position)
+                    .is_some_and(|change| change.encoded_len() > self.delta_bound(position))
+            });
+        if lay_out {
             let kept = self.kept_deltas();
-            let layout = self.lay_out_again(id, &kept, fetch)?;
-            return Ok(self.replace(id, layout, &kept));
+            let layout = self.lay_out_again(id, kept, fetch)?;
+            return Ok(self.replace(id, layout, kept));
         }
         if self.may_be_emptied()? {
-            let layout = self.lay_out_again(id, &BTreeSet::new(), fetch)?;
+            let layout = self.lay_out_again(id, SlotSet::default(), fetch)?;
             if layout.parts.is_empty() && layout.retained.is_empty() {
-                return Ok(self.replace(id, layout, &BTreeSet::new()));
+                return Ok(self.replace(id, layout, SlotSet::default()));
             }
         }
         let mut flush = Flush::default();
-        for position in &self.touched {
-            let key = id.delta_key(*position);
-            match self.changes.get(position) {
-                Some(change) if !change.is_empty() => {
-                    flush.put.push((key.to_vec(), change.encode(&key)));
-                }
-                _ if self.stored_deltas.contains(position) => flush.delete.push(key.to_vec()),
-                _ => {}
+        for position in self.touched.iter() {
+            let key = id.delta_key(position);
+            match self.change(position) {
+                Some(change) => flush.put.push((key.to_vec(), change.encode(&key))),
+                None if self.stored_deltas.contains(position) => flush.delete.push(key.to_vec()),
+                None => {}
             }
         }
         Ok(flush)
     }
 
-    fn kept_deltas(&self) -> BTreeSet<usize> {
+    fn kept_deltas(&self) -> SlotSet {
         let mut kept: Vec<(usize, usize)> = self
-            .changes
-            .iter()
-            .filter(|(position, change)| {
-                !change.is_empty() && change.encoded_len() <= self.delta_bound(**position)
-            })
-            .filter_map(|(position, _)| match self.part_of(*position) {
-                Some((_, Lazy::Apart(length))) => Some((*length, *position)),
+            .changed()
+            .filter_map(|(position, change)| match self.part_of(position) {
+                Some((_, Lazy::Apart(length))) if change.encoded_len() <= delta_bound(*length) => {
+                    Some((*length, position))
+                }
                 _ => None,
             })
             .collect();
         kept.sort_unstable_by(|left, right| right.cmp(left));
-        kept.into_iter()
-            .take(MAX_DELTAS)
-            .map(|(_, position)| position)
-            .collect()
+        let mut set = SlotSet::default();
+        for (_, position) in kept.into_iter().take(MAX_DELTAS) {
+            set.insert(position);
+        }
+        set
     }
 
     #[cfg(test)]
     fn laid_out_slot_by_slot(
         &self,
         id: &SegmentId,
-        kept: &BTreeSet<usize>,
+        kept: SlotSet,
         fetch: Fetch<'_>,
     ) -> Result<Layout, GraphError> {
-        let mut positions: Vec<usize> = self.changes.keys().copied().collect();
+        let mut positions: Vec<usize> = self.changed().map(|(position, _)| position).collect();
         positions.extend(self.held()?);
         positions.sort_unstable();
         positions.dedup();
-        let mut retained = BTreeSet::new();
+        let mut retained = SlotSet::default();
         let mut slots: Vec<(usize, std::borrow::Cow<'_, [u8]>)> = Vec::new();
         for position in positions {
-            let change = self.changes.get(&position);
-            if self.is_apart(position)
-                && (kept.contains(&position) || change.is_none_or(Change::is_empty))
-            {
+            let change = self.change(position);
+            if self.is_apart(position) && (kept.contains(position) || change.is_none()) {
                 retained.insert(position);
                 continue;
             }
@@ -1732,21 +1760,19 @@ impl SegmentEdit {
     fn lay_out_again(
         &self,
         id: &SegmentId,
-        kept: &BTreeSet<usize>,
+        kept: SlotSet,
         fetch: Fetch<'_>,
     ) -> Result<Layout, GraphError> {
-        let mut positions: Vec<usize> = self.changes.keys().copied().collect();
+        let mut positions: Vec<usize> = self.changed().map(|(position, _)| position).collect();
         positions.extend(self.held()?);
         positions.sort_unstable();
         positions.dedup();
-        let mut retained = BTreeSet::new();
+        let mut retained = SlotSet::default();
         let mut encoded = Vec::new();
         let mut slots: Vec<(usize, Laid<'_>)> = Vec::with_capacity(positions.len());
         for position in positions {
-            let change = self.changes.get(&position);
-            if self.is_apart(position)
-                && (kept.contains(&position) || change.is_none_or(Change::is_empty))
-            {
+            let change = self.change(position);
+            if self.is_apart(position) && (kept.contains(position) || change.is_none()) {
                 retained.insert(position);
                 continue;
             }
@@ -1789,21 +1815,21 @@ impl SegmentEdit {
         })
     }
 
-    fn replace(&self, id: &SegmentId, layout: Layout, kept: &BTreeSet<usize>) -> Flush {
+    fn replace(&self, id: &SegmentId, layout: Layout, kept: SlotSet) -> Flush {
         let mut flush = Flush::default();
-        for position in self.stored_deltas.difference(kept) {
-            flush.delete.push(id.delta_key(*position).to_vec());
+        for position in self.stored_deltas.without(kept).iter() {
+            flush.delete.push(id.delta_key(position).to_vec());
         }
-        for position in kept.intersection(&self.touched) {
-            if let Some(change) = self.changes.get(position) {
-                let key = id.delta_key(*position);
+        for position in kept.and(self.touched).iter() {
+            if let Some(change) = self.change(position) {
+                let key = id.delta_key(position);
                 flush.put.push((key.to_vec(), change.encode(&key)));
             }
         }
         let retained: Vec<[u8; PART_KEY]> = layout
             .retained
             .iter()
-            .map(|position| id.part_key(1, *position))
+            .map(|position| id.part_key(1, position))
             .collect();
         for (key, _) in &self.parts {
             let laid_out = layout

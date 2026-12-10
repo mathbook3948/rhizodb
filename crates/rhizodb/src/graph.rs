@@ -2670,7 +2670,18 @@ impl<T: WriteTransaction> GraphTx<T> {
         record: Option<&RelationshipRecord>,
     ) -> Result<(), GraphError> {
         let (chunk, slot) = relationships::locate(id);
-        let edit = match self.relationship_chunks.entry(chunk) {
+        let ascending = self
+            .relationship_chunks
+            .last_key_value()
+            .is_some_and(|(last, _)| *last == chunk);
+        let entry = match ascending
+            .then(|| self.relationship_chunks.last_entry())
+            .flatten()
+        {
+            Some(last) => btree_map::Entry::Occupied(last),
+            None => self.relationship_chunks.entry(chunk),
+        };
+        let edit = match entry {
             btree_map::Entry::Occupied(held) => held.into_mut(),
             btree_map::Entry::Vacant(vacant) => {
                 let key = relationships::chunk_key(chunk);

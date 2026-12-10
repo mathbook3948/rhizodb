@@ -27,6 +27,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A column of numbers packs each number in the fewest bits that hold its distance from the column's least, so reading one relationship reads one place of each column.
 - A property key's column holds a bitmap of the slots whose relationship holds the key, and its values packed when all are integers or each in its tagged value encoding otherwise.
 - A write transaction holds the records of a chunk it puts a record into whole, as a relationship record encodes them, holds a chunk that only loses relationships as stored with the slots it keeps, and lays out the columns when it writes the chunk.
+- A write transaction keeps the records of such a chunk in one buffer, each at the range of its slot, and packs the buffer again once the bytes of replaced records outnumber the records' own, so putting a record allocates nothing of its own and the buffer stays within twice its records.
 - Every read of a relationship chunk from storage checks its checksum, so a damaged chunk fails as corruption instead of reading as other records.
 - A query keeps the chunk it read last, checked, and reads another relationship of that chunk from it, until its transaction writes chunks out.
 - A relationship chunk's checksum covers its key, so a chunk read under another key is reported as corruption.
@@ -34,6 +35,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A chunk without relationships is not stored.
 - A chunk stays one value however long its records make it, and a chunk longer than 1 KiB but no longer than a quarter of a block cache shard is read from the block cache once a read has loaded its run, until the cache evicts it, so chunks need no cut into parts the way columns and adjacency segments have.
 - A write transaction loads a chunk the first time it changes it and writes the chunks it changed at commit, or all of them earlier once they hold more than 4 MiB of records.
+- A write transaction looks for the chunk of a relationship among its held chunks at the last one first, since it gives new relationships ascending IDs.
 - A read of a whole relationship record decodes it from the chunk's columns, as a read of one property does, without first encoding it as a record.
 - `DETACH DELETE` collects the relationships of all its nodes through one adjacency reader, so nodes whose adjacency shares a segment read it once.
 - Opening a database written before relationship chunks moves every relationship record into its chunk as a step of the upgrade, in commits of bounded size like its other steps.
@@ -71,6 +73,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Laying a segment out again copies the encoded relationships of each slot no change touched as they are stored, and writes only the parts whose bytes differ, so a change beside a hub does not rewrite the hub's part.
 - A commit that leaves a segment without relationships deletes its parts and deltas.
 - A write transaction loads a segment, with its deltas, the first time it changes it, and keeps each changed slot as its change against the stored parts until commit.
+- A write transaction keeps the changes of a segment in an array of its 16 slots, and the slots it touched and the slots with a stored delta as bit sets, rather than in ordered maps.
 - A transaction keeps the relationships a changed slot removes and adds in ordered collections rather than sorted lists, so each relationship of a node it adds or deletes costs logarithmic time, and deleting the many relationships of one node that it made is not quadratic.
 - A write transaction reads a part larger than a part may be only to read, remove from, or fold its slot, so a commit beside a hub, or one that adds to the hub's delta, never reads the hub's part.
 - A commit writes the segments it changed in key order.
