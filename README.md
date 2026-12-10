@@ -7,9 +7,9 @@
 
 English | [한국어](https://github.com/mathbook3948/rhizodb/blob/main/README.ko.md)
 
-An embedded, schemaless property graph database for Rust, queried with GQL.
+An embedded, schemaless property graph database for Rust.
 
-RhizoDB runs inside your program, with no server to set up. A database is a single file plus its write-ahead log, or can live entirely in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with ISO GQL, the standard graph query language. Cypher's `CREATE` works too.
+RhizoDB runs inside your program, with no server to set up. A database is a single file plus its write-ahead log, or can live entirely in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with GQL. Cypher's `CREATE` works too.
 
 ```rust
 use rhizodb::Database;
@@ -50,7 +50,7 @@ cargo add rhizodb
 
 ## Features
 
-* GQL queries: `MATCH`, `OPTIONAL MATCH`, `INSERT`, `SET`, `REMOVE`, `DELETE`, `MERGE`, `FILTER`, `LET`, variable-length paths, label expressions, every GQL edge orientation, aggregation, ordering with `NULLS FIRST` and `NULLS LAST`, and simple `CASE` branches with lists of values and comparisons.
+* Queries: `MATCH`, `OPTIONAL MATCH`, `INSERT`, `SET`, `REMOVE`, `DELETE`, `MERGE`, `FILTER`, `LET`, variable-length paths, label expressions, every GQL edge orientation, aggregation, ordering with `NULLS FIRST` and `NULLS LAST`, and simple `CASE` branches with lists of values and comparisons.
 * Subqueries and query composition: `EXISTS`, `COUNT`, and `COLLECT` subqueries, `CALL { ... }` subqueries, `UNION`, `EXCEPT`, `INTERSECT`, and `OTHERWISE`.
 * Values: strings with `||` concatenation and regular expression matching, lists, byte strings, dates, times, datetimes with zones, and durations.
 * ACID transactions: one writer and snapshot readers that never block each other, through `begin_read`, `begin_write`, or a one-shot `execute`.

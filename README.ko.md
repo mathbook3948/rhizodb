@@ -7,9 +7,9 @@
 
 [English](README.md) | 한국어
 
-GQL로 쿼리하는 Rust용 임베디드 스키마리스 속성 그래프 데이터베이스입니다.
+Rust용 임베디드 스키마리스 속성 그래프 데이터베이스입니다.
 
-별도 서버 없이 애플리케이션 안에서 동작합니다. 데이터베이스는 파일 하나와 WAL(write-ahead log)로 이루어지며, 메모리에만 둘 수도 있습니다. 스키마를 미리 정의하지 않고 노드와 관계, 속성을 저장하고, 표준 그래프 쿼리 언어인 ISO GQL로 조회합니다. Cypher의 `CREATE` 문도 사용할 수 있습니다.
+별도 서버 없이 애플리케이션 안에서 동작합니다. 데이터베이스는 파일 하나와 WAL(write-ahead log)로 이루어지며, 메모리에만 둘 수도 있습니다. 스키마를 미리 정의하지 않고 노드와 관계, 속성을 저장하고, GQL로 조회합니다. Cypher의 `CREATE` 문도 사용할 수 있습니다.
 
 ```rust
 use rhizodb::Database;
@@ -50,7 +50,7 @@ cargo add rhizodb
 
 ## 기능
 
-* GQL 쿼리: `MATCH`, `OPTIONAL MATCH`, `INSERT`, `SET`, `REMOVE`, `DELETE`, `MERGE`, `FILTER`, `LET`, 가변 길이 경로, 레이블 표현식, GQL의 모든 관계 방향, 집계, `NULLS FIRST`와 `NULLS LAST` 정렬, 값 목록과 비교식을 쓸 수 있는 단순 `CASE` 분기
+* 쿼리: `MATCH`, `OPTIONAL MATCH`, `INSERT`, `SET`, `REMOVE`, `DELETE`, `MERGE`, `FILTER`, `LET`, 가변 길이 경로, 레이블 표현식, GQL의 모든 관계 방향, 집계, `NULLS FIRST`와 `NULLS LAST` 정렬, 값 목록과 비교식을 쓸 수 있는 단순 `CASE` 분기
 * 서브쿼리와 쿼리 조합: `EXISTS`, `COUNT`, `COLLECT` 서브쿼리, `CALL { ... }` 서브쿼리, `UNION`, `EXCEPT`, `INTERSECT`, `OTHERWISE`
 * 값 타입: 문자열(`||` 연결, 정규식 매칭), 리스트, 바이트 문자열, 날짜, 시간, 타임존이 포함된 날짜시간, 기간
 * ACID 트랜잭션: 쓰기 트랜잭션은 한 번에 하나씩 실행되고, 스냅샷 읽기와 쓰기는 서로를 막지 않습니다. `begin_read`, `begin_write`로 트랜잭션을 열거나 `execute`로 바로 실행할 수 있습니다.
