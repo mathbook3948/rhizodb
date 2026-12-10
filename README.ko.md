@@ -58,15 +58,15 @@ cargo add rhizodb
 * 손상된 데이터를 돌려주지 않습니다. 손상된 파일은 `ErrorKind::CorruptData`로 실패합니다.
 * 인덱스: 속성 인덱스, 구문과 접두어 검색이 되는 BM25 키워드 인덱스, 전수 비교(exact) 벡터 인덱스가 있고, 모두 데이터와 같은 트랜잭션에서 갱신됩니다.
 * 온라인 백업과, 버전이 붙은 JSON Lines 내보내기와 가져오기
-* 복제(구성은 프로그램이 직접 합니다): 쓰기 노드 하나에 복제본 여럿을 두고, 쓰기를 하나도 잃지 않고 쓰기 노드를 넘기며, 쓰기가 이어지는 중에도 새 복제본을 채울 수 있습니다.
-* `OpenOptions::multi_process`로 켜면 한 머신의 여러 프로세스가 데이터베이스 하나를 함께 씁니다.
-* 쿼리마다 메모리에 쥐는 행(기본 1 GiB), 실행 시간, 스택에 한도가 있어서, 폭주한 쿼리는 프로그램을 쓰러뜨리지 않고 오류로 끝납니다. `Database::interrupt`로 실행 중인 쿼리를 멈출 수도 있습니다.
+* 복제(구성은 프로그램이 직접 합니다): 쓰기 노드 하나의 변경을 복제본이 적용하고 다시 전달합니다. 쓰기를 하나도 잃지 않고 쓰기 노드를 넘길 수 있고, 쓰기가 이어지는 중에도 새 복제본을 채울 수 있습니다.
+* `OpenOptions::multi_process`로 켜면 한 머신의 여러 프로세스가 데이터베이스 하나를 함께 씁니다. 바이트 범위 잠금과 공유 매핑을 지원하는 로컬 파일 시스템이 필요합니다.
+* 쿼리마다 메모리에 붙잡아 두는 행(기본 1 GiB), 실행 시간, 스택에 한도가 있어서, 폭주한 쿼리는 프로그램을 쓰러뜨리지 않고 오류로 끝납니다. `Database::interrupt`로 실행 중인 쿼리를 멈출 수도 있습니다.
 * 프로그램이 등록한 프로시저를 쿼리에서 `CALL`로 부릅니다.
 * `rhizodb` 크레이트에는 `unsafe` 코드가 없습니다. 공유 메모리와 파일 잠금에 필요한 몇 안 되는 unsafe 호출은 작은 `rhizodb-shm` 크레이트에 모아 두었습니다.
 
 ## 벤치마크
 
-C++로 만든 임베디드 그래프 데이터베이스 [LadybugDB](https://ladybugdb.com/)와 생성한 소셜 그래프로 비교했습니다. 두 엔진 모두 파일에 저장하고 내구성 설정은 기본값이며, 실행마다 두 엔진의 결과가 같은지 확인합니다. 작업 목록은 [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench)에 있고, `mise run bench-readme`로 다시 측정해 표를 갱신합니다.
+C++로 만든 임베디드 그래프 데이터베이스 [LadybugDB](https://ladybugdb.com/)와 생성한 소셜 그래프로 비교했습니다. 두 엔진 모두 파일에 저장하고 내구성 설정은 기본값이며, 실행마다 두 엔진의 결과가 같은지 확인하고, 대량 적재는 엔진마다 가장 빠른 방법을 씁니다. 작업 목록은 [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench)에 있고, `mise run bench-readme`로 다시 측정해 표를 갱신합니다.
 
 <!-- bench-table:start -->
 2026-12-01에 CPU 8개 (Apple M1), Darwin 27.2.0 환경에서 측정했습니다. 규모는 `medium`(사람 20000명, `KNOWS` 관계 200000개, 도시 100개)이고 작업마다 5번 반복했습니다. 값은 작업 전체 시간의 중앙값(밀리초)이며 낮을수록 빠릅니다. 두 엔진의 반복 측정값 범위가 겹치거나 파일 크기 차이가 5% 미만이면 '유사'로 표시합니다.
@@ -94,6 +94,7 @@ C++로 만든 임베디드 그래프 데이터베이스 [LadybugDB](https://lady
 <!-- bench-table:end -->
 
 각 행은 id 조회 100번, 작은 커밋 500번처럼 묶음 전체의 시간입니다. 쿼리 하나의 지연 시간이 아니니 같은 행 안에서만 비교하세요.
+RhizoDB의 벡터 인덱스는 전수 비교, LadybugDB는 HNSW 그래프이고, 이번 측정에서는 둘 다 실제 최근접 이웃을 모두 찾았습니다.
 SQLite, DuckDB, CozoDB, Neo4j, Memgraph, FalkorDB와의 비교는 [`crates/bench/ENGINES.md`](https://github.com/mathbook3948/rhizodb/blob/main/crates/bench/ENGINES.md)에 있습니다.
 
 ## 개발

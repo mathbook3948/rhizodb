@@ -54,19 +54,19 @@ cargo add rhizodb
 * Subqueries and query composition: `EXISTS`, `COUNT`, and `COLLECT` subqueries, `CALL { ... }` subqueries, `UNION`, `EXCEPT`, `INTERSECT`, and `OTHERWISE`.
 * Values: strings with `||` concatenation and regular expression matching, lists, byte strings, dates, times, datetimes with zones, and durations.
 * ACID transactions: one writer and snapshot readers that never block each other, through `begin_read`, `begin_write`, or a one-shot `execute`.
-* Crash safe by default: a commit returns only once it is on disk, and tests cut power and kill writers mid-write to prove it.
+* Crash safe by default: a commit returns only once it is on disk, and tests cut power and kill writers mid-write to check it.
 * Corruption is reported, never served: a damaged file fails with `ErrorKind::CorruptData`.
 * Property indexes, BM25 keyword indexes with phrases and prefixes, and exact vector indexes, all updated in the same transaction as the data they index.
 * Online backups, and a versioned JSON Lines export and import.
-* Replication that your program wires up: one writer and any number of replicas, with a writer handover that loses no write and new replicas seeded while writes go on.
-* Several processes on one machine can share a database with `OpenOptions::multi_process`.
+* Replication that your program wires up: one writer, replicas that apply and relay its changes, a writer handover that loses no write, and new replicas seeded while writes go on.
+* Several processes on one machine can share a database with `OpenOptions::multi_process`. It needs a local file system with byte-range locks and shared mappings.
 * Per-query limits on the rows held in memory (1 GiB by default), running time, and stack, so a runaway query fails with an error instead of taking down your program. `Database::interrupt` stops running queries.
 * Procedures your program registers, called from queries with `CALL`.
 * No `unsafe` code in the `rhizodb` crate. The few unsafe calls for shared memory and file locks live in the small `rhizodb-shm` crate.
 
 ## Benchmarks
 
-RhizoDB against [LadybugDB](https://ladybugdb.com/), an embedded graph database written in C++, on a generated social graph, both file-backed with default durability. Every run checks that the two return the same rows. The workloads are in [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench), and `mise run bench-readme` measures again and rewrites the table.
+RhizoDB against [LadybugDB](https://ladybugdb.com/), an embedded graph database written in C++, on a generated social graph, both file-backed with default durability. Every run checks that the two return the same rows, and bulk load uses each engine's fastest path. The workloads are in [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench), and `mise run bench-readme` measures again and rewrites the table.
 
 <!-- bench-table:start -->
 Measured on 2026-12-01 on 8 CPUs (Apple M1), Darwin 27.2.0, at the `medium` scale (20000 persons, 200000 `KNOWS` edges, 100 cities), with 5 repetitions per workload. Times are medians in milliseconds for the whole workload, lower is better, and a row is marked similar when its ranges of runs overlap, or, for the file size, when the sizes differ by less than 5 percent.
@@ -94,6 +94,7 @@ Measured on 2026-12-01 on 8 CPUs (Apple M1), Darwin 27.2.0, at the `medium` scal
 <!-- bench-table:end -->
 
 Each row times a whole batch, such as 100 point lookups or 500 small commits, so compare within a row rather than reading a time as one query's latency.
+RhizoDB's vector index is exact and LadybugDB's is an HNSW graph, and both found every true nearest neighbour here.
 [`crates/bench/ENGINES.md`](https://github.com/mathbook3948/rhizodb/blob/main/crates/bench/ENGINES.md) compares RhizoDB with SQLite, DuckDB, CozoDB, Neo4j, Memgraph, and FalkorDB on the same workloads.
 
 ## Development
