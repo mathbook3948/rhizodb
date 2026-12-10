@@ -11,22 +11,42 @@ pub(crate) const COPIED_BYTES: usize = 64;
 #[derive(Clone)]
 pub(crate) enum StringValue {
     Copied(String),
-    Shared(Arc<String>),
+    Shared(Shared),
+}
+
+/// The text of a long string, which every copy of the value shares.
+#[derive(Clone)]
+pub(crate) enum Shared {
+    Read(Arc<str>),
+    Built(Arc<String>),
 }
 
 impl StringValue {
+    #[inline]
     pub(crate) fn as_str(&self) -> &str {
         match self {
             StringValue::Copied(text) => text,
-            StringValue::Shared(text) => text,
+            StringValue::Shared(Shared::Read(text)) => text,
+            StringValue::Shared(Shared::Built(text)) => text,
         }
     }
 
+    /// Whether copies of the value share its text, which only a string longer than
+    /// [`COPIED_BYTES`] does.
+    #[inline]
+    pub(crate) fn is_shared(&self) -> bool {
+        matches!(self, StringValue::Shared(_))
+    }
+
     /// The text to append to, or the value back when something else still holds the text.
+    #[inline]
     pub(crate) fn into_growable(self) -> Result<String, Self> {
         match self {
             StringValue::Copied(text) => Ok(text),
-            StringValue::Shared(text) => Arc::try_unwrap(text).map_err(StringValue::Shared),
+            StringValue::Shared(Shared::Built(text)) => {
+                Arc::try_unwrap(text).map_err(|text| StringValue::Shared(Shared::Built(text)))
+            }
+            read @ StringValue::Shared(Shared::Read(_)) => Err(read),
         }
     }
 
@@ -40,11 +60,23 @@ impl StringValue {
 }
 
 impl From<String> for StringValue {
+    #[inline]
     fn from(text: String) -> Self {
         if text.len() <= COPIED_BYTES {
             StringValue::Copied(text)
         } else {
-            StringValue::Shared(Arc::new(text))
+            StringValue::Shared(Shared::Built(Arc::new(text)))
+        }
+    }
+}
+
+impl From<&str> for StringValue {
+    #[inline]
+    fn from(text: &str) -> Self {
+        if text.len() <= COPIED_BYTES {
+            StringValue::Copied(text.to_owned())
+        } else {
+            StringValue::Shared(Shared::Read(Arc::from(text)))
         }
     }
 }
@@ -52,6 +84,7 @@ impl From<String> for StringValue {
 impl Deref for StringValue {
     type Target = str;
 
+    #[inline]
     fn deref(&self) -> &str {
         self.as_str()
     }

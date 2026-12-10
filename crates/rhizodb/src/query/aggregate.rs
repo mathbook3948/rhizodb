@@ -229,13 +229,17 @@ impl<'p> Groups<'p> {
         &mut self,
         mut eval: impl FnMut(Part, &Expr) -> Result<Datum, Error>,
     ) -> Result<(), Error> {
-        let values = self
-            .keys
-            .iter()
-            .enumerate()
-            .map(|(index, (expr, _))| eval(Part::Key(index), expr))
-            .collect::<Result<Vec<_>, _>>()?;
-        let position = self.group(values);
+        let position = if self.keys.is_empty() {
+            self.group(Vec::new())
+        } else {
+            let values = self
+                .keys
+                .iter()
+                .enumerate()
+                .map(|(index, (expr, _))| eval(Part::Key(index), expr))
+                .collect::<Result<Vec<_>, _>>()?;
+            self.group(values)
+        };
         self.accumulate(position, eval)
     }
 

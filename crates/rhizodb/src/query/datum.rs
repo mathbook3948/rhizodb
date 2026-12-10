@@ -164,6 +164,7 @@ impl Datum {
     }
 
     /// The string `text`.
+    #[inline]
     pub(crate) fn string(text: String) -> Self {
         Datum::String(StringValue::from(text))
     }

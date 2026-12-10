@@ -52,6 +52,7 @@ use super::plan::SeekKey;
 use super::plan::Slot;
 use super::plan::Step;
 use super::stream::Sure;
+use super::string::StringValue;
 
 const SCAN_STEPS: usize = 256;
 
@@ -525,7 +526,7 @@ fn cell_datum(cell: Cell<'_>) -> Result<Datum, Error> {
         Cell::Bool(value) => Datum::Boolean(value),
         Cell::Int(value) => Datum::Integer(value),
         Cell::Float(value) => Datum::Float(value),
-        Cell::Str(value) => Datum::string(value.to_str()?.to_owned()),
+        Cell::Str(value) => Datum::String(StringValue::from(value.to_str()?)),
         other => Datum::from(other.to_value()?),
     })
 }

@@ -1067,12 +1067,21 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     #[inline(never)]
     fn combined(&self, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
-        match (op, &lhs, &rhs) {
-            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
-                self.patterns.matches(text, pattern).map(Datum::Boolean)
+        match (op, lhs, rhs) {
+            (
+                BinaryOp::Add | BinaryOp::Concat,
+                Datum::String(StringValue::Copied(mut a)),
+                Datum::String(StringValue::Copied(b)),
+            ) => {
+                self.limits.check_bytes(a.len() + b.len())?;
+                a.push_str(&b);
+                Ok(Datum::string(a))
             }
-            _ if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
-            _ => binary(self.limits, op, lhs, rhs),
+            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
+                self.patterns.matches(&text, &pattern).map(Datum::Boolean)
+            }
+            (op, lhs, rhs) if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
+            (op, lhs, rhs) => binary(self.limits, op, lhs, rhs),
         }
     }
 

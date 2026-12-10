@@ -39,11 +39,11 @@ pub(crate) fn built_in_steps(op: BinaryOp, lhs: &Datum, rhs: &Datum) -> bool {
             !other.is_null() && items.len() >= STEPPED_ITEMS
         }
         (BinaryOp::Add | BinaryOp::Concat, Datum::String(a), Datum::String(b)) => {
-            a.len().saturating_add(b.len()) >= STEPPED_BYTES
+            (a.is_shared() || b.is_shared()) && a.len().saturating_add(b.len()) >= STEPPED_BYTES
         }
         (BinaryOp::Add, Datum::String(text), Datum::Integer(_) | Datum::Float(_))
         | (BinaryOp::Add, Datum::Integer(_) | Datum::Float(_), Datum::String(text)) => {
-            text.len() >= STEPPED_BYTES
+            text.is_shared() && text.len() >= STEPPED_BYTES
         }
         _ => false,
     }
