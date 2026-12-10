@@ -1159,9 +1159,13 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         whole: bool,
     ) -> Result<Adjacents, Error> {
         let mut adjacents = self.spare.pop().unwrap_or_default();
-        adjacents.decode_at_once(whole);
-        self.env
-            .hop_into(node, pattern, self.env.hop_read(pattern)?, &mut adjacents)?;
+        let read = self.env.hop_read(pattern)?;
+        if whole {
+            self.env
+                .hop_into(node, pattern, read, adjacents.decoded())?;
+        } else {
+            self.env.hop_into(node, pattern, read, &mut adjacents)?;
+        }
         Ok(adjacents)
     }
 
