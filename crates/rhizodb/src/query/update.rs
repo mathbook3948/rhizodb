@@ -210,16 +210,19 @@ impl<W: WriteTransaction> Writer<'_, W> {
             Clause::Read(clause) => Some(clause),
             Clause::Update(_) => None,
         }));
+        if lookups.is_empty() {
+            return Ok(None);
+        }
         let applied = lookups.len() + 2;
         let Some(Clause::Update(UpdateClause::Create(parts))) = clauses.get(applied - 1) else {
             return Ok(None);
         };
         let seen = self.tx.node_deaths();
         let env = self.env();
-        if lookups.is_empty() || !env.streams() {
+        if !env.streams() {
             return Ok(None);
         }
-        env.enter(rows);
+        let _input_held_while_looking_up = env.enter(rows);
         let Some(mut found) = env.unwind_lookups(expr, *slot, &lookups, rows)? else {
             return Ok(None);
         };
