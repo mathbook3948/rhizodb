@@ -39,7 +39,7 @@ fn main() -> Result<(), rhizodb::Error> {
 
 ## 현재 상태
 
-1.0 이전의 초기 개발 단계입니다. 관계형 데이터베이스에 SQLite가 있듯, 그래프 데이터베이스를 프로세스 안에 내장하려는 Rust 애플리케이션을 위해 만들고 있습니다.
+1.0 이전의 초기 개발 단계입니다. SQLite가 관계형 데이터베이스를 애플리케이션에 내장하듯, 그래프 데이터베이스를 프로세스 안에 내장하려는 Rust 애플리케이션을 위해 만들고 있습니다.
 API나 디스크 포맷에 호환되지 않는 변경이 생기면 마이너 버전을 올리고 [CHANGELOG.md](https://github.com/mathbook3948/rhizodb/blob/main/CHANGELOG.md)에 기록합니다.
 이전 버전으로 만든 데이터베이스는 새 버전이 처음 쓰기 모드로 열 때 자동으로 업그레이드됩니다. 백업 관련 주의 사항은 [업그레이드 안내](https://docs.rs/rhizodb/latest/rhizodb/#upgrades)를 참고하세요.
 Rust 1.100 이상이 필요합니다.
@@ -66,7 +66,7 @@ cargo add rhizodb
 
 ## 벤치마크
 
-C++로 작성된 임베디드 그래프 데이터베이스 [LadybugDB](https://ladybugdb.com/)와 자동 생성한 소셜 그래프로 비교한 결과입니다. 두 엔진 모두 파일에 저장하고 내구성 설정은 기본값을 사용했습니다. 매 실행마다 두 엔진의 결과가 같은지 확인하며, 대량 적재는 엔진별로 가장 빠른 방법을 사용합니다. 벤치마크 코드는 [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench)에 있고, `mise run bench-readme`를 실행하면 다시 측정해 이 표를 갱신합니다.
+C++로 작성된 임베디드 그래프 데이터베이스 [LadybugDB](https://ladybugdb.com/)와 자동 생성한 소셜 그래프로 비교한 결과입니다. 두 엔진 모두 파일에 저장하고 내구성 설정은 기본값을 사용했습니다. 실행마다 두 엔진의 결과가 같은지 확인하며, 대량 적재는 엔진별로 가장 빠른 방법을 사용합니다. 벤치마크 코드는 [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench)에 있고, `mise run bench-readme`를 실행하면 다시 측정해 이 표를 갱신합니다.
 
 <!-- bench-table:start -->
 2026-12-01에 CPU 8개 (Apple M1), Darwin 27.2.0 환경에서 측정했습니다. 규모는 `medium`(사람 20000명, `KNOWS` 관계 200000개, 도시 100개)이고 작업마다 5번 반복했습니다. 값은 작업 전체 시간의 중앙값(밀리초)이며 낮을수록 빠릅니다. 두 엔진의 반복 측정값 범위가 겹치거나 파일 크기 차이가 5% 미만이면 '유사'로 표시합니다.
