@@ -472,3 +472,45 @@ fn an_expired_snapshot_fails_every_read_as_expired() {
         Value::Integer(4000)
     ));
 }
+
+#[test]
+fn a_transaction_past_the_record_limit_writes_nothing_and_leaves_the_database_writable() {
+    let fs = SimFs::new();
+    let open = || {
+        let options = EngineOptions {
+            record_limit: 64 << 10,
+            ..EngineOptions::default()
+        };
+        let engine =
+            Engine::open(Arc::new(AnyFs::Sim(fs.clone())), "large.rhizodb", options).unwrap();
+        Database::from_parts(graph_on(engine, false).unwrap(), Statements::default())
+    };
+    let db = open();
+    let large = Parameters::from([("text".to_owned(), Value::String("x".repeat(100 << 10)))]);
+    assert_eq!(
+        kind(db.execute("INSERT (:L {text: $text})", &large)),
+        Some(ErrorKind::TransactionTooLarge)
+    );
+    let mut transaction = db.begin_write().unwrap();
+    transaction.execute("INSERT (:S {k: 1})", &none()).unwrap();
+    transaction
+        .execute("INSERT (:L {text: $text})", &large)
+        .unwrap();
+    assert_eq!(
+        kind(transaction.commit()),
+        Some(ErrorKind::TransactionTooLarge)
+    );
+    db.execute("INSERT (:S {k: 2})", &none()).unwrap();
+    drop(db);
+    let db = open();
+    let rows = db
+        .execute("MATCH (n) RETURN labels(n), n.k", &none())
+        .unwrap();
+    assert_eq!(
+        rows.rows(),
+        [vec![
+            Value::List(vec![Value::String("S".to_owned())]),
+            Value::Integer(2)
+        ]]
+    );
+}

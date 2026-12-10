@@ -8,6 +8,11 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 - The `-shm` side file's layout changes, so a process of this release fails with `ErrorKind::DatabaseAlreadyOpen` to join a multi-process session that a process of 0.3.0 holds, and the other way around. Upgrade every process that opens one file together.
 - On Linux a read-only open through an SMB mount now opens, as the entry under Fixed describes, and it sees a writer only by a lock that writers of this release take, so it opens beside a writer of 0.3.0 or earlier that holds the file. Upgrade every process that opens one file together.
+- A write transaction whose changes pass the 1 GiB the log holds in one record now fails with the new `ErrorKind::TransactionTooLarge` instead of `ErrorKind::Storage`. A host that matched on `Storage` for it matches on the new kind.
+
+### Added
+
+- `ErrorKind::TransactionTooLarge`: a write transaction's changes pass the 1 GiB the log holds in one record. The commit writes nothing and the database keeps accepting writes, so the host splits the transaction rather than opening the file again, as it would after `ErrorKind::Storage`. The commit now checks the size before it encodes any change, so it no longer builds most of a record it then refuses.
 
 ### Changed
 

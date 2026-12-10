@@ -53,6 +53,7 @@ fn open(fs: &SimFs, checkpoint: crate::engine::store::CheckpointMode) -> Result<
         pin_limit: EngineOptions::default().pin_limit,
         build: 0,
         admit_after_open: false,
+        ..EngineOptions::default()
     };
     let engine = Engine::open(Arc::new(AnyFs::Sim(fs.clone())), NAME, options)
         .map_err(crate::storage::StorageError::from)?;
