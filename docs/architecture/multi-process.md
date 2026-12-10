@@ -197,7 +197,10 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - Acknowledged peers live in the side file, so an `acknowledge` in any process keeps the log for that peer, and every header a checkpoint writes records them.
 - A checkpoint test-locks the liveness lock of each slot in use other than its own, and clears the slot of a dead process while it holds that lock, so a process that claims the slot meanwhile never has its words cleared.
 - A writer that opens in a session keeps every extent slot the file holds, rather than lowering its high-water mark past the free slots at the end as a lone open does, since a tree of another process may reach them.
-- The log needs no entry in the slots, since a process that misses a segment adopts the checkpoint that released it.
+- A process that reads the log, as a catch-up or a join does, holds the log after its snapshot, or after the first header a join loads, in its slot's pinned LSN until it is done, so a checkpoint whose release begins after that keeps the log it reads.
+- Only a release already under way when the process stored that hold can take a segment it reads, and that release comes from a header published before the hold, so the process adopts that header, or one newer, and reads again once, rather than losing to every checkpoint that lands while it reads, as a join that replays a long log would.
+- A process that misses a segment that way adopts the checkpoint that released it.
+- A loop that still runs out of tries, as a pin that a stream of checkpoints keeps outrunning does, fails with `ErrorKind::Storage`, since nothing is damaged and the same call made again may succeed.
 - The side file holds a fixed number of slots, and an open that finds none free fails with its own error kind.
 - A checkpoint never clears or ignores the slot of a live process, so a read that never ends, in any process, keeps every block its tree reaches from reuse, as a long read in one process does today.
 - A process that is stopped, as by a signal or a debugger, counts as live, since it still holds its liveness lock.

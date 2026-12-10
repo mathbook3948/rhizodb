@@ -357,6 +357,7 @@ struct Retention {
     peers: BTreeMap<Vec<u8>, u64>,
     pins: BTreeMap<u64, Pin>,
     next_pin: u64,
+    reading: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -368,7 +369,11 @@ struct Pin {
 
 impl Retention {
     fn oldest_pin(&self) -> Option<u64> {
-        self.pins.values().map(|pin| pin.lsn).min()
+        self.pins
+            .values()
+            .map(|pin| pin.lsn)
+            .chain(self.reading)
+            .min()
     }
 
     fn expire(&mut self, now: Instant) -> bool {
@@ -666,7 +671,13 @@ enum Opening {
     Recovered(TornTail),
 }
 
-const JOIN_TRIES: usize = 1000;
+pub(crate) const JOIN_TRIES: usize = 1000;
+
+// ast-grep-ignore
+// A loop that kept losing to the session's checkpoints ran out of tries: nothing is damaged, and the same call made again may succeed, so a host sees Storage rather than CorruptData.
+fn outrun(message: &'static str) -> EngineError {
+    io::Error::new(io::ErrorKind::TimedOut, message).into()
+}
 
 type PublishedReplay<B> = (Loaded<B>, Arc<Layers>, Replayed);
 
@@ -1386,8 +1397,26 @@ impl<F: FileSystem + 'static> Engine<F> {
         session: &Session,
         pages: &Arc<Pages<F::File>>,
     ) -> Result<PublishedReplay<F::File>, EngineError> {
+        let replayed = Self::replay_held(fs, name, session, pages);
+        session.hold_pin(None);
+        replayed
+    }
+
+    // ast-grep-ignore
+    // Holds the log after the first header it loads in this process's slot before it reads that log, so every checkpoint whose release begins after that keeps it, and only one already under way can make a replay start again from a newer header.
+    fn replay_held(
+        fs: &Arc<F>,
+        name: &str,
+        session: &Session,
+        pages: &Arc<Pages<F::File>>,
+    ) -> Result<PublishedReplay<F::File>, EngineError> {
+        let mut holding = false;
         for _ in 0..JOIN_TRIES {
             let header = held_header(session)?;
+            if !holding {
+                session.hold_pin(Some(header.checkpoint_lsn));
+                holding = true;
+            }
             let until = session.log_end();
             crash_point::reached("bound-read");
             let last_segment = session
@@ -1415,7 +1444,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             }
             thread::sleep(Duration::from_millis(1));
         }
-        Err(EngineError::corrupt(
+        Err(outrun(
             "the log that a multi-process session published kept being released while it was read",
         ))
     }
@@ -2341,12 +2370,13 @@ impl<F: FileSystem + 'static> Engine<F> {
         for _ in 0..JOIN_TRIES {
             self.catch_up()?;
             let pinned = self.pin_durable()?;
+            crash_point::reached("pin-taken");
             let newest = session.published_header()?.map(|header| header.generation);
             if newest.is_none_or(|newest| newest == pinned.header.generation) {
                 return Ok(pinned);
             }
         }
-        Err(EngineError::corrupt(
+        Err(outrun(
             "the session kept publishing checkpoints while a process pinned one",
         ))
     }
@@ -2691,6 +2721,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         changed: &mut bool,
     ) -> Result<(), EngineError> {
         let shared = self;
+        let _reading = self.hold_reading();
         let mut applied = false;
         for _ in 0..JOIN_TRIES {
             let until = session.log_end();
@@ -2728,9 +2759,18 @@ impl<F: FileSystem + 'static> Shared<F> {
                 thread::sleep(Duration::from_millis(1));
             }
         }
-        Err(EngineError::corrupt(
+        Err(outrun(
             "the log that a multi-process session published kept being released while it was read",
         ))
+    }
+
+    // ast-grep-ignore
+    // Held in the slot before the catch-up reads the log's bounds or a header, so every checkpoint whose release begins after that keeps the log after this process's snapshot, and only one already under way can make the catch-up adopt a newer header and read again.
+    fn hold_reading(&self) -> ReadingHeld<'_, F> {
+        let snapshot = lock(&self.published).view.snapshot;
+        lock(&self.retention).reading = Some(snapshot);
+        self.publish_pins();
+        ReadingHeld { shared: self }
     }
 
     fn follow_record(&self, record: super::wal_format::Record) -> Result<(), EngineError> {
@@ -3864,6 +3904,20 @@ impl<F: FileSystem + 'static> Pinned<'_, F> {
                 )),
             ))
         })
+    }
+}
+
+// ast-grep-ignore
+// The log after a snapshot that a catch-up holds while it reads, until it is dropped.
+struct ReadingHeld<'a, F: FileSystem + 'static> {
+    shared: &'a Shared<F>,
+}
+
+impl<F: FileSystem + 'static> Drop for ReadingHeld<'_, F> {
+    fn drop(&mut self) {
+        lock(&self.shared.retention).reading = None;
+        self.shared.publish_pins();
+        self.shared.reconsider_retention();
     }
 }
 

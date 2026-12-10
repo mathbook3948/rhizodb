@@ -187,12 +187,12 @@ pub enum ErrorKind {
     /// wrote nothing and the database keeps accepting writes, but the same transaction fails the
     /// same way every time, so split it into smaller transactions.
     TransactionTooLarge,
-    /// The storage engine failed.
+    /// The storage engine failed. In a multi-process session, a snapshot, an export, or a backup
+    /// that the checkpoints of other processes keep outrunning fails with it too, and succeeds
+    /// when called again.
     Storage,
     /// Stored data, or the bytes of a position, a history, changes, or a snapshot stream, do not
-    /// decode or break an invariant, or stored data makes the storage engine fail. In a
-    /// multi-process session, an open, a read, or a snapshot that keeps losing a race with the
-    /// checkpoints of other processes fails with it too, and succeeds when called again.
+    /// decode or break an invariant, or stored data makes the storage engine fail.
     CorruptData,
     /// The database was written in a format version this build cannot read, of the graph layer
     /// or of the storage engine, [`Database::apply`](crate::Database::apply) refused a change

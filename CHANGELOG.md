@@ -10,6 +10,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - On Linux a read-only open through an SMB mount now opens, as the entry under Fixed describes, and it sees a writer only by a lock that writers of this release take, so it opens beside a writer of 0.3.0 or earlier that holds the file. Upgrade every process that opens one file together.
 - An open with `OpenOptions::multi_process` in a directory that refuses this user a new file now fails with `ErrorKind::Storage` instead of `ErrorKind::DatabaseAlreadyOpen`. A host that retried it as a held file reports it instead.
 - A write transaction whose changes pass the 1 GiB the log holds in one record now fails with the new `ErrorKind::TransactionTooLarge` instead of `ErrorKind::Storage`. A host that matched on `Storage` for it matches on the new kind.
+- In a multi-process session, an open, a catch-up, or a snapshot, export, or backup that the checkpoints of other processes kept outrunning now fails with `ErrorKind::Storage` instead of `ErrorKind::CorruptData`, with the same message. A host that called again on `CorruptData` before treating the file as damaged no longer needs to.
 
 ### Added
 
@@ -37,6 +38,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- In a multi-process session, a process that joins or catches up now holds the log it reads in its slot, so a checkpoint in another process keeps that log until the read ends. Before, a join whose replay took longer than the time between two checkpoints started over at every checkpoint, and after 1000 tries failed with `ErrorKind::CorruptData`, which tells a host to restore from a backup although nothing was damaged. A read now starts over at most once, for a checkpoint that was already releasing the log when it began.
 - An open with `OpenOptions::multi_process` in a directory that refuses this user a new file fails with `ErrorKind::Storage`, as the setting's documentation says, rather than with `ErrorKind::DatabaseAlreadyOpen`, which claimed that another open holds a file that nothing holds. On Windows an open tells such a directory from a `-shm` file still being removed by whether the file's name is still listed. A read-only open there still opens alone.
 - `OpenOptions::max_query_time` and `Database::interrupt` now stop `+` and `||` of a long string and a short one, or of a long string and a number, between parts as they stop joining two long strings. Such a join copied the long string in one go, so a stop could wait for one copy as large as the value limits allow.
 - On Windows a name the engine created or renamed, such as a new log segment, a database file, or a finished backup or install, was durable only once NTFS wrote its metadata journal, which it does on its own schedule, so a power loss soon after could lose a commit that had returned. The engine now syncs the directory on Windows as it does on Unix.

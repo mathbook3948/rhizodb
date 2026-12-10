@@ -3554,6 +3554,111 @@ fn a_join_whose_tail_moves_into_a_new_segment_between_its_bound_reads_completes_
 }
 
 // ast-grep-ignore
+// A small log segment for each commit of a round, and no checkpoint but the ones a test asks for, so each checkpoint lets go of the segments of exactly the commits it covers.
+fn checkpointed_by_hand() -> EngineOptions {
+    EngineOptions {
+        memtable_limit: u64::MAX / 4,
+        wal_limit: u64::MAX / 4,
+        ..churning()
+    }
+}
+
+// ast-grep-ignore
+// Commits a round to `writer`, checkpoints it, and commits again so the checkpoint lets its log go, every time this thread reads the log's bounds, `left` more times, and counts the reads.
+fn release_at_every_bound_read(writer: Arc<Engine<SimFs>>, reads: Arc<AtomicU64>, left: u64) {
+    if left == 0 {
+        return;
+    }
+    crate::engine::crash_point::die_at(Some((
+        "bound-read",
+        1,
+        Box::new(move || {
+            let round = 100 + reads.fetch_add(1, Ordering::SeqCst);
+            put_round(&writer, round, 64);
+            writer.checkpoint().unwrap();
+            put_round(&writer, round, 64);
+            release_at_every_bound_read(writer, reads, left - 1);
+        }),
+    )));
+}
+
+// ast-grep-ignore
+// A catch-up holds the log it reads in its slot, so a checkpoint that another process writes while it reads, and every one after, keeps that log, and the catch-up adopts at most the checkpoint that came before it held the log.
+#[test]
+fn a_catch_up_that_checkpoints_race_at_every_read_of_the_log_still_completes() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, checkpointed_by_hand()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    let follower = reader(&fs, 0).unwrap();
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    release_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let caught = follower.catch_up();
+    crate::engine::crash_point::die_at(None);
+    caught.unwrap();
+    assert!(
+        reads.load(Ordering::SeqCst) <= 2,
+        "a catch-up read the log {} times while checkpoints let it go",
+        reads.load(Ordering::SeqCst)
+    );
+    follower.check().unwrap();
+}
+
+// ast-grep-ignore
+// A join holds the log it replays in its slot too, so checkpoints that race every replay cost it at most one more.
+#[test]
+fn a_join_that_checkpoints_race_at_every_replay_still_completes() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, checkpointed_by_hand()).unwrap());
+    put_round(&writer_engine, 1, 64);
+    put_round(&writer_engine, 2, 64);
+    let reads = Arc::new(AtomicU64::new(0));
+    release_at_every_bound_read(Arc::clone(&writer_engine), Arc::clone(&reads), 20);
+    let joined = reader(&fs, 0);
+    crate::engine::crash_point::die_at(None);
+    assert!(
+        joined.is_ok() && reads.load(Ordering::SeqCst) <= 2,
+        "a join replayed the log {} times while checkpoints let it go: {:?}",
+        reads.load(Ordering::SeqCst),
+        joined.err()
+    );
+    joined.unwrap().check().unwrap();
+}
+
+// ast-grep-ignore
+// Commits to `writer` and checkpoints it every time this thread has just pinned a checkpoint, `left` more times.
+fn checkpoint_at_every_pin(writer: Arc<Engine<SimFs>>, left: u64) {
+    if left == 0 {
+        return;
+    }
+    crate::engine::crash_point::die_at(Some((
+        "pin-taken",
+        1,
+        Box::new(move || {
+            put_round(&writer, left % 200, 1);
+            writer.checkpoint().unwrap();
+            checkpoint_at_every_pin(writer, left - 1);
+        }),
+    )));
+}
+
+// ast-grep-ignore
+// A pin that checkpoints outrun at every try gives up as a storage failure that a host may try again, since nothing is damaged.
+#[test]
+fn a_pin_that_checkpoints_outrun_at_every_try_fails_as_storage_not_corrupt_data() {
+    let fs = SimFs::new();
+    let writer_engine = Arc::new(writer(&fs, checkpointed_by_hand()).unwrap());
+    put_round(&writer_engine, 1, 1);
+    let follower = reader(&fs, 0).unwrap();
+    let tries = crate::engine::store::JOIN_TRIES as u64;
+    checkpoint_at_every_pin(Arc::clone(&writer_engine), tries + 1);
+    let pinned = follower.pin().map(|_| ());
+    crate::engine::crash_point::die_at(None);
+    assert_eq!(kind(pinned.unwrap_err()), ErrorKind::Storage);
+    assert!(follower.pin().is_ok());
+}
+
+// ast-grep-ignore
 // A writer stores the tail's words before the log's end, so a process that reads between the two stores finds a tail at least as far as the end it reads.
 #[test]
 fn a_catch_up_between_the_two_stores_of_a_published_tail_completes() {
