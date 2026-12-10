@@ -1013,14 +1013,23 @@ impl FoundAdjacent for Vec<Adjacent> {
     }
 
     fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
+        if slot.skip.is_none() && slot.change.is_none() {
+            let rel_type = Token::new(slot.rel_type);
+            return visit_edges(slot.encoded, |edge| {
+                self.push(Adjacent {
+                    relationship: edge.relationship,
+                    rel_type,
+                    other: edge.other,
+                });
+                Ok(())
+            });
+        }
         visit_amended(slot.encoded, slot.change, &mut |edge| {
             self.extend(slot.adjacent(edge));
         })
     }
 }
 
-// ast-grep-ignore
-// A stored slot this short is decoded as soon as a read finds it, since copying it to decode later costs about as much as decoding it, and a reader that stops early then decodes at most a few dozen relationships too many.
 const DECODED_AT_ONCE: usize = 256;
 
 /// The relationships a read of a node's adjacency finds, decoded only as a reader takes
@@ -1030,11 +1039,10 @@ const DECODED_AT_ONCE: usize = 256;
 pub(crate) struct Adjacents {
     ready: Vec<Adjacent>,
     taken: usize,
+    at_once: bool,
     stored: Option<Box<Runs>>,
 }
 
-// ast-grep-ignore
-// The stored slots that Adjacents keeps encoded live apart, so a read of a node with few relationships, which keeps none, moves no more than its decoded list.
 #[derive(Debug, Default)]
 struct Runs {
     runs: Vec<Run>,
@@ -1212,6 +1220,12 @@ impl Adjacents {
         Ok(&mut self.ready)
     }
 
+    /// Makes the next reads decode every slot when they find it, for a reader that takes
+    /// every relationship, or only short slots when `at_once` is false.
+    pub(crate) fn decode_at_once(&mut self, at_once: bool) {
+        self.at_once = at_once;
+    }
+
     /// Drops every relationship, keeping the memory for the next read.
     pub(crate) fn clear(&mut self) {
         self.ready.clear();
@@ -1271,7 +1285,7 @@ impl FoundAdjacent for Adjacents {
     }
 
     fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
-        if slot.encoded.len() <= DECODED_AT_ONCE {
+        if self.at_once || slot.encoded.len() <= DECODED_AT_ONCE {
             return self.ready.slot(slot);
         }
         let stored = self.stored.get_or_insert_default();

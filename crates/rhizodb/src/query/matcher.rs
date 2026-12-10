@@ -169,6 +169,7 @@ struct Search<'s, 'e, T: ReadTransaction> {
     trails: Vec<Trail<'s>>,
     fixed: Fixed<'s>,
     spare: Vec<Adjacents>,
+    whole: bool,
 }
 
 /// A search for the extensions of a row that match a list of patterns, which gives them one at
@@ -293,6 +294,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     .collect(),
                 fixed: Fixed::default(),
                 spare: Vec::new(),
+                whole: false,
             },
             row,
             frames: Vec::new(),
@@ -744,6 +746,7 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
             frames,
             begun,
         } = self;
+        search.whole = sink.whole().is_some();
         if !std::mem::replace(begun, true)
             && search.begin_part(0, row, frames)?
             && !sink.row(row)?
@@ -857,8 +860,11 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                             } else {
                                 let part = search.trails[index].part;
                                 *state = WalkState::Expanding {
-                                    adjacents: search
-                                        .expand(node, &part.steps[step_index].relationship)?,
+                                    adjacents: search.expand(
+                                        node,
+                                        &part.steps[step_index].relationship,
+                                        false,
+                                    )?,
                                     extended: false,
                                 };
                             }
@@ -968,13 +974,13 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             None if self.ends(index, step_index) => Frame::Last {
                 index,
                 step_index,
-                adjacents: self.expand(current, &step.relationship)?,
+                adjacents: self.expand(current, &step.relationship, self.whole)?,
                 label: None,
             },
             None => Frame::Hop {
                 index,
                 step_index,
-                adjacents: self.expand(current, &step.relationship)?,
+                adjacents: self.expand(current, &step.relationship, false)?,
                 extended: false,
             },
             Some(hops) => Frame::Walk {
@@ -1146,8 +1152,14 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         Ok(None)
     }
 
-    fn expand(&mut self, node: NodeId, pattern: &RelationshipPattern) -> Result<Adjacents, Error> {
+    fn expand(
+        &mut self,
+        node: NodeId,
+        pattern: &RelationshipPattern,
+        whole: bool,
+    ) -> Result<Adjacents, Error> {
         let mut adjacents = self.spare.pop().unwrap_or_default();
+        adjacents.decode_at_once(whole);
         self.env
             .hop_into(node, pattern, self.env.hop_read(pattern)?, &mut adjacents)?;
         Ok(adjacents)
