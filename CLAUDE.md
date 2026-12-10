@@ -1,6 +1,6 @@
 # RhizoDB
 
-An embedded, schemaless property graph database in Rust, queried with GQL.
+An embedded, schemaless property graph database in Rust.
 
 ## Working rules
 
