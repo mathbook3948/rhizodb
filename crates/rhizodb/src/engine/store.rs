@@ -81,6 +81,7 @@ use super::wal::retained_segments;
 use super::wal::segment_files;
 use super::wal::segment_name;
 use super::wal_format::Body;
+use super::wal_format::RECORD_LIMIT;
 use super::wal_format::Step;
 use super::wal_format::chain_after;
 use super::wal_format::encode_record;
@@ -161,6 +162,8 @@ pub(crate) struct EngineOptions {
     /// [`Engine::admit_others`], so that what its open still does above the engine, such as a
     /// graph format upgrade, ends before another process joins.
     pub(crate) admit_after_open: bool,
+    /// The most bytes the log record of one commit may hold.
+    pub(crate) record_limit: usize,
 }
 
 impl Default for EngineOptions {
@@ -177,6 +180,7 @@ impl Default for EngineOptions {
             pin_limit: Duration::from_secs(3600),
             build: 0,
             admit_after_open: false,
+            record_limit: RECORD_LIMIT,
         }
     }
 }
@@ -2032,6 +2036,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             u128::from(lsn),
             writer.chain,
             staged.ops.iter().map(StagedOp::borrowed),
+            shared.options.record_limit,
         )?;
         self.append(writer, record, lsn, hlc)?;
         crash_point::reached("commit-durable");

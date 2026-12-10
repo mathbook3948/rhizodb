@@ -138,7 +138,8 @@ needs a catch-all arm.
 
 Every method that reads or writes the database can fail with [`ErrorKind::Storage`] or
 [`ErrorKind::CorruptData`], described below, every call that creates data, such as a writing
-query, an index creation, or an import, can fail with [`ErrorKind::IdSpaceExhausted`], and every
+query, an index creation, or an import, can fail with [`ErrorKind::IdSpaceExhausted`], every call
+that commits a write transaction can fail with [`ErrorKind::TransactionTooLarge`], and every
 call that reads the graph of a replica, or of a writer that reopened fenced, can fail with
 [`ErrorKind::FormatUpgradePending`] until the upgrade that the section on upgrades describes has
 reached it. A method's
@@ -152,6 +153,8 @@ or [`ErrorKind::WriteTransactionOnThisThread`], which succeeds from another thre
 thread's write transaction ends. [`ErrorKind::QueryTimedOut`] and [`ErrorKind::QueryInterrupted`]
 are decided by the host instead, through [`OpenOptions::max_query_time`] or [`Database::interrupt`],
 and a write query they stop rolls back, so running it again is safe and is the host's choice.
+[`ErrorKind::TransactionTooLarge`] is decided by the size of a write transaction's changes: its
+commit writes nothing and leaves the database writable, and the host splits the transaction.
 
 A few kinds also clear once another open has run. [`ErrorKind::ReadOnly`] from a read-only open or
 from [`Database::snapshot`] can mean the file needs a recovery or an upgrade that only an open that
@@ -166,11 +169,11 @@ The kinds a host may retry are these.
   until the file is opened again. Once the cause is gone, drop it, open the file again, and retry
   the whole transaction. A failed commit may or may not have taken effect, so retry only a
   transaction that is safe to run twice, such as one built with `MERGE`, or read the graph first to
-  find out. Some causes never clear by retrying, and the message names them: a write transaction
-  whose changes pass the 1 GiB the log holds in one record, a database or backup path that names no
-  file, passes through too many symlinks, or reaches a file with more than one hard link,
-  permissions that refuse the file or its directory, log segments the message says to move or remove
-  by hand, and a file system that lacks what the call needs, as [`ErrorKind`] describes.
+  find out. Some causes never clear by retrying, and the message names them: a database or backup
+  path that names no file, passes through too many symlinks, or reaches a file with more than one
+  hard link, permissions that refuse the file or its directory, log segments the message says to
+  move or remove by hand, and a file system that lacks what the call needs, as [`ErrorKind`]
+  describes.
 - [`ErrorKind::TransactionAborted`]: a query failed earlier in the same write transaction. Begin a
   new transaction and run all of its queries again, after fixing what made the first query fail. The
   first query's error decides whether that can succeed: retry only when the query was at fault or

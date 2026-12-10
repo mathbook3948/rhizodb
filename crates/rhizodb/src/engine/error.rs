@@ -20,8 +20,11 @@ pub(crate) enum EngineError {
     WalMissing,
     /// An earlier write or sync failed, so the engine refuses every write until it is reopened.
     Poisoned,
-    /// A key, value, or transaction exceeds what the engine can store.
+    /// A key, value, or count exceeds what the engine can encode.
     TooLarge,
+    /// A write transaction's changes pass what one log record holds. The engine refuses it
+    /// before writing anything.
+    TransactionTooLarge,
     /// A failure that already crossed the storage trait, such as one a scan's visitor raised.
     Storage(StorageError),
     /// Changes, a promotion, or a write that replication refuses.
@@ -92,7 +95,11 @@ impl fmt::Display for EngineError {
             Self::Poisoned => formatter.write_str(
                 "an earlier write failed, so the database refuses writes until it is opened again",
             ),
-            Self::TooLarge => formatter.write_str("a key, value, or transaction is too large"),
+            Self::TooLarge => formatter.write_str("a key, value, or count is too large"),
+            Self::TransactionTooLarge => formatter.write_str(
+                "the transaction's changes pass the 1 GiB one log record holds, so nothing was \
+                 written; split it into smaller transactions",
+            ),
             Self::Storage(error) => write!(formatter, "{error}"),
             Self::Replication(refusal) => formatter.write_str(&refusal.message),
             Self::ReadOnly(what) => {
@@ -137,6 +144,8 @@ impl From<EngineError> for StorageError {
             || io.get_ref().is_some_and(|inner| inner.is::<RangeLockHeldError>()))
         {
             StorageError::of_kind(ErrorKind::DatabaseAlreadyOpen, error)
+        } else if matches!(&error, EngineError::TransactionTooLarge) {
+            StorageError::of_kind(ErrorKind::TransactionTooLarge, error)
         } else if matches!(&error, EngineError::ReadOnly(_)) {
             StorageError::of_kind(ErrorKind::ReadOnly, error)
         } else if matches!(&error, EngineError::Unsupported(_)) {

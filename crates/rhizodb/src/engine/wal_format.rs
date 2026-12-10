@@ -294,6 +294,16 @@ pub(crate) enum OpRef<'a> {
     },
 }
 
+impl OpRef<'_> {
+    fn encoded_len(&self) -> usize {
+        match self {
+            OpRef::Put { key, value, .. } => 11 + key.len() + value.len(),
+            OpRef::Delete { key, .. } => 7 + key.len(),
+            OpRef::DeleteRange { start, end, .. } => 11 + start.len() + end.len(),
+        }
+    }
+}
+
 impl Op {
     pub(crate) fn borrowed(&self) -> OpRef<'_> {
         match self {
@@ -351,10 +361,10 @@ pub(crate) fn batch_record<'a>(
     lsn: u64,
     hlc: u64,
     txn: u128,
-    ops: impl ExactSizeIterator<Item = OpRef<'a>>,
+    ops: impl ExactSizeIterator<Item = OpRef<'a>> + Clone,
 ) -> Result<Vec<u8>, EngineError> {
     let record = record_prefix(lsn, 0, hlc, txn, Kind::Batch, BATCH_FORMAT);
-    batch_body(record, ops)
+    batch_body(record, ops, RECORD_LIMIT)
 }
 
 /// A batch record of `ops` that a writer of `term` committed after the record of chain hash
@@ -365,26 +375,30 @@ pub(crate) fn term_batch_record<'a>(
     hlc: u64,
     txn: u128,
     prev: u64,
-    ops: impl ExactSizeIterator<Item = OpRef<'a>>,
+    ops: impl ExactSizeIterator<Item = OpRef<'a>> + Clone,
+    limit: usize,
 ) -> Result<Vec<u8>, EngineError> {
     let mut record = record_prefix(lsn, term, hlc, txn, Kind::Batch, CHAINED_BATCH_FORMAT);
     put_u64(&mut record, prev);
-    batch_body(record, ops)
+    batch_body(record, ops, limit)
 }
 
 fn batch_body<'a>(
     mut record: Vec<u8>,
-    ops: impl ExactSizeIterator<Item = OpRef<'a>>,
+    ops: impl ExactSizeIterator<Item = OpRef<'a>> + Clone,
+    limit: usize,
 ) -> Result<Vec<u8>, EngineError> {
+    let length = record.len() + 4 + ops.clone().map(|op| op.encoded_len()).sum::<usize>();
+    if length > limit {
+        return Err(EngineError::TransactionTooLarge);
+    }
+    record.reserve_exact(length - record.len());
     put_u32(
         &mut record,
-        u32::try_from(ops.len()).map_err(|_| EngineError::TooLarge)?,
+        u32::try_from(ops.len()).map_err(|_| EngineError::TransactionTooLarge)?,
     );
     for op in ops {
         encode_op(&mut record, op)?;
-        if record.len() > RECORD_LIMIT {
-            return Err(EngineError::TooLarge);
-        }
     }
     Ok(record)
 }
@@ -420,6 +434,7 @@ pub(crate) fn encode_record(record: &Record) -> Result<Vec<u8>, EngineError> {
             record.txn,
             prev,
             ops.iter().map(Op::borrowed),
+            RECORD_LIMIT,
         ),
         (Body::Batch(ops), None) => batch_body(
             record_prefix(
@@ -431,6 +446,7 @@ pub(crate) fn encode_record(record: &Record) -> Result<Vec<u8>, EngineError> {
                 BATCH_FORMAT,
             ),
             ops.iter().map(Op::borrowed),
+            RECORD_LIMIT,
         ),
         (
             Body::Config {

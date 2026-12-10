@@ -143,6 +143,7 @@ fn options() -> EngineOptions {
         pin_limit: EngineOptions::default().pin_limit,
         build: 0,
         admit_after_open: false,
+        ..EngineOptions::default()
     }
 }
 

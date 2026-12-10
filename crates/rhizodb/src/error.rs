@@ -183,6 +183,10 @@ pub enum ErrorKind {
     InvalidIndexDefinition,
     /// A host procedure was registered in the `db` namespace, which built-in procedures reserve.
     ReservedProcedureName,
+    /// A write transaction's changes pass the 1 GiB that the log holds in one record. The commit
+    /// wrote nothing and the database keeps accepting writes, but the same transaction fails the
+    /// same way every time, so split it into smaller transactions.
+    TransactionTooLarge,
     /// The storage engine failed.
     Storage,
     /// Stored data, or the bytes of a position, a history, changes, or a snapshot stream, do not

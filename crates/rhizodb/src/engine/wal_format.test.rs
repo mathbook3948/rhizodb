@@ -315,3 +315,15 @@ proptest! {
         prop_assert!(!matches!(decode_record(SEED, &record), Err(NotRecord::Invalid(_) | NotRecord::End)));
     }
 }
+
+#[test]
+fn a_batch_fills_its_limit_to_the_byte_and_refuses_one_byte_more() {
+    let ops = ops();
+    let build = |limit| term_batch_record(1001, 2, 9, 1001, 7, ops.iter().map(Op::borrowed), limit);
+    let length = build(RECORD_LIMIT).unwrap().len();
+    assert_eq!(build(length).unwrap().len(), length);
+    assert!(matches!(
+        build(length - 1),
+        Err(EngineError::TransactionTooLarge)
+    ));
+}
