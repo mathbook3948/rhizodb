@@ -16,6 +16,7 @@ use crate::procedure::Signature;
 
 use super::builtin::Builtin;
 use super::datum::Datum;
+use super::eval::Tokens;
 use super::functions::Function;
 
 /// The index of a variable's value in a row. Every row of a query has one entry per slot.
@@ -56,6 +57,8 @@ pub(crate) struct Program<C> {
     pub(crate) calls_host: bool,
     /// Per slot, what every value it holds is known to be.
     pub(crate) holds: Vec<Holds>,
+    /// The committed tokens of the names the program reads, as its runs find them.
+    pub(crate) tokens: Tokens,
 }
 
 /// What every value a slot holds is known to be, from the one binding that writes it. Every

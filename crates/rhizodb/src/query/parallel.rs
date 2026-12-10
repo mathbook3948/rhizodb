@@ -623,11 +623,12 @@ impl<'q> Split<'q, '_> {
         let last = AtomicUsize::new(usize::MAX);
         let counts = Mutex::new(Vec::new());
         let charged = AtomicUsize::new(0);
-        let (tx, slots, parameters, now, limits, holds) = (
+        let (tx, slots, parameters, now, tokens, limits, holds) = (
             env.tx,
             env.slots,
             env.parameters,
             env.now,
+            env.tokens,
             env.limits,
             env.holds,
         );
@@ -647,8 +648,10 @@ impl<'q> Split<'q, '_> {
             };
             let worker = Env {
                 morsel: Some(&morsel),
-                ..Env::new(tx, slots, parameters, now, &graveyard, &patterns, limits)
-                    .with_holds(holds)
+                ..Env::new(
+                    tx, slots, parameters, now, &graveyard, &patterns, tokens, limits,
+                )
+                .with_holds(holds)
             };
             let mut done = Vec::new();
             let mut taken = 0;

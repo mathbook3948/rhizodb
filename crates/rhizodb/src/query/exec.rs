@@ -144,6 +144,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
         now,
         &graveyard,
         &patterns,
+        &program.tokens,
         limits,
     )
     .with_holds(&program.holds);
@@ -169,14 +170,24 @@ pub(crate) fn run_write<W: WriteTransaction>(
     let slots = program.slot_count;
     let mut graveyard = Graveyard::default();
     let patterns = Patterns::default();
-    Env::new(&*tx, slots, parameters, now, &graveyard, &patterns, limits)
-        .check_closed(&program.closed)?;
+    Env::new(
+        &*tx,
+        slots,
+        parameters,
+        now,
+        &graveyard,
+        &patterns,
+        &program.tokens,
+        limits,
+    )
+    .check_closed(&program.closed)?;
     let mut writer = Writer {
         tx,
         slots,
         parameters,
         now,
         patterns: &patterns,
+        program_tokens: &program.tokens,
         graveyard: &mut graveyard,
         limits,
         tokens: Default::default(),
@@ -193,7 +204,16 @@ pub(crate) fn run_write<W: WriteTransaction>(
         tx.ensure_detached(*node)?;
     }
     now.stop.check()?;
-    let env = Env::new(&*tx, slots, parameters, now, &graveyard, &patterns, limits);
+    let env = Env::new(
+        &*tx,
+        slots,
+        parameters,
+        now,
+        &graveyard,
+        &patterns,
+        &program.tokens,
+        limits,
+    );
     materialize(&env, &graveyard, &program.columns, rows)
 }
 
@@ -1051,6 +1071,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 self.now,
                 self.graveyard,
                 self.patterns,
+                self.tokens,
                 self.limits,
             )
         };

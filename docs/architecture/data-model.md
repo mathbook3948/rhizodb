@@ -15,6 +15,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Each kind of token has its own token space.
 - The database remembers each committed token that a read transaction looks up, by name and by ID, and a write transaction never adds to that memory.
 - A write transaction remembers the tokens it looks up or creates only until it ends.
+- A query keeps the committed token of each name it reads once a run finds it, and every later run of that query, in any transaction, takes the kept token without looking the name up.
 - The storage trait is an ordered key-value store over a fixed set of tables, and the graph layer is written once on top of it.
 - Keys of the relationship chunk and adjacency tables are fixed-width big-endian integers, so key order matches ID order.
 - Each relationship is listed twice in adjacency, under its source node for outgoing scans and under its target node for incoming scans.
@@ -26,7 +27,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A column of numbers packs each number in the fewest bits that hold its distance from the column's least, so reading one relationship reads one place of each column.
 - A property key's column holds a bitmap of the slots whose relationship holds the key, and its values packed when all are integers or each in its tagged value encoding otherwise.
 - A write transaction holds the records of a chunk it puts a record into whole, as a relationship record encodes them, holds a chunk that only loses relationships as stored with the slots it keeps, and lays out the columns when it writes the chunk.
-- Every read of a relationship chunk checks its checksum, so a damaged chunk fails as corruption instead of reading as other records.
+- Every read of a relationship chunk from storage checks its checksum, so a damaged chunk fails as corruption instead of reading as other records.
+- A query keeps the chunk it read last, checked, and reads another relationship of that chunk from it, until its transaction writes chunks out.
 - A relationship chunk's checksum covers its key, so a chunk read under another key is reported as corruption.
 - Relationship chunk checksums are CRC-32, like the node meta, column, and adjacency checksums of the graph layer.
 - A chunk without relationships is not stored.

@@ -6,11 +6,9 @@ use crate::gql::ast::LabelExpr;
 use crate::graph::Bound;
 use crate::graph::Compared;
 use crate::graph::KeyRange;
-use crate::graph::Label;
 use crate::graph::NodeId;
 use crate::graph::PropertyKey;
 use crate::graph::RelationshipId;
-use crate::graph::RelationshipType;
 use crate::graph::Target;
 use crate::graph::Token;
 use crate::graph::compared;
@@ -430,7 +428,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 let Some(label) = part.start.labels.as_ref().and_then(LabelExpr::required) else {
                     return Ok(Indexed::Unserved);
                 };
-                match self.tx.lookup_token::<Label>(&label.0)? {
+                match self.label_token(&label.0)? {
                     Some(token) => Target::Label(token),
                     None => return Ok(Indexed::Nothing),
                 }
@@ -443,13 +441,13 @@ impl<T: ReadTransaction> Env<'_, T> {
                 else {
                     return Ok(Indexed::Unserved);
                 };
-                match self.tx.lookup_token::<RelationshipType>(&rel_type.0)? {
+                match self.rel_type_token(&rel_type.0)? {
                     Some(token) => Target::RelationshipType(token),
                     None => return Ok(Indexed::Nothing),
                 }
             }
         };
-        let Some(property) = self.tx.lookup_token::<PropertyKey>(key)? else {
+        let Some(property) = self.property_key(key)? else {
             return Ok(Indexed::Unserved);
         };
         Ok(match self.property_index(target, property)? {

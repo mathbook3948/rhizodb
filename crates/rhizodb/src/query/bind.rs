@@ -14,6 +14,7 @@ use crate::temporal::build::Kind as TemporalKind;
 
 use super::builtin::Builtin;
 use super::datum::Datum;
+use super::eval::Tokens;
 use super::functions::Function;
 use super::orient;
 use super::plan::Aggregate;
@@ -126,6 +127,7 @@ pub(crate) fn bind(
             parameters,
             calls_host,
             holds,
+            tokens: Tokens::default(),
         }));
     }
     let parts = parts
@@ -151,6 +153,7 @@ pub(crate) fn bind(
         parameters,
         calls_host,
         holds,
+        tokens: Tokens::default(),
     }))
 }
 

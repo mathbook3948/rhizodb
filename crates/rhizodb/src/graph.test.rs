@@ -632,6 +632,45 @@ fn a_label_scan_and_count_see_the_writes_of_their_own_transaction_in_id_order() 
 }
 
 #[test]
+fn a_kept_relationship_chunk_is_read_again_once_its_transaction_writes_chunks_out() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    let rel_type = write.intern_token::<RelationshipType>("BIG").unwrap();
+    let key = write.intern_token::<PropertyKey>("text").unwrap();
+    let a = write.create_node(node_with(&[])).unwrap();
+    let b = write.create_node(node_with(&[])).unwrap();
+    let mut small = relationship(rel_type, a, b);
+    small
+        .properties
+        .insert(key, PropertyValue::String("before".to_owned()));
+    let id = write.create_relationship(&small).unwrap();
+    let outgrow = |write: &mut GraphTx<_>| {
+        for index in 0..300usize {
+            let mut record = relationship(rel_type, a, b);
+            record.properties.insert(
+                key,
+                PropertyValue::String(format!("{index}").repeat(16 << 10)),
+            );
+            write.create_relationship(&record).unwrap();
+        }
+    };
+    outgrow(&mut write);
+    let mut reader = ChunkReader::default();
+    assert_eq!(
+        write.relationship_property(&mut reader, id, key).unwrap(),
+        Some(Some(PropertyValue::String("before".to_owned())))
+    );
+    write
+        .set_relationship_property(id, key, PropertyValue::String("after".to_owned()))
+        .unwrap();
+    outgrow(&mut write);
+    assert_eq!(
+        write.relationship_property(&mut reader, id, key).unwrap(),
+        Some(Some(PropertyValue::String("after".to_owned())))
+    );
+}
+
+#[test]
 fn a_write_transaction_that_outgrows_its_held_chunks_still_reads_and_commits_its_relationships() {
     let graph = memory_graph();
     let mut write = graph.write().unwrap();

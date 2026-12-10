@@ -427,7 +427,7 @@ fn leading_word(bytes: &[u8]) -> u64 {
     bytes.first().map_or(0, |byte| u64::from(*byte) << 56)
 }
 
-fn compare_parts(prefix: &[u8], suffix: &[u8], target: &[u8]) -> Ordering {
+pub(crate) fn compare_parts(prefix: &[u8], suffix: &[u8], target: &[u8]) -> Ordering {
     let split = prefix.len().min(target.len());
     compare_bytes(prefix, &target[..split]).then_with(|| {
         if target.len() < prefix.len() {

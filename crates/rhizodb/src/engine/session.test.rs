@@ -3759,7 +3759,7 @@ fn compactions_beside_a_peer_that_holds_an_older_tree_never_grow_the_file() {
 }
 
 // ast-grep-ignore
-// A peer whose follow thread runs late adopts each copy only after half the wait has passed, which is no reason to give up on it, so the compaction still shrinks the file as far as one alone.
+// A peer whose follow thread runs late adopts each copy only after half the wait's pauses, which is no reason to give up on it, so the compaction still shrinks the file as far as one alone.
 #[test]
 fn compactions_beside_a_peer_that_adopts_late_shrink_the_file_as_far_as_one_alone() {
     let blocks = |fs: &SimFs| {
@@ -3779,16 +3779,15 @@ fn compactions_beside_a_peer_that_adopts_late_shrink_the_file_as_far_as_one_alon
     let a = writer(&fs, EngineOptions::default()).unwrap();
     let b = writer(&fs, EngineOptions::default()).unwrap();
     let (ask, asked) = mpsc::channel::<mpsc::Sender<()>>();
-    let since = std::sync::Mutex::new(None::<Instant>);
+    let pauses = std::sync::atomic::AtomicU32::new(0);
     a.on_adoption_wait(Some(Arc::new(move || {
-        let first = *since.lock().unwrap().get_or_insert_with(Instant::now);
-        if first.elapsed() > crate::engine::store::ADOPTION_WAIT / 2 {
+        if pauses.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+            > crate::engine::store::ADOPTION_PAUSES / 2
+        {
             let (done, adopted) = mpsc::channel();
             ask.send(done).unwrap();
             adopted.recv().unwrap();
-            *since.lock().unwrap() = None;
-        } else {
-            thread::sleep(Duration::from_millis(1));
+            pauses.store(0, std::sync::atomic::Ordering::Relaxed);
         }
     })));
     let mut seen = Vec::new();
