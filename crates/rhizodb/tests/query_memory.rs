@@ -294,3 +294,36 @@ fn an_aggregate_over_a_long_run_of_clauses_holds_its_groups_rather_than_its_inpu
         .unwrap();
     assert_eq!(rows.rows(), [vec![rhizodb::Value::Integer(200_000)]]);
 }
+
+#[test]
+fn rows_that_share_one_long_string_count_it_once() {
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(10 << 20)
+            .in_memory()
+            .unwrap();
+        assert_eq!(strings(&db, "CREATE (:S {s: $s})", 0), Ok(0));
+        for text in [
+            "MATCH (n:S) WITH n.s AS s UNWIND range(1, $n) AS i WITH s, i ORDER BY i DESC RETURN count(s)",
+            "MATCH (n:S) WITH n.s AS s UNWIND range(1, $n / 5) AS i RETURN size(collect(s))",
+            "MATCH (n:S) WITH n.s AS s UNWIND range(1, $n) AS i WITH DISTINCT [s, i] AS r RETURN count(r)",
+        ] {
+            assert_eq!(
+                strings(&db, text, 1000),
+                Ok(1),
+                "{text} on {threads} threads"
+            );
+        }
+        for text in [
+            "MATCH (n:S) UNWIND range(1, $n) AS i WITH n.s AS s, i ORDER BY i DESC RETURN count(s)",
+            "MATCH (n:S) WITH n.s AS s UNWIND range(1, $n) AS i RETURN s",
+        ] {
+            assert_eq!(
+                strings(&db, text, 12),
+                Err(ErrorKind::QueryMemoryExceeded),
+                "a string read per row, or copied into the result, counts per row: {text} on {threads} threads"
+            );
+        }
+    }
+}

@@ -40,9 +40,14 @@ The executor applied each clause to every row before the next clause began, so `
 - `UNWIND range(...)` gives its integers one at a time instead of building the list, while still checking its arguments and the value limits as `range()` does.
 - A run that stops early at the projection right after its match may split across threads by row group, as parallel reads decide, and any other run that stops early stays on one thread.
 - A query counts the bytes of the rows it holds at once against `OpenOptions::max_query_bytes`: the rows a clause reads, the rows it gives as it gives each one, so a match fails while it expands, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an aggregate with the values its aggregates keep.
-- A held row counts its slots and the bytes of its strings, byte strings and paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
+- A held row counts its slots and the bytes of its copied strings and its paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
 - A string longer than 64 bytes and every byte string are shared rather than copied when a query reads them, so a read costs the same whatever the length, and a shorter string is copied, since sharing takes an allocation of its own that costs more than such a copy.
-- The rows of the result count every list and map in them in full, since the result copies them.
+- A held row and what an aggregate keeps count a shared string or byte string in them once for the whole query rather than once per row: the first time a row or an aggregate that holds it is counted, the query adds its bytes to what it holds, so rows that share one long string count it once and a long string read again in each row counts once per read.
+- A shared string stays counted until the query finds that no value holds it, which it looks for once what it counts has doubled since it last looked and before it fails for holding too much, rather than as each one drops, since a count that follows each drop takes an allocation per string.
+- A string a query reads and drops without holding a row of it is never counted.
+- A query marks a shared string it counts with a weak reference, the only kind it makes, so a row that meets a string some query counts already counts nothing, and a long string in the text of a query that runs twice at once may count in only one run.
+- The rows of the result count every list and map and every shared string and byte string in them in full, since the result copies them or takes them over, and it counts a string it takes over from a held row only once it has taken it, since the query counts the string as held until then.
+- A query marks the shared strings and byte strings of its parameters as counted without counting them, since the caller holds each parameter already.
 - A run that stays within the budget gives exactly the results and errors of applying the clauses in turn, and the budget error is raised in the run's own order, after any error that order raises first.
 - A streamed run whose budget error is not one applying the clauses in turn would raise starts over with each clause applied in turn, as for any other such error, and gives the budget error that run raises.
 - A worker of a parallel read counts its own morsel, and a budget error on a worker, or a split whose workers together counted more than the budget, makes the clause run again on the calling thread.
@@ -67,6 +72,5 @@ The executor applied each clause to every row before the next clause began, so `
 - A token that stops one query of many, which needs a way to pass options with each query.
 - Stopping `Database::import`, `Database::export`, `Database::check`, and backups.
 - Lists are compared and measured for the row budget in one go, so a stop can wait for one such pass over a list as large as the value limits allow.
-- A long string that several held rows share counts in full in each of them, so such rows count more against the budget than the memory they take.
 - The check for expressions that cannot fail does not know the type of a property, so arithmetic such as `a.k % 7`, which fails on a string, keeps a `LIMIT` reading to the end.
 - Which clauses cannot fail is decided again on every run, since it depends on the parameters and on what the statement deleted.

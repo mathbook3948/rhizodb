@@ -32,6 +32,7 @@ use super::aggregate::Groups;
 use super::budget::row_bytes;
 use super::budget::rows_bytes;
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::Limits;
 use super::eval::Env;
 use super::eval::Row;
@@ -633,6 +634,7 @@ impl<'q> Split<'q, '_> {
             env.holds,
         );
         let work = |budget: usize| {
+            let _ledger = now.ledger.enter();
             let graveyard = Graveyard::default();
             let patterns = Patterns::default();
             let morsel = Morsel {
@@ -769,8 +771,9 @@ impl<'q> Split<'q, '_> {
             .flatten()?;
         let bound = charged
             .into_inner()
-            .saturating_add(row_bytes(self.row, false))
-            .saturating_add(rows_bytes(&rows));
+            .saturating_add(row_bytes(self.row, Holder::Row))
+            .saturating_add(rows_bytes(&rows))
+            .saturating_add(now.ledger.settled());
         (bound <= limits.query_bytes).then_some((rows, applied))
     }
 

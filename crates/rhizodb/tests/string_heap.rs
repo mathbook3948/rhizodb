@@ -38,7 +38,7 @@ static ALLOCATOR: Counting = Counting;
 #[test]
 fn rows_that_read_or_hold_one_long_string_share_its_bytes() {
     let text = 1 << 20;
-    let rows = 200;
+    let rows = 1000;
     let db = OpenOptions::new().threads(1).in_memory().unwrap();
     let mut parameters = Parameters::new();
     parameters.insert("text", Value::String("t".repeat(text)));

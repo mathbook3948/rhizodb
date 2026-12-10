@@ -13,6 +13,7 @@ use crate::storage::ReadTransaction;
 use super::budget::row_bytes;
 use super::compare::order;
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::Limits;
 use super::datum::ListBuilder;
 use super::datum::heap_bytes;
@@ -208,7 +209,7 @@ impl<'p> Groups<'p> {
             return;
         }
         let group = self.groups.get(groups).map_or(0, |(keys, accumulators)| {
-            row_bytes(keys, false)
+            row_bytes(keys, Holder::Row)
                 .saturating_mul(2)
                 .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>()))
         });
@@ -229,17 +230,13 @@ impl<'p> Groups<'p> {
         &mut self,
         mut eval: impl FnMut(Part, &Expr) -> Result<Datum, Error>,
     ) -> Result<(), Error> {
-        let position = if self.keys.is_empty() {
-            self.group(Vec::new())
-        } else {
-            let values = self
-                .keys
-                .iter()
-                .enumerate()
-                .map(|(index, (expr, _))| eval(Part::Key(index), expr))
-                .collect::<Result<Vec<_>, _>>()?;
-            self.group(values)
-        };
+        let values = self
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(index, (expr, _))| eval(Part::Key(index), expr))
+            .collect::<Result<Vec<_>, _>>()?;
+        let position = self.group(values);
         self.accumulate(position, eval)
     }
 
@@ -437,7 +434,7 @@ impl Accumulator {
                     let copies = usize::from(aggregate.distinct) + usize::from(held);
                     if copies > 0 {
                         kept = size_of::<Datum>()
-                            .saturating_add(heap_bytes(&value, true))
+                            .saturating_add(heap_bytes(&value, Holder::Kept))
                             .saturating_mul(copies);
                     }
                     match function {

@@ -12,6 +12,7 @@ use super::eval::Env;
 use super::eval::binary;
 use super::eval::number_text;
 use super::eval::slice_range;
+use super::string::COPIED_BYTES;
 use super::string::StringValue;
 
 /// The items a list builder copies between two looks at whether the query must stop. A list
@@ -157,6 +158,11 @@ impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn part(&self, text: StringValue, start: usize, end: usize) -> Result<Datum, Error> {
         if start == 0 && end == text.len() {
             return Ok(Datum::String(text));
+        }
+        if end - start <= COPIED_BYTES {
+            return Ok(Datum::String(StringValue::Copied(
+                text[start..end].to_owned(),
+            )));
         }
         let mut part = String::new();
         self.write(&mut part, &text[start..end])?;

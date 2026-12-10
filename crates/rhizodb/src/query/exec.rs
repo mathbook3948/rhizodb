@@ -25,6 +25,7 @@ use super::budget::row_bytes;
 use super::budget::rows_bytes;
 use super::compare::sort_order;
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::Limits;
 use super::datum::Paced;
 use super::datum::PathIds;
@@ -64,6 +65,7 @@ use super::shape::admits;
 use super::shape::procedure_parameter;
 use super::stop;
 use super::stream::Sure;
+use super::string::StringValue;
 use super::update::Graveyard;
 use super::update::Writer;
 
@@ -135,6 +137,8 @@ pub(crate) fn read_program<T: ReadTransaction>(
     read: impl Fn(&Env<'_, T>, &[&ReadClause], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
 ) -> Result<QueryResult, Error> {
     now.stop.check()?;
+    let _ledger = now.ledger.enter();
+    now.ledger.exempt(parameters);
     let graveyard = Graveyard::default();
     let patterns = Patterns::default();
     let env = Env::new(
@@ -167,6 +171,8 @@ pub(crate) fn run_write<W: WriteTransaction>(
     limits: Limits,
 ) -> Result<QueryResult, Error> {
     now.stop.check()?;
+    let _ledger = now.ledger.enter();
+    now.ledger.exempt(parameters);
     let slots = program.slot_count;
     let mut graveyard = Graveyard::default();
     let patterns = Patterns::default();
@@ -425,12 +431,23 @@ fn materialize<T: ReadTransaction>(
     let rows = rows
         .into_iter()
         .map(|row| {
-            env.charge(row_bytes(&row, true).saturating_sub(row_bytes(&row, false)))?;
-            row.into_iter()
+            let moving = row.iter().fold(0, |bytes: usize, value| match value {
+                Datum::String(StringValue::Shared(text)) => bytes.saturating_add(text.moving()),
+                _ => bytes,
+            });
+            env.charge(
+                row_bytes(&row, Holder::Result)
+                    .saturating_sub(row_bytes(&row, Holder::Row))
+                    .saturating_sub(moving),
+            )?;
+            let values = row
+                .into_iter()
                 .map(|value| env.value(value, graveyard))
-                .collect()
+                .collect::<Result<Vec<_>, Error>>()?;
+            env.charge(moving)?;
+            Ok(values)
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, Error>>()?;
     Ok(QueryResult::new(columns.to_vec(), rows))
 }
 
@@ -696,7 +713,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             if self.predicate(condition, &row)? {
                 kept.push(row);
             } else {
-                dropped = dropped.saturating_add(row_bytes(&row, false));
+                dropped = dropped.saturating_add(row_bytes(&row, Holder::Row));
             }
         }
         self.changed
@@ -712,9 +729,11 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             .map(|mut row| {
                 for (expr, slot) in bindings {
                     let value = self.eval(expr, &row)?;
-                    let before = row.get(*slot).map_or(0, |held| heap_bytes(held, false));
+                    let before = row
+                        .get(*slot)
+                        .map_or(0, |held| heap_bytes(held, Holder::Row));
                     changed = changed
-                        .saturating_add_unsigned(heap_bytes(&value, false))
+                        .saturating_add_unsigned(heap_bytes(&value, Holder::Row))
                         .saturating_sub_unsigned(before);
                     set(&mut row, *slot, value);
                 }
@@ -948,9 +967,11 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 for row in &mut rows {
                     for (expr, slot) in items {
                         let value = self.eval(expr, row)?;
-                        let before = row.get(*slot).map_or(0, |held| heap_bytes(held, false));
+                        let before = row
+                            .get(*slot)
+                            .map_or(0, |held| heap_bytes(held, Holder::Row));
                         changed = changed
-                            .saturating_add_unsigned(heap_bytes(&value, false))
+                            .saturating_add_unsigned(heap_bytes(&value, Holder::Row))
                             .saturating_sub_unsigned(before);
                         set(row, *slot, value);
                     }
@@ -1049,7 +1070,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 if self.predicate(filter, &row)? {
                     kept.push(row);
                 } else {
-                    dropped = dropped.saturating_add(row_bytes(&row, false));
+                    dropped = dropped.saturating_add(row_bytes(&row, Holder::Row));
                 }
             }
             rows = kept;

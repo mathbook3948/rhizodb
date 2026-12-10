@@ -18,6 +18,7 @@ use crate::value::PropertyValue;
 
 use super::shape::Shape;
 use super::string::StringValue;
+use super::string::hold_bytes;
 
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
 #[derive(Clone, Debug, PartialEq)]
@@ -152,6 +153,7 @@ pub(crate) struct Measure {
 
 impl Datum {
     /// The list of `items`, not yet measured.
+    #[inline]
     pub(crate) fn list(items: Vec<Datum>) -> Self {
         Datum::List(Arc::new(Measured::new(items)))
     }
@@ -167,6 +169,11 @@ impl Datum {
     #[inline]
     pub(crate) fn string(text: String) -> Self {
         Datum::String(StringValue::from(text))
+    }
+
+    /// The byte string `bytes`.
+    pub(crate) fn bytes(bytes: Vec<u8>) -> Self {
+        Datum::Bytes(Arc::new(bytes))
     }
 
     /// The map of `entries`, not yet measured.
@@ -191,7 +198,7 @@ impl From<PropertyValue> for Datum {
             PropertyValue::Integer(value) => Datum::Integer(value),
             PropertyValue::Float(value) => Datum::Float(value),
             PropertyValue::String(value) => Datum::string(value),
-            PropertyValue::Bytes(value) => Datum::Bytes(Arc::new(value)),
+            PropertyValue::Bytes(value) => Datum::bytes(value),
             PropertyValue::List(items) => Datum::list(items.into_iter().map(Datum::from).collect()),
             PropertyValue::Temporal(value) => Datum::Temporal(value),
         }
@@ -755,7 +762,7 @@ fn converted(value: &Value, keys: &mut Vec<Arc<str>>, pace: &mut impl Pace) -> O
         Value::Integer(value) => Datum::Integer(*value),
         Value::Float(value) => Datum::Float(*value),
         Value::String(value) => Datum::string(value.clone()),
-        Value::Bytes(value) => Datum::Bytes(Arc::new(value.clone())),
+        Value::Bytes(value) => Datum::bytes(value.clone()),
         Value::Temporal(value) => Datum::Temporal(value.clone()),
         Value::List(items) => {
             let mut list = Vec::with_capacity(items.len());
@@ -795,26 +802,46 @@ fn shared_key(keys: &mut Vec<Arc<str>>, key: &str) -> Arc<str> {
     key
 }
 
-/// The bytes `value` holds beyond its own slot: the text of a string, the bytes of a byte
-/// string, and the IDs of a path. A list or map counts every item and entry through each list
-/// and map nested in it when `deep` is set, and nothing otherwise, since rows share lists and
-/// maps without copying them.
+/// What holds a value that [`heap_bytes`] counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// A row a query holds, which counts each list and map in it as its slot alone, since rows
+    /// share them without copying them.
+    Row,
+    /// An aggregate, which keeps each value whole, and counts each list and map it keeps in full.
+    Kept,
+    /// The result, which copies every value it takes, and counts everything in full.
+    Result,
+}
+
+/// The bytes `value` holds beyond its own slot, as `holder` counts them: the text of a string,
+/// the bytes of a byte string, and the IDs of a path, and every item and entry through each list
+/// and map nested in a list or map. A row or an aggregate counts a shared string or byte string
+/// in the [`Ledger`](super::string::Ledger) of its query instead, which counts each one once
+/// however many values share it.
 #[inline]
-pub(crate) fn heap_bytes(value: &Datum, deep: bool) -> usize {
+pub(crate) fn heap_bytes(value: &Datum, holder: Holder) -> usize {
     match value {
+        Datum::String(StringValue::Shared(text)) if holder != Holder::Result => {
+            text.hold();
+            0
+        }
         Datum::String(text) => text.len(),
+        Datum::Bytes(bytes) if holder != Holder::Result => {
+            hold_bytes(bytes);
+            0
+        }
         Datum::Bytes(bytes) => bytes.len(),
         Datum::Path(path) => (path.nodes.len() + path.relationships.len())
             .saturating_mul(std::mem::size_of::<NodeId>()),
-        Datum::List(_) | Datum::Map(_) if deep => {
-            measure(value, MAX_NESTING).map_or(0, |measure| {
+        Datum::List(_) | Datum::Map(_) if holder != Holder::Row => measure(value, MAX_NESTING)
+            .map_or(0, |measure| {
                 measure
                     .size
                     .items
                     .saturating_mul(std::mem::size_of::<Datum>())
                     .saturating_add(measure.size.bytes)
-            })
-        }
+            }),
         _ => 0,
     }
 }

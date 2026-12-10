@@ -1049,13 +1049,13 @@ impl<T: ReadTransaction> Env<'_, T> {
             Some(Datum::String(delimiter)) if delimiter.is_empty() => self.pour(
                 &mut parts,
                 text.chars()
-                    .map(|char| Datum::string(char.to_string()))
+                    .map(|char| Datum::String(StringValue::Copied(char.to_string())))
                     .take(most),
             )?,
             Some(Datum::String(delimiter)) => self.pour(
                 &mut parts,
                 text.split(delimiter.as_str())
-                    .map(|part| Datum::string(part.to_owned()))
+                    .map(|part| Datum::String(StringValue::from(part)))
                     .take(most),
             )?,
             Some(Datum::Null) | None => return Ok(Datum::Null),
@@ -1307,9 +1307,9 @@ fn is_decimal_number(unsigned: &str) -> bool {
 fn to_string(value: Datum) -> Result<Datum, Error> {
     match value {
         Datum::String(text) => Ok(Datum::String(text)),
-        Datum::Integer(value) => Ok(Datum::string(value.to_string())),
+        Datum::Integer(value) => Ok(Datum::String(StringValue::Copied(value.to_string()))),
         Datum::Float(value) => Ok(Datum::string(float_text(value))),
-        Datum::Boolean(value) => Ok(Datum::string(value.to_string())),
+        Datum::Boolean(value) => Ok(Datum::String(StringValue::Copied(value.to_string()))),
         Datum::Temporal(value) => Ok(Datum::string(value.to_string())),
         other => Err(invalid_value(Function::ToString, &other)),
     }
