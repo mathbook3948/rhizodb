@@ -195,6 +195,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
         recent: Default::default(),
         holds: &program.holds,
         caches: Caches::default(),
+        literal_values: Vec::new(),
     };
     let rows = run(
         program,

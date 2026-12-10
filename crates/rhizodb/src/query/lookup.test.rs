@@ -136,6 +136,9 @@ const QUERIES: &[&str] = &[
      CREATE (a)-[:S]->(b)",
     "UNWIND $from AS i MATCH (a) WHERE id(a) = i CREATE (a)-[:T]->(:New {k: i})",
     "UNWIND range(0, 3) AS i MATCH (a) WHERE id(a) = $text[i] RETURN a.k",
+    "MATCH (n) WHERE n.k % 3 = 1 DETACH DELETE n WITH count(*) AS gone \
+     UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i] \
+     MATCH (b) WHERE id(b) = $to[i] CREATE (a)-[:R {since: gone}]->(b)",
     "UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i] \
      MATCH (b) WHERE id(b) = $to[i] CREATE (a)-[:R {since: $since[i]}]->(b) \
      WITH count(*) AS made RETURN made",

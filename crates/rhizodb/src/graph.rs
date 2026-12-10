@@ -1308,6 +1308,10 @@ impl<S: Storage> Graph<S> {
     }
 }
 
+/// How many nodes a transaction has deleted, which tells whether a node it found live still is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct NodeDeaths(u64);
+
 /// The graph operations over one storage transaction. Reads need a read transaction, writes a write transaction.
 #[derive(Debug)]
 pub(crate) struct GraphTx<T> {
@@ -1330,6 +1334,7 @@ pub(crate) struct GraphTx<T> {
     relationship_chunks: BTreeMap<u64, ChunkEdit>,
     relationship_bytes: usize,
     chunk_writes: u64,
+    node_deaths: NodeDeaths,
     record_buffer: Vec<u8>,
     committing: bool,
     postings: postings::Held,
@@ -1376,6 +1381,7 @@ impl<T> GraphTx<T> {
             relationship_chunks: BTreeMap::new(),
             relationship_bytes: 0,
             chunk_writes: 0,
+            node_deaths: NodeDeaths(0),
             record_buffer: Vec::new(),
             committing: false,
             postings: postings::Held::default(),
@@ -2947,6 +2953,9 @@ impl<T: WriteTransaction> GraphTx<T> {
         slot: usize,
         state: Option<LabelSetId>,
     ) -> Result<(), GraphError> {
+        if state.is_none() {
+            self.node_deaths.0 += 1;
+        }
         let edit = self.meta_edit(group)?;
         edit.set(slot, state)
     }
@@ -3039,6 +3048,32 @@ impl<T: WriteTransaction> GraphTx<T> {
     ) -> Result<RelationshipId, GraphError> {
         self.require_node(record.source)?;
         self.require_node(record.target)?;
+        self.insert_relationship(record)
+    }
+
+    /// How many nodes the transaction has deleted so far.
+    pub(crate) fn node_deaths(&self) -> NodeDeaths {
+        self.node_deaths
+    }
+
+    /// [`GraphTx::create_relationship`] between two nodes that the caller found live when the
+    /// transaction had deleted `seen` nodes, which are checked again only when it has deleted a
+    /// node since.
+    pub(crate) fn create_relationship_seen_live(
+        &mut self,
+        record: &RelationshipRecord,
+        seen: NodeDeaths,
+    ) -> Result<RelationshipId, GraphError> {
+        if seen != self.node_deaths {
+            return self.create_relationship(record);
+        }
+        self.insert_relationship(record)
+    }
+
+    fn insert_relationship(
+        &mut self,
+        record: &RelationshipRecord,
+    ) -> Result<RelationshipId, GraphError> {
         let id = RelationshipId(
             self.next_counter_below(keys::NEXT_RELATIONSHIP_ID_KEY, ELEMENT_ID_END)?,
         );
