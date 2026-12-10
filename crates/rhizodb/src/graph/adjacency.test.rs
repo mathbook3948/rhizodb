@@ -968,3 +968,139 @@ fn a_hub_gaining_one_relationship_a_commit_lets_its_delta_grow_with_its_part() {
     assert_eq!(read_slot(&stored, 0).unwrap(), expected);
     assert_eq!(read_slot(&stored, 1).unwrap(), vec![edge(1, 1)]);
 }
+
+#[derive(Clone, Debug)]
+enum Piece {
+    One(u64, u32, u64),
+    Slot {
+        rel_type: u32,
+        skip: Option<u64>,
+        stored: Vec<(u64, u64)>,
+        removed: Vec<bool>,
+        added: Vec<(u64, u64)>,
+    },
+}
+
+fn piece() -> impl Strategy<Value = Piece> {
+    prop_oneof![
+        (any::<u64>(), 0u32..4, 0u64..6)
+            .prop_map(|(id, rel_type, other)| Piece::One(id, rel_type, other)),
+        (
+            0u32..4,
+            proptest::option::of(0u64..6),
+            proptest::collection::btree_map(0u64..100_000, 0u64..6, 0..200),
+            proptest::collection::vec(any::<bool>(), 200),
+            proptest::collection::btree_map(0u64..100_000, 0u64..6, 0..6),
+        )
+            .prop_map(|(rel_type, skip, stored, removed, added)| Piece::Slot {
+                rel_type,
+                skip,
+                added: added
+                    .into_iter()
+                    .filter(|(id, _)| !stored.contains_key(id))
+                    .collect(),
+                stored: stored.into_iter().collect(),
+                removed,
+            }),
+    ]
+}
+
+fn feed(pieces: &[Piece], found: &mut impl FoundAdjacent) {
+    for piece in pieces {
+        match piece {
+            Piece::One(id, rel_type, other) => found.adjacent(Adjacent {
+                relationship: RelationshipId(*id),
+                rel_type: Token::new(*rel_type),
+                other: NodeId(*other),
+            }),
+            Piece::Slot {
+                rel_type,
+                skip,
+                stored,
+                removed,
+                added,
+            } => {
+                let edges: Vec<Edge> = stored.iter().map(|(id, other)| edge(*id, *other)).collect();
+                let mut encoded = Vec::new();
+                put_edges(&mut encoded, &edges);
+                let change = Change {
+                    removed: edges
+                        .iter()
+                        .zip(removed)
+                        .filter(|(_, removed)| **removed)
+                        .map(|(edge, _)| edge.relationship)
+                        .collect(),
+                    added: added
+                        .iter()
+                        .map(|(id, other)| (RelationshipId(*id), edge(*id, *other)))
+                        .collect(),
+                };
+                found
+                    .slot(StoredSlot {
+                        rel_type: *rel_type,
+                        skip: skip.map(NodeId),
+                        encoded: &encoded,
+                        change: (!change.is_empty()).then_some(&change),
+                    })
+                    .unwrap();
+            }
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn relationships_read_as_a_reader_takes_them_match_the_ones_read_at_once(
+        pieces in proptest::collection::vec(piece(), 0..8),
+        taken in 0usize..600,
+    ) {
+        let mut at_once = Vec::new();
+        feed(&pieces, &mut at_once);
+        let mut lazily = Adjacents::default();
+        feed(&pieces, &mut lazily);
+        let mut one_by_one = Vec::new();
+        while let Some(adjacent) = lazily.next().unwrap() {
+            one_by_one.push(adjacent);
+        }
+        prop_assert_eq!(&one_by_one, &at_once);
+        lazily.clear();
+        feed(&pieces, &mut lazily);
+        let mut first = Vec::new();
+        for _ in 0..taken {
+            match lazily.next().unwrap() {
+                Some(adjacent) => first.push(adjacent),
+                None => break,
+            }
+        }
+        first.extend_from_slice(lazily.rest().unwrap());
+        prop_assert_eq!(&first, &at_once);
+    }
+}
+
+#[test]
+fn a_change_that_removes_a_relationship_its_slot_does_not_hold_fails_once_a_reader_reaches_it() {
+    let stored: Vec<Edge> = (0..DECODED_AT_ONCE as u64)
+        .map(|at| edge(4 + at * 1000, 1))
+        .collect();
+    let mut encoded = Vec::new();
+    put_edges(&mut encoded, &stored);
+    let change = Change {
+        removed: [RelationshipId(7)].into_iter().collect(),
+        added: BTreeMap::new(),
+    };
+    let slot = StoredSlot {
+        rel_type: 0,
+        skip: None,
+        encoded: &encoded,
+        change: Some(&change),
+    };
+    let mut lazily = Adjacents::default();
+    lazily.slot(slot).unwrap();
+    assert_eq!(
+        lazily.next().unwrap().map(|found| found.relationship),
+        Some(RelationshipId(4))
+    );
+    assert!(fails_with(lazily.next(), DELTA_DISAGREES));
+    let mut at_once = Vec::new();
+    assert!(fails_with(at_once.slot(slot), DELTA_DISAGREES));
+}

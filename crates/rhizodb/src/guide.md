@@ -1,4 +1,4 @@
-An embedded, schemaless property graph database queried with GQL.
+An embedded, schemaless property graph database for Rust.
 
 RhizoDB runs inside the host program, with no server. A [`Database`] is one file and its log,
 or memory, that holds nodes with labels, relationships with a type, and properties on both. Queries are GQL,

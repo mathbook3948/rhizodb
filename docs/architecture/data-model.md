@@ -59,6 +59,10 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A read reads the value of a part larger than a part may be, which holds one slot and lives apart from its key, only when it reads that slot, so reading a hub's neighbour never reads the hub's part.
 - A query that reads the same adjacency prefix twice in a row keeps its entries for its next reads on that side, and still checks each entry only where a read meets it.
 - A slot's relationships come out by type and then by ID, outgoing ones before incoming ones.
+- A hop keeps a stored slot of more than 256 encoded bytes encoded, with the delta that amends it, and decodes its relationships only as the match takes them, so a `LIMIT` or `EXISTS` over a node with many relationships decodes only the ones it reaches.
+- A hop decodes a stored slot of at most 256 encoded bytes when it reads it, since keeping it encoded costs about as much as decoding it.
+- A search whose matches are all taken at once, as by a plain `RETURN` or an aggregate, decodes every slot of every hop when it reads it, since it never stops early and so reads every relationship anyway.
+- A hop holds the slots it keeps encoded apart from its decoded relationships, so a hop over a node with few relationships, which keeps none, holds and moves no more than its decoded list.
 - A commit that changes a few slots of a segment with stored parts writes one delta per changed slot, which lists the relationships it removes from the parts and the ones it adds.
 - Deltas sort before the parts of their segment, so a read of one slot meets its delta before its part and merges them in one pass.
 - A segment keeps at most 4 deltas.

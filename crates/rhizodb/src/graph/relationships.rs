@@ -110,7 +110,7 @@ pub(crate) fn parse_key(key: &[u8]) -> Result<u64, DecodeError> {
 }
 
 fn checksum(key: &[u8], body: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
+    let mut hasher = super::checksum::hasher();
     hasher.update(key);
     hasher.update(body);
     hasher.finalize()

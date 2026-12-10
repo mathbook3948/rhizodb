@@ -230,12 +230,10 @@ impl<'p> Groups<'p> {
         &mut self,
         mut eval: impl FnMut(Part, &Expr) -> Result<Datum, Error>,
     ) -> Result<(), Error> {
-        let values = self
-            .keys
-            .iter()
-            .enumerate()
-            .map(|(index, (expr, _))| eval(Part::Key(index), expr))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut values = Vec::with_capacity(self.keys.len());
+        for (index, (expr, _)) in self.keys.iter().enumerate() {
+            values.push(eval(Part::Key(index), expr)?);
+        }
         let position = self.group(values);
         self.accumulate(position, eval)
     }

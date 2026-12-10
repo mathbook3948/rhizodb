@@ -127,7 +127,7 @@ pub(crate) fn parse_key(key: &[u8]) -> Result<Option<(u64, Part)>, GraphError> {
 }
 
 fn checksum(key: &[u8], parts: &[&[u8]]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
+    let mut hasher = super::checksum::hasher();
     hasher.update(key);
     for part in parts {
         hasher.update(part);
@@ -518,7 +518,7 @@ pub(crate) struct MetaHead<'a> {
 impl<'a> MetaHead<'a> {
     pub(crate) fn parse(group: u64, bytes: &'a [u8]) -> Result<Self, GraphError> {
         let layout = Layout::of(bytes)?;
-        if crc32fast::hash(&bytes[BODY_CHECKSUM..layout.body])
+        if super::checksum::hash(&bytes[BODY_CHECKSUM..layout.body])
             != stored_checksum(bytes, HEAD_CHECKSUM)
         {
             return Err(CHECKSUM_MISMATCH);
@@ -588,7 +588,9 @@ pub(crate) struct MetaBytes<'a> {
 impl<'a> MetaBytes<'a> {
     pub(crate) fn parse(group: u64, bytes: &'a [u8]) -> Result<Self, GraphError> {
         let head = MetaHead::parse(group, bytes)?;
-        if crc32fast::hash(&bytes[head.layout.body..]) != stored_checksum(bytes, BODY_CHECKSUM) {
+        if super::checksum::hash(&bytes[head.layout.body..])
+            != stored_checksum(bytes, BODY_CHECKSUM)
+        {
             return Err(CHECKSUM_MISMATCH);
         }
         Ok(Self { head })
@@ -1085,9 +1087,9 @@ pub(crate) fn miscount_first_label(chunk: &mut [u8]) {
 }
 
 fn seal(chunk: &mut [u8], body_start: usize) {
-    let body = crc32fast::hash(&chunk[body_start..]);
+    let body = super::checksum::hash(&chunk[body_start..]);
     chunk[BODY_CHECKSUM..GROUP_AT].copy_from_slice(&body.to_le_bytes());
-    let head = crc32fast::hash(&chunk[BODY_CHECKSUM..body_start]);
+    let head = super::checksum::hash(&chunk[BODY_CHECKSUM..body_start]);
     chunk[HEAD_CHECKSUM..BODY_CHECKSUM].copy_from_slice(&head.to_le_bytes());
 }
 

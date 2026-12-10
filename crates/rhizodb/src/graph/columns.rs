@@ -673,7 +673,7 @@ fn classify(bytes: &[u8]) -> Result<Cell<'_>, GraphError> {
 }
 
 fn crc(parts: &[&[u8]]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
+    let mut hasher = super::checksum::hasher();
     for part in parts {
         hasher.update(part);
     }
