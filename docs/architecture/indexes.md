@@ -86,6 +86,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - The integrity check derives every index entry from the nodes and relationships and compares it with the stored entries byte for byte.
 - An entry under an ID that more than one index holds, which the check reports as a duplicate, is judged only by whether it is there, since each of those indexes builds its own value for it.
 - A property index covers one property, and the host creates it with `Database::create_property_index`.
+- A write transaction creates indexes of every kind too, so they commit with its other writes or roll back with them, and a failed creation rolls back the whole transaction as a failed query does.
 - A property index entry is keyed by the index ID, the key of the property value, and the element ID.
 - Two property values have the same key exactly when `=` holds between them.
 - An integer and a float of the same number have the same key.

@@ -4,7 +4,10 @@ use std::marker::PhantomData;
 use crate::database::Backend;
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::graph::GraphError;
 use crate::graph::GraphTx;
+use crate::graph::IndexTarget;
+use crate::graph::VectorMetric;
 use crate::query;
 use crate::query::Statements;
 use crate::result::Parameters;
@@ -145,6 +148,83 @@ impl<'db> WriteTransaction<'db> {
             self.tx = Some(tx);
         }
         result
+    }
+
+    /// Creates the keyword index `name` in the transaction, as
+    /// [`Database::create_keyword_index`](crate::Database::create_keyword_index) does, so it
+    /// becomes durable with the transaction's other writes in one commit. Queries later in the
+    /// transaction search it, and a rollback leaves no trace of it.
+    ///
+    /// Fails as that method does, except that it holds the thread's write transaction itself.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_keyword_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        properties: &[&str],
+    ) -> Result<(), Error> {
+        self.define(|tx| tx.create_keyword_index(name, target, properties))
+    }
+
+    /// Creates the vector index `name` in the transaction, as
+    /// [`Database::create_vector_index`](crate::Database::create_vector_index) does, so it
+    /// becomes durable with the transaction's other writes in one commit. Queries later in the
+    /// transaction search it, and a rollback leaves no trace of it.
+    ///
+    /// Fails as that method does, except that it holds the thread's write transaction itself.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_vector_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+        dimension: usize,
+        metric: VectorMetric,
+    ) -> Result<(), Error> {
+        self.define(|tx| tx.create_vector_index(name, target, property, dimension, metric))
+    }
+
+    /// Creates the property index `name` in the transaction, as
+    /// [`Database::create_property_index`](crate::Database::create_property_index) does, so it
+    /// becomes durable with the transaction's other writes in one commit. Queries later in the
+    /// transaction look values up through it, and a rollback leaves no trace of it.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::IndexTarget;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("INSERT (:Settings {version: 1})", &Parameters::new())?;
+    /// tx.create_property_index("person_id", IndexTarget::Label("Person"), "id")?;
+    /// tx.create_property_index("place_id", IndexTarget::Label("Place"), "id")?;
+    /// tx.commit()?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    ///
+    /// Fails as that method does, except that it holds the thread's write transaction itself.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_property_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+    ) -> Result<(), Error> {
+        self.define(|tx| tx.create_property_index(name, target, property))
+    }
+
+    fn define(
+        &mut self,
+        create: impl FnOnce(&mut GraphTx<<Backend as Storage>::Write<'db>>) -> Result<(), GraphError>,
+    ) -> Result<(), Error> {
+        let mut tx = self.tx.take().ok_or_else(aborted)?;
+        create(&mut tx)?;
+        self.tx = Some(tx);
+        Ok(())
     }
 
     /// Makes the transaction's writes durable and visible to transactions that begin after it.

@@ -1167,3 +1167,109 @@ proptest! {
         prop_assert_eq!(found, expected);
     }
 }
+
+#[test]
+fn indexes_made_in_a_write_transaction_serve_its_later_queries_and_commit_with_it() {
+    let db = db();
+    run(&db, "INSERT (:Note {name: 'before', body: 'graph store'})");
+
+    let mut tx = db.begin_write().unwrap();
+    tx.execute(
+        "INSERT (:Note {name: 'inside', body: 'graph engine'})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    tx.create_keyword_index("notes", IndexTarget::Label("Note"), &["body"])
+        .unwrap();
+    tx.create_property_index("note_name", IndexTarget::Label("Note"), "name")
+        .unwrap();
+    tx.create_vector_index(
+        "note_vectors",
+        IndexTarget::Label("Note"),
+        "vec",
+        2,
+        VectorMetric::Euclidean,
+    )
+    .unwrap();
+    let inside = tx
+        .execute(
+            KEYWORD_QUERY,
+            &search_parameters("notes", string("graph"), 10),
+        )
+        .unwrap();
+    assert_eq!(scored(inside.rows()).len(), 2);
+    let named = tx
+        .execute(
+            "MATCH (n:Note {name: 'inside'}) RETURN n.body",
+            &Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(named.rows(), [vec![string("graph engine")]]);
+    tx.commit().unwrap();
+
+    run(
+        &db,
+        "INSERT (:Note {name: 'after', body: 'graph', vec: [0.0, 1.0]})",
+    );
+    let mut found = keyword(&db, "notes", "graph");
+    found.sort();
+    assert_eq!(found, ["after", "before", "inside"]);
+    assert_eq!(vector(&db, "note_vectors", &[0.0, 1.0], 5).len(), 1);
+    assert!(db.drop_index("note_name").unwrap());
+}
+
+#[test]
+fn a_rolled_back_transaction_leaves_no_index_it_made() {
+    let db = db();
+    let mut tx = db.begin_write().unwrap();
+    tx.create_keyword_index("notes", IndexTarget::Label("Note"), &["body"])
+        .unwrap();
+    tx.create_property_index("note_name", IndexTarget::Label("Note"), "name")
+        .unwrap();
+    tx.rollback().unwrap();
+
+    assert_eq!(
+        search_error(&db, KEYWORD_QUERY, "notes", string("graph"), 10),
+        ErrorKind::IndexNotFound
+    );
+    assert!(!db.drop_index("note_name").unwrap());
+}
+
+#[test]
+fn an_index_that_fails_in_a_write_transaction_rolls_all_of_it_back() {
+    let db = db();
+    db.create_property_index("note_name", IndexTarget::Label("Note"), "name")
+        .unwrap();
+
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("INSERT (:Note {name: 'lost'})", &Parameters::new())
+        .unwrap();
+    tx.create_keyword_index("notes", IndexTarget::Label("Note"), &["body"])
+        .unwrap();
+    let refused = tx
+        .create_property_index("note_name", IndexTarget::Label("Note"), "body")
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::IndexAlreadyExists);
+    assert_eq!(
+        tx.execute("RETURN 1", &Parameters::new())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TransactionAborted
+    );
+    assert_eq!(
+        tx.create_property_index("other", IndexTarget::Label("Note"), "name")
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TransactionAborted
+    );
+    assert_eq!(
+        tx.commit().unwrap_err().kind(),
+        ErrorKind::TransactionAborted
+    );
+
+    assert!(run(&db, "MATCH (n:Note) RETURN n").is_empty());
+    assert_eq!(
+        search_error(&db, KEYWORD_QUERY, "notes", string("lost"), 10),
+        ErrorKind::IndexNotFound
+    );
+}
