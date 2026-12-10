@@ -1314,7 +1314,8 @@ impl<F: FileSystem + 'static> Engine<F> {
     ) -> Result<Self, EngineError> {
         let file = fs.open(name, block_size()?)?;
         let elected = match session::join(&*fs, name, &file)? {
-            Joined::Alone { recheck } => {
+            alone @ (Joined::Alone { .. } | Joined::SideRefused) => {
+                let recheck = !matches!(alone, Joined::Alone { recheck: false });
                 file.lock_shared()?;
                 if recheck && fs.names()?.contains(&side_name(name)) {
                     return Err(io::Error::new(
@@ -1452,7 +1453,7 @@ impl<F: FileSystem + 'static> Engine<F> {
                 )
                 .into());
             }
-            Joined::Alone { recheck: false } => {
+            Joined::Alone { recheck: false } | Joined::SideRefused => {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "multi-process access needs a local file system that takes byte-range locks \

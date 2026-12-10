@@ -8,6 +8,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 - The `-shm` side file's layout changes, so a process of this release fails with `ErrorKind::DatabaseAlreadyOpen` to join a multi-process session that a process of 0.3.0 holds, and the other way around. Upgrade every process that opens one file together.
 - On Linux a read-only open through an SMB mount now opens, as the entry under Fixed describes, and it sees a writer only by a lock that writers of this release take, so it opens beside a writer of 0.3.0 or earlier that holds the file. Upgrade every process that opens one file together.
+- An open with `OpenOptions::multi_process` in a directory that refuses this user a new file now fails with `ErrorKind::Storage` instead of `ErrorKind::DatabaseAlreadyOpen`. A host that retried it as a held file reports it instead.
 - A write transaction whose changes pass the 1 GiB the log holds in one record now fails with the new `ErrorKind::TransactionTooLarge` instead of `ErrorKind::Storage`. A host that matched on `Storage` for it matches on the new kind.
 
 ### Added
@@ -36,6 +37,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- An open with `OpenOptions::multi_process` in a directory that refuses this user a new file fails with `ErrorKind::Storage`, as the setting's documentation says, rather than with `ErrorKind::DatabaseAlreadyOpen`, which claimed that another open holds a file that nothing holds. On Windows an open tells such a directory from a `-shm` file still being removed by whether the file's name is still listed. A read-only open there still opens alone.
 - `OpenOptions::max_query_time` and `Database::interrupt` now stop `+` and `||` of a long string and a short one, or of a long string and a number, between parts as they stop joining two long strings. Such a join copied the long string in one go, so a stop could wait for one copy as large as the value limits allow.
 - On Windows a name the engine created or renamed, such as a new log segment, a database file, or a finished backup or install, was durable only once NTFS wrote its metadata journal, which it does on its own schedule, so a power loss soon after could lose a commit that had returned. The engine now syncs the directory on Windows as it does on Unix.
 - On macOS and Windows, a `multi_process` open that resolved its path while another process created the file under another letter case could fail with `ErrorKind::DatabaseAlreadyOpen` once that process had started its session. It took the session's own log, under the file's stored name, for a log to move under the spelling it was given. An open now judges the file's other names from the same look at the path that resolved its name, and joins the session.

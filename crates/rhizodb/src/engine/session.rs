@@ -245,6 +245,10 @@ pub(crate) enum Joined {
     /// No session can hold the file here, so it opens alone as a phase 1 read-only open, and
     /// fails when `recheck` and a side file appeared once it holds its shared lock.
     Alone { recheck: bool },
+    /// The directory refuses this user a new side file, so no session starts from here: a
+    /// read-only open opens alone as with `Alone { recheck: true }`, since a user the directory
+    /// takes it from may start one meanwhile, and an open that writes cannot share the file.
+    SideRefused,
 }
 
 fn already_open(message: &'static str) -> EngineError {
@@ -296,13 +300,14 @@ fn alone(file: &impl BlockFile) -> Result<Joined, EngineError> {
 }
 
 // ast-grep-ignore
-// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file. A lock refused after no side file was found is looked at once more, since a first process that created the side file since holds the file until it is ready, and an exclusive open leaves none.
+// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file. A lock refused after no side file was found is looked at once more, since a first process that created the side file since holds the file until it is ready, and an exclusive open leaves none. On Windows a refused create may be a side file still being removed, which keeps its name until its last handle closes, so a refusal counts as the directory's only once a create without that name was refused twice, since a removal may end between the create and the look.
 fn open_or_create<F: FileSystem>(
     fs: &F,
     name: &str,
     file: &F::File,
 ) -> Result<Result<Box<dyn SideFile>, Joined>, EngineError> {
     let mut refused = false;
+    let mut create_refused = false;
     for _ in 0..OPEN_TRIES {
         match fs.open_side(name) {
             Ok(side) => return Ok(Ok(side)),
@@ -357,12 +362,18 @@ fn open_or_create<F: FileSystem>(
                 return alone_unless_held(file);
             }
             Err(error)
+                if being_removed(&error) && fs.names()?.iter().any(|existing| existing == name) =>
+            {
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) if being_removed(&error) && !create_refused => create_refused = true,
+            Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
                 ) =>
             {
-                return Ok(Err(Joined::Alone { recheck: true }));
+                return Ok(Err(Joined::SideRefused));
             }
             Err(error) => return Err(error.into()),
         }
