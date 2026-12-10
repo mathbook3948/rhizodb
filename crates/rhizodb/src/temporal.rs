@@ -8,8 +8,10 @@ pub(crate) mod zone;
 use std::cmp::Ordering;
 use std::fmt;
 use std::fmt::Write;
+use std::sync::Arc;
 
 use crate::query::stop::Stop;
+use crate::query::string::Ledger;
 
 use self::calendar::MAX_DAYS;
 use self::calendar::MIN_DAYS;
@@ -463,12 +465,14 @@ impl DateTime {
 }
 
 /// The instants the clock functions read: the statement clock is fixed for one query, the
-/// transaction clock for every query of one transaction. Also when the query must stop.
+/// transaction clock for every query of one transaction. Also when the query must stop, and
+/// what the shared strings it made hold.
 #[derive(Clone, Debug)]
 pub(crate) struct Clocks {
     pub(crate) statement: DateTime,
     pub(crate) transaction: DateTime,
     pub(crate) stop: Stop,
+    pub(crate) ledger: Arc<Ledger>,
 }
 
 impl Clocks {
@@ -479,6 +483,7 @@ impl Clocks {
             statement: instant.clone(),
             transaction: instant,
             stop: Stop::default(),
+            ledger: Arc::default(),
         }
     }
 
@@ -488,6 +493,7 @@ impl Clocks {
             statement: now(),
             transaction: transaction.clone(),
             stop: Stop::default(),
+            ledger: Arc::default(),
         }
     }
 

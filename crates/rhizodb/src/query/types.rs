@@ -41,7 +41,7 @@ fn base_type(value: &Datum) -> Option<ValueType> {
         Datum::Boolean(_) => ValueType::Boolean,
         Datum::Integer(_) => ValueType::Integer,
         Datum::Float(_) => ValueType::Float,
-        Datum::String(_) => ValueType::String,
+        Datum::String(_) | Datum::LongString(_) => ValueType::String,
         Datum::Bytes(_) => ValueType::Bytes,
         Datum::Map(_) => ValueType::Map,
         Datum::Node(_) => ValueType::Node,
@@ -193,16 +193,16 @@ impl<T: ReadTransaction> Env<'_, T> {
                 ValueType::String,
                 Datum::Boolean(_) | Datum::Integer(_) | Datum::Float(_) | Datum::Temporal(_),
             ) => self.call(Function::ToString, vec![value.clone()])?,
-            (ValueType::Integer, Datum::Float(_) | Datum::String(_)) => {
+            (ValueType::Integer, Datum::Float(_) | Datum::String(_) | Datum::LongString(_)) => {
                 self.call(Function::ToInteger, vec![value.clone()])?
             }
-            (ValueType::Float, Datum::Integer(_) | Datum::String(_)) => {
+            (ValueType::Float, Datum::Integer(_) | Datum::String(_) | Datum::LongString(_)) => {
                 self.call(Function::ToFloat, vec![value.clone()])?
             }
-            (ValueType::Boolean, Datum::String(_)) => {
+            (ValueType::Boolean, Datum::String(_) | Datum::LongString(_)) => {
                 self.call(Function::ToBoolean, vec![value.clone()])?
             }
-            (ValueType::Duration, Datum::String(_)) => self.call(
+            (ValueType::Duration, Datum::String(_) | Datum::LongString(_)) => self.call(
                 Function::Temporal(TemporalFunction::Duration),
                 vec![value.clone()],
             )?,
@@ -212,7 +212,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 | ValueType::ZonedTime
                 | ValueType::LocalDateTime
                 | ValueType::ZonedDateTime,
-                Datum::String(_) | Datum::Temporal(_),
+                Datum::String(_) | Datum::LongString(_) | Datum::Temporal(_),
             ) => {
                 let kind = match target {
                     ValueType::Date => Kind::Date,

@@ -182,6 +182,10 @@ fn a_stop_reaches_every_builder() {
         "RETURN size(trim($long))",
         "RETURN size(replace($long, 'Σ', 'x'))",
         "RETURN size($long + $long)",
+        "RETURN size($long + 'x')",
+        "RETURN size('x' + $long)",
+        "RETURN size($long + 1)",
+        "RETURN size(1.5 + $long)",
         "RETURN size(split($long, ''))",
     ] {
         db.interrupt_after(Some(STEPPED_ITEMS as i64 * 4));

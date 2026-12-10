@@ -19,6 +19,7 @@ use super::shape::INSTANT;
 use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
+use super::string::StringValue;
 use super::temporals::Moment;
 use super::temporals::TemporalFunction;
 use super::types;
@@ -596,8 +597,8 @@ impl<T: ReadTransaction> Env<'_, T> {
                 _ => first,
             }),
             Function::ElementId => match first {
-                Datum::Node(id) => Ok(Datum::String(format!("node:{}", id.0))),
-                Datum::Relationship(id) => Ok(Datum::String(format!("relationship:{}", id.0))),
+                Datum::Node(id) => Ok(Datum::string(format!("node:{}", id.0))),
+                Datum::Relationship(id) => Ok(Datum::string(format!("relationship:{}", id.0))),
                 other => Err(invalid(&other)),
             },
             Function::CharLength => Ok(integer(string_argument(function, first)?.chars().count())),
@@ -608,7 +609,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             },
             Function::IsEmpty => match first {
                 Datum::List(items) => Ok(Datum::Boolean(items.is_empty())),
-                Datum::String(text) => Ok(Datum::Boolean(text.is_empty())),
+                ref text if let Some(text) = text.text() => Ok(Datum::Boolean(text.is_empty())),
                 Datum::Map(entries) => Ok(Datum::Boolean(entries.is_empty())),
                 other => Err(invalid(&other)),
             },
@@ -638,7 +639,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Function::ToFloatOrNull => Ok(to_float(first).unwrap_or(Datum::Null)),
             Function::ToBooleanOrNull => Ok(to_boolean(first).unwrap_or(Datum::Null)),
             Function::Exists => Ok(Datum::Boolean(!first.is_null())),
-            Function::ValueType => Ok(Datum::String(types::type_name(&first))),
+            Function::ValueType => Ok(Datum::string(types::type_name(&first))),
             Function::RandomUuid => Ok(scalars::random_uuid()),
             Function::Timestamp => Ok(Datum::Integer(
                 i64::try_from(self.now.statement.epoch_nanos().div_euclid(1_000_000))
@@ -684,7 +685,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 match third {
                     None => scalars::round(value, precision, None),
                     Some(Datum::Null) => Ok(Datum::Null),
-                    Some(Datum::String(mode)) => scalars::round(value, precision, Some(&mode)),
+                    Some(ref mode) if let Some(mode) = mode.text() => {
+                        scalars::round(value, precision, Some(mode))
+                    }
                     Some(other) => Err(invalid(&other)),
                 }
             }
@@ -693,12 +696,13 @@ impl<T: ReadTransaction> Env<'_, T> {
                 let form = match second {
                     None => NormalForm::Nfc,
                     Some(Datum::Null) => return Ok(Datum::Null),
-                    Some(Datum::String(name)) => NormalForm::named(&name).ok_or_else(|| {
-                        Error::new(
-                            ErrorKind::InvalidArgumentValue,
-                            format!("normalize() knows no normal form `{name}`"),
-                        )
-                    })?,
+                    Some(ref name) if let Some(name) = name.text() => NormalForm::named(name)
+                        .ok_or_else(|| {
+                            Error::new(
+                                ErrorKind::InvalidArgumentValue,
+                                format!("normalize() knows no normal form `{name}`"),
+                            )
+                        })?,
                     Some(other) => return Err(invalid(&other)),
                 };
                 self.limits.text(normalized(&text, form))
@@ -715,13 +719,13 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Datum::Node(id) => {
                     let mut names = self.node_label_names(id)?;
                     names.sort_unstable();
-                    Ok(Datum::list(names.into_iter().map(Datum::String).collect()))
+                    Ok(Datum::list(names.into_iter().map(Datum::string).collect()))
                 }
                 other => Err(invalid(&other)),
             },
             Function::Type => match first {
                 Datum::Relationship(id) => {
-                    Ok(Datum::String(self.relationship_type(id)?.to_string()))
+                    Ok(Datum::string(self.relationship_type(id)?.to_string()))
                 }
                 other => Err(invalid(&other)),
             },
@@ -735,7 +739,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Ok(Datum::list(
                     names
                         .iter()
-                        .map(|name| Datum::String(name.to_string()))
+                        .map(|name| Datum::string(name.to_string()))
                         .collect(),
                 ))
             }
@@ -750,7 +754,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             })),
             Function::Size => match first {
                 Datum::List(items) => Ok(integer(items.len())),
-                Datum::String(text) => Ok(integer(text.chars().count())),
+                ref text if let Some(text) = text.text() => Ok(integer(text.chars().count())),
                 other => Err(invalid(&other)),
             },
             Function::Length => match first {
@@ -894,7 +898,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     fn call_reverse(&self, function: Function, first: Datum) -> Result<Datum, Error> {
         match first {
             Datum::List(items) => self.reversed_list(items),
-            Datum::String(text) => self.reversed_text(&text).map(Datum::String),
+            ref text if let Some(text) = text.text() => self.reversed_text(text).map(Datum::string),
             other => Err(invalid_value(function, &other)),
         }
     }
@@ -919,8 +923,8 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[inline(never)]
     fn call_case(&self, function: Function, first: Datum) -> Result<Datum, Error> {
         match first {
-            Datum::String(text) => {
-                let cased = self.cased(&text, function == Function::ToUpper)?;
+            ref text if let Some(text) = text.text() => {
+                let cased = self.cased(text, function == Function::ToUpper)?;
                 self.limits.text(cased)
             }
             other => Err(invalid_value(function, &other)),
@@ -938,8 +942,10 @@ impl<T: ReadTransaction> Env<'_, T> {
         let characters = match second {
             None => None,
             Some(Datum::Null) => return Ok(Datum::Null),
-            Some(Datum::String(characters)) => Some(characters),
-            Some(other) => return Err(invalid_value(function, &other)),
+            Some(other) => match other.into_text() {
+                Ok(characters) => Some(characters),
+                Err(other) => return Err(invalid_value(function, &other)),
+            },
         };
         let strip = |c: char| match &characters {
             Some(characters) => characters.contains(c),
@@ -951,9 +957,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             function != Function::LTrim,
             strip,
         )?;
-        let mut trimmed = String::new();
-        self.write(&mut trimmed, &text[start..end])?;
-        Ok(Datum::String(trimmed))
+        self.part(text, start, end)
     }
 
     #[inline(never)]
@@ -980,9 +984,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Some(length) => start + self.char_offset(&text[start..], non_negative(length)?)?,
             None => text.len(),
         };
-        let mut part = String::new();
-        self.write(&mut part, &text[start..end])?;
-        Ok(Datum::String(part))
+        self.part(text, start, end)
     }
 
     #[inline(never)]
@@ -997,15 +999,13 @@ impl<T: ReadTransaction> Env<'_, T> {
             return Ok(Datum::Null);
         };
         let count = non_negative(count)?;
-        let part = if function == Function::Left {
-            &text[..self.char_offset(&text, count)?]
+        let (start, end) = if function == Function::Left {
+            (0, self.char_offset(&text, count)?)
         } else {
             let skipped = self.char_count(&text)?.saturating_sub(count);
-            &text[self.char_offset(&text, skipped)?..]
+            (self.char_offset(&text, skipped)?, text.len())
         };
-        let mut kept = String::new();
-        self.write(&mut kept, part)?;
-        Ok(Datum::String(kept))
+        self.part(text, start, end)
     }
 
     #[inline(never)]
@@ -1017,12 +1017,16 @@ impl<T: ReadTransaction> Env<'_, T> {
         third: Option<Datum>,
     ) -> Result<Datum, Error> {
         let text = string_argument(function, first)?;
-        let (Some(Datum::String(from)), Some(Datum::String(to))) = (&second, &third) else {
+        let (Some(Some(from)), Some(Some(to))) = (
+            second.as_ref().map(Datum::text),
+            third.as_ref().map(Datum::text),
+        ) else {
             return match (second, third) {
                 (Some(Datum::Null), _) | (_, Some(Datum::Null)) | (None, _) => Ok(Datum::Null),
-                (Some(Datum::String(_)), Some(other)) | (Some(other), _) => {
+                (Some(from), Some(other)) if from.text().is_some() => {
                     Err(invalid_value(function, &other))
                 }
+                (Some(other), _) => Err(invalid_value(function, &other)),
             };
         };
         if to.len() > from.len() {
@@ -1036,7 +1040,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                     .saturating_add(matches.saturating_mul(to.len() - from.len())),
             )?;
         }
-        self.replaced(&text, from, to).map(Datum::String)
+        self.replaced(&text, from, to).map(Datum::string)
     }
 
     #[inline(never)]
@@ -1051,16 +1055,16 @@ impl<T: ReadTransaction> Env<'_, T> {
         let most = self.limits.items.saturating_add(1);
         let mut parts = Vec::new();
         match second {
-            Some(Datum::String(delimiter)) if delimiter.is_empty() => self.pour(
+            Some(delimiter) if delimiter.text() == Some("") => self.pour(
                 &mut parts,
                 text.chars()
                     .map(|char| Datum::String(char.to_string()))
                     .take(most),
             )?,
-            Some(Datum::String(delimiter)) => self.pour(
+            Some(ref delimiter) if let Some(delimiter) = delimiter.text() => self.pour(
                 &mut parts,
-                text.split(delimiter.as_str())
-                    .map(|part| Datum::String(part.to_owned()))
+                text.split(delimiter)
+                    .map(|part| Datum::from(StringValue::from(part)))
                     .take(most),
             )?,
             Some(Datum::Null) | None => return Ok(Datum::Null),
@@ -1089,11 +1093,10 @@ pub(crate) fn normalized(text: &str, form: NormalForm) -> String {
     }
 }
 
-fn string_argument(function: Function, value: Datum) -> Result<String, Error> {
-    match value {
-        Datum::String(text) => Ok(text),
-        other => Err(invalid_value(function, &other)),
-    }
+fn string_argument(function: Function, value: Datum) -> Result<StringValue, Error> {
+    value
+        .into_text()
+        .map_err(|other| invalid_value(function, &other))
 }
 
 fn integer_argument(function: Function, value: Option<Datum>) -> Result<Option<i64>, Error> {
@@ -1231,8 +1234,8 @@ fn to_integer(value: Datum) -> Result<Datum, Error> {
         Datum::Integer(value) => Ok(Datum::Integer(value)),
         Datum::Float(value) => Ok(float_to_integer(value)),
         Datum::Boolean(value) => Ok(Datum::Integer(i64::from(value))),
-        Datum::String(text) => Ok(match number_in(&text) {
-            Datum::Float(value) => whole_part(&text).unwrap_or_else(|| float_to_integer(value)),
+        ref text if let Some(text) = text.text() => Ok(match number_in(text) {
+            Datum::Float(value) => whole_part(text).unwrap_or_else(|| float_to_integer(value)),
             other => other,
         }),
         other => Err(invalid_value(Function::ToInteger, &other)),
@@ -1266,7 +1269,7 @@ fn to_float(value: Datum) -> Result<Datum, Error> {
     match value {
         Datum::Integer(value) => Ok(Datum::Float(value as f64)),
         Datum::Float(value) => Ok(Datum::Float(value)),
-        Datum::String(text) => Ok(match number_in(&text) {
+        ref text if let Some(text) = text.text() => Ok(match number_in(text) {
             Datum::Integer(value) => Datum::Float(value as f64),
             other => other,
         }),
@@ -1311,11 +1314,11 @@ fn is_decimal_number(unsigned: &str) -> bool {
 
 fn to_string(value: Datum) -> Result<Datum, Error> {
     match value {
-        Datum::String(text) => Ok(Datum::String(text)),
+        text @ (Datum::String(_) | Datum::LongString(_)) => Ok(text),
         Datum::Integer(value) => Ok(Datum::String(value.to_string())),
-        Datum::Float(value) => Ok(Datum::String(float_text(value))),
+        Datum::Float(value) => Ok(Datum::string(float_text(value))),
         Datum::Boolean(value) => Ok(Datum::String(value.to_string())),
-        Datum::Temporal(value) => Ok(Datum::String(value.to_string())),
+        Datum::Temporal(value) => Ok(Datum::string(value.to_string())),
         other => Err(invalid_value(Function::ToString, &other)),
     }
 }
@@ -1324,11 +1327,13 @@ fn to_boolean(value: Datum) -> Result<Datum, Error> {
     match value {
         Datum::Boolean(value) => Ok(Datum::Boolean(value)),
         Datum::Integer(value) => Ok(Datum::Boolean(value != 0)),
-        Datum::String(text) => Ok(match text.trim().to_ascii_lowercase().as_str() {
-            "true" => Datum::Boolean(true),
-            "false" => Datum::Boolean(false),
-            _ => Datum::Null,
-        }),
+        ref text if let Some(text) = text.text() => {
+            Ok(match text.trim().to_ascii_lowercase().as_str() {
+                "true" => Datum::Boolean(true),
+                "false" => Datum::Boolean(false),
+                _ => Datum::Null,
+            })
+        }
         other => Err(invalid_value(Function::ToBoolean, &other)),
     }
 }

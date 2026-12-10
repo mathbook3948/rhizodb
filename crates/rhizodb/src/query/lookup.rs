@@ -6,6 +6,7 @@ use crate::graph::NodeId;
 use crate::storage::ReadTransaction;
 
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::heap_bytes;
 use super::eval::Env;
 use super::eval::Row;
@@ -161,7 +162,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                     set(&mut scratch, lookup.node, Datum::Node(id));
                 }
                 let item = scratch.get(slot).unwrap_or(&Datum::Null);
-                self.charge(width_bytes + heap_bytes(item, false))?;
+                self.charge(width_bytes + heap_bytes(item, Holder::Row))?;
                 found.sources.push(source);
                 for slot in &found.slots {
                     let value = scratch

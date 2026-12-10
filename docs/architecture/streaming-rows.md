@@ -44,8 +44,16 @@ The executor applied each clause to every row before the next clause began, so `
 - `UNWIND range(...)` gives its integers one at a time instead of building the list, while still checking its arguments and the value limits as `range()` does.
 - A run that stops early at the projection right after its match may split across threads by row group, as parallel reads decide, and any other run that stops early stays on one thread.
 - A query counts the bytes of the rows it holds at once against `OpenOptions::max_query_bytes`: the rows a clause reads, the rows it gives as it gives each one, so a match fails while it expands, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an aggregate with the values its aggregates keep.
-- A held row counts its slots and the bytes of its strings, byte strings and paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
-- The rows of the result count every list and map in them in full, since the result copies them.
+- A held row counts its slots and the bytes of its copied strings and its paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
+- A string longer than 8 KiB and every byte string are shared rather than copied when a query reads them, so a read costs the same whatever the length, and a shorter string is copied, since the header a shared string carries makes its allocation slower than such a copy for a string read once.
+- A held row and what an aggregate keeps count a shared string or byte string in them once for the whole query rather than once per row: the first time a row or an aggregate that holds it is counted, the string records the query's ledger and adds its bytes there, so rows that share one long string count it once and a long string read again in each row counts once per read.
+- A shared string takes its bytes back from the ledger that counts it as it drops, so the ledger always holds exactly the strings still held, and a string a query reads and drops without holding a row of it is never counted.
+- A shared string read from the store keeps its text in one allocation with the header that records its ledger, built by the `triomphe` crate, since safe code alone cannot put a header and text of any length in one allocation, and a ledger that marks strings from outside them keeps a dropped string's memory until it looks for it.
+- A property read hands the stored bytes to the query in place, so a long string is copied once, straight into its shared allocation.
+- A shared string is a kind of value of its own beside the copied string, so the branch on a value's kind that every match takes already tells the two apart, and a short string costs no more to compare, hash or count than a plain `String`.
+- A row counted on a thread that runs no query counts each shared string in full, so a new path that forgets to enter the ledger counts more rather than less.
+- The rows of the result count every list and map and every shared string and byte string in them in full, since the result copies them or takes them over, and it counts a string it takes over from a held row only once it has taken it, since the ledger counts the string until then.
+- A query records the shared strings and byte strings of its parameters as counted elsewhere, so no row counts them, since the caller holds each parameter already.
 - A run that stays within the budget gives exactly the results and errors of applying the clauses in turn, and the budget error is raised in the run's own order, after any error that order raises first.
 - A streamed run whose budget error is not one applying the clauses in turn would raise starts over with each clause applied in turn, as for any other such error, and gives the budget error that run raises.
 - A worker of a parallel read counts its own morsel, and a budget error on a worker, or a split whose workers together counted more than the budget, makes the clause run again on the calling thread.
@@ -55,6 +63,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A streamed run counts a step for each clause each row reaches, as applying the clauses in turn counts each row each clause reads, so a run of any length stops within a step of an interrupt.
 - A streamed run takes any number of clauses, so a long run still stops at its `LIMIT` and an aggregate at its end holds its groups rather than its input.
 - A function or operator that builds or reads a long list or string, such as `range`, `tail`, a slice, `+`, `IN`, `split`, `replace`, or `toLower`, does it a few thousand items or a few hundred KiB at a time and looks between the parts, and a short one runs in one go.
+- `+` and `||` on strings count the length of both operands toward that choice, since a long string that is shared must be copied whole to join it, and `+` of a long string and a number builds the same way.
+- A function whose string result is the whole of its string argument, such as `trim` of a string with nothing to trim, gives that string rather than a copy.
 - `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
@@ -67,6 +77,6 @@ The executor applied each clause to every row before the next clause began, so `
 - A `DISTINCT` projection without a `LIMIT` holds every row its input gives before it drops duplicates, so a match that finds many paths to few nodes passes the budget instead of streaming.
 - A token that stops one query of many, which needs a way to pass options with each query.
 - Stopping `Database::import`, `Database::export`, `Database::check`, and backups.
-- A string value is copied whole each time a query reads it, and lists are compared and measured for the row budget in one go, so a stop can wait for one such pass over a value as large as the value limits allow.
+- Lists are compared and measured for the row budget in one go, so a stop can wait for one such pass over a list as large as the value limits allow.
 - The check for expressions that cannot fail does not know the type of a property, so arithmetic such as `a.k % 7`, which fails on a string, keeps a `LIMIT` reading to the end.
 - Which clauses cannot fail is decided again on every run, since it depends on the parameters and on what the statement deleted.

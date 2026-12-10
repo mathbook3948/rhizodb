@@ -1044,8 +1044,11 @@ fn integer(value: i64) -> Option<PropertyValue> {
 #[test]
 fn an_edit_reads_its_own_values_and_leaves_the_rest_to_storage_unless_it_created_the_node() {
     let mut edit = ColumnsEdit::load(2);
-    let current =
-        |edit: &ColumnsEdit, slot: usize, key: Token<PropertyKey>| edit.current(slot, key).unwrap();
+    let current = |edit: &ColumnsEdit, slot: usize, key: Token<PropertyKey>| {
+        edit.current_cell(slot, key)
+            .unwrap()
+            .map(|cell| cell.map(|cell| cell.to_value().unwrap()))
+    };
     assert_eq!(current(&edit, 0, token()), None);
     edit.set(0, token(), integer(5));
     assert_eq!(current(&edit, 0, token()), Some(integer(5)));

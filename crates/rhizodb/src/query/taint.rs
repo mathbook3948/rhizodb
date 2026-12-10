@@ -82,7 +82,7 @@ impl Taint {
                     .and_then(|position| items.get(position).cloned())
                     .unwrap_or_default()
             }
-            (Taint::Map(_), _, Datum::String(key)) => self.entry(key),
+            (Taint::Map(_), _, key) if let Some(key) = key.text() => self.entry(key),
             (other, ..) => other.flatten(),
         }
     }

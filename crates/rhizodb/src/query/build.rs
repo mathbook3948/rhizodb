@@ -1,3 +1,4 @@
+use std::convert::identity;
 use std::sync::Arc;
 
 use crate::error::Error;
@@ -10,7 +11,10 @@ use super::datum::Measure;
 use super::datum::Measured;
 use super::eval::Env;
 use super::eval::binary;
+use super::eval::number_text;
 use super::eval::slice_range;
+use super::string::COPIED_BYTES;
+use super::string::StringValue;
 
 /// The items a list builder copies between two looks at whether the query must stop. A list
 /// shorter than this is built in one go.
@@ -36,8 +40,16 @@ pub(crate) fn built_in_steps(op: BinaryOp, lhs: &Datum, rhs: &Datum) -> bool {
         (BinaryOp::Add, Datum::List(items), other) | (BinaryOp::Add, other, Datum::List(items)) => {
             !other.is_null() && items.len() >= STEPPED_ITEMS
         }
-        (BinaryOp::Add | BinaryOp::Concat, Datum::String(_), Datum::String(b)) => {
-            b.len() >= STEPPED_BYTES
+        (BinaryOp::Add | BinaryOp::Concat, Datum::LongString(text), other)
+        | (BinaryOp::Add | BinaryOp::Concat, other, Datum::LongString(text)) => {
+            let other = match other {
+                Datum::Integer(_) | Datum::Float(_) if op == BinaryOp::Add => 0,
+                other => match other.text() {
+                    Some(other) => other.len(),
+                    None => return false,
+                },
+            };
+            text.len().saturating_add(other) >= STEPPED_BYTES
         }
         _ => false,
     }
@@ -85,12 +97,21 @@ impl<T: ReadTransaction> Env<'_, T> {
                 self.poured_list(&mut items, b)?;
                 Ok(Datum::measured_list(items, measure))
             }
-            (_, Datum::String(mut a), Datum::String(b)) => {
-                self.limits.check_bytes(a.len().saturating_add(b.len()))?;
-                self.write(&mut a, &b)?;
-                Ok(Datum::String(a))
-            }
-            (op, lhs, rhs) => binary(self.limits, op, lhs, rhs),
+            (op, lhs, rhs) => match (lhs.into_text(), rhs.into_text()) {
+                (Ok(a), Ok(b)) => self.joined(a, &b),
+                (Ok(a), Err(b @ (Datum::Integer(_) | Datum::Float(_)))) => {
+                    self.joined(a, &number_text(&b))
+                }
+                (Err(a @ (Datum::Integer(_) | Datum::Float(_))), Ok(b)) => {
+                    self.joined(StringValue::from(number_text(&a)), &b)
+                }
+                (lhs, rhs) => binary(
+                    self.limits,
+                    op,
+                    lhs.map_or_else(identity, Datum::from),
+                    rhs.map_or_else(identity, Datum::from),
+                ),
+            },
         }
     }
 
@@ -126,6 +147,36 @@ impl<T: ReadTransaction> Env<'_, T> {
                 return self.stopped();
             }
         }
+    }
+
+    fn joined(&self, a: StringValue, b: &str) -> Result<Datum, Error> {
+        self.limits.check_bytes(a.len().saturating_add(b.len()))?;
+        let joined = match a.into_growable() {
+            Ok(mut a) => {
+                self.write(&mut a, b)?;
+                a
+            }
+            Err(a) => {
+                let mut joined = String::with_capacity(a.len().saturating_add(b.len()));
+                self.write(&mut joined, &a)?;
+                self.write(&mut joined, b)?;
+                joined
+            }
+        };
+        Ok(Datum::string(joined))
+    }
+
+    /// The bytes `start..end` of `text`, which is `text` itself when that is all of it.
+    pub(crate) fn part(&self, text: StringValue, start: usize, end: usize) -> Result<Datum, Error> {
+        if start == 0 && end == text.len() {
+            return Ok(Datum::from(text));
+        }
+        if end - start <= COPIED_BYTES {
+            return Ok(Datum::String(text[start..end].to_owned()));
+        }
+        let mut part = String::new();
+        self.write(&mut part, &text[start..end])?;
+        Ok(Datum::string(part))
     }
 
     /// Appends `text` to `out`.

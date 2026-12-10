@@ -93,13 +93,14 @@ fn delta_changes(key: &[u8], bytes: &[u8]) -> Result<Changes, GraphError> {
         .collect()
 }
 
-fn state(
+fn state<R>(
     delta: &Delta,
     token: Token<PropertyKey>,
-) -> Result<Option<Option<PropertyValue>>, GraphError> {
+    read: impl Fn(Cell<'_>) -> Result<R, GraphError>,
+) -> Result<Option<Option<R>>, GraphError> {
     delta
         .get(token)?
-        .map(|cell| cell.map(Cell::to_value).transpose())
+        .map(|cell| cell.map(read).transpose())
         .transpose()
 }
 
@@ -421,15 +422,14 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(Some(read.take().ok_or(STRAY_READ)?(&whole)?))
     }
 
-    fn segment_value(
+    fn segment_value<R>(
         &self,
         reader: &mut ColumnReader,
         id: ColumnId,
         slot: usize,
-    ) -> Result<Option<PropertyValue>, GraphError> {
-        self.segment_read(reader, id, slot, |cell| {
-            cell.map(Cell::to_value).transpose()
-        })
+        read: impl Fn(Cell<'_>) -> Result<R, GraphError>,
+    ) -> Result<Option<R>, GraphError> {
+        self.segment_read(reader, id, slot, |cell| cell.map(&read).transpose())
     }
 
     fn segment_read<R>(
@@ -465,18 +465,19 @@ impl<T: ReadTransaction> GraphTx<T> {
         value
     }
 
-    fn stored_value(
+    fn stored_value<R>(
         &self,
         reader: &mut ColumnReader,
         (group, token): ColumnId,
         slot: usize,
-    ) -> Result<Option<PropertyValue>, GraphError> {
+        read: impl Fn(Cell<'_>) -> Result<R, GraphError>,
+    ) -> Result<Option<R>, GraphError> {
         if let Some(delta) = self.stored_delta(reader, group, slot)?
-            && let Some(value) = state(delta, token)?
+            && let Some(value) = state(delta, token, &read)?
         {
             return Ok(value);
         }
-        self.segment_value(reader, (group, token), slot)
+        self.segment_value(reader, (group, token), slot, read)
     }
 
     /// The value of the property `token` of the node in `slot` of `group` as the transaction
@@ -488,12 +489,23 @@ impl<T: ReadTransaction> GraphTx<T> {
         slot: usize,
         token: Token<PropertyKey>,
     ) -> Result<Option<PropertyValue>, GraphError> {
+        self.column_read(reader, group, slot, token, |cell| cell.to_value())
+    }
+
+    fn column_read<R>(
+        &self,
+        reader: &mut ColumnReader,
+        group: u64,
+        slot: usize,
+        token: Token<PropertyKey>,
+        read: impl Fn(Cell<'_>) -> Result<R, GraphError>,
+    ) -> Result<Option<R>, GraphError> {
         if let Some(edit) = self.columns.get(&group)
-            && let Some(value) = edit.current(slot, token)?
+            && let Some(cell) = edit.current_cell(slot, token)?
         {
-            return Ok(value);
+            return cell.map(read).transpose();
         }
-        self.stored_value(reader, (group, token), slot)
+        self.stored_value(reader, (group, token), slot, read)
     }
 
     /// Reads the columns `tokens` of the row group that holds `node` whole, for a scan of its
@@ -636,7 +648,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             } else if let Some(value) = stored.remove(&token) {
                 value
             } else {
-                self.segment_value(reader, (group, token), slot)?
+                self.segment_value(reader, (group, token), slot, |cell| cell.to_value())?
             };
             if let Some(value) = value {
                 properties.insert(token, value);
@@ -685,16 +697,18 @@ impl<T: ReadTransaction> GraphTx<T> {
 
     /// One property of the node with ID `id`. The outer `None` means there is no such node. A
     /// `key` of `None` names a property no node holds.
-    pub(crate) fn node_property(
+    /// The value is handed to `read` in place.
+    pub(crate) fn node_property<R>(
         &self,
         labels: &mut LabelReader,
         columns: &mut ColumnReader,
         id: NodeId,
         key: Option<Token<PropertyKey>>,
-    ) -> Result<Option<Option<PropertyValue>>, GraphError> {
+        read: impl Fn(Cell<'_>) -> Result<R, GraphError>,
+    ) -> Result<Option<Option<R>>, GraphError> {
         if let Some(key) = key {
             let (group, slot) = meta::locate(id);
-            if let Some(value) = self.column_value(columns, group, slot, key)? {
+            if let Some(value) = self.column_read(columns, group, slot, key, read)? {
                 return Ok(Some(Some(value)));
             }
         }

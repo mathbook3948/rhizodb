@@ -607,6 +607,7 @@ fn a_property_after_a_list_of_single_precision_floats_reads_back() {
             &mut ColumnReader::default(),
             node,
             Some(age),
+            |cell| cell.to_value(),
         )
         .unwrap();
     assert_eq!(found, Some(Some(PropertyValue::Integer(41))));

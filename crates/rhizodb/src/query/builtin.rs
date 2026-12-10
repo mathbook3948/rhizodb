@@ -103,7 +103,10 @@ impl Builtin {
         if args.iter().any(Datum::is_null) {
             return Ok(Vec::new());
         }
-        let [Datum::String(index), query, Datum::Integer(limit)] = args else {
+        let [index, query, Datum::Integer(limit)] = args else {
+            return Ok(Vec::new());
+        };
+        let Some(index) = index.text() else {
             return Ok(Vec::new());
         };
         let name = &self.signature().name;
@@ -115,7 +118,9 @@ impl Builtin {
         })?;
         let element = self.element();
         let found = match (self, query) {
-            (Self::KeywordNodes | Self::KeywordRelationships, Datum::String(text)) => {
+            (Self::KeywordNodes | Self::KeywordRelationships, text)
+                if let Some(text) = text.text() =>
+            {
                 tx.keyword_search(index, element, text, limit)?
             }
             (Self::VectorNodes | Self::VectorRelationships, Datum::List(items)) => {

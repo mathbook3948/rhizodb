@@ -1621,20 +1621,9 @@ impl ColumnsEdit {
         }
     }
 
-    /// The value of the property `token` of the node in `slot` as the transaction sees it, when
-    /// the transaction changed it or the slot stores no value: `Some(None)` for no value, `None`
-    /// to read the stored columns.
-    pub(crate) fn current(
-        &self,
-        slot: usize,
-        token: Token<PropertyKey>,
-    ) -> Result<Option<Option<PropertyValue>>, GraphError> {
-        self.current_cell(slot, token)?
-            .map(|cell| cell.map(Cell::to_value).transpose())
-            .transpose()
-    }
-
-    /// [`current`](Self::current), read in place.
+    /// The value of the property `token` of the node in `slot` as the transaction sees it, read
+    /// in place, when the transaction changed it or the slot stores no value: `Some(None)` for no
+    /// value, `None` to read the stored columns.
     pub(crate) fn current_cell(
         &self,
         slot: usize,

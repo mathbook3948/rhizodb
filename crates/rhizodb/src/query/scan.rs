@@ -426,8 +426,13 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
                     return Ok(None);
                 };
                 match (op, rhs) {
-                    (BinaryOp::Contains, Value::Fixed(Datum::String(part))) => {
-                        Pred::Contains(lhs, Box::new(memmem::Finder::new(&part).into_owned()))
+                    (BinaryOp::Contains, Value::Fixed(ref part))
+                        if let Some(part) = part.text() =>
+                    {
+                        Pred::Contains(
+                            lhs,
+                            Box::new(memmem::Finder::new(part.as_bytes()).into_owned()),
+                        )
                     }
                     (op, rhs) => Pred::Text(*op, lhs, rhs),
                 }
@@ -503,10 +508,7 @@ impl<'c> Arg<'c> {
     fn text(&self) -> Option<&[u8]> {
         match self {
             Arg::Cell(Cell::Str(text)) => Some(text.bytes()),
-            Arg::Datum(datum) => match datum.as_ref() {
-                Datum::String(text) => Some(text.as_bytes()),
-                _ => None,
-            },
+            Arg::Datum(datum) => datum.text().map(str::as_bytes),
             Arg::Cell(_) => None,
         }
     }
@@ -520,13 +522,7 @@ impl<'c> Arg<'c> {
 }
 
 fn cell_datum(cell: Cell<'_>) -> Result<Datum, Error> {
-    Ok(match cell {
-        Cell::Bool(value) => Datum::Boolean(value),
-        Cell::Int(value) => Datum::Integer(value),
-        Cell::Float(value) => Datum::Float(value),
-        Cell::Str(value) => Datum::String(value.to_str()?.to_owned()),
-        other => Datum::from(other.to_value()?),
-    })
+    Ok(Datum::of_cell(cell)?)
 }
 
 fn text_comparison(
@@ -539,15 +535,14 @@ fn text_comparison(
         ComparisonOp::Equal | ComparisonOp::NotEqual => {
             let equal = match other {
                 Datum::Null => return None,
-                Datum::String(other) => text.bytes() == other.as_bytes(),
-                _ => false,
+                other => other
+                    .text()
+                    .is_some_and(|other| text.bytes() == other.as_bytes()),
             };
             Some(equal == (op == ComparisonOp::Equal))
         }
         _ => {
-            let Datum::String(other) = other else {
-                return None;
-            };
+            let other = other.text()?;
             let ordering = if mirrored {
                 other.as_bytes().cmp(text.bytes())
             } else {

@@ -29,8 +29,9 @@ fn datum() -> impl Strategy<Value = Datum> {
         any::<bool>().prop_map(Datum::Boolean),
         prop::sample::select(INTEGERS.to_vec()).prop_map(Datum::Integer),
         prop::sample::select(FLOATS.to_vec()).prop_map(Datum::Float),
-        prop::sample::select(vec!["", "a", "b", "ab"]).prop_map(|text| Datum::String(text.into())),
-        prop::sample::select(vec![vec![], vec![0u8], vec![1u8]]).prop_map(Datum::Bytes),
+        prop::sample::select(vec!["", "a", "b", "ab"])
+            .prop_map(|text| Datum::string(text.to_owned())),
+        prop::sample::select(vec![vec![], vec![0u8], vec![1u8]]).prop_map(Datum::bytes),
         (0u64..3).prop_map(|id| Datum::Node(NodeId(id))),
     ];
     leaf.prop_recursive(2, 6, 3, |inner| {

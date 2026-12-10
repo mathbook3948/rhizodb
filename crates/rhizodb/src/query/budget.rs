@@ -5,17 +5,18 @@ use crate::error::ErrorKind;
 use crate::storage::ReadTransaction;
 
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::Limits;
 use super::datum::heap_bytes;
 use super::eval::Env;
 use super::eval::Row;
 
-/// The bytes `row` takes as a query holds it: its slots and what its strings, byte strings and
-/// paths own, with each list and map counted deeply only when `deep` is set.
-pub(crate) fn row_bytes(row: &[Datum], deep: bool) -> usize {
+/// The bytes `row` takes as `holder` holds it: its slots and what its values own, as
+/// [`heap_bytes`] counts them.
+pub(crate) fn row_bytes(row: &[Datum], holder: Holder) -> usize {
     #[cfg(test)]
     tests::visited(row.len());
-    walked_bytes(row, deep)
+    walked_bytes(row, holder)
 }
 
 /// The bytes a row of the result takes before it becomes values: [`row_bytes`] of its slots,
@@ -25,20 +26,21 @@ pub(crate) fn result_row_bytes(row: &Row) -> usize {
     let spare = row.capacity().saturating_sub(row.len());
     #[cfg(test)]
     tests::spared(spare);
-    row_bytes(row, false).saturating_add(spare.saturating_mul(size_of::<Datum>()))
+    row_bytes(row, Holder::Row).saturating_add(spare.saturating_mul(size_of::<Datum>()))
 }
 
-fn walked_bytes(row: &[Datum], deep: bool) -> usize {
+fn walked_bytes(row: &[Datum], holder: Holder) -> usize {
     row.iter().fold(
         size_of::<Row>().saturating_add(row.len().saturating_mul(size_of::<Datum>())),
-        |bytes, value| bytes.saturating_add(heap_bytes(value, deep)),
+        |bytes, value| bytes.saturating_add(heap_bytes(value, holder)),
     )
 }
 
 /// The bytes `rows` take, as [`row_bytes`] counts them shallowly.
 pub(crate) fn rows_bytes(rows: &[Row]) -> usize {
-    rows.iter()
-        .fold(0, |bytes, row| bytes.saturating_add(row_bytes(row, false)))
+    rows.iter().fold(0, |bytes, row| {
+        bytes.saturating_add(row_bytes(row, Holder::Row))
+    })
 }
 
 fn check(limits: Limits, held: usize) -> Result<(), Error> {
@@ -55,17 +57,18 @@ fn check(limits: Limits, held: usize) -> Result<(), Error> {
 }
 
 impl<T: ReadTransaction> Env<'_, T> {
-    /// Counts `bytes` more toward what the query holds, failing once it holds more than it may.
+    /// Counts `bytes` more toward what the query holds, failing once that and the shared strings
+    /// the query made pass what it may hold.
     pub(crate) fn charge(&self, bytes: usize) -> Result<(), Error> {
         let held = self.held.get().saturating_add(bytes);
         self.held.set(held);
         self.charged.set(self.charged.get().saturating_add(bytes));
-        check(self.limits, held)
+        check(self.limits, held.saturating_add(self.now.ledger.live()))
     }
 
     /// Counts `row`, which a clause adds to the rows it gives, as [`Env::charge`] does.
     pub(crate) fn hold(&self, row: &[Datum]) -> Result<(), Error> {
-        self.charge(row_bytes(row, false))
+        self.charge(row_bytes(row, Holder::Row))
     }
 
     /// Counts `rows`, which a clause is about to read, and says where to settle once it
@@ -115,7 +118,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             assert_eq!(
                 bytes,
                 out.iter().fold(0, |bytes: usize, row| bytes
-                    .saturating_add(walked_bytes(row, false))),
+                    .saturating_add(walked_bytes(row, Holder::Row))),
                 "the bytes a clause's rows were counted for differ from what they hold"
             );
             match self.charge(bytes) {

@@ -43,6 +43,10 @@ fn scalar_equal(a: &Datum, b: &Datum) -> bool {
     match (a, b) {
         (Datum::Boolean(a), Datum::Boolean(b)) => a == b,
         (Datum::String(a), Datum::String(b)) => a == b,
+        (Datum::LongString(a), Datum::LongString(b)) => a == b,
+        (Datum::String(a), Datum::LongString(b)) | (Datum::LongString(b), Datum::String(a)) => {
+            a.as_str() == b.as_str()
+        }
         (Datum::Bytes(a), Datum::Bytes(b)) => a == b,
         (Datum::Node(a), Datum::Node(b)) => a == b,
         (Datum::Relationship(a), Datum::Relationship(b)) => a == b,
@@ -58,6 +62,15 @@ pub(crate) fn compare(a: &Datum, b: &Datum) -> Option<Comparison> {
     match (a, b) {
         (Datum::Null, _) | (_, Datum::Null) => None,
         (Datum::String(a), Datum::String(b)) => Some(Comparison::Ordered(a.cmp(b))),
+        (Datum::LongString(a), Datum::LongString(b)) => {
+            Some(Comparison::Ordered(a.as_str().cmp(b.as_str())))
+        }
+        (Datum::String(a), Datum::LongString(b)) => {
+            Some(Comparison::Ordered(a.as_str().cmp(b.as_str())))
+        }
+        (Datum::LongString(a), Datum::String(b)) => {
+            Some(Comparison::Ordered(a.as_str().cmp(b.as_str())))
+        }
         (Datum::Boolean(a), Datum::Boolean(b)) => Some(Comparison::Ordered(a.cmp(b))),
         (Datum::Temporal(a), Datum::Temporal(b)) => a.compare(b).map(Comparison::Ordered),
         (Datum::List(a), Datum::List(b)) => {
@@ -189,6 +202,9 @@ pub(crate) fn order(a: &Datum, b: &Datum) -> Ordering {
             .then_with(|| a.relationships.cmp(&b.relationships)),
         (Datum::Temporal(a), Datum::Temporal(b)) => a.order(b),
         (Datum::String(a), Datum::String(b)) => a.cmp(b),
+        (Datum::LongString(a), Datum::LongString(b)) => a.as_str().cmp(b.as_str()),
+        (Datum::String(a), Datum::LongString(b)) => a.as_str().cmp(b.as_str()),
+        (Datum::LongString(a), Datum::String(b)) => a.as_str().cmp(b.as_str()),
         (Datum::Bytes(a), Datum::Bytes(b)) => a.cmp(b),
         (Datum::Boolean(a), Datum::Boolean(b)) => a.cmp(b),
         _ => match (number(a), number(b)) {
@@ -229,7 +245,7 @@ fn rank(value: &Datum) -> u8 {
         Datum::List(_) => 3,
         Datum::Path(_) => 4,
         Datum::Temporal(_) => 5,
-        Datum::String(_) => 6,
+        Datum::String(_) | Datum::LongString(_) => 6,
         Datum::Bytes(_) => 7,
         Datum::Boolean(_) => 8,
         Datum::Integer(_) | Datum::Float(_) => 9,

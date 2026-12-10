@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::graph::Cell;
+use crate::graph::GraphError;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::result::Value;
@@ -17,6 +19,9 @@ use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 
 use super::shape::Shape;
+use super::string::Counted;
+use super::string::Shared;
+use super::string::StringValue;
 
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,8 +30,13 @@ pub(crate) enum Datum {
     Boolean(bool),
     Integer(i64),
     Float(f64),
+    /// A string no longer than [`COPIED_BYTES`](super::string::COPIED_BYTES), which each copy of the value copies.
     String(String),
-    Bytes(Vec<u8>),
+    /// A longer string, whose text every copy of the value shares. Keeping it apart from
+    /// [`Datum::String`] lets every match on the value tell the two apart in the one branch on
+    /// its kind, so a short string costs no more to read than a plain `String`.
+    LongString(Shared),
+    Bytes(Arc<Counted<Vec<u8>>>),
     List(Arc<Measured<Vec<Datum>>>),
     Map(Arc<Measured<BTreeMap<Arc<str>, Datum>>>),
     Node(NodeId),
@@ -151,6 +161,7 @@ pub(crate) struct Measure {
 
 impl Datum {
     /// The list of `items`, not yet measured.
+    #[inline]
     pub(crate) fn list(items: Vec<Datum>) -> Self {
         Datum::List(Arc::new(Measured::new(items)))
     }
@@ -160,6 +171,37 @@ impl Datum {
         let mut list = Measured::new(items);
         list.remember(measure);
         Datum::List(Arc::new(list))
+    }
+
+    /// The string `text`.
+    #[inline]
+    pub(crate) fn string(text: String) -> Self {
+        Datum::from(StringValue::from(text))
+    }
+
+    /// The text of a string, or `None` for any other value.
+    #[inline]
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Datum::String(text) => Some(text),
+            Datum::LongString(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The string the value is, or the value back when it is not a string.
+    #[inline]
+    pub(crate) fn into_text(self) -> Result<StringValue, Self> {
+        match self {
+            Datum::String(text) => Ok(StringValue::Copied(text)),
+            Datum::LongString(text) => Ok(StringValue::Shared(text)),
+            other => Err(other),
+        }
+    }
+
+    /// The byte string `bytes`.
+    pub(crate) fn bytes(bytes: Vec<u8>) -> Self {
+        Datum::Bytes(Arc::new(Counted::new(bytes)))
     }
 
     /// The map of `entries`, not yet measured.
@@ -177,14 +219,37 @@ impl Datum {
     }
 }
 
+impl From<StringValue> for Datum {
+    #[inline]
+    fn from(text: StringValue) -> Self {
+        match text {
+            StringValue::Copied(text) => Datum::String(text),
+            StringValue::Shared(text) => Datum::LongString(text),
+        }
+    }
+}
+
+impl Datum {
+    /// The value the stored cell `cell` holds, copied once out of the store.
+    pub(crate) fn of_cell(cell: Cell<'_>) -> Result<Self, GraphError> {
+        Ok(match cell {
+            Cell::Bool(value) => Datum::Boolean(value),
+            Cell::Int(value) => Datum::Integer(value),
+            Cell::Float(value) => Datum::Float(value),
+            Cell::Str(value) => Datum::from(StringValue::from(value.to_str()?)),
+            other => Datum::from(other.to_value()?),
+        })
+    }
+}
+
 impl From<PropertyValue> for Datum {
     fn from(value: PropertyValue) -> Self {
         match value {
             PropertyValue::Boolean(value) => Datum::Boolean(value),
             PropertyValue::Integer(value) => Datum::Integer(value),
             PropertyValue::Float(value) => Datum::Float(value),
-            PropertyValue::String(value) => Datum::String(value),
-            PropertyValue::Bytes(value) => Datum::Bytes(value),
+            PropertyValue::String(value) => Datum::string(value),
+            PropertyValue::Bytes(value) => Datum::bytes(value),
             PropertyValue::List(items) => Datum::list(items.into_iter().map(Datum::from).collect()),
             PropertyValue::Temporal(value) => Datum::Temporal(value),
         }
@@ -258,7 +323,7 @@ impl Limits {
     /// `text` as a string, or an error when it is longer than these limits allow.
     pub(crate) fn text(self, text: String) -> Result<Datum, Error> {
         self.check_bytes(text.len())?;
-        Ok(Datum::String(text))
+        Ok(Datum::string(text))
     }
 
     /// Fails unless `a` and `b` together fit in one value.
@@ -378,10 +443,10 @@ fn item_size(measure: Measure) -> Size {
 
 fn measure(value: &Datum, levels: usize) -> Result<Measure, Error> {
     let measure = match value {
-        Datum::String(text) => Measure {
+        Datum::String(_) | Datum::LongString(_) => Measure {
             size: Size {
                 items: 0,
-                bytes: text.len(),
+                bytes: value.text().map_or(0, str::len),
             },
             depth: 0,
         },
@@ -570,6 +635,9 @@ pub(crate) fn to_property(value: &Datum) -> Result<Option<PropertyValue>, Error>
 pub(crate) fn into_property(value: Datum) -> Result<Option<PropertyValue>, Error> {
     match value {
         Datum::String(value) => Ok(Some(PropertyValue::String(value))),
+        Datum::LongString(value) => Ok(Some(PropertyValue::String(
+            StringValue::Shared(value).into_string(),
+        ))),
         other => to_property(&other),
     }
 }
@@ -580,7 +648,8 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         Datum::Integer(value) => Ok(PropertyValue::Integer(*value)),
         Datum::Float(value) => Ok(PropertyValue::Float(*value)),
         Datum::String(value) => Ok(PropertyValue::String(value.clone())),
-        Datum::Bytes(value) => Ok(PropertyValue::Bytes(value.clone())),
+        Datum::LongString(value) => Ok(PropertyValue::String(value.to_string())),
+        Datum::Bytes(value) => Ok(PropertyValue::Bytes(Vec::clone(value))),
         Datum::Temporal(value) => Ok(PropertyValue::Temporal(value.clone())),
         Datum::List(items) => {
             if depth >= MAX_DEPTH {
@@ -747,8 +816,8 @@ fn converted(value: &Value, keys: &mut Vec<Arc<str>>, pace: &mut impl Pace) -> O
         Value::Boolean(value) => Datum::Boolean(*value),
         Value::Integer(value) => Datum::Integer(*value),
         Value::Float(value) => Datum::Float(*value),
-        Value::String(value) => Datum::String(value.clone()),
-        Value::Bytes(value) => Datum::Bytes(value.clone()),
+        Value::String(value) => Datum::string(value.clone()),
+        Value::Bytes(value) => Datum::bytes(value.clone()),
         Value::Temporal(value) => Datum::Temporal(value.clone()),
         Value::List(items) => {
             let mut list = Vec::with_capacity(items.len());
@@ -788,26 +857,41 @@ fn shared_key(keys: &mut Vec<Arc<str>>, key: &str) -> Arc<str> {
     key
 }
 
-/// The bytes `value` holds beyond its own slot: the text of a string, the bytes of a byte
-/// string, and the IDs of a path. A list or map counts every item and entry through each list
-/// and map nested in it when `deep` is set, and nothing otherwise, since rows share lists and
-/// maps without copying them.
+/// What holds a value that [`heap_bytes`] counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holder {
+    /// A row a query holds, which counts each list and map in it as its slot alone, since rows
+    /// share them without copying them.
+    Row,
+    /// An aggregate, which keeps each value whole, and counts each list and map it keeps in full.
+    Kept,
+    /// The result, which copies every value it takes, and counts everything in full.
+    Result,
+}
+
+/// The bytes `value` holds beyond its own slot, as `holder` counts them: the text of a string,
+/// the bytes of a byte string, and the IDs of a path, and every item and entry through each list
+/// and map nested in a list or map. A row or an aggregate counts a shared string or byte string
+/// in the [`Ledger`](super::string::Ledger) of its query instead, which counts each one once
+/// however many values share it.
 #[inline]
-pub(crate) fn heap_bytes(value: &Datum, deep: bool) -> usize {
+pub(crate) fn heap_bytes(value: &Datum, holder: Holder) -> usize {
     match value {
         Datum::String(text) => text.len(),
+        Datum::LongString(text) if holder != Holder::Result && text.hold() => 0,
+        Datum::LongString(text) => text.len(),
+        Datum::Bytes(bytes) if holder != Holder::Result && bytes.hold() => 0,
         Datum::Bytes(bytes) => bytes.len(),
         Datum::Path(path) => (path.nodes.len() + path.relationships.len())
             .saturating_mul(std::mem::size_of::<NodeId>()),
-        Datum::List(_) | Datum::Map(_) if deep => {
-            measure(value, MAX_NESTING).map_or(0, |measure| {
+        Datum::List(_) | Datum::Map(_) if holder != Holder::Row => measure(value, MAX_NESTING)
+            .map_or(0, |measure| {
                 measure
                     .size
                     .items
                     .saturating_mul(std::mem::size_of::<Datum>())
                     .saturating_add(measure.size.bytes)
-            })
-        }
+            }),
         _ => 0,
     }
 }

@@ -85,7 +85,7 @@ impl Shape {
             Datum::Boolean(_) => Some(Shape::Boolean),
             Datum::Integer(_) => Some(Shape::Integer),
             Datum::Float(_) => Some(Shape::Float),
-            Datum::String(_) => Some(Shape::String),
+            Datum::String(_) | Datum::LongString(_) => Some(Shape::String),
             Datum::Bytes(_) => Some(Shape::Bytes),
             Datum::List(_) => Some(Shape::List),
             Datum::Map(_) => Some(Shape::Map),
