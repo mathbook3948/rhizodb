@@ -25,6 +25,7 @@ mod seek;
 mod shape;
 pub(crate) mod stop;
 mod stream;
+mod string;
 mod taint;
 mod temporals;
 mod types;

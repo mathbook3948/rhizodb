@@ -3489,7 +3489,7 @@ fn literal_value(literal: &ast::Literal) -> Datum {
     match literal {
         ast::Literal::Integer(value) => Datum::Integer(*value),
         ast::Literal::Float(value) => Datum::Float(*value),
-        ast::Literal::String(value) => Datum::String(value.clone()),
+        ast::Literal::String(value) => Datum::string(value.clone()),
         ast::Literal::Boolean(value) => Datum::Boolean(*value),
         ast::Literal::Null => Datum::Null,
     }

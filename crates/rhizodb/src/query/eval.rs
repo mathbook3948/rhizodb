@@ -63,6 +63,7 @@ use super::plan::Slot;
 use super::plan::SubqueryKind;
 use super::regex::Patterns;
 use super::stream::Streamed;
+use super::string::StringValue;
 use super::taint;
 use super::taint::Taint;
 use super::temporals;
@@ -1744,7 +1745,7 @@ fn add(limits: Limits, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
             joined(limits, a, &number_text(&b))
         }
         (a @ (Datum::Integer(_) | Datum::Float(_)), Datum::String(b)) => {
-            joined(limits, number_text(&a), &b)
+            joined(limits, StringValue::from(number_text(&a)), &b)
         }
         (lhs, rhs) => arithmetic(BinaryOp::Add, lhs, rhs),
     }
@@ -1763,9 +1764,13 @@ fn extended(limits: Limits, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datu
     Ok(Datum::List(a))
 }
 
-fn joined(limits: Limits, a: String, b: &str) -> Result<Datum, Error> {
+fn joined(limits: Limits, a: StringValue, b: &str) -> Result<Datum, Error> {
     limits.check_bytes(a.len().saturating_add(b.len()))?;
-    Ok(Datum::String(a + b))
+    let joined = match a.into_growable() {
+        Ok(a) => a + b,
+        Err(a) => [&*a, b].concat(),
+    };
+    Ok(Datum::string(joined))
 }
 
 /// Formats a number the way `toString` does.

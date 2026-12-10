@@ -118,7 +118,7 @@ impl Probe<'_> {
 
     pub(crate) fn owned(&self) -> Result<Datum, Error> {
         Ok(match self {
-            Probe::Text(text) => Datum::String(text.to_str()?.to_owned()),
+            Probe::Text(text) => Datum::string(text.to_str()?.to_owned()),
             Probe::Value(value) => value.as_ref().clone(),
         })
     }

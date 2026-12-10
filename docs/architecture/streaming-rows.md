@@ -41,6 +41,7 @@ The executor applied each clause to every row before the next clause began, so `
 - A run that stops early at the projection right after its match may split across threads by row group, as parallel reads decide, and any other run that stops early stays on one thread.
 - A query counts the bytes of the rows it holds at once against `OpenOptions::max_query_bytes`: the rows a clause reads, the rows it gives as it gives each one, so a match fails while it expands, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an aggregate with the values its aggregates keep.
 - A held row counts its slots and the bytes of its strings, byte strings and paths, and a list or map in it counts as one slot, since rows share lists and maps and each one is bounded on its own, so rows that each hold a list or map of their own can take more memory than the count.
+- A string longer than 64 bytes and every byte string are shared rather than copied when a query reads them, so a read costs the same whatever the length, and a shorter string is copied, since sharing takes an allocation of its own that costs more than such a copy.
 - The rows of the result count every list and map in them in full, since the result copies them.
 - A run that stays within the budget gives exactly the results and errors of applying the clauses in turn, and the budget error is raised in the run's own order, after any error that order raises first.
 - A streamed run whose budget error is not one applying the clauses in turn would raise starts over with each clause applied in turn, as for any other such error, and gives the budget error that run raises.
@@ -51,6 +52,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A streamed run counts a step for each clause each row reaches, as applying the clauses in turn counts each row each clause reads, so a run of any length stops within a step of an interrupt.
 - A streamed run takes any number of clauses, so a long run still stops at its `LIMIT` and an aggregate at its end holds its groups rather than its input.
 - A function or operator that builds or reads a long list or string, such as `range`, `tail`, a slice, `+`, `IN`, `split`, `replace`, or `toLower`, does it a few thousand items or a few hundred KiB at a time and looks between the parts, and a short one runs in one go.
+- `+` and `||` on strings count the length of both operands toward that choice, since a long string that is shared must be copied whole to join it, and `+` of a long string and a number builds the same way.
+- A function whose string result is the whole of its string argument, such as `trim` of a string with nothing to trim, gives that string rather than a copy.
 - `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
@@ -63,6 +66,7 @@ The executor applied each clause to every row before the next clause began, so `
 - A `DISTINCT` projection without a `LIMIT` holds every row its input gives before it drops duplicates, so a match that finds many paths to few nodes passes the budget instead of streaming.
 - A token that stops one query of many, which needs a way to pass options with each query.
 - Stopping `Database::import`, `Database::export`, `Database::check`, and backups.
-- A string value is copied whole each time a query reads it, and lists are compared and measured for the row budget in one go, so a stop can wait for one such pass over a value as large as the value limits allow.
+- Lists are compared and measured for the row budget in one go, so a stop can wait for one such pass over a list as large as the value limits allow.
+- A long string that several held rows share counts in full in each of them, so such rows count more against the budget than the memory they take.
 - The check for expressions that cannot fail does not know the type of a property, so arithmetic such as `a.k % 7`, which fails on a string, keeps a `LIMIT` reading to the end.
 - Which clauses cannot fail is decided again on every run, since it depends on the parameters and on what the statement deleted.

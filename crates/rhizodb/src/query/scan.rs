@@ -426,9 +426,10 @@ impl<'e, 'a, T: ReadTransaction> Compiler<'e, 'a, T> {
                     return Ok(None);
                 };
                 match (op, rhs) {
-                    (BinaryOp::Contains, Value::Fixed(Datum::String(part))) => {
-                        Pred::Contains(lhs, Box::new(memmem::Finder::new(&part).into_owned()))
-                    }
+                    (BinaryOp::Contains, Value::Fixed(Datum::String(part))) => Pred::Contains(
+                        lhs,
+                        Box::new(memmem::Finder::new(part.as_bytes()).into_owned()),
+                    ),
                     (op, rhs) => Pred::Text(*op, lhs, rhs),
                 }
             }
@@ -524,7 +525,7 @@ fn cell_datum(cell: Cell<'_>) -> Result<Datum, Error> {
         Cell::Bool(value) => Datum::Boolean(value),
         Cell::Int(value) => Datum::Integer(value),
         Cell::Float(value) => Datum::Float(value),
-        Cell::Str(value) => Datum::String(value.to_str()?.to_owned()),
+        Cell::Str(value) => Datum::string(value.to_str()?.to_owned()),
         other => Datum::from(other.to_value()?),
     })
 }

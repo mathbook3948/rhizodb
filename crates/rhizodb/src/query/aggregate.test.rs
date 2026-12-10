@@ -32,7 +32,7 @@ fn kept(function: AggregateFunction, distinct: bool, partial: bool, value: &Datu
 
 #[test]
 fn an_aggregate_reports_the_bytes_of_each_value_it_keeps_and_no_others() {
-    let text = Datum::String("some text".to_owned());
+    let text = Datum::string("some text".to_owned());
     let number = Datum::Integer(7);
     let both = |value: &Datum| size_of::<Datum>() + heap_bytes(value, true);
     let (t, n) = (both(&text), both(&number));

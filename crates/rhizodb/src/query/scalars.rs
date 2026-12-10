@@ -15,7 +15,7 @@ pub(crate) fn random_uuid() -> Datum {
     let low = u128::from(state.hash_one((now, 1u8)));
     let bits = ((high << 64) | low) & !(0xf << 76) & !(0x3 << 62) | (0x4 << 76) | (0x2 << 62);
     let hex = format!("{bits:032x}");
-    Datum::String(format!(
+    Datum::string(format!(
         "{}-{}-{}-{}-{}",
         &hex[..8],
         &hex[8..12],

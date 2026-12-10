@@ -17,6 +17,7 @@ use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 
 use super::shape::Shape;
+use super::string::StringValue;
 
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
 #[derive(Clone, Debug, PartialEq)]
@@ -25,8 +26,8 @@ pub(crate) enum Datum {
     Boolean(bool),
     Integer(i64),
     Float(f64),
-    String(String),
-    Bytes(Vec<u8>),
+    String(StringValue),
+    Bytes(Arc<Vec<u8>>),
     List(Arc<Measured<Vec<Datum>>>),
     Map(Arc<Measured<BTreeMap<Arc<str>, Datum>>>),
     Node(NodeId),
@@ -162,6 +163,11 @@ impl Datum {
         Datum::List(Arc::new(list))
     }
 
+    /// The string `text`.
+    pub(crate) fn string(text: String) -> Self {
+        Datum::String(StringValue::from(text))
+    }
+
     /// The map of `entries`, not yet measured.
     pub(crate) fn map(entries: BTreeMap<Arc<str>, Datum>) -> Self {
         Datum::Map(Arc::new(Measured::new(entries)))
@@ -183,8 +189,8 @@ impl From<PropertyValue> for Datum {
             PropertyValue::Boolean(value) => Datum::Boolean(value),
             PropertyValue::Integer(value) => Datum::Integer(value),
             PropertyValue::Float(value) => Datum::Float(value),
-            PropertyValue::String(value) => Datum::String(value),
-            PropertyValue::Bytes(value) => Datum::Bytes(value),
+            PropertyValue::String(value) => Datum::string(value),
+            PropertyValue::Bytes(value) => Datum::Bytes(Arc::new(value)),
             PropertyValue::List(items) => Datum::list(items.into_iter().map(Datum::from).collect()),
             PropertyValue::Temporal(value) => Datum::Temporal(value),
         }
@@ -258,7 +264,7 @@ impl Limits {
     /// `text` as a string, or an error when it is longer than these limits allow.
     pub(crate) fn text(self, text: String) -> Result<Datum, Error> {
         self.check_bytes(text.len())?;
-        Ok(Datum::String(text))
+        Ok(Datum::string(text))
     }
 
     /// Fails unless `a` and `b` together fit in one value.
@@ -569,7 +575,7 @@ pub(crate) fn to_property(value: &Datum) -> Result<Option<PropertyValue>, Error>
 /// [`to_property`] of an owned value, which keeps a string's buffer.
 pub(crate) fn into_property(value: Datum) -> Result<Option<PropertyValue>, Error> {
     match value {
-        Datum::String(value) => Ok(Some(PropertyValue::String(value))),
+        Datum::String(value) => Ok(Some(PropertyValue::String(value.into_string()))),
         other => to_property(&other),
     }
 }
@@ -579,8 +585,8 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         Datum::Boolean(value) => Ok(PropertyValue::Boolean(*value)),
         Datum::Integer(value) => Ok(PropertyValue::Integer(*value)),
         Datum::Float(value) => Ok(PropertyValue::Float(*value)),
-        Datum::String(value) => Ok(PropertyValue::String(value.clone())),
-        Datum::Bytes(value) => Ok(PropertyValue::Bytes(value.clone())),
+        Datum::String(value) => Ok(PropertyValue::String(value.to_string())),
+        Datum::Bytes(value) => Ok(PropertyValue::Bytes(Vec::clone(value))),
         Datum::Temporal(value) => Ok(PropertyValue::Temporal(value.clone())),
         Datum::List(items) => {
             if depth >= MAX_DEPTH {
@@ -747,8 +753,8 @@ fn converted(value: &Value, keys: &mut Vec<Arc<str>>, pace: &mut impl Pace) -> O
         Value::Boolean(value) => Datum::Boolean(*value),
         Value::Integer(value) => Datum::Integer(*value),
         Value::Float(value) => Datum::Float(*value),
-        Value::String(value) => Datum::String(value.clone()),
-        Value::Bytes(value) => Datum::Bytes(value.clone()),
+        Value::String(value) => Datum::string(value.clone()),
+        Value::Bytes(value) => Datum::Bytes(Arc::new(value.clone())),
         Value::Temporal(value) => Datum::Temporal(value.clone()),
         Value::List(items) => {
             let mut list = Vec::with_capacity(items.len());

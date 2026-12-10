@@ -13,7 +13,7 @@ fn scalar() -> impl Strategy<Value = Datum> {
         (-3i64..3).prop_map(Datum::Integer),
         any::<f64>().prop_map(Datum::Float),
         (-3i64..3).prop_map(|value| Datum::Float(value as f64)),
-        "[ab]{0,2}".prop_map(Datum::String),
+        "[ab]{0,2}".prop_map(Datum::string),
     ]
 }
 
@@ -73,7 +73,7 @@ fn the_global_order_ranks_types() {
     let ascending = [
         Datum::Map(Arc::default()),
         Datum::List(Arc::default()),
-        Datum::String(String::new()),
+        Datum::string(String::new()),
         Datum::Boolean(false),
         Datum::Integer(1),
         Datum::Float(f64::NAN),

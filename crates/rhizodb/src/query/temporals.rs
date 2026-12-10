@@ -52,7 +52,7 @@ fn input(key: &str, value: &Datum) -> Result<Option<Input>, Error> {
         Datum::Null => return Ok(None),
         Datum::Integer(value) => Input::Integer(*value),
         Datum::Float(value) => Input::Float(*value),
-        Datum::String(value) => Input::Text(value.clone()),
+        Datum::String(value) => Input::Text(value.to_string()),
         Datum::Temporal(value) => Input::Temporal(value.clone()),
         other => {
             return Err(Error::new(
@@ -170,7 +170,7 @@ impl<T: ReadTransaction> Env<'_, T> {
 pub(crate) fn component(value: &Temporal, key: &str) -> Result<Datum, Error> {
     match build::component(value, key) {
         Some(Component::Integer(value)) => Ok(Datum::Integer(value)),
-        Some(Component::Text(value)) => Ok(Datum::String(value)),
+        Some(Component::Text(value)) => Ok(Datum::string(value)),
         Some(Component::Overflow) => Err(Error::new(
             ErrorKind::IntegerOverflow,
             format!("the component `{key}` does not fit in an integer"),
