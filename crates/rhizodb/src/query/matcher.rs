@@ -7,6 +7,8 @@ use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::graph;
 use crate::graph::Adjacent;
+use crate::graph::Adjacents;
+use crate::graph::FoundAdjacent;
 use crate::graph::Label;
 use crate::graph::NodeId;
 use crate::graph::PropertyKey;
@@ -166,7 +168,7 @@ struct Search<'s, 'e, T: ReadTransaction> {
     used: Vec<RelationshipId>,
     trails: Vec<Trail<'s>>,
     fixed: Fixed<'s>,
-    spare: Vec<Vec<Adjacent>>,
+    spare: Vec<Adjacents>,
 }
 
 /// A search for the extensions of a row that match a list of patterns, which gives them one at
@@ -183,22 +185,6 @@ struct Trail<'s> {
     nodes: Vec<NodeId>,
     relationships: Vec<RelationshipId>,
     split: usize,
-}
-
-#[derive(Debug)]
-struct Adjacents {
-    list: Vec<Adjacent>,
-    tried: usize,
-}
-
-impl Iterator for Adjacents {
-    type Item = Adjacent;
-
-    fn next(&mut self) -> Option<Adjacent> {
-        let next = self.list.get(self.tried).copied()?;
-        self.tried += 1;
-        Some(next)
-    }
 }
 
 #[derive(Debug)]
@@ -641,7 +627,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         node: NodeId,
         pattern: &RelationshipPattern,
         read: HopRead,
-        found: &mut Vec<Adjacent>,
+        found: &mut impl FoundAdjacent,
     ) -> Result<(), Error> {
         let direction = match read {
             HopRead::Stored(direction, rel_type) => {
@@ -676,7 +662,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     .any(|(known, token)| *known == name && *token == Some(adjacent.rel_type)))
             });
             if matched {
-                found.push(adjacent);
+                found.adjacent(adjacent);
             }
         }
         Ok(())
@@ -818,16 +804,15 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                     let slots = (step.relationship.slot, step.node.slot);
                     match sink.whole() {
                         Some(whole) => {
-                            let failure = search.keep_arrivals(step, adjacents, label, row).err();
+                            let (arrived, failure) =
+                                search.keep_arrivals(step, adjacents, label, row);
                             #[cfg(test)]
-                            adjacents.list[adjacents.tried..]
-                                .iter()
-                                .for_each(|_| super::stream::produced());
+                            arrived.iter().for_each(|_| super::stream::produced());
                             whole.take(LastHops {
                                 row,
                                 relationship: slots.0,
                                 node: slots.1,
-                                adjacents: &adjacents.list[adjacents.tried..],
+                                adjacents: arrived,
                             })?;
                             search.recycle(frames.pop());
                             if let Some(failure) = failure {
@@ -1013,7 +998,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
         let relationship = &part.steps[step_index].relationship;
-        for adjacent in adjacents {
+        while let Some(adjacent) = adjacents.next()? {
             if self.used.contains(&adjacent.relationship) {
                 continue;
             }
@@ -1051,16 +1036,19 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             && step.relationship.properties.as_ref().is_none_or(row_free)
     }
 
-    fn keep_arrivals(
+    fn keep_arrivals<'a>(
         &self,
         step: &'s Step,
-        adjacents: &mut Adjacents,
+        adjacents: &'a mut Adjacents,
         label: &mut Option<Option<Token<Label>>>,
         row: &Row,
-    ) -> Result<(), Error> {
-        let list = &mut adjacents.list;
-        let mut kept = adjacents.tried;
-        for at in adjacents.tried..list.len() {
+    ) -> (&'a [Adjacent], Option<Error>) {
+        let list = match adjacents.rest() {
+            Ok(list) => list,
+            Err(error) => return (&[], Some(error.into())),
+        };
+        let mut kept = 0;
+        for at in 0..list.len() {
             let adjacent = list[at];
             match self.arrives(step, &adjacent, label, row) {
                 Ok(false) => {}
@@ -1068,14 +1056,10 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
                     list[kept] = adjacent;
                     kept += 1;
                 }
-                Err(error) => {
-                    list.truncate(kept);
-                    return Err(error);
-                }
+                Err(error) => return (&list[..kept], Some(error)),
             }
         }
-        list.truncate(kept);
-        Ok(())
+        (&list[..kept], None)
     }
 
     fn next_arrival(
@@ -1085,7 +1069,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         label: &mut Option<Option<Token<Label>>>,
         row: &Row,
     ) -> Result<Option<Adjacent>, Error> {
-        for adjacent in adjacents.by_ref() {
+        while let Some(adjacent) = adjacents.next()? {
             if self.arrives(step, &adjacent, label, row)? {
                 return Ok(Some(adjacent));
             }
@@ -1147,7 +1131,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
         let relationship = &part.steps[step_index].relationship;
-        for adjacent in adjacents {
+        while let Some(adjacent) = adjacents.next()? {
             if !self.used.contains(&adjacent.relationship)
                 && self.env.relationship_matches(
                     adjacent.relationship,
@@ -1163,10 +1147,10 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     }
 
     fn expand(&mut self, node: NodeId, pattern: &RelationshipPattern) -> Result<Adjacents, Error> {
-        let mut list = self.spare.pop().unwrap_or_default();
+        let mut adjacents = self.spare.pop().unwrap_or_default();
         self.env
-            .hop_into(node, pattern, self.env.hop_read(pattern)?, &mut list)?;
-        Ok(Adjacents { list, tried: 0 })
+            .hop_into(node, pattern, self.env.hop_read(pattern)?, &mut adjacents)?;
+        Ok(adjacents)
     }
 
     fn recycle(&mut self, frame: Option<Frame>) {
@@ -1179,9 +1163,9 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             },
         ) = frame
         {
-            let mut list = adjacents.list;
-            list.clear();
-            self.spare.push(list);
+            let mut adjacents = adjacents;
+            adjacents.clear();
+            self.spare.push(adjacents);
         }
     }
 

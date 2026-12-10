@@ -14,6 +14,7 @@ pub(crate) enum Read {
     RelationshipDecode,
     MetaLoad,
     PartLoad,
+    AdjacencyDecode,
 }
 
 /// How many reads of each [`Read`] a thread made.
@@ -27,6 +28,8 @@ pub(crate) struct Reads {
     pub(crate) meta_loads: usize,
     /// Property column segment parts read from storage and checked.
     pub(crate) part_loads: usize,
+    /// Relationships decoded from stored adjacency parts.
+    pub(crate) adjacency_decodes: usize,
 }
 
 impl Reads {
@@ -35,6 +38,7 @@ impl Reads {
         relationship_decodes: 0,
         meta_loads: 0,
         part_loads: 0,
+        adjacency_decodes: 0,
     };
 }
 
@@ -46,6 +50,7 @@ pub(crate) fn note(read: Read) {
             Read::RelationshipDecode => counts.relationship_decodes += 1,
             Read::MetaLoad => counts.meta_loads += 1,
             Read::PartLoad => counts.part_loads += 1,
+            Read::AdjacencyDecode => counts.adjacency_decodes += 1,
         }
         reads.set(counts);
     });
@@ -61,6 +66,7 @@ pub(crate) fn counted<R>(run: impl FnOnce() -> R) -> (R, Reads) {
         relationship_decodes: after.relationship_decodes - before.relationship_decodes,
         meta_loads: after.meta_loads - before.meta_loads,
         part_loads: after.part_loads - before.part_loads,
+        adjacency_decodes: after.adjacency_decodes - before.adjacency_decodes,
     };
     (result, reads)
 }

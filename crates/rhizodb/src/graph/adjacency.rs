@@ -7,10 +7,12 @@ use std::ops::RangeInclusive;
 use crate::storage::Peek;
 use crate::value::DecodeError;
 
+use super::Adjacent;
 use super::GraphError;
 use super::budget::KeyHasher;
 use super::ids::NodeId;
 use super::ids::RelationshipId;
+use super::ids::Token;
 use super::meta;
 
 const LAYOUT_VERSION: u8 = 1;
@@ -392,6 +394,8 @@ fn visit_edges(
     let mut varints = Varints::new(bytes);
     let mut ascending = Ascending::default();
     while !varints.is_done() {
+        #[cfg(test)]
+        super::tests::note(super::tests::Read::AdjacencyDecode);
         let relationship = ascending.next(&mut varints)?;
         let other = NodeId(varints.next()?);
         visit(Edge {
@@ -803,11 +807,10 @@ impl Laid<'_> {
 /// Streams the stored relationships of one slot, dropping the ones `change` removes and adding
 /// the ones it adds, ascending by ID. Each relationship `change` removes must be stored, and
 /// none it adds may be.
-#[derive(Debug)]
-pub(crate) struct Amended<'c> {
-    removed: std::collections::btree_set::Iter<'c, RelationshipId>,
+pub(crate) struct Amended<R, A: Iterator> {
+    removed: R,
     next_removed: Option<RelationshipId>,
-    added: std::iter::Peekable<std::collections::btree_map::Values<'c, RelationshipId, Edge>>,
+    added: std::iter::Peekable<A>,
 }
 
 static UNCHANGED: Change = Change {
@@ -815,16 +818,27 @@ static UNCHANGED: Change = Change {
     added: BTreeMap::new(),
 };
 
-impl<'c> Amended<'c> {
+type Removed<'c> = std::collections::btree_set::Iter<'c, RelationshipId>;
+type Added<'c> = std::collections::btree_map::Values<'c, RelationshipId, Edge>;
+
+impl<'c> Amended<Removed<'c>, Added<'c>> {
     pub(crate) fn new(change: Option<&'c Change>) -> Self {
         let change = change.unwrap_or(&UNCHANGED);
-        let (removed, added) = (&change.removed, &change.added);
-        let mut removed = removed.iter();
+        Amended::over(change.removed.iter(), change.added.values())
+    }
+}
+
+impl<'c, R, A> Amended<R, A>
+where
+    R: Iterator<Item = &'c RelationshipId>,
+    A: Iterator<Item = &'c Edge>,
+{
+    fn over(mut removed: R, added: A) -> Self {
         let next_removed = removed.next().copied();
         Self {
             removed,
             next_removed,
-            added: added.values().peekable(),
+            added: added.peekable(),
         }
     }
 
@@ -885,7 +899,7 @@ impl SlotRead {
         entry: Entry,
         position: usize,
         (key, value, checked): (&[u8], &[u8], &mut Option<Checked>),
-        emit: &mut impl FnMut(Edge),
+        found: &mut impl Found,
     ) -> Result<(), GraphError> {
         match entry {
             Entry::Delta(at) if at == position => {
@@ -912,30 +926,371 @@ impl SlotRead {
                             part
                         }
                     };
-                    match &self.change {
-                        None => part.visit_slot(position, |edge| {
-                            emit(edge);
-                            Ok(())
-                        })?,
-                        Some(change) => {
-                            let mut amended = Amended::new(Some(change));
-                            part.visit_slot(position, |edge| amended.stored(edge, emit))?;
-                            amended.finish(emit)?;
-                        }
-                    }
+                    found.stored(part.encoded(position), self.change.as_ref())?;
                 }
             }
         }
         Ok(())
     }
 
-    /// Ends the segment, emitting what its delta adds when no part covers the slot.
-    pub(crate) fn finish(self, emit: &mut impl FnMut(Edge)) -> Result<(), GraphError> {
+    /// Ends the segment, giving what its delta adds when no part covers the slot.
+    pub(crate) fn finish(self, found: &mut impl Found) -> Result<(), GraphError> {
         match (&self.change, self.parts, self.covered) {
             (Some(_), false, _) => Err(DELTA_WITHOUT_PARTS),
-            (Some(change), true, false) => Amended::new(Some(change)).finish(emit),
+            (Some(change), true, false) => Amended::new(Some(change)).finish(&mut |edge| {
+                found.edge(edge);
+            }),
             _ => Ok(()),
         }
+    }
+}
+
+/// Takes the relationships a read of one slot finds, one at a time or as the encoded
+/// relationships of a stored part.
+pub(crate) trait Found {
+    fn edge(&mut self, edge: Edge);
+
+    /// Takes the relationships `encoded` holds, amended by `change`.
+    fn stored(&mut self, encoded: &[u8], change: Option<&Change>) -> Result<(), GraphError> {
+        visit_amended(encoded, change, &mut |edge| self.edge(edge))
+    }
+}
+
+impl<F: FnMut(Edge)> Found for F {
+    fn edge(&mut self, edge: Edge) {
+        self(edge);
+    }
+}
+
+fn visit_amended(
+    encoded: &[u8],
+    change: Option<&Change>,
+    emit: &mut impl FnMut(Edge),
+) -> Result<(), GraphError> {
+    let Some(change) = change else {
+        return visit_edges(encoded, |edge| {
+            emit(edge);
+            Ok(())
+        });
+    };
+    let mut amended = Amended::new(Some(change));
+    visit_edges(encoded, |edge| amended.stored(edge, emit))?;
+    amended.finish(emit)
+}
+
+/// The encoded relationships of one stored slot of one relationship type, with the change
+/// that amends them, as a read of a node's adjacency finds them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StoredSlot<'a> {
+    pub(crate) rel_type: u32,
+    /// The far node whose relationships the read leaves out, so a read of both sides reports
+    /// a self-loop once.
+    pub(crate) skip: Option<NodeId>,
+    pub(crate) encoded: &'a [u8],
+    pub(crate) change: Option<&'a Change>,
+}
+
+impl StoredSlot<'_> {
+    fn adjacent(&self, edge: Edge) -> Option<Adjacent> {
+        (self.skip != Some(edge.other)).then_some(Adjacent {
+            relationship: edge.relationship,
+            rel_type: Token::new(self.rel_type),
+            other: edge.other,
+        })
+    }
+}
+
+/// Takes the relationships a read of a node's adjacency finds, in the order it finds them.
+pub(crate) trait FoundAdjacent {
+    fn adjacent(&mut self, adjacent: Adjacent);
+
+    fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError>;
+}
+
+impl FoundAdjacent for Vec<Adjacent> {
+    fn adjacent(&mut self, adjacent: Adjacent) {
+        self.push(adjacent);
+    }
+
+    fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
+        visit_amended(slot.encoded, slot.change, &mut |edge| {
+            self.extend(slot.adjacent(edge));
+        })
+    }
+}
+
+// ast-grep-ignore
+// A stored slot this short is decoded as soon as a read finds it, since copying it to decode later costs about as much as decoding it, and a reader that stops early then decodes at most a few dozen relationships too many.
+const DECODED_AT_ONCE: usize = 256;
+
+/// The relationships a read of a node's adjacency finds, decoded only as a reader takes
+/// them: the relationships of a stored slot longer than a few dozen are kept encoded, with
+/// the change that amends them, until the reader reaches them.
+#[derive(Debug, Default)]
+pub(crate) struct Adjacents {
+    ready: Vec<Adjacent>,
+    taken: usize,
+    stored: Option<Box<Runs>>,
+}
+
+// ast-grep-ignore
+// The stored slots that Adjacents keeps encoded live apart, so a read of a node with few relationships, which keeps none, moves no more than its decoded list.
+#[derive(Debug, Default)]
+struct Runs {
+    runs: Vec<Run>,
+    encoded: Vec<u8>,
+    removed: Vec<RelationshipId>,
+    added: Vec<Edge>,
+    run: usize,
+    reading: Option<Reading>,
+    spare: Vec<Adjacent>,
+}
+
+#[derive(Debug)]
+struct Run {
+    after: usize,
+    rel_type: u32,
+    skip: Option<NodeId>,
+    encoded: std::ops::Range<usize>,
+    removed: std::ops::Range<usize>,
+    added: std::ops::Range<usize>,
+}
+
+impl Run {
+    #[inline]
+    fn adjacent(&self, edge: Edge) -> Option<Adjacent> {
+        (self.skip != Some(edge.other)).then_some(Adjacent {
+            relationship: edge.relationship,
+            rel_type: Token::new(self.rel_type),
+            other: edge.other,
+        })
+    }
+}
+
+#[derive(Debug)]
+struct Reading {
+    at: usize,
+    last: Option<u64>,
+    stored: Option<Edge>,
+    removed: usize,
+    added: usize,
+}
+
+impl Reading {
+    fn of(run: &Run) -> Self {
+        Self {
+            at: 0,
+            last: None,
+            stored: None,
+            removed: run.removed.start,
+            added: run.added.start,
+        }
+    }
+
+    fn next(
+        &mut self,
+        run: &Run,
+        encoded: &[u8],
+        (removed, added): (&[RelationshipId], &[Edge]),
+    ) -> Result<Option<Edge>, GraphError> {
+        let encoded = &encoded[run.encoded.clone()];
+        if run.removed.is_empty() && run.added.is_empty() {
+            return self.decode(encoded);
+        }
+        loop {
+            if self.stored.is_none() {
+                self.stored = self.decode(encoded)?;
+            }
+            let next_added = added[self.added..run.added.end].first();
+            let Some(stored) = self.stored else {
+                if let Some(next_added) = next_added {
+                    self.added += 1;
+                    return Ok(Some(*next_added));
+                }
+                if self.removed < run.removed.end {
+                    return Err(DELTA_DISAGREES);
+                }
+                return Ok(None);
+            };
+            if let Some(next_added) = next_added {
+                if next_added.relationship == stored.relationship {
+                    return Err(DELTA_DISAGREES);
+                }
+                if next_added.relationship < stored.relationship {
+                    self.added += 1;
+                    return Ok(Some(*next_added));
+                }
+            }
+            self.stored = None;
+            match removed[self.removed..run.removed.end].first() {
+                Some(next_removed) if *next_removed == stored.relationship => self.removed += 1,
+                Some(next_removed) if *next_removed < stored.relationship => {
+                    return Err(DELTA_DISAGREES);
+                }
+                _ => return Ok(Some(stored)),
+            }
+        }
+    }
+
+    fn decode(&mut self, encoded: &[u8]) -> Result<Option<Edge>, GraphError> {
+        if self.at == encoded.len() {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        super::tests::note(super::tests::Read::AdjacencyDecode);
+        let mut varints = Varints {
+            bytes: encoded,
+            at: self.at,
+        };
+        let mut ascending = Ascending { last: self.last };
+        let relationship = ascending.next(&mut varints)?;
+        let other = NodeId(varints.next()?);
+        self.at = varints.at;
+        self.last = ascending.last;
+        Ok(Some(Edge {
+            relationship,
+            other,
+        }))
+    }
+}
+
+impl Adjacents {
+    /// The next relationship, or `None` once every relationship was taken.
+    pub(crate) fn next(&mut self) -> Result<Option<Adjacent>, GraphError> {
+        let Some(stored) = self
+            .stored
+            .as_deref_mut()
+            .filter(|stored| !stored.runs.is_empty())
+        else {
+            let next = self.ready.get(self.taken).copied();
+            self.taken += usize::from(next.is_some());
+            return Ok(next);
+        };
+        loop {
+            let run = stored.runs.get(stored.run);
+            if self.taken < run.map_or(self.ready.len(), |run| run.after) {
+                self.taken += 1;
+                return Ok(Some(self.ready[self.taken - 1]));
+            }
+            let Some(run) = run else {
+                return Ok(None);
+            };
+            let reading = stored.reading.get_or_insert_with(|| Reading::of(run));
+            match reading.next(run, &stored.encoded, (&stored.removed, &stored.added))? {
+                Some(edge) => {
+                    if let Some(adjacent) = run.adjacent(edge) {
+                        return Ok(Some(adjacent));
+                    }
+                }
+                None => {
+                    stored.run += 1;
+                    stored.reading = None;
+                }
+            }
+        }
+    }
+
+    /// Every relationship not taken yet, decoded, in order.
+    pub(crate) fn rest(&mut self) -> Result<&mut Vec<Adjacent>, GraphError> {
+        let Some(stored) = self
+            .stored
+            .as_deref_mut()
+            .filter(|stored| !stored.runs.is_empty())
+        else {
+            self.ready.drain(..self.taken);
+            self.taken = 0;
+            return Ok(&mut self.ready);
+        };
+        let mut rest = std::mem::take(&mut stored.spare);
+        let decoded = stored.decode_rest((&self.ready, self.taken), &mut rest);
+        self.clear();
+        let old = std::mem::replace(&mut self.ready, rest);
+        if let Some(stored) = &mut self.stored {
+            stored.spare = old;
+        }
+        decoded?;
+        Ok(&mut self.ready)
+    }
+
+    /// Drops every relationship, keeping the memory for the next read.
+    pub(crate) fn clear(&mut self) {
+        self.ready.clear();
+        self.taken = 0;
+        if let Some(stored) = &mut self.stored {
+            stored.runs.clear();
+            stored.encoded.clear();
+            stored.removed.clear();
+            stored.added.clear();
+            stored.run = 0;
+            stored.reading = None;
+        }
+    }
+}
+
+impl Runs {
+    fn decode_rest(
+        &mut self,
+        (ready, mut taken): (&[Adjacent], usize),
+        rest: &mut Vec<Adjacent>,
+    ) -> Result<(), GraphError> {
+        if let Some(mut reading) = self.reading.take() {
+            let run = &self.runs[self.run];
+            while let Some(edge) = reading.next(run, &self.encoded, (&self.removed, &self.added))? {
+                rest.extend(run.adjacent(edge));
+            }
+            self.run += 1;
+        }
+        for run in &self.runs[self.run..] {
+            rest.extend_from_slice(&ready[taken..run.after]);
+            taken = run.after;
+            let emit = &mut |edge| rest.extend(run.adjacent(edge));
+            let encoded = &self.encoded[run.encoded.clone()];
+            let (removed, added) = (
+                &self.removed[run.removed.clone()],
+                &self.added[run.added.clone()],
+            );
+            if removed.is_empty() && added.is_empty() {
+                visit_edges(encoded, |edge| {
+                    emit(edge);
+                    Ok(())
+                })?;
+            } else {
+                let mut amended = Amended::over(removed.iter(), added.iter());
+                visit_edges(encoded, |edge| amended.stored(edge, emit))?;
+                amended.finish(emit)?;
+            }
+        }
+        rest.extend_from_slice(&ready[taken..]);
+        Ok(())
+    }
+}
+
+impl FoundAdjacent for Adjacents {
+    fn adjacent(&mut self, adjacent: Adjacent) {
+        self.ready.push(adjacent);
+    }
+
+    fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
+        if slot.encoded.len() <= DECODED_AT_ONCE {
+            return self.ready.slot(slot);
+        }
+        let stored = self.stored.get_or_insert_default();
+        let (removed, added) = (stored.removed.len(), stored.added.len());
+        if let Some(change) = slot.change {
+            stored.removed.extend(&change.removed);
+            stored.added.extend(change.added.values());
+        }
+        let encoded = stored.encoded.len();
+        stored.encoded.extend_from_slice(slot.encoded);
+        stored.runs.push(Run {
+            after: self.ready.len(),
+            rel_type: slot.rel_type,
+            skip: slot.skip,
+            encoded: encoded..stored.encoded.len(),
+            removed: removed..stored.removed.len(),
+            added: added..stored.added.len(),
+        });
+        Ok(())
     }
 }
 
@@ -1158,18 +1513,23 @@ impl SegmentEdit {
     pub(crate) fn visit(
         &self,
         position: usize,
-        emit: &mut impl FnMut(Edge),
+        found: &mut impl Found,
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
-        let mut amended = Amended::new(self.changes.get(&position));
-        if let Some(edges) = self.stored_slots.get(&position) {
-            for edge in edges {
-                amended.stored(*edge, emit)?;
-            }
-        } else {
-            self.with_part(position, fetch, |part| {
-                part.visit_slot(position, |edge| amended.stored(edge, emit))
+        let change = self.changes.get(&position);
+        let Some(edges) = self.stored_slots.get(&position) else {
+            let read = self.with_part(position, fetch, |part| {
+                found.stored(part.encoded(position), change)
             })?;
+            if read.is_some() {
+                return Ok(());
+            }
+            return Amended::new(change).finish(&mut |edge| found.edge(edge));
+        };
+        let mut amended = Amended::new(change);
+        let emit = &mut |edge| found.edge(edge);
+        for edge in edges {
+            amended.stored(*edge, emit)?;
         }
         amended.finish(emit)
     }
@@ -1379,7 +1739,7 @@ impl SegmentEdit {
                     let mut ascending = Ascending::default();
                     self.visit(
                         position,
-                        &mut |edge| {
+                        &mut |edge: Edge| {
                             ascending.put(&mut encoded, edge.relationship);
                             put_varint(&mut encoded, edge.other.0);
                         },
