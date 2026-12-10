@@ -68,7 +68,7 @@ proptest! {
 
     #[test]
     #[ignore = "left out of mise run check, run by mise run random"]
-    fn rows_are_found_exactly_when_order_calls_them_equal(rows in prop::collection::vec(row(), 1..12)) {
+    fn rows_are_found_exactly_when_order_calls_them_equal(rows in (1usize..3).prop_flat_map(|width| prop::collection::vec(prop::collection::vec(datum(), width), 1..12))) {
         let mut index = KeyIndex::default();
         let mut distinct: Vec<Vec<Datum>> = Vec::new();
         for (position, row) in rows.iter().enumerate() {
@@ -78,7 +78,7 @@ proptest! {
             let found = index.get(row);
             prop_assert_eq!(found, expected, "row {} {:?} among {:?}", position, row, distinct);
             if found.is_none() {
-                index.insert(row.clone(), distinct.len());
+                prop_assert_eq!(index.insert(row.clone()), distinct.len());
                 distinct.push(row.clone());
             }
         }

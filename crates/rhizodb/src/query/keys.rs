@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::hash::BuildHasherDefault;
@@ -16,19 +17,21 @@ use crate::graph::Text;
 use super::compare::Key;
 use super::compare::order;
 use super::datum::Datum;
+use super::packed::Packed;
 
 const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
 
-/// Rows of values indexed by equivalence, which [`order`] decides: rows of scalars by a hash
-/// that equivalent values share, every other row in order.
+/// Rows of values of one width, each kept once up to equivalence, which [`order`] decides, and
+/// numbered in the order they were added. The rows are [`Packed`], so holding one costs no
+/// allocation of its own: rows of scalars are found by a hash that equivalent values share, and
+/// every other row, or one whose hash a different row took first, in order.
 #[derive(Debug, Default)]
 pub(crate) struct KeyIndex {
     state: Seed,
-    hashed: HashMap<u64, Bucket, BuildHasherDefault<Hashed>>,
+    rows: Packed,
+    hashed: HashMap<u64, usize, BuildHasherDefault<Hashed>>,
     ordered: BTreeMap<Key, usize>,
 }
-
-type Bucket = Vec<(Vec<Datum>, usize)>;
 
 #[derive(Debug, Default)]
 struct Hashed(u64);
@@ -125,21 +128,22 @@ impl Probe<'_> {
 }
 
 impl KeyIndex {
-    /// The value held for the row equivalent to `key`.
+    /// The number of the row equivalent to `key`.
     pub(crate) fn get(&self, key: &[Datum]) -> Option<usize> {
         let mut hasher = self.state.build_hasher();
-        if !key.iter().all(|value| hash_value(value, &mut hasher)) {
-            return self.ordered.get(&Key(key.to_vec())).copied();
+        if key.iter().all(|value| hash_value(value, &mut hasher)) {
+            let position = *self.hashed.get(&hasher.finish())?;
+            if equivalent(self.row(position), key) {
+                return Some(position);
+            }
         }
-        self.hashed.get(&hasher.finish()).and_then(|bucket| {
-            bucket
-                .iter()
-                .find(|(held, _)| equivalent(held, key))
-                .map(|(_, value)| *value)
-        })
+        if self.ordered.is_empty() {
+            return None;
+        }
+        self.ordered.get(&Key(key.to_vec())).copied()
     }
 
-    /// The value held for the row equivalent to `probe`.
+    /// The number of the row equivalent to `probe`.
     pub(crate) fn probe(&self, probe: &[Probe<'_>]) -> Result<Option<usize>, Error> {
         let mut hasher = self.state.build_hasher();
         let hashed = probe.iter().all(|value| match value {
@@ -149,35 +153,56 @@ impl KeyIndex {
             }
             Probe::Value(value) => hash_value(value, &mut hasher),
         });
-        if !hashed {
-            let key = probe.iter().map(Probe::owned).collect::<Result<_, _>>()?;
-            return Ok(self.ordered.get(&Key(key)).copied());
+        if hashed {
+            let Some(&position) = self.hashed.get(&hasher.finish()) else {
+                return Ok(None);
+            };
+            let row = self.row(position);
+            if row.len() == probe.len()
+                && row
+                    .iter()
+                    .zip(probe)
+                    .all(|(held, value)| value.matches(held))
+            {
+                return Ok(Some(position));
+            }
         }
-        Ok(self.hashed.get(&hasher.finish()).and_then(|bucket| {
-            bucket
-                .iter()
-                .find(|(held, _)| {
-                    held.len() == probe.len()
-                        && held
-                            .iter()
-                            .zip(probe)
-                            .all(|(held, value)| value.matches(held))
-                })
-                .map(|(_, value)| *value)
-        }))
+        if self.ordered.is_empty() {
+            return Ok(None);
+        }
+        let key = probe.iter().map(Probe::owned).collect::<Result<_, _>>()?;
+        Ok(self.ordered.get(&Key(key)).copied())
     }
 
-    /// Holds `value` for `key`, which no held row is equivalent to.
-    pub(crate) fn insert(&mut self, key: Vec<Datum>, value: usize) {
+    /// Adds `key`, which no row held is equivalent to and which is as wide as every row added
+    /// before it, and gives its number.
+    pub(crate) fn insert(&mut self, key: impl IntoIterator<Item = Datum>) -> usize {
+        let position = self.rows.push(key);
+        let row = self.rows.row(position);
         let mut hasher = self.state.build_hasher();
-        if key.iter().all(|value| hash_value(value, &mut hasher)) {
-            self.hashed
-                .entry(hasher.finish())
-                .or_default()
-                .push((key, value));
+        if row.iter().all(|value| hash_value(value, &mut hasher))
+            && let Entry::Vacant(free) = self.hashed.entry(hasher.finish())
+        {
+            free.insert(position);
         } else {
-            self.ordered.insert(Key(key), value);
+            self.ordered.insert(Key(row.to_vec()), position);
         }
+        position
+    }
+
+    /// How many rows it holds.
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// The row numbered `position`.
+    pub(crate) fn row(&self, position: usize) -> &[Datum] {
+        self.rows.row(position)
+    }
+
+    /// The values of its rows, one row after another in the order they were added.
+    pub(crate) fn into_values(self) -> std::vec::IntoIter<Datum> {
+        self.rows.into_values()
     }
 }
 
@@ -193,7 +218,7 @@ impl KeySet {
         if self.index.get(key).is_some() {
             return false;
         }
-        self.index.insert(key.to_vec(), 0);
+        self.index.insert(key.iter().cloned());
         true
     }
 
@@ -202,8 +227,8 @@ impl KeySet {
         if self.index.probe(probe)?.is_some() {
             return Ok(false);
         }
-        let key = probe.iter().map(Probe::owned).collect::<Result<_, _>>()?;
-        self.index.insert(key, 0);
+        let key: Vec<Datum> = probe.iter().map(Probe::owned).collect::<Result<_, _>>()?;
+        self.index.insert(key);
         Ok(true)
     }
 }

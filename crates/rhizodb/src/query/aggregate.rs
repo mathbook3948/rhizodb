@@ -59,11 +59,14 @@ pub(crate) enum Part {
 
 /// The groups an aggregating projection has seen so far, each with the state of every
 /// aggregate. Rows are added one at a time, so a match can feed them without collecting rows.
+/// The keys of every group lie in `index`, a group without keys holding an empty row, and the
+/// states in `accumulators`, each in the order the groups were found, so a group costs no
+/// allocation of its own.
 pub(crate) struct Groups<'p> {
     keys: &'p [(Expr, Slot)],
     aggregates: &'p [(Aggregate, Slot)],
     index: KeyIndex,
-    groups: Vec<(Vec<Datum>, Vec<Accumulator>)>,
+    accumulators: Vec<Accumulator>,
     partial: bool,
     limits: Limits,
     retained: usize,
@@ -83,10 +86,14 @@ pub(crate) struct Folded {
 struct Accumulator {
     rows: usize,
     counted: usize,
-    values: Vec<Datum>,
     best: Option<Datum>,
-    list: ListBuilder,
     total: Total,
+    kept: Option<Box<Kept>>,
+}
+
+struct Kept {
+    values: Vec<Datum>,
+    list: ListBuilder,
     seen: Seen,
     percentile: Option<Datum>,
 }
@@ -160,7 +167,7 @@ impl<'p> Groups<'p> {
             keys,
             aggregates,
             index: KeyIndex::default(),
-            groups: Vec::new(),
+            accumulators: Vec::new(),
             partial: false,
             limits,
             retained: 0,
@@ -170,17 +177,29 @@ impl<'p> Groups<'p> {
     /// Adds the groups and states of `other`, found by a worker of a parallel read, as if its
     /// rows came after every row added so far.
     pub(crate) fn merge(&mut self, other: Groups<'_>) -> Result<(), Error> {
-        for (values, theirs) in other.groups {
-            let position = self.group(values);
-            if let Some((_, mine)) = self.groups.get_mut(position) {
-                for ((aggregate, _), (mine, theirs)) in
-                    self.aggregates.iter().zip(mine.iter_mut().zip(theirs))
-                {
-                    mine.merge(aggregate, theirs)?;
-                }
+        let (aggregates, limits) = (self.aggregates, self.limits);
+        let width = other.keys.len();
+        let groups = other.index.len();
+        let mut values = other.index.into_values();
+        let mut theirs = other.accumulators.into_iter();
+        for _ in 0..groups {
+            let position = self.group(values.by_ref().take(width).collect());
+            for ((aggregate, _), (mine, theirs)) in aggregates
+                .iter()
+                .zip(self.states(position).iter_mut().zip(theirs.by_ref()))
+            {
+                mine.merge(aggregate, theirs, limits)?;
             }
         }
         Ok(())
+    }
+
+    fn states(&mut self, position: usize) -> &mut [Accumulator] {
+        let width = self.aggregates.len();
+        let start = position * width;
+        self.accumulators
+            .get_mut(start..start + width)
+            .unwrap_or_default()
     }
 
     pub(crate) fn add<T: ReadTransaction>(
@@ -188,7 +207,7 @@ impl<'p> Groups<'p> {
         env: &Env<'_, T>,
         row: &Row,
     ) -> Result<(), Error> {
-        let groups = self.groups.len();
+        let groups = self.index.len();
         let mut added = self.add_with(|_, expr| env.eval(expr, row));
         self.charge_added(env, groups, &mut added);
         added
@@ -208,11 +227,15 @@ impl<'p> Groups<'p> {
         if added.is_err() {
             return;
         }
-        let group = self.groups.get(groups).map_or(0, |(keys, accumulators)| {
-            row_bytes(keys, Holder::Row)
-                .saturating_mul(2)
-                .saturating_add(accumulators.len().saturating_mul(size_of::<Accumulator>()))
-        });
+        let group = if self.index.len() > groups {
+            row_bytes(self.index.row(groups), Holder::Row).saturating_add(
+                self.aggregates
+                    .len()
+                    .saturating_mul(size_of::<Accumulator>()),
+            )
+        } else {
+            0
+        };
         if let Err(error) = env.charge(group.saturating_add(self.take_retained())) {
             *added = Err(error);
         }
@@ -241,27 +264,17 @@ impl<'p> Groups<'p> {
     /// The position of the group whose keys are `values`, added when there is none yet.
     pub(crate) fn group(&mut self, values: Vec<Datum>) -> usize {
         let found = if self.keys.is_empty() {
-            (!self.groups.is_empty()).then_some(0)
+            (self.index.len() > 0).then_some(0)
         } else {
             self.index.get(&values)
         };
-        match found {
-            Some(position) => position,
-            None => {
-                let position = self.groups.len();
-                let accumulators = self.accumulators();
-                self.index.insert(values.clone(), position);
-                self.groups.push((values, accumulators));
-                position
-            }
-        }
+        found.unwrap_or_else(|| self.add_group(values))
     }
 
-    fn accumulators(&self) -> Vec<Accumulator> {
-        self.aggregates
-            .iter()
-            .map(|_| Accumulator::new(self.limits))
-            .collect()
+    fn add_group(&mut self, values: Vec<Datum>) -> usize {
+        self.accumulators
+            .extend(self.aggregates.iter().map(|_| Accumulator::new()));
+        self.index.insert(values)
     }
 
     /// Adds one row to the group at `position`, which [`Groups::group`] gave, with the argument
@@ -271,14 +284,15 @@ impl<'p> Groups<'p> {
         position: usize,
         mut eval: impl FnMut(Part, &Expr) -> Result<Datum, Error>,
     ) -> Result<(), Error> {
-        if let Some((_, accumulators)) = self.groups.get_mut(position) {
-            for (index, ((aggregate, _), accumulator)) in
-                self.aggregates.iter().zip(accumulators).enumerate()
-            {
-                let kept = accumulator.add(aggregate, index, self.partial, &mut eval)?;
-                self.retained = self.retained.saturating_add(kept);
-            }
+        let (partial, limits, aggregates) = (self.partial, self.limits, self.aggregates);
+        let mut retained = 0usize;
+        for (index, ((aggregate, _), accumulator)) in
+            aggregates.iter().zip(self.states(position)).enumerate()
+        {
+            let kept = accumulator.add(aggregate, index, (partial, limits), &mut eval)?;
+            retained = retained.saturating_add(kept);
         }
+        self.retained = self.retained.saturating_add(retained);
         Ok(())
     }
 
@@ -286,15 +300,12 @@ impl<'p> Groups<'p> {
     /// [count rows](Aggregate::counts_rows_binding) whose counted slot is never null, so they
     /// need not be read.
     pub(crate) fn count_rows(&mut self, rows: usize) {
-        if self.groups.is_empty() {
-            let accumulators = self.accumulators();
-            self.groups.push((Vec::new(), accumulators));
+        if self.index.len() == 0 {
+            self.add_group(Vec::new());
         }
-        for (_, accumulators) in &mut self.groups {
-            for accumulator in accumulators {
-                accumulator.rows += rows;
-                accumulator.counted += rows;
-            }
+        for accumulator in &mut self.accumulators {
+            accumulator.rows += rows;
+            accumulator.counted += rows;
         }
     }
 
@@ -315,10 +326,12 @@ impl<'p> Groups<'p> {
                         _ => folded.total as f64,
                     },
                 },
-                ..Accumulator::new(self.limits)
+                ..Accumulator::new()
             })
             .collect();
-        self.groups = vec![(Vec::new(), accumulators)];
+        self.index = KeyIndex::default();
+        self.index.insert(Vec::new());
+        self.accumulators = accumulators;
     }
 
     /// One row per group with keys, aggregates, and final expressions filled in. Without keys,
@@ -328,17 +341,21 @@ impl<'p> Groups<'p> {
         env: &Env<'_, T>,
         finals: &[(Expr, Slot)],
     ) -> Result<Vec<Row>, Error> {
-        if self.keys.is_empty() && self.groups.is_empty() {
-            let accumulators = self.accumulators();
-            self.groups.push((Vec::new(), accumulators));
+        if self.keys.is_empty() && self.index.len() == 0 {
+            self.add_group(Vec::new());
         }
-        let mut out = Vec::with_capacity(self.groups.len());
-        for (values, accumulators) in self.groups {
+        let groups = self.index.len();
+        let mut values = self.index.into_values();
+        let mut accumulators = self.accumulators.into_iter();
+        let mut out = Vec::with_capacity(groups);
+        for _ in 0..groups {
             let mut row = vec![Datum::Null; env.slots];
-            for ((_, slot), value) in self.keys.iter().zip(values) {
+            for ((_, slot), value) in self.keys.iter().zip(values.by_ref()) {
                 set(&mut row, *slot, value);
             }
-            for ((aggregate, slot), accumulator) in self.aggregates.iter().zip(accumulators) {
+            for ((aggregate, slot), accumulator) in
+                self.aggregates.iter().zip(accumulators.by_ref())
+            {
                 set(&mut row, *slot, accumulator.finish(aggregate)?);
             }
             for (expr, slot) in finals {
@@ -383,24 +400,28 @@ impl<T: ReadTransaction> Env<'_, T> {
 }
 
 impl Accumulator {
-    fn new(limits: Limits) -> Self {
+    fn new() -> Self {
         Self {
             rows: 0,
             counted: 0,
-            values: Vec::new(),
             best: None,
-            list: ListBuilder::new(limits),
             total: Total::default(),
-            seen: Seen::default(),
-            percentile: None,
+            kept: None,
         }
+    }
+
+    fn kept_mut(&mut self, limits: Limits, charged: &mut usize) -> &mut Kept {
+        self.kept.get_or_insert_with(|| {
+            *charged = charged.saturating_add(size_of::<Kept>());
+            Kept::new(limits)
+        })
     }
 
     fn add(
         &mut self,
         aggregate: &Aggregate,
         index: usize,
-        partial: bool,
+        (partial, limits): (bool, Limits),
         eval: &mut impl FnMut(Part, &Expr) -> Result<Datum, Error>,
     ) -> Result<usize, Error> {
         self.rows += 1;
@@ -422,7 +443,8 @@ impl Accumulator {
                 {
                     self.total.add(&value)?;
                 }
-                _ if aggregate.distinct && !self.seen.insert(&value) => {}
+                _ if aggregate.distinct
+                    && !self.kept_mut(limits, &mut kept).seen.insert(&value) => {}
                 _ => {
                     let held = match function {
                         AggregateFunction::Count => partial && aggregate.distinct,
@@ -431,21 +453,21 @@ impl Accumulator {
                     };
                     let copies = usize::from(aggregate.distinct) + usize::from(held);
                     if copies > 0 {
-                        kept = size_of::<Datum>()
-                            .saturating_add(heap_bytes(&value, Holder::Kept))
-                            .saturating_mul(copies);
+                        kept = kept.saturating_add(
+                            size_of::<Datum>()
+                                .saturating_add(heap_bytes(&value, Holder::Kept))
+                                .saturating_mul(copies),
+                        );
                     }
                     match function {
-                        AggregateFunction::Count if held => self.values.push(value),
-                        AggregateFunction::Count => self.counted += 1,
-                        AggregateFunction::Sum | AggregateFunction::Avg if held => {
-                            self.values.push(value);
-                        }
-                        AggregateFunction::Sum | AggregateFunction::Avg => {
+                        AggregateFunction::Count if !held => self.counted += 1,
+                        AggregateFunction::Sum | AggregateFunction::Avg if !held => {
                             self.total.add(&value)?;
                         }
-                        AggregateFunction::Collect => self.list.push(value)?,
-                        _ => self.values.push(value),
+                        AggregateFunction::Collect => {
+                            self.kept_mut(limits, &mut kept).list.push(value)?;
+                        }
+                        _ => self.kept_mut(limits, &mut kept).values.push(value),
                     }
                 }
             }
@@ -458,23 +480,9 @@ impl Accumulator {
         {
             let value = eval(Part::Extra(index), extra)?;
             function.admit(&value)?;
-            self.same_percentile(value)?;
+            self.kept_mut(limits, &mut kept).same_percentile(value)?;
         }
         Ok(kept)
-    }
-
-    fn same_percentile(&mut self, value: Datum) -> Result<(), Error> {
-        match &self.percentile {
-            Some(first) if order(first, &value) != Ordering::Equal => Err(Error::new(
-                ErrorKind::InvalidArgumentValue,
-                "the percentile must be the same for every row of a group",
-            )),
-            Some(_) => Ok(()),
-            None => {
-                self.percentile = Some(value);
-                Ok(())
-            }
-        }
     }
 
     fn offer(&mut self, aggregate: &Aggregate, value: Datum) {
@@ -489,30 +497,39 @@ impl Accumulator {
         }
     }
 
-    fn merge(&mut self, aggregate: &Aggregate, other: Accumulator) -> Result<(), Error> {
+    fn merge(
+        &mut self,
+        aggregate: &Aggregate,
+        other: Accumulator,
+        limits: Limits,
+    ) -> Result<(), Error> {
         self.rows += other.rows;
         self.counted += other.counted;
-        if let Some(percentile) = other.percentile {
-            self.same_percentile(percentile)?;
-        }
         if let Some(best) = other.best {
             self.offer(aggregate, best);
         }
+        let Some(other) = other.kept else {
+            return Ok(());
+        };
+        let mine = self.kept.get_or_insert_with(|| Kept::new(limits));
+        if let Some(percentile) = other.percentile {
+            mine.same_percentile(percentile)?;
+        }
         if aggregate.distinct {
             for value in other.list.into_items() {
-                if self.seen.insert(&value) {
-                    self.list.push(value)?;
+                if mine.seen.insert(&value) {
+                    mine.list.push(value)?;
                 }
             }
         } else {
-            self.list.append(other.list)?;
+            mine.list.append(other.list)?;
         }
         for value in other.values {
-            if !aggregate.distinct || self.seen.insert(&value) {
+            if !aggregate.distinct || mine.seen.insert(&value) {
                 match aggregate.function {
                     AggregateFunction::Count => self.counted += 1,
                     AggregateFunction::Sum | AggregateFunction::Avg => self.total.add(&value)?,
-                    _ => self.values.push(value),
+                    _ => mine.values.push(value),
                 }
             }
         }
@@ -520,7 +537,10 @@ impl Accumulator {
     }
 
     fn finish(self, aggregate: &Aggregate) -> Result<Datum, Error> {
-        let values = self.values;
+        let (values, list, percentile) = match self.kept {
+            Some(kept) => (kept.values, Some(kept.list), kept.percentile),
+            None => (Vec::new(), None, None),
+        };
         match aggregate.function {
             AggregateFunction::Count => {
                 let count = match aggregate.argument {
@@ -529,7 +549,9 @@ impl Accumulator {
                 };
                 Ok(Datum::Integer(i64::try_from(count).unwrap_or(i64::MAX)))
             }
-            AggregateFunction::Collect => Ok(self.list.finish()),
+            AggregateFunction::Collect => Ok(list
+                .unwrap_or_else(|| ListBuilder::new(Limits::default()))
+                .finish()),
             AggregateFunction::Min | AggregateFunction::Max => Ok(self.best.unwrap_or(Datum::Null)),
             AggregateFunction::Sum => self.total.sum(),
             AggregateFunction::Avg => Ok(self.total.average()),
@@ -547,13 +569,38 @@ impl Accumulator {
             }
             AggregateFunction::PercentileCont | AggregateFunction::PercentileDisc => {
                 let percentile = match &aggregate.extra {
-                    Some(_) => self.percentile,
+                    Some(_) => percentile,
                     None => Some(Datum::Null),
                 };
                 match percentile {
                     Some(percentile) => percentile_of(aggregate.function, values, &percentile),
                     None => Ok(Datum::Null),
                 }
+            }
+        }
+    }
+}
+
+impl Kept {
+    fn new(limits: Limits) -> Box<Self> {
+        Box::new(Self {
+            values: Vec::new(),
+            list: ListBuilder::new(limits),
+            seen: Seen::default(),
+            percentile: None,
+        })
+    }
+
+    fn same_percentile(&mut self, value: Datum) -> Result<(), Error> {
+        match &self.percentile {
+            Some(first) if order(first, &value) != Ordering::Equal => Err(Error::new(
+                ErrorKind::InvalidArgumentValue,
+                "the percentile must be the same for every row of a group",
+            )),
+            Some(_) => Ok(()),
+            None => {
+                self.percentile = Some(value);
+                Ok(())
             }
         }
     }

@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use crate::error::Error;
@@ -21,6 +20,9 @@ use super::functions::Function;
 use super::functions::RangeItems;
 use super::functions::range_items;
 use super::keys::KeySet;
+use super::packed::Packed;
+use super::packed::sift_down;
+use super::packed::sift_up;
 use super::plan::AggregateFunction;
 use super::plan::CallClause;
 use super::plan::CallSubquery;
@@ -64,7 +66,7 @@ enum State<'c> {
     /// A projection without `ORDER BY` or aggregates.
     Plain(Plain),
     /// A projection with `ORDER BY`, holding the rows it may give until its input ends.
-    Sorted(Sorted<'c>),
+    Sorted(Sorted),
     /// An aggregating projection, holding its groups until its input ends.
     Grouped(Groups<'c>),
 }
@@ -86,13 +88,15 @@ struct Plain {
 
 /// What a projection with `ORDER BY` holds while its input lasts: with a `LIMIT`, only the
 /// `SKIP` plus `LIMIT` rows that rank first so far, in a heap whose top ranks last.
-pub(crate) struct Sorted<'c> {
+pub(crate) struct Sorted {
     skip: usize,
     limit: Option<usize>,
     /// How many rows it holds at most.
     pub(crate) kept: usize,
     seen: Option<KeySet>,
-    heap: BinaryHeap<Ranked<'c>>,
+    rows: Packed,
+    slots: usize,
+    ranks: Vec<Held>,
     /// The sort keys of the row it reads, reused from row to row, with a null for each key that
     /// only names a slot of the row, which ranks by the row's own slot instead of a copy of it.
     pub(crate) keys: Vec<Datum>,
@@ -103,77 +107,96 @@ pub(crate) struct Sorted<'c> {
     pub(crate) failed: Option<Error>,
 }
 
-/// A row with its sort keys and its position among the rows ranked, which ranks after every
-/// row before it with the same keys.
-pub(crate) struct Ranked<'c> {
-    order_by: &'c [(Expr, SortDirection)],
-    keys: Vec<Datum>,
+#[derive(Clone, Copy, Debug)]
+struct Held {
     position: usize,
-    row: Row,
+    row: usize,
 }
 
-impl Ord for Ranked<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        rank(
-            self.order_by,
-            (&self.keys, &self.row, self.position),
-            (&other.keys, &other.row, other.position),
-        )
+impl Sorted {
+    fn new(skip: usize, limit: Option<usize>, distinct: bool) -> Self {
+        Self {
+            skip,
+            limit,
+            kept: limit.map_or(usize::MAX, |limit| skip.saturating_add(limit)),
+            seen: distinct.then(KeySet::default),
+            rows: Packed::default(),
+            slots: 0,
+            ranks: Vec::new(),
+            keys: Vec::new(),
+            ranked: 0,
+            failed: None,
+        }
     }
-}
 
-impl PartialOrd for Ranked<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
+    /// How many rows it holds.
+    pub(crate) fn len(&self) -> usize {
+        self.ranks.len()
     }
-}
 
-impl PartialEq for Ranked<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
+    fn clear(&mut self) {
+        self.rows = Packed::default();
+        self.ranks = Vec::new();
     }
-}
 
-impl Eq for Ranked<'_> {}
-
-impl<'c> Sorted<'c> {
     /// Ranks `row`, whose sort keys are in [`Sorted::keys`], keeping it while it is among the
     /// first [`Sorted::kept`] rows.
-    pub(crate) fn offer(&mut self, order_by: &'c [(Expr, SortDirection)], row: Row) {
+    pub(crate) fn offer(&mut self, order_by: &[(Expr, SortDirection)], row: Row) {
         let position = self.ranked;
         self.ranked += 1;
-        if self.heap.len() < self.kept {
-            self.heap.push(Ranked {
-                order_by,
-                keys: std::mem::take(&mut self.keys),
-                position,
-                row,
-            });
-        } else if let Some(mut last) = self.heap.peek_mut()
-            && rank(
+        if self.ranks.len() < self.kept {
+            self.slots = row.len();
+            let row = self.rows.push(row.into_iter().chain(self.keys.drain(..)));
+            self.ranks.push(Held { position, row });
+            let (rows, slots) = (&self.rows, self.slots);
+            sift_up(&mut self.ranks, |a, b| compare(order_by, rows, slots, a, b));
+        } else if let Some(&last) = self.ranks.first() {
+            let (last_row, last_keys) = self.rows.row(last.row).split_at(self.slots);
+            if rank(
                 order_by,
                 (&self.keys, &row, position),
-                (&last.keys, &last.row, last.position),
+                (last_keys, last_row, last.position),
             ) == Ordering::Less
-        {
-            std::mem::swap(&mut last.keys, &mut self.keys);
-            last.position = position;
-            last.row = row;
+            {
+                self.rows
+                    .replace(last.row, row.into_iter().chain(self.keys.drain(..)));
+                self.ranks[0].position = position;
+                let (rows, slots) = (&self.rows, self.slots);
+                sift_down(&mut self.ranks, |a, b| compare(order_by, rows, slots, a, b));
+            }
         }
     }
 
     /// The rows it holds, in order, or the first error a sort key raised.
-    pub(crate) fn finish(&mut self) -> Result<Vec<Row>, Error> {
+    pub(crate) fn finish(&mut self, order_by: &[(Expr, SortDirection)]) -> Result<Vec<Row>, Error> {
         if let Some(error) = self.failed.take() {
             return Err(error);
         }
-        let heap = std::mem::take(&mut self.heap);
-        Ok(heap
-            .into_sorted_vec()
-            .into_iter()
-            .map(|ranked| ranked.row)
+        let mut ranks = std::mem::take(&mut self.ranks);
+        let mut rows = std::mem::take(&mut self.rows);
+        let slots = self.slots;
+        ranks.sort_unstable_by(|a, b| compare(order_by, &rows, slots, *a, *b));
+        Ok(ranks
+            .iter()
+            .map(|held| rows.take(held.row).take(slots).collect())
             .collect())
     }
+}
+
+fn compare(
+    order_by: &[(Expr, SortDirection)],
+    rows: &Packed,
+    slots: usize,
+    a: Held,
+    b: Held,
+) -> Ordering {
+    let (a_row, a_keys) = rows.row(a.row).split_at(slots);
+    let (b_row, b_keys) = rows.row(b.row).split_at(slots);
+    rank(
+        order_by,
+        (a_keys, a_row, a.position),
+        (b_keys, b_row, b.position),
+    )
 }
 
 struct Stream<'s, 'e, T: ReadTransaction> {
@@ -433,16 +456,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 } => State::Grouped(Groups::new(keys, aggregates, self.limits)),
                 Items::Plain(_) if !projection.order_by.is_empty() => {
                     let (skip, limit) = self.window(projection)?;
-                    State::Sorted(Sorted {
-                        skip,
-                        limit,
-                        kept: limit.map_or(usize::MAX, |limit| skip.saturating_add(limit)),
-                        seen: projection.distinct.then(KeySet::default),
-                        heap: BinaryHeap::new(),
-                        keys: Vec::new(),
-                        ranked: 0,
-                        failed: None,
-                    })
+                    State::Sorted(Sorted::new(skip, limit, projection.distinct))
                 }
                 Items::Plain(_) => {
                     let (skip, limit) = self.window(projection)?;
@@ -570,7 +584,7 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
         };
         match &mut stage.state {
             State::Sorted(sorted) => {
-                let rows = sorted.finish()?;
+                let rows = sorted.finish(&projection.order_by)?;
                 env.page(projection, rows, sorted.skip, sorted.limit)
                     .map(Some)
             }
@@ -791,10 +805,10 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
 /// Ranks a row whose items `projection` evaluated, unless `DISTINCT` drops it or a sort key
 /// failed on an earlier row.
 #[inline(never)]
-pub(crate) fn sort_row<'c, T: ReadTransaction>(
+pub(crate) fn sort_row<T: ReadTransaction>(
     env: &Env<'_, T>,
-    projection: &'c Projection,
-    sorted: &mut Sorted<'c>,
+    projection: &Projection,
+    sorted: &mut Sorted,
     row: Row,
 ) {
     if let Some(seen) = &mut sorted.seen {
@@ -820,12 +834,12 @@ pub(crate) fn sort_row<'c, T: ReadTransaction>(
             Ok(key) => sorted.keys.push(key),
             Err(error) => {
                 sorted.failed = Some(error);
-                sorted.heap.clear();
+                sorted.clear();
                 return;
             }
         }
     }
-    if sorted.heap.len() < sorted.kept && !held_to_sort(env, sorted, &row) {
+    if sorted.len() < sorted.kept && !held_to_sort(env, sorted, &row) {
         return;
     }
     sorted.offer(&projection.order_by, row);
@@ -867,14 +881,14 @@ pub(crate) enum Seen {
 #[inline(never)]
 pub(crate) fn held_to_sort<T: ReadTransaction>(
     env: &Env<'_, T>,
-    sorted: &mut Sorted<'_>,
+    sorted: &mut Sorted,
     row: &Row,
 ) -> bool {
     match env.hold(row).and_then(|()| env.hold(&sorted.keys)) {
         Ok(()) => true,
         Err(error) => {
             sorted.failed = Some(error);
-            sorted.heap.clear();
+            sorted.clear();
             false
         }
     }

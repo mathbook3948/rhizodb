@@ -44,6 +44,7 @@ use super::lookup::id_lookups;
 use super::matcher::EachMatch;
 use super::matcher::Matches;
 use super::matcher::counted_nodes;
+use super::packed::Packed;
 use super::plan::Aggregate;
 use super::plan::CallClause;
 use super::plan::CallSubquery;
@@ -308,7 +309,7 @@ fn combine(kind: UnionKind, parts: Vec<Vec<Vec<Datum>>>) -> Vec<Vec<Datum>> {
                     match index.get(&row) {
                         Some(at) => counts[at] += 1,
                         None => {
-                            index.insert(row, counts.len());
+                            index.insert(row);
                             counts.push(1);
                         }
                     }
@@ -1155,21 +1156,25 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         order_by: &[(Expr, SortDirection)],
         kept: Option<usize>,
     ) -> Result<Vec<Row>, Error> {
-        let mut keyed = Vec::with_capacity(rows.len());
-        for (position, row) in rows.into_iter().enumerate() {
-            let keys = order_by
-                .iter()
-                .map(|(expr, _)| match expr {
-                    Expr::Slot(_) => Ok(Datum::Null),
-                    _ => self.eval(expr, &row),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            self.hold(&keys)?;
-            keyed.push((keys, position, row));
+        let mut keys = Packed::default();
+        let mut row_keys = Vec::with_capacity(order_by.len());
+        for row in &rows {
+            for (expr, _) in order_by {
+                row_keys.push(match expr {
+                    Expr::Slot(_) => Datum::Null,
+                    _ => self.eval(expr, row)?,
+                });
+            }
+            self.hold(&row_keys)?;
+            keys.push(row_keys.drain(..));
         }
-        let compare = |(a, a_position, a_row): &(Vec<Datum>, usize, Row),
-                       (b, b_position, b_row): &(Vec<Datum>, usize, Row)| {
-            rank(order_by, (a, a_row, *a_position), (b, b_row, *b_position))
+        let mut keyed: Vec<(usize, Row)> = rows.into_iter().enumerate().collect();
+        let compare = |(a_position, a_row): &(usize, Row), (b_position, b_row): &(usize, Row)| {
+            rank(
+                order_by,
+                (keys.row(*a_position), a_row, *a_position),
+                (keys.row(*b_position), b_row, *b_position),
+            )
         };
         if let Some(kept) = kept
             && kept < keyed.len()
@@ -1183,7 +1188,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             }
         }
         keyed.sort_unstable_by(compare);
-        Ok(keyed.into_iter().map(|(_, _, row)| row).collect())
+        Ok(keyed.into_iter().map(|(_, row)| row).collect())
     }
 
     /// Turns a runtime value into a public value, reading graph elements as they are now and

@@ -47,9 +47,9 @@ description = "Run the tests that check leaves out, which are marked ignored: th
 run = "cargo test --workspace --exclude tck --no-fail-fast -- --ignored --skip engine::bench_tests:: --skip foreign_mount"
 
 [tasks.storage-deep]
-description = "Run the storage, engine, database crash and error contract, dump, node meta, property column, adjacency, relationship chunk, large delta fold, graph decoder fuzz, bounded graph check, query parameter fuzz, index key, scan, relationship scan, row stream, ID lookup, and replication simulation tests with 100 times the random cases that random runs, as the nightly workflow does"
+description = "Run the storage, engine, database crash and error contract, dump, node meta, property column, adjacency, relationship chunk, large delta fold, graph decoder fuzz, bounded graph check, query parameter fuzz, index key, packed row heap, scan, relationship scan, row stream, ID lookup, and replication simulation tests with 100 times the random cases that random runs, as the nightly workflow does"
 env = { RHIZODB_TEST_SCALE = "100" }
-run = "cargo test --release --package rhizodb --lib -- storage:: engine:: database:: dump:: graph::meta graph::node_meta graph::columns graph::adjacency graph::relationships graph::upgrade graph::large_deltas graph::check graph::fuzz query::fuzz query::keys query::scan query::relationship_scan query::stream query::lookup replication:: --include-ignored --skip engine::bench_tests::"
+run = "cargo test --release --package rhizodb --lib -- storage:: engine:: database:: dump:: graph::meta graph::node_meta graph::columns graph::adjacency graph::relationships graph::upgrade graph::large_deltas graph::check graph::fuzz query::fuzz query::keys query::packed query::scan query::relationship_scan query::stream query::lookup replication:: --include-ignored --skip engine::bench_tests::"
 
 [tasks.loom]
 description = "Run the loom models of the multi-process session's stores and fences over the real code, in a build made with --cfg rhizodb_loom"
