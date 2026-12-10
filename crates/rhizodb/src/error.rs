@@ -187,9 +187,9 @@ pub enum ErrorKind {
     /// wrote nothing and the database keeps accepting writes, but the same transaction fails the
     /// same way every time, so split it into smaller transactions.
     TransactionTooLarge,
-    /// The storage engine failed. In a multi-process session, a snapshot, an export, or a backup
-    /// that the checkpoints of other processes keep outrunning fails with it too, and succeeds
-    /// when called again.
+    /// The storage engine failed. In a multi-process session, an open, a read, a snapshot, an
+    /// export, or a backup that the checkpoints of other processes keep outrunning fails with it
+    /// too, and succeeds when called again.
     Storage,
     /// Stored data, or the bytes of a position, a history, changes, or a snapshot stream, do not
     /// decode or break an invariant, or stored data makes the storage engine fail.

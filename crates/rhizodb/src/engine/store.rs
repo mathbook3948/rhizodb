@@ -1390,7 +1390,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     // ast-grep-ignore
-    // Loads the header the session published and replays its log up to the published end, again when a checkpoint released that log meanwhile.
+    // Loads the header the session published and replays its log up to the published end, again when a checkpoint released that log meanwhile. It clears its slot's pin straight away rather than through the retention mutex, since it runs before this process has an engine whose snapshot pins share that word.
     fn replay_published(
         fs: &Arc<F>,
         name: &str,
