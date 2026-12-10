@@ -168,5 +168,8 @@ pub(crate) struct Mark {
 }
 
 #[cfg(test)]
+pub(crate) use tests::walked;
+
+#[cfg(test)]
 #[path = "budget.test.rs"]
 mod tests;

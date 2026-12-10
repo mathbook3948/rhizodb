@@ -153,6 +153,24 @@ pub(crate) struct IdStart {
     pub(crate) clause: MatchClause,
 }
 
+impl IdStart {
+    /// The slot of the node the lookup binds when the node alone is the match: one node pattern
+    /// with no labels or properties, which binds no path.
+    pub(crate) fn lone_node(&self) -> Option<Slot> {
+        match self.clause.patterns.as_slice() {
+            [part]
+                if part.steps.is_empty()
+                    && part.path.is_none()
+                    && part.start.labels.is_none()
+                    && part.start.properties.is_none() =>
+            {
+                Some(part.start.slot)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// A procedure call. Each row gets one row per result, with output `index` of the result in
 /// `slot` for every `(index, slot)` of `yields`. A procedure without outputs keeps each row once.
 #[derive(Clone, Debug)]

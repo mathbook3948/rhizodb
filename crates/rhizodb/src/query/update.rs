@@ -40,6 +40,7 @@ use super::eval::type_error;
 use super::exec::branch_rows;
 use super::exec::extend_row;
 use super::exec::table_rows;
+use super::lookup::id_lookups;
 use super::plan::Clause;
 use super::plan::Expr;
 use super::plan::Holds;
@@ -172,6 +173,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
         clauses: &[Clause],
         rows: Vec<Row>,
     ) -> Result<(Vec<Row>, usize), Error> {
+        if let Some(applied) = self.create_from_lookups(clauses, &rows)? {
+            return Ok(applied);
+        }
         match clauses {
             [Clause::Read(_), ..] => {
                 let reads: Vec<&ReadClause> = clauses
@@ -189,6 +193,53 @@ impl<W: WriteTransaction> Writer<'_, W> {
             [Clause::Update(clause), ..] => Ok((self.apply(clause, rows)?, 1)),
             [] => Ok((rows, 0)),
         }
+    }
+
+    fn create_from_lookups(
+        &mut self,
+        clauses: &[Clause],
+        rows: &[Row],
+    ) -> Result<Option<(Vec<Row>, usize)>, Error> {
+        let Some(Clause::Read(ReadClause::Unwind { expr, slot })) = clauses.first() else {
+            return Ok(None);
+        };
+        let lookups = id_lookups(clauses[1..].iter().map_while(|clause| match clause {
+            Clause::Read(clause) => Some(clause),
+            Clause::Update(_) => None,
+        }));
+        let applied = lookups.len() + 2;
+        let Some(Clause::Update(UpdateClause::Create(parts))) = clauses.get(applied - 1) else {
+            return Ok(None);
+        };
+        let env = self.env();
+        if lookups.is_empty() || !env.streams() {
+            return Ok(None);
+        }
+        env.enter(rows);
+        let Some(mut found) = env.unwind_lookups(expr, *slot, &lookups, rows)? else {
+            return Ok(None);
+        };
+        if self.stops(found.len()) {
+            return Err(self.now.stop.error());
+        }
+        let later_clauses_read_rows = clauses.len() > applied;
+        let mut out = Vec::new();
+        let mut row = Row::new();
+        let mut source = None;
+        for at in 0..found.len() {
+            if source != Some(found.source(at)) {
+                source = Some(found.source(at));
+                row.clone_from(&rows[found.source(at)]);
+            }
+            found.fill(at, &mut row);
+            for part in parts {
+                self.create(part, &mut row, false)?;
+            }
+            if later_clauses_read_rows {
+                out.push(row.clone());
+            }
+        }
+        Ok(Some((out, applied)))
     }
 
     fn run(&mut self, clauses: &[Clause], mut rows: Vec<Row>) -> Result<Vec<Row>, Error> {

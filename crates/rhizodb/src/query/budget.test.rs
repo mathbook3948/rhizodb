@@ -16,6 +16,13 @@ pub(super) fn visited(slots: usize) {
     VISITED.with(|visited| visited.set(visited.get().saturating_add(slots)));
 }
 
+/// Runs `run` and says how many row slots the budget walked while it ran.
+pub(crate) fn walked<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    let before = VISITED.with(Cell::get);
+    let result = run();
+    (result, VISITED.with(Cell::get) - before)
+}
+
 fn slots_visited(text: &str) -> usize {
     let db = OpenOptions::new().threads(1).in_memory().unwrap();
     VISITED.with(|visited| visited.set(0));

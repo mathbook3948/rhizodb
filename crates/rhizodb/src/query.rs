@@ -13,6 +13,7 @@ mod functions;
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzz;
 mod keys;
+mod lookup;
 mod matcher;
 mod orient;
 mod parallel;

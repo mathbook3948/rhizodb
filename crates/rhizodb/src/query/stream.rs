@@ -207,9 +207,25 @@ pub(crate) struct Unwound {
     items: Unwinding,
 }
 
-enum Unwinding {
+/// The items `UNWIND` gives for one row, one at a time.
+pub(crate) enum Unwinding {
     Range(RangeItems),
     List(Arc<Measured<Vec<Datum>>>, usize),
+}
+
+impl Iterator for Unwinding {
+    type Item = Datum;
+
+    fn next(&mut self) -> Option<Datum> {
+        match self {
+            Self::Range(items) => items.next().map(Datum::Integer),
+            Self::List(items, at) => {
+                let item = items.get(*at).cloned();
+                *at += 1;
+                item
+            }
+        }
+    }
 }
 
 impl<'s, T: ReadTransaction> Cursor<'s, '_, T> {
@@ -227,15 +243,7 @@ impl<'s, T: ReadTransaction> Cursor<'s, '_, T> {
 
 impl Unwound {
     fn next<T: ReadTransaction>(&mut self, env: &Env<'_, T>) -> Result<Option<Row>, Error> {
-        let item = match &mut self.items {
-            Unwinding::Range(items) => items.next().map(Datum::Integer),
-            Unwinding::List(items, at) => {
-                let item = items.get(*at).cloned();
-                *at += 1;
-                item
-            }
-        };
-        let Some(item) = item else {
+        let Some(item) = self.items.next() else {
             return Ok(None);
         };
         let mut next = self.row.clone();
@@ -289,6 +297,24 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// type errors.
     pub(crate) fn streams(&self) -> bool {
         self.check.is_none() && !batch_only()
+    }
+
+    /// The items `UNWIND expr` gives for `row`, or `None` when `expr` is a `range()` that gives
+    /// null. A `range()` gives its integers one at a time instead of building the list.
+    pub(crate) fn unwinding(&self, expr: &Expr, row: &Row) -> Result<Option<Unwinding>, Error> {
+        if let Expr::Call(Function::Range, args) = expr {
+            let args = args
+                .iter()
+                .map(|arg| self.eval(arg, row))
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(range_items(args, self.limits)?.map(Unwinding::Range));
+        }
+        let items = match self.eval(expr, row)? {
+            Datum::Null => Arc::default(),
+            Datum::List(items) => items,
+            other => Arc::new(vec![other].into()),
+        };
+        Ok(Some(Unwinding::List(items, 0)))
     }
 
     /// Whether the streamed run of `clauses` from one row, which [`Env::streamed`] gave as
@@ -629,23 +655,8 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
         slot: Slot,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        let env = self.env;
-        let items = if let Expr::Call(Function::Range, args) = expr {
-            let args = args
-                .iter()
-                .map(|arg| env.eval(arg, &row))
-                .collect::<Result<Vec<_>, _>>()?;
-            match range_items(args, env.limits)? {
-                Some(items) => Unwinding::Range(items),
-                None => return Ok(None),
-            }
-        } else {
-            let items = match env.eval(expr, &row)? {
-                Datum::Null => Arc::default(),
-                Datum::List(items) => items,
-                other => Arc::new(vec![other].into()),
-            };
-            Unwinding::List(items, 0)
+        let Some(items) = self.env.unwinding(expr, &row)? else {
+            return Ok(None);
         };
         let unwound = Unwound {
             row: row.into_owned(),
@@ -1299,6 +1310,8 @@ fn batch_only() -> bool {
 
 #[cfg(test)]
 use tests::batch_only;
+#[cfg(test)]
+pub(crate) use tests::in_turn;
 #[cfg(test)]
 pub(crate) use tests::produced;
 #[cfg(test)]
