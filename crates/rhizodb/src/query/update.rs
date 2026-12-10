@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -12,6 +11,7 @@ use crate::graph::AdjacencyReader;
 use crate::graph::Direction as Adjacency;
 use crate::graph::GraphTx;
 use crate::graph::Label;
+use crate::graph::NodeDeaths;
 use crate::graph::NodeId;
 use crate::graph::NodeRecord;
 use crate::graph::Properties;
@@ -40,6 +40,7 @@ use super::eval::type_error;
 use super::exec::branch_rows;
 use super::exec::extend_row;
 use super::exec::table_rows;
+use super::lookup::id_lookups;
 use super::plan::Clause;
 use super::plan::Expr;
 use super::plan::Holds;
@@ -49,6 +50,7 @@ use super::plan::PatternPart;
 use super::plan::ReadClause;
 use super::plan::RemoveAction;
 use super::plan::SetAction;
+use super::plan::Slot;
 use super::plan::UpdateClause;
 use super::regex::Patterns;
 
@@ -84,6 +86,8 @@ pub(crate) struct Writer<'a, W> {
     /// query next looks at whether it must stop, which its updating clauses and every
     /// environment it makes count down together.
     pub(crate) caches: Caches,
+    /// The values of a map literal's entries, kept from row to row so a row allocates none.
+    pub(crate) literal_values: Vec<(usize, Datum)>,
 }
 
 impl<W: WriteTransaction> Writer<'_, W> {
@@ -102,7 +106,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 let mut rows = rows;
                 for row in &mut rows {
                     for part in parts {
-                        self.create(part, row, false)?;
+                        self.create(part, row, false, None)?;
                     }
                 }
                 Ok(rows)
@@ -172,6 +176,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
         clauses: &[Clause],
         rows: Vec<Row>,
     ) -> Result<(Vec<Row>, usize), Error> {
+        if let Some(applied) = self.create_from_lookups(clauses, &rows)? {
+            return Ok(applied);
+        }
         match clauses {
             [Clause::Read(_), ..] => {
                 let reads: Vec<&ReadClause> = clauses
@@ -189,6 +196,57 @@ impl<W: WriteTransaction> Writer<'_, W> {
             [Clause::Update(clause), ..] => Ok((self.apply(clause, rows)?, 1)),
             [] => Ok((rows, 0)),
         }
+    }
+
+    fn create_from_lookups(
+        &mut self,
+        clauses: &[Clause],
+        rows: &[Row],
+    ) -> Result<Option<(Vec<Row>, usize)>, Error> {
+        let Some(Clause::Read(ReadClause::Unwind { expr, slot })) = clauses.first() else {
+            return Ok(None);
+        };
+        let lookups = id_lookups(clauses[1..].iter().map_while(|clause| match clause {
+            Clause::Read(clause) => Some(clause),
+            Clause::Update(_) => None,
+        }));
+        if lookups.is_empty() {
+            return Ok(None);
+        }
+        let applied = lookups.len() + 2;
+        let Some(Clause::Update(UpdateClause::Create(parts))) = clauses.get(applied - 1) else {
+            return Ok(None);
+        };
+        let seen = self.tx.node_deaths();
+        let env = self.env();
+        if !env.streams() {
+            return Ok(None);
+        }
+        let _input_held_while_looking_up = env.enter(rows);
+        let Some(mut found) = env.unwind_lookups(expr, *slot, &lookups, rows)? else {
+            return Ok(None);
+        };
+        if self.stops(found.len()) {
+            return Err(self.now.stop.error());
+        }
+        let later_clauses_read_rows = clauses.len() > applied;
+        let mut out = Vec::new();
+        let mut row = Row::new();
+        let mut source = None;
+        for at in 0..found.len() {
+            if source != Some(found.source(at)) {
+                source = Some(found.source(at));
+                row.clone_from(&rows[found.source(at)]);
+            }
+            found.fill(at, &mut row);
+            for part in parts {
+                self.create(part, &mut row, false, Some((seen, found.nodes())))?;
+            }
+            if later_clauses_read_rows {
+                out.push(row.clone());
+            }
+        }
+        Ok(Some((out, applied)))
     }
 
     fn run(&mut self, clauses: &[Clause], mut rows: Vec<Row>) -> Result<Vec<Row>, Error> {
@@ -244,49 +302,67 @@ impl<W: WriteTransaction> Writer<'_, W> {
         merging: bool,
     ) -> Result<Properties, Error> {
         let mut properties = Properties::new();
-        let entries = match expr {
-            None => return Ok(properties),
-            Some(Expr::Map(entries)) => self.literal_entries(entries, row)?,
-            Some(expr) => self
-                .map_operand(self.eval(expr, row)?)?
-                .into_iter()
-                .map(|(key, value)| (Cow::Owned(key.to_string()), value))
-                .collect(),
-        };
-        for (key, value) in entries {
-            match into_property(value)? {
-                Some(value) => {
-                    properties.insert(self.token::<PropertyKey>(&key)?, value);
+        match expr {
+            None => {}
+            Some(Expr::Map(entries)) => {
+                let mut values = std::mem::take(&mut self.literal_values);
+                let put = self
+                    .literal_values(entries, row, &mut values)
+                    .and_then(|()| {
+                        values.drain(..).try_for_each(|(at, value)| {
+                            self.put_property(&mut properties, &entries[at].0, value, merging)
+                        })
+                    });
+                self.literal_values = values;
+                put?;
+            }
+            Some(expr) => {
+                for (key, value) in self.map_operand(self.eval(expr, row)?)? {
+                    self.put_property(&mut properties, &key, value, merging)?;
                 }
-                None if merging => {
-                    return Err(Error::new(
-                        ErrorKind::NullMergeProperty,
-                        format!("MERGE cannot use a null value for property `{key}`"),
-                    ));
-                }
-                None => {}
             }
         }
         Ok(properties)
     }
 
-    fn literal_entries<'k>(
+    fn put_property(
+        &mut self,
+        properties: &mut Properties,
+        key: &str,
+        value: Datum,
+        merging: bool,
+    ) -> Result<(), Error> {
+        match into_property(value)? {
+            Some(value) => {
+                properties.insert(self.token::<PropertyKey>(key)?, value);
+                Ok(())
+            }
+            None if merging => Err(Error::new(
+                ErrorKind::NullMergeProperty,
+                format!("MERGE cannot use a null value for property `{key}`"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn literal_values(
         &self,
-        entries: &'k [(String, Expr)],
+        entries: &[(String, Expr)],
         row: &Row,
-    ) -> Result<Vec<(Cow<'k, str>, Datum)>, Error> {
+        values: &mut Vec<(usize, Datum)>,
+    ) -> Result<(), Error> {
+        values.clear();
         let env = self.env();
-        let mut values = Vec::with_capacity(entries.len());
-        for (key, expr) in entries {
-            values.push((Cow::Borrowed(key.as_str()), env.eval(expr, row)?));
+        for (at, (_, expr)) in entries.iter().enumerate() {
+            values.push((at, env.eval(expr, row)?));
         }
         values.reverse();
-        values.sort_by(|left, right| left.0.cmp(&right.0));
-        values.dedup_by(|later, earlier| later.0 == earlier.0);
-        for (_, value) in &values {
+        values.sort_by(|left, right| entries[left.0].0.cmp(&entries[right.0].0));
+        values.dedup_by(|later, earlier| entries[later.0].0 == entries[earlier.0].0);
+        for (_, value) in values.iter() {
             check_item(value)?;
         }
-        Ok(values)
+        Ok(())
     }
 
     fn map_operand(&self, value: Datum) -> Result<BTreeMap<Arc<str>, Datum>, Error> {
@@ -331,8 +407,15 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(id)
     }
 
-    fn create(&mut self, part: &PatternPart, row: &mut Row, merging: bool) -> Result<(), Error> {
+    fn create(
+        &mut self,
+        part: &PatternPart,
+        row: &mut Row,
+        merging: bool,
+        seen_live: Option<(NodeDeaths, &[Slot])>,
+    ) -> Result<(), Error> {
         let mut current = self.node(&part.start, row, merging)?;
+        let mut current_slot = part.start.slot;
         let mut trail = part.path.map(|_| PathIds {
             nodes: vec![current],
             relationships: Vec::new(),
@@ -358,13 +441,21 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 target,
                 properties: self.properties(relationship.properties.as_ref(), row, merging)?,
             };
-            let id = self.tx.create_relationship(&record)?;
+            let id = match seen_live {
+                Some((seen, slots))
+                    if slots.contains(&current_slot) && slots.contains(&step.node.slot) =>
+                {
+                    self.tx.create_relationship_seen_live(&record, seen)?
+                }
+                _ => self.tx.create_relationship(&record)?,
+            };
             set(row, relationship.slot, Datum::Relationship(id));
             if let Some(trail) = &mut trail {
                 trail.relationships.push(id);
                 trail.nodes.push(next);
             }
             current = next;
+            current_slot = step.node.slot;
         }
         if let (Some(path), Some(trail)) = (part.path, trail) {
             set(row, path, Datum::Path(trail));
@@ -384,7 +475,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         )?;
         if matches.is_empty() {
             let mut row = row;
-            self.create(&merge.pattern, &mut row, true)?;
+            self.create(&merge.pattern, &mut row, true, None)?;
             self.set_all(&merge.on_create, &row)?;
             out.push(row);
             return Ok(());
