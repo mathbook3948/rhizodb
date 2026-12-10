@@ -1163,26 +1163,15 @@ impl Reading {
 
 impl Adjacents {
     /// The next relationship, or `None` once every relationship was taken.
-    #[inline]
     pub(crate) fn next(&mut self) -> Result<Option<Adjacent>, GraphError> {
-        if self.is_decoded() {
+        let Some(stored) = self
+            .stored
+            .as_deref_mut()
+            .filter(|stored| !stored.runs.is_empty())
+        else {
             let next = self.ready.get(self.taken).copied();
             self.taken += usize::from(next.is_some());
             return Ok(next);
-        }
-        self.next_stored()
-    }
-
-    #[inline]
-    fn is_decoded(&self) -> bool {
-        self.stored
-            .as_ref()
-            .is_none_or(|stored| stored.runs.is_empty())
-    }
-
-    fn next_stored(&mut self) -> Result<Option<Adjacent>, GraphError> {
-        let Some(stored) = self.stored.as_deref_mut() else {
-            return Ok(None);
         };
         loop {
             let run = stored.runs.get(stored.run);
@@ -1209,19 +1198,13 @@ impl Adjacents {
     }
 
     /// Every relationship not taken yet, decoded, in order.
-    #[inline]
-    pub(crate) fn rest(&mut self) -> Result<&mut Vec<Adjacent>, GraphError> {
-        if self.is_decoded() {
-            self.ready.drain(..self.taken);
-            self.taken = 0;
-            return Ok(&mut self.ready);
-        }
-        self.rest_stored()
-    }
-
-    fn rest_stored(&mut self) -> Result<&mut Vec<Adjacent>, GraphError> {
-        let Some(stored) = self.stored.as_deref_mut() else {
-            return Ok(&mut self.ready);
+    pub(crate) fn rest(&mut self) -> Result<&mut [Adjacent], GraphError> {
+        let Some(stored) = self
+            .stored
+            .as_deref_mut()
+            .filter(|stored| !stored.runs.is_empty())
+        else {
+            return Ok(&mut self.ready[self.taken..]);
         };
         let mut rest = std::mem::take(&mut stored.spare);
         let decoded = stored.decode_rest((&self.ready, self.taken), &mut rest);
@@ -1232,12 +1215,6 @@ impl Adjacents {
         }
         decoded?;
         Ok(&mut self.ready)
-    }
-
-    /// The decoded relationships, for a read that decodes every slot when it finds it, as for
-    /// a reader that takes every relationship. The reader takes them in their order.
-    pub(crate) fn decoded(&mut self) -> &mut Vec<Adjacent> {
-        &mut self.ready
     }
 
     /// Drops every relationship, keeping the memory for the next read.

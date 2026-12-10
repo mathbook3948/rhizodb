@@ -168,6 +168,7 @@ struct Search<'s, 'e, T: ReadTransaction> {
     used: Vec<RelationshipId>,
     trails: Vec<Trail<'s>>,
     fixed: Fixed<'s>,
+    spare_lists: Vec<Vec<Adjacent>>,
     spare: Vec<Adjacents>,
     whole: bool,
 }
@@ -189,6 +190,33 @@ struct Trail<'s> {
 }
 
 #[derive(Debug)]
+enum Hop {
+    Decoded { list: Vec<Adjacent>, tried: usize },
+    Read(Adjacents),
+}
+
+impl Hop {
+    #[inline]
+    fn next(&mut self) -> Result<Option<Adjacent>, Error> {
+        match self {
+            Self::Decoded { list, tried } => {
+                let next = list.get(*tried).copied();
+                *tried += usize::from(next.is_some());
+                Ok(next)
+            }
+            Self::Read(adjacents) => Ok(adjacents.next()?),
+        }
+    }
+
+    fn rest(&mut self) -> Result<&mut [Adjacent], Error> {
+        match self {
+            Self::Decoded { list, tried } => Ok(&mut list[*tried..]),
+            Self::Read(adjacents) => Ok(adjacents.rest()?),
+        }
+    }
+}
+
+#[derive(Debug)]
 enum Frame {
     /// The start nodes of a pattern part not tried yet.
     Part {
@@ -201,7 +229,7 @@ enum Frame {
     Hop {
         index: usize,
         step_index: usize,
-        adjacents: Adjacents,
+        adjacents: Hop,
         extended: bool,
     },
     /// The relationships of the last single-hop step of the last pattern part not tried yet,
@@ -209,7 +237,7 @@ enum Frame {
     Last {
         index: usize,
         step_index: usize,
-        adjacents: Adjacents,
+        adjacents: Hop,
         label: Option<Option<Token<Label>>>,
     },
     /// One node of a variable-length walk, which began where the trail had `base` relationships.
@@ -265,10 +293,7 @@ enum WalkState {
     /// The walk ending at the node was matched, and the walks through it are yet to be tried.
     Arrived,
     /// The relationships that extend the walk not tried yet.
-    Expanding {
-        adjacents: Adjacents,
-        extended: bool,
-    },
+    Expanding { adjacents: Hop, extended: bool },
 }
 
 impl<'e, T: ReadTransaction> Env<'e, T> {
@@ -293,6 +318,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     })
                     .collect(),
                 fixed: Fixed::default(),
+                spare_lists: Vec::new(),
                 spare: Vec::new(),
                 whole: false,
             },
@@ -999,7 +1025,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         &self,
         index: usize,
         step_index: usize,
-        adjacents: &mut Adjacents,
+        adjacents: &mut Hop,
         row: &mut Row,
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
@@ -1045,13 +1071,13 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     fn keep_arrivals<'a>(
         &self,
         step: &'s Step,
-        adjacents: &'a mut Adjacents,
+        adjacents: &'a mut Hop,
         label: &mut Option<Option<Token<Label>>>,
         row: &Row,
     ) -> (&'a [Adjacent], Option<Error>) {
         let list = match adjacents.rest() {
             Ok(list) => list,
-            Err(error) => return (&[], Some(error.into())),
+            Err(error) => return (&[], Some(error)),
         };
         let mut kept = 0;
         for at in 0..list.len() {
@@ -1071,7 +1097,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
     fn next_arrival(
         &self,
         step: &'s Step,
-        adjacents: &mut Adjacents,
+        adjacents: &mut Hop,
         label: &mut Option<Option<Token<Label>>>,
         row: &Row,
     ) -> Result<Option<Adjacent>, Error> {
@@ -1132,7 +1158,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         &self,
         index: usize,
         step_index: usize,
-        adjacents: &mut Adjacents,
+        adjacents: &mut Hop,
         row: &Row,
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
@@ -1157,16 +1183,16 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
         node: NodeId,
         pattern: &RelationshipPattern,
         whole: bool,
-    ) -> Result<Adjacents, Error> {
-        let mut adjacents = self.spare.pop().unwrap_or_default();
+    ) -> Result<Hop, Error> {
         let read = self.env.hop_read(pattern)?;
         if whole {
-            self.env
-                .hop_into(node, pattern, read, adjacents.decoded())?;
-        } else {
-            self.env.hop_into(node, pattern, read, &mut adjacents)?;
+            let mut list = self.spare_lists.pop().unwrap_or_default();
+            self.env.hop_into(node, pattern, read, &mut list)?;
+            return Ok(Hop::Decoded { list, tried: 0 });
         }
-        Ok(adjacents)
+        let mut adjacents = self.spare.pop().unwrap_or_default();
+        self.env.hop_into(node, pattern, read, &mut adjacents)?;
+        Ok(Hop::Read(adjacents))
     }
 
     fn recycle(&mut self, frame: Option<Frame>) {
@@ -1179,9 +1205,16 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             },
         ) = frame
         {
-            let mut adjacents = adjacents;
-            adjacents.clear();
-            self.spare.push(adjacents);
+            match adjacents {
+                Hop::Decoded { mut list, .. } => {
+                    list.clear();
+                    self.spare_lists.push(list);
+                }
+                Hop::Read(mut adjacents) => {
+                    adjacents.clear();
+                    self.spare.push(adjacents);
+                }
+            }
         }
     }
 
