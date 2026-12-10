@@ -19,6 +19,14 @@ pub(crate) fn batch_only() -> bool {
     BATCH.with(Cell::get)
 }
 
+/// Runs `run` with every run of read clauses applied in turn, one clause to every row at a time.
+pub(crate) fn in_turn<R>(run: impl FnOnce() -> R) -> R {
+    BATCH.with(|flag| flag.set(true));
+    let result = run();
+    BATCH.with(|flag| flag.set(false));
+    result
+}
+
 pub(crate) fn projected() {
     PROJECTED.with(|projected| projected.set(projected.get() + 1));
 }

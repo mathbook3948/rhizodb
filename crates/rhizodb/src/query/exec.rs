@@ -39,6 +39,7 @@ use super::eval::Row;
 use super::eval::set;
 use super::keys::KeyIndex;
 use super::keys::KeySet;
+use super::lookup::id_lookups;
 use super::matcher::EachMatch;
 use super::matcher::Matches;
 use super::matcher::counted_nodes;
@@ -553,6 +554,16 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         if let Some(count) = streamed.filter(|count| *count > 1) {
             return Ok((self.stream_clauses(&clauses[..count], rows)?, count));
         }
+        if let ReadClause::Unwind { expr, slot } = clause
+            && self.streams()
+        {
+            let lookups = id_lookups(clauses[1..].iter().copied());
+            if !lookups.is_empty()
+                && let Some(found) = self.unwind_lookups(expr, *slot, &lookups, &rows)?
+            {
+                return Ok((found.into_rows(self, &rows)?, 1 + lookups.len()));
+            }
+        }
         Ok((self.apply_read(clause, rows)?, 1))
     }
 
@@ -921,11 +932,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         };
         let id = NodeId(id);
         set(row, part.start.slot, Datum::Node(id));
-        if part.steps.is_empty()
-            && part.path.is_none()
-            && part.start.labels.is_none()
-            && part.start.properties.is_none()
-        {
+        if by_id.lone_node().is_some() {
             let kept = self.with_labels(id, |_| ())?.is_some()
                 && match &by_id.clause.filter {
                     Some(filter) => self.predicate(filter, row)?,

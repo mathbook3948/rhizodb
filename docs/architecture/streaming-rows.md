@@ -19,6 +19,10 @@ The executor applied each clause to every row before the next clause began, so `
 - Such a match and projection count the output values of each match against the budget, which is what they hold, and not the matched rows, which they never keep.
 - The output values of a pipeline's rows reuse each row's own buffer, cut down to the values, so the result counts exactly what its rows hold.
 - The run stops at any updating clause, so a write before a `LIMIT` applies to every row it would have applied to, and only the read clauses after it stream.
+- An `UNWIND` followed by matches that are ID lookups alone, each of one node pattern with no labels or properties, not optional, and with no condition but the equality of the node's ID, looks up every item's nodes in one pass and keeps only the item and the nodes it found, then builds one row for each item whose lookups all found a live node.
+- A `CREATE` right after such lookups creates from the kept items and nodes in one reused row, so the rows between the lookups and the `CREATE` are never built, and it builds the rows it gives only when a clause after it reads them.
+- Such a pass starts over with each clause applied in turn when a lookup's value fails, since that match then searches, and on any error but a stop, so its errors are those of applying the clauses in turn.
+- Such a pass counts the items and nodes it keeps against the budget instead of whole rows.
 - A projection with `ORDER BY` or an aggregate holds what it needs until its input ends and then passes its rows on, and an aggregate holds one state per group.
 - A projection with `ORDER BY` evaluates the sort keys of each row as it arrives and, under a `LIMIT`, holds only the `SKIP` plus `LIMIT` rows that rank first so far in a bounded heap.
 - Rows that tie on every sort key rank by arrival, as in the stable full sort, so the heap keeps the same rows in the same order.
