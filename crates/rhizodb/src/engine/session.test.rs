@@ -555,12 +555,7 @@ fn a_writer_where_the_directory_refuses_side_files_fails_as_storage_and_leaves_n
     let fs = written(1);
     fs.refuse_side_files();
     let refused = writer(&fs, EngineOptions::default()).unwrap_err();
-    let expected = if cfg!(windows) {
-        ErrorKind::DatabaseAlreadyOpen
-    } else {
-        ErrorKind::Storage
-    };
-    assert_eq!(kind(refused), expected);
+    assert_eq!(kind(refused), ErrorKind::Storage);
     assert!(
         !fs.names().unwrap().contains(&side_name(NAME)),
         "left a side file"

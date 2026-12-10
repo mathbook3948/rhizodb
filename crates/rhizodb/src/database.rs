@@ -216,9 +216,7 @@ impl OpenOptions {
     ///
     /// The file must lie on a local file system of this machine that takes byte-range locks
     /// and shared mappings, and the directory must be able to hold its side file, or the open
-    /// fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage), except that on Windows a
-    /// directory that refuses the side file fails with `DatabaseAlreadyOpen`, since there it
-    /// looks like a side file still being removed. An open that finds every
+    /// fails with [`ErrorKind::Storage`](crate::ErrorKind::Storage). An open that finds every
     /// slot of the session taken fails with
     /// [`ErrorKind::TooManyProcesses`](crate::ErrorKind::TooManyProcesses). A writer that
     /// closes while read-only processes still have the file open leaves its log for the next
