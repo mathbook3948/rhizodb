@@ -90,13 +90,16 @@ fn answers_or_fails(read: &GraphTx<impl ReadTransaction>, model: &Model) -> usiz
             let expected = values.get(name);
             for shared in [true, false] {
                 let found = if shared {
-                    read.node_property(&mut labels, &mut columns, node, *token)
+                    read.node_property(&mut labels, &mut columns, node, *token, |cell| {
+                        cell.to_value()
+                    })
                 } else {
                     read.node_property(
                         &mut LabelReader::default(),
                         &mut ColumnReader::default(),
                         node,
                         *token,
+                        |cell| cell.to_value(),
                     )
                 };
                 outcome(found.map(|found| {

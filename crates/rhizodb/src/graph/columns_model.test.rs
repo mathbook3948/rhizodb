@@ -272,7 +272,9 @@ pub(super) fn check(
             let listed = token.and_then(|token| all.get(&token));
             prop_assert!(agrees(listed, expected), "listed {}.{}", id, name);
             let shared = read
-                .node_property(&mut labels, &mut columns, node, *token)
+                .node_property(&mut labels, &mut columns, node, *token, |cell| {
+                    cell.to_value()
+                })
                 .unwrap();
             prop_assert!(shared.is_some(), "{} exists", id);
             prop_assert!(
@@ -287,6 +289,7 @@ pub(super) fn check(
                     &mut ColumnReader::default(),
                     node,
                     *token,
+                    |cell| cell.to_value(),
                 )
                 .unwrap();
             prop_assert!(
@@ -303,7 +306,9 @@ pub(super) fn check(
         let node = NodeId(*id);
         for (name, token) in &tokens {
             let starved = read
-                .node_property(&mut labels, &mut columns, node, *token)
+                .node_property(&mut labels, &mut columns, node, *token, |cell| {
+                    cell.to_value()
+                })
                 .unwrap();
             prop_assert!(starved.is_some(), "{} exists", id);
             prop_assert!(
@@ -324,7 +329,9 @@ pub(super) fn check(
         prop_assert!(read.node(node).unwrap().is_none(), "no node {}", probe);
         for (_, token) in &tokens {
             let found = read
-                .node_property(&mut labels, &mut columns, node, *token)
+                .node_property(&mut labels, &mut columns, node, *token, |cell| {
+                    cell.to_value()
+                })
                 .unwrap();
             prop_assert_eq!(found, None, "no node {}", probe);
         }
@@ -987,6 +994,7 @@ fn version_of(read: &GraphTx<impl ReadTransaction>, b: Token<PropertyKey>) -> us
             &mut ColumnReader::default(),
             NodeId(0),
             Some(b),
+            |cell| cell.to_value(),
         )
         .unwrap();
     match found {
@@ -1140,7 +1148,9 @@ fn a_query_reads_a_column_the_budget_dropped_in_place_instead_of_loading_it_agai
             for at in 0..=2 * columns::PROBES as u64 {
                 let id = group * GROUP + at * 7;
                 let value = read
-                    .node_property(&mut labels, &mut columns, NodeId(id), Some(b))
+                    .node_property(&mut labels, &mut columns, NodeId(id), Some(b), |cell| {
+                        cell.to_value()
+                    })
                     .unwrap()
                     .flatten();
                 assert_eq!(value, Some(PropertyValue::Integer(id as i64)), "node {id}");
@@ -1172,14 +1182,18 @@ fn a_query_reads_a_few_values_of_a_column_in_place_and_loads_the_column_to_read_
             assert_eq!(state(&columns), Some(id as usize), "after {id} reads");
         }
         let value = read
-            .node_property(&mut labels, &mut columns, NodeId(id * 7), Some(b))
+            .node_property(&mut labels, &mut columns, NodeId(id * 7), Some(b), |cell| {
+                cell.to_value()
+            })
             .unwrap()
             .flatten();
         assert_eq!(value, Some(PropertyValue::Integer(id as i64 * 7)));
     }
     assert_eq!(state(&columns), None, "the column is loaded");
     let value = read
-        .node_property(&mut labels, &mut columns, NodeId(299), Some(b))
+        .node_property(&mut labels, &mut columns, NodeId(299), Some(b), |cell| {
+            cell.to_value()
+        })
         .unwrap()
         .flatten();
     assert_eq!(value, Some(PropertyValue::Integer(299)));
@@ -1432,6 +1446,7 @@ fn a_point_read_of_a_snapshot_beside_scattered_updates_reads_one_delta_of_the_gr
             &mut columns,
             NodeId(id),
             Some(b),
+            |cell| cell.to_value(),
         )
         .unwrap()
         .flatten()

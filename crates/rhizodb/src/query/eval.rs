@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use std::convert::Infallible;
+use std::convert::identity;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::PoisonError;
@@ -461,6 +462,15 @@ impl<T: ReadTransaction> Env<'_, T> {
         id: NodeId,
         key: Option<Token<PropertyKey>>,
     ) -> Result<Option<Option<crate::value::PropertyValue>>, Error> {
+        self.node_property_read(id, key, |cell| cell.to_value())
+    }
+
+    fn node_property_read<R>(
+        &self,
+        id: NodeId,
+        key: Option<Token<PropertyKey>>,
+        read: impl Fn(crate::graph::Cell<'_>) -> Result<R, GraphError>,
+    ) -> Result<Option<Option<R>>, Error> {
         let (Ok(mut labels), Ok(mut columns)) = (
             self.caches.labels.try_borrow_mut(),
             self.caches.columns.try_borrow_mut(),
@@ -470,9 +480,12 @@ impl<T: ReadTransaction> Env<'_, T> {
                 &mut ColumnReader::default(),
                 id,
                 key,
+                read,
             )?);
         };
-        Ok(self.tx.node_property(&mut labels, &mut columns, id, key)?)
+        Ok(self
+            .tx
+            .node_property(&mut labels, &mut columns, id, key, read)?)
     }
 
     /// Every property of the node with ID `id`, or `None` when there is no such node.
@@ -598,16 +611,14 @@ impl<T: ReadTransaction> Env<'_, T> {
         token: Option<Token<PropertyKey>>,
     ) -> Result<Option<Datum>, Error> {
         let stored = match (value, token) {
-            (Datum::Node(id), token) => self.node_property(*id, token)?,
-            (Datum::Relationship(id), Some(token)) => {
-                self.with_chunks(|chunks| self.tx.relationship_property(chunks, *id, token))?
-            }
+            (Datum::Node(id), token) => self.node_property_read(*id, token, Datum::of_cell)?,
+            (Datum::Relationship(id), Some(token)) => self
+                .with_chunks(|chunks| self.tx.relationship_property(chunks, *id, token))?
+                .map(|value| value.map(Datum::from)),
             (Datum::Relationship(id), None) => self.tx.relationship(*id)?.map(|_| None),
             _ => return Ok(None),
         };
-        Ok(Some(
-            stored.ok_or_else(deleted)?.map_or(Datum::Null, Datum::from),
-        ))
+        Ok(Some(stored.ok_or_else(deleted)?.unwrap_or(Datum::Null)))
     }
 
     pub(crate) fn property(&self, value: &Datum, key: &str) -> Result<Datum, Error> {
@@ -845,10 +856,10 @@ impl<T: ReadTransaction> Env<'_, T> {
     ) -> Result<(Datum, Taint), Error> {
         let (value, taint) = self.tracked(operand, row)?;
         let doubtful = taint.is_whole();
-        let result = match value {
-            Datum::Null => Ok(Datum::Null),
-            Datum::String(text) => Ok(Datum::Boolean(functions::normalized(&text, form) == *text)),
-            other => Err(type_error(format!(
+        let result = match (value.text(), &value) {
+            (_, Datum::Null) => Ok(Datum::Null),
+            (Some(text), _) => Ok(Datum::Boolean(functions::normalized(text, form) == text)),
+            (None, other) => Err(type_error(format!(
                 "IS NORMALIZED takes a string, not {}",
                 other.type_phrase()
             ))),
@@ -1068,18 +1079,17 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[inline(never)]
     fn combined(&self, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
         match (op, lhs, rhs) {
-            (
-                BinaryOp::Add | BinaryOp::Concat,
-                Datum::String(StringValue::Copied(mut a)),
-                Datum::String(StringValue::Copied(b)),
-            ) => {
+            (BinaryOp::Add | BinaryOp::Concat, Datum::String(mut a), Datum::String(b)) => {
                 self.limits.check_bytes(a.len() + b.len())?;
                 a.push_str(&b);
                 Ok(Datum::string(a))
             }
-            (BinaryOp::RegexMatch, Datum::String(text), Datum::String(pattern)) => {
-                self.patterns.matches(&text, &pattern).map(Datum::Boolean)
-            }
+            (BinaryOp::RegexMatch, lhs, rhs) => match (lhs.text(), rhs.text()) {
+                (Some(text), Some(pattern)) => {
+                    self.patterns.matches(text, pattern).map(Datum::Boolean)
+                }
+                _ => binary(self.limits, op, lhs, rhs),
+            },
             (op, lhs, rhs) if built_in_steps(op, &lhs, &rhs) => self.built(op, lhs, rhs),
             (op, lhs, rhs) => binary(self.limits, op, lhs, rhs),
         }
@@ -1520,10 +1530,12 @@ impl<T: ReadTransaction> Env<'_, T> {
                     other.type_phrase()
                 ),
             )),
-            (Datum::Map(entries), Datum::String(key)) => {
-                Ok(entries.get(key.as_str()).cloned().unwrap_or(Datum::Null))
+            (Datum::Map(entries), key) if let Some(key) = key.text() => {
+                Ok(entries.get(key).cloned().unwrap_or(Datum::Null))
             }
-            (base @ (Datum::Node(_) | Datum::Relationship(_)), Datum::String(key)) => {
+            (base @ (Datum::Node(_) | Datum::Relationship(_)), key)
+                if let Some(key) = key.text() =>
+            {
                 self.property(base, key)
             }
             (Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_), other) => Err(Error::new(
@@ -1688,19 +1700,23 @@ pub(crate) fn binary(limits: Limits, op: BinaryOp, lhs: Datum, rhs: Datum) -> Re
         }
         BinaryOp::In => membership(&lhs, rhs),
         BinaryOp::RegexMatch => Ok(Datum::Null),
-        BinaryOp::StartsWith | BinaryOp::EndsWith | BinaryOp::Contains => Ok(match (&lhs, &rhs) {
-            (Datum::String(text), Datum::String(part)) => Datum::Boolean(match op {
-                BinaryOp::StartsWith => text.starts_with(part.as_str()),
-                BinaryOp::EndsWith => text.ends_with(part.as_str()),
-                _ => text.contains(part.as_str()),
-            }),
-            _ => Datum::Null,
-        }),
+        BinaryOp::StartsWith | BinaryOp::EndsWith | BinaryOp::Contains => {
+            Ok(match (lhs.text(), rhs.text()) {
+                (Some(text), Some(part)) => Datum::Boolean(match op {
+                    BinaryOp::StartsWith => text.starts_with(part),
+                    BinaryOp::EndsWith => text.ends_with(part),
+                    _ => text.contains(part),
+                }),
+                _ => Datum::Null,
+            })
+        }
         BinaryOp::Add => add(limits, lhs, rhs),
         BinaryOp::Concat => match (lhs, rhs) {
             (Datum::Null, _) | (_, Datum::Null) => Ok(Datum::Null),
-            (Datum::String(a), Datum::String(b)) => joined(limits, a, &b),
             (lhs @ Datum::List(_), rhs @ Datum::List(_)) => extended(limits, op, lhs, rhs),
+            (lhs, rhs) if lhs.text().is_some() && rhs.text().is_some() => {
+                text_joined(limits, op, lhs, rhs)
+            }
             (lhs, rhs) => Err(type_error(format!(
                 "|| cannot join {} and {}",
                 lhs.type_phrase(),
@@ -1749,14 +1765,25 @@ fn add(limits: Limits, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
             limits.prepend(a, &mut b)?;
             Ok(Datum::List(b))
         }
-        (Datum::String(a), Datum::String(b)) => joined(limits, a, &b),
-        (Datum::String(a), b @ (Datum::Integer(_) | Datum::Float(_))) => {
-            joined(limits, a, &number_text(&b))
-        }
-        (a @ (Datum::Integer(_) | Datum::Float(_)), Datum::String(b)) => {
-            joined(limits, StringValue::from(number_text(&a)), &b)
+        (lhs, rhs) if lhs.text().is_some() || rhs.text().is_some() => {
+            text_joined(limits, BinaryOp::Add, lhs, rhs)
         }
         (lhs, rhs) => arithmetic(BinaryOp::Add, lhs, rhs),
+    }
+}
+
+fn text_joined(limits: Limits, op: BinaryOp, lhs: Datum, rhs: Datum) -> Result<Datum, Error> {
+    let number =
+        |value: &Datum| op == BinaryOp::Add && matches!(value, Datum::Integer(_) | Datum::Float(_));
+    match (lhs.into_text(), rhs.into_text()) {
+        (Ok(a), Ok(b)) => joined(limits, a, &b),
+        (Ok(a), Err(b)) if number(&b) => joined(limits, a, &number_text(&b)),
+        (Err(a), Ok(b)) if number(&a) => joined(limits, StringValue::from(number_text(&a)), &b),
+        (lhs, rhs) => arithmetic(
+            op,
+            lhs.map_or_else(identity, Datum::from),
+            rhs.map_or_else(identity, Datum::from),
+        ),
     }
 }
 

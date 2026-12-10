@@ -436,9 +436,7 @@ fn materialize<T: ReadTransaction>(
         .into_iter()
         .map(|row| {
             let moving = row.iter().fold(0, |bytes: usize, value| match value {
-                Datum::String(StringValue::Shared(text)) if Arc::strong_count(text) == 1 => {
-                    bytes.saturating_add(text.counted())
-                }
+                Datum::LongString(text) => bytes.saturating_add(text.moving()),
                 _ => bytes,
             });
             env.charge(
@@ -1196,7 +1194,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             Datum::Boolean(value) => Value::Boolean(value),
             Datum::Integer(value) => Value::Integer(value),
             Datum::Float(value) => Value::Float(value),
-            Datum::String(value) => Value::String(value.into_string()),
+            Datum::String(value) => Value::String(value),
+            Datum::LongString(value) => Value::String(StringValue::Shared(value).into_string()),
             Datum::Bytes(value) => Value::Bytes(
                 Arc::try_unwrap(value).map_or_else(|value| Vec::clone(&value), Counted::into_inner),
             ),

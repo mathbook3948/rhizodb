@@ -52,7 +52,7 @@ fn input(key: &str, value: &Datum) -> Result<Option<Input>, Error> {
         Datum::Null => return Ok(None),
         Datum::Integer(value) => Input::Integer(*value),
         Datum::Float(value) => Input::Float(*value),
-        Datum::String(value) => Input::Text(value.to_string()),
+        text if let Some(text) = text.text() => Input::Text(text.to_owned()),
         Datum::Temporal(value) => Input::Temporal(value.clone()),
         other => {
             return Err(Error::new(
@@ -101,17 +101,19 @@ impl<T: ReadTransaction> Env<'_, T> {
         let third = args.next().unwrap_or(Datum::Null);
         let value = match function {
             TemporalFunction::Construct(kind) => match &first {
-                Datum::String(text) => build::parsed(kind, text),
+                text if let Some(text) = text.text() => build::parsed(kind, text),
                 Datum::Map(_) => build::from_fields(kind, &fields(&first)?, &self.now.statement),
                 Datum::Temporal(value) => build::converted(kind, value, &self.now.statement),
                 _ => return Ok(Datum::Null),
             },
             TemporalFunction::Clock(kind, _) => match &first {
-                Datum::String(text) => return self.clock(function, kind, Some(text)),
+                text if let Some(text) = text.text() => {
+                    return self.clock(function, kind, Some(text));
+                }
                 _ => return Ok(Datum::Null),
             },
             TemporalFunction::Truncate(kind) => {
-                let (Datum::String(unit), Datum::Temporal(value)) = (&first, &second) else {
+                let (Some(unit), Datum::Temporal(value)) = (first.text(), &second) else {
                     return Ok(Datum::Null);
                 };
                 build::truncated(kind, unit, value, &fields(&third)?, &self.now.statement)
@@ -128,7 +130,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             },
             TemporalFunction::Duration => {
                 let duration = match &first {
-                    Datum::String(text) => build::parsed_duration(text),
+                    text if let Some(text) = text.text() => build::parsed_duration(text),
                     Datum::Map(_) => build::duration_from_fields(&fields(&first)?),
                     _ => return Ok(Datum::Null),
                 };

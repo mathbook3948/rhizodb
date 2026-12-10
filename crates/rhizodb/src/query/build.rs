@@ -1,3 +1,4 @@
+use std::convert::identity;
 use std::sync::Arc;
 
 use crate::error::Error;
@@ -39,12 +40,16 @@ pub(crate) fn built_in_steps(op: BinaryOp, lhs: &Datum, rhs: &Datum) -> bool {
         (BinaryOp::Add, Datum::List(items), other) | (BinaryOp::Add, other, Datum::List(items)) => {
             !other.is_null() && items.len() >= STEPPED_ITEMS
         }
-        (BinaryOp::Add | BinaryOp::Concat, Datum::String(a), Datum::String(b)) => {
-            (a.is_shared() || b.is_shared()) && a.len().saturating_add(b.len()) >= STEPPED_BYTES
-        }
-        (BinaryOp::Add, Datum::String(text), Datum::Integer(_) | Datum::Float(_))
-        | (BinaryOp::Add, Datum::Integer(_) | Datum::Float(_), Datum::String(text)) => {
-            text.is_shared() && text.len() >= STEPPED_BYTES
+        (BinaryOp::Add | BinaryOp::Concat, Datum::LongString(text), other)
+        | (BinaryOp::Add | BinaryOp::Concat, other, Datum::LongString(text)) => {
+            let other = match other {
+                Datum::Integer(_) | Datum::Float(_) if op == BinaryOp::Add => 0,
+                other => match other.text() {
+                    Some(other) => other.len(),
+                    None => return false,
+                },
+            };
+            text.len().saturating_add(other) >= STEPPED_BYTES
         }
         _ => false,
     }
@@ -92,14 +97,21 @@ impl<T: ReadTransaction> Env<'_, T> {
                 self.poured_list(&mut items, b)?;
                 Ok(Datum::measured_list(items, measure))
             }
-            (_, Datum::String(a), Datum::String(b)) => self.joined(a, &b),
-            (_, Datum::String(a), b @ (Datum::Integer(_) | Datum::Float(_))) => {
-                self.joined(a, &number_text(&b))
-            }
-            (_, a @ (Datum::Integer(_) | Datum::Float(_)), Datum::String(b)) => {
-                self.joined(StringValue::from(number_text(&a)), &b)
-            }
-            (op, lhs, rhs) => binary(self.limits, op, lhs, rhs),
+            (op, lhs, rhs) => match (lhs.into_text(), rhs.into_text()) {
+                (Ok(a), Ok(b)) => self.joined(a, &b),
+                (Ok(a), Err(b @ (Datum::Integer(_) | Datum::Float(_)))) => {
+                    self.joined(a, &number_text(&b))
+                }
+                (Err(a @ (Datum::Integer(_) | Datum::Float(_))), Ok(b)) => {
+                    self.joined(StringValue::from(number_text(&a)), &b)
+                }
+                (lhs, rhs) => binary(
+                    self.limits,
+                    op,
+                    lhs.map_or_else(identity, Datum::from),
+                    rhs.map_or_else(identity, Datum::from),
+                ),
+            },
         }
     }
 
@@ -157,12 +169,10 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// The bytes `start..end` of `text`, which is `text` itself when that is all of it.
     pub(crate) fn part(&self, text: StringValue, start: usize, end: usize) -> Result<Datum, Error> {
         if start == 0 && end == text.len() {
-            return Ok(Datum::String(text));
+            return Ok(Datum::from(text));
         }
         if end - start <= COPIED_BYTES {
-            return Ok(Datum::String(StringValue::Copied(
-                text[start..end].to_owned(),
-            )));
+            return Ok(Datum::String(text[start..end].to_owned()));
         }
         let mut part = String::new();
         self.write(&mut part, &text[start..end])?;

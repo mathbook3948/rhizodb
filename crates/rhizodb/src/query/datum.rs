@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::graph::Cell;
+use crate::graph::GraphError;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::result::Value;
@@ -18,6 +20,7 @@ use crate::value::PropertyValue;
 
 use super::shape::Shape;
 use super::string::Counted;
+use super::string::Shared;
 use super::string::StringValue;
 
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
@@ -27,7 +30,12 @@ pub(crate) enum Datum {
     Boolean(bool),
     Integer(i64),
     Float(f64),
-    String(StringValue),
+    /// A string no longer than [`COPIED_BYTES`](super::string::COPIED_BYTES), which each copy of the value copies.
+    String(String),
+    /// A longer string, whose text every copy of the value shares. Keeping it apart from
+    /// [`Datum::String`] lets every match on the value tell the two apart in the one branch on
+    /// its kind, so a short string costs no more to read than a plain `String`.
+    LongString(Shared),
     Bytes(Arc<Counted<Vec<u8>>>),
     List(Arc<Measured<Vec<Datum>>>),
     Map(Arc<Measured<BTreeMap<Arc<str>, Datum>>>),
@@ -168,7 +176,27 @@ impl Datum {
     /// The string `text`.
     #[inline]
     pub(crate) fn string(text: String) -> Self {
-        Datum::String(StringValue::from(text))
+        Datum::from(StringValue::from(text))
+    }
+
+    /// The text of a string, or `None` for any other value.
+    #[inline]
+    pub(crate) fn text(&self) -> Option<&str> {
+        match self {
+            Datum::String(text) => Some(text),
+            Datum::LongString(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The string the value is, or the value back when it is not a string.
+    #[inline]
+    pub(crate) fn into_text(self) -> Result<StringValue, Self> {
+        match self {
+            Datum::String(text) => Ok(StringValue::Copied(text)),
+            Datum::LongString(text) => Ok(StringValue::Shared(text)),
+            other => Err(other),
+        }
     }
 
     /// The byte string `bytes`.
@@ -188,6 +216,29 @@ impl Datum {
     /// The name of the value's type after its indefinite article, as error messages give it.
     pub(crate) fn type_phrase(&self) -> String {
         Shape::of(self).map_or_else(|| "a null".to_owned(), Shape::phrase)
+    }
+}
+
+impl From<StringValue> for Datum {
+    #[inline]
+    fn from(text: StringValue) -> Self {
+        match text {
+            StringValue::Copied(text) => Datum::String(text),
+            StringValue::Shared(text) => Datum::LongString(text),
+        }
+    }
+}
+
+impl Datum {
+    /// The value the stored cell `cell` holds, copied once out of the store.
+    pub(crate) fn of_cell(cell: Cell<'_>) -> Result<Self, GraphError> {
+        Ok(match cell {
+            Cell::Bool(value) => Datum::Boolean(value),
+            Cell::Int(value) => Datum::Integer(value),
+            Cell::Float(value) => Datum::Float(value),
+            Cell::Str(value) => Datum::from(StringValue::from(value.to_str()?)),
+            other => Datum::from(other.to_value()?),
+        })
     }
 }
 
@@ -392,10 +443,10 @@ fn item_size(measure: Measure) -> Size {
 
 fn measure(value: &Datum, levels: usize) -> Result<Measure, Error> {
     let measure = match value {
-        Datum::String(text) => Measure {
+        Datum::String(_) | Datum::LongString(_) => Measure {
             size: Size {
                 items: 0,
-                bytes: text.len(),
+                bytes: value.text().map_or(0, str::len),
             },
             depth: 0,
         },
@@ -583,7 +634,10 @@ pub(crate) fn to_property(value: &Datum) -> Result<Option<PropertyValue>, Error>
 /// [`to_property`] of an owned value, which keeps a string's buffer.
 pub(crate) fn into_property(value: Datum) -> Result<Option<PropertyValue>, Error> {
     match value {
-        Datum::String(value) => Ok(Some(PropertyValue::String(value.into_string()))),
+        Datum::String(value) => Ok(Some(PropertyValue::String(value))),
+        Datum::LongString(value) => Ok(Some(PropertyValue::String(
+            StringValue::Shared(value).into_string(),
+        ))),
         other => to_property(&other),
     }
 }
@@ -593,7 +647,8 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         Datum::Boolean(value) => Ok(PropertyValue::Boolean(*value)),
         Datum::Integer(value) => Ok(PropertyValue::Integer(*value)),
         Datum::Float(value) => Ok(PropertyValue::Float(*value)),
-        Datum::String(value) => Ok(PropertyValue::String(value.to_string())),
+        Datum::String(value) => Ok(PropertyValue::String(value.clone())),
+        Datum::LongString(value) => Ok(PropertyValue::String(value.to_string())),
         Datum::Bytes(value) => Ok(PropertyValue::Bytes(Vec::clone(value))),
         Datum::Temporal(value) => Ok(PropertyValue::Temporal(value.clone())),
         Datum::List(items) => {
@@ -822,8 +877,9 @@ pub(crate) enum Holder {
 #[inline]
 pub(crate) fn heap_bytes(value: &Datum, holder: Holder) -> usize {
     match value {
-        Datum::String(StringValue::Shared(text)) if holder != Holder::Result && text.hold() => 0,
         Datum::String(text) => text.len(),
+        Datum::LongString(text) if holder != Holder::Result && text.hold() => 0,
+        Datum::LongString(text) => text.len(),
         Datum::Bytes(bytes) if holder != Holder::Result && bytes.hold() => 0,
         Datum::Bytes(bytes) => bytes.len(),
         Datum::Path(path) => (path.nodes.len() + path.relationships.len())

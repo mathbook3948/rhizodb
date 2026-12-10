@@ -9,17 +9,29 @@ use std::sync::OnceLock;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
+use triomphe::HeaderSlice;
+
 use super::datum::Datum;
 
-/// The longest string a query copies rather than shares. Sharing takes an allocation of its own,
-/// which costs more than copying a string this short.
-pub(crate) const COPIED_BYTES: usize = 64;
+/// The longest string a query copies rather than shares. A shared string carries a header in
+/// front of its text, and up to this length the allocator serves that larger block slower than
+/// it copies the string, so a string read once and dropped would cost more shared.
+pub(crate) const COPIED_BYTES: usize = 8 << 10;
 
 /// A string value while a query runs. A string longer than [`COPIED_BYTES`] is shared, so
 /// copying any string value costs no more than copying that many bytes.
 pub(crate) enum StringValue {
     Copied(String),
-    Shared(Arc<Counted<String>>),
+    Shared(Shared),
+}
+
+/// The text of a long string, which every copy of the value shares, with what counts it.
+#[derive(Clone)]
+pub(crate) enum Shared {
+    /// Text read from the store, copied once into the allocation that also counts it.
+    Read(triomphe::Arc<HeaderSlice<Counter, str>>),
+    /// Text a query built, which keeps the buffer it was built in.
+    Built(Arc<Counted<String>>),
 }
 
 impl StringValue {
@@ -27,15 +39,8 @@ impl StringValue {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             StringValue::Copied(text) => text,
-            StringValue::Shared(text) => text,
+            StringValue::Shared(text) => text.as_str(),
         }
-    }
-
-    /// Whether copies of the value share its text, which only a string longer than
-    /// [`COPIED_BYTES`] does.
-    #[inline]
-    pub(crate) fn is_shared(&self) -> bool {
-        matches!(self, StringValue::Shared(_))
     }
 
     /// The text to append to, or the value back when something else still holds the text.
@@ -43,9 +48,10 @@ impl StringValue {
     pub(crate) fn into_growable(self) -> Result<String, Self> {
         match self {
             StringValue::Copied(text) => Ok(text),
-            StringValue::Shared(text) => Arc::try_unwrap(text)
+            StringValue::Shared(Shared::Built(text)) => Arc::try_unwrap(text)
                 .map(Counted::into_inner)
-                .map_err(StringValue::Shared),
+                .map_err(|text| StringValue::Shared(Shared::Built(text))),
+            read @ StringValue::Shared(Shared::Read(_)) => Err(read),
         }
     }
 
@@ -58,13 +64,57 @@ impl StringValue {
     }
 }
 
-impl Clone for StringValue {
+impl Shared {
     #[inline]
-    fn clone(&self) -> Self {
+    pub(crate) fn as_str(&self) -> &str {
         match self {
-            StringValue::Copied(text) => StringValue::Copied(text.as_str().to_owned()),
-            StringValue::Shared(text) => StringValue::Shared(Arc::clone(text)),
+            Shared::Read(text) => &text.slice,
+            Shared::Built(text) => &text.value,
         }
+    }
+
+    #[inline]
+    fn counter(&self) -> &Counter {
+        match self {
+            Shared::Read(text) => &text.header,
+            Shared::Built(text) => &text.counter,
+        }
+    }
+
+    /// Counts the text as [`Counter::hold`] does.
+    #[inline]
+    pub(crate) fn hold(&self) -> bool {
+        self.counter().hold()
+    }
+
+    /// The bytes the result takes over from a ledger rather than copies, which only a built text
+    /// that one value alone holds has.
+    pub(crate) fn moving(&self) -> usize {
+        match self {
+            Shared::Built(text) if Arc::strong_count(text) == 1 => text.counter.counted(),
+            _ => 0,
+        }
+    }
+}
+
+impl Deref for Shared {
+    type Target = str;
+
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for Shared {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl fmt::Debug for Shared {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.as_str().fmt(f)
     }
 }
 
@@ -74,7 +124,7 @@ impl From<String> for StringValue {
         if text.len() <= COPIED_BYTES {
             StringValue::Copied(text)
         } else {
-            shared(text)
+            built(text)
         }
     }
 }
@@ -85,14 +135,22 @@ impl From<&str> for StringValue {
         if text.len() <= COPIED_BYTES {
             StringValue::Copied(text.to_owned())
         } else {
-            shared(text.to_owned())
+            read(text)
         }
     }
 }
 
 #[inline(never)]
-fn shared(text: String) -> StringValue {
-    StringValue::Shared(Arc::new(Counted::new(text)))
+fn built(text: String) -> StringValue {
+    StringValue::Shared(Shared::Built(Arc::new(Counted::new(text))))
+}
+
+#[inline(never)]
+fn read(text: &str) -> StringValue {
+    StringValue::Shared(Shared::Read(triomphe::Arc::from_header_and_str(
+        Counter::new(text.len()),
+        text,
+    )))
 }
 
 impl Deref for StringValue {
@@ -101,24 +159,6 @@ impl Deref for StringValue {
     #[inline]
     fn deref(&self) -> &str {
         self.as_str()
-    }
-}
-
-impl PartialEq for StringValue {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl fmt::Display for StringValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.as_str().fmt(f)
-    }
-}
-
-impl fmt::Debug for StringValue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.as_str().fmt(f)
     }
 }
 
@@ -153,12 +193,8 @@ impl Ledger {
         let elsewhere = Arc::new(Ledger::default());
         for value in parameters {
             match value {
-                Datum::String(StringValue::Shared(text)) => {
-                    let _ = text.ledger.set(Arc::clone(&elsewhere));
-                }
-                Datum::Bytes(bytes) => {
-                    let _ = bytes.ledger.set(Arc::clone(&elsewhere));
-                }
+                Datum::LongString(text) => text.counter().exempt(&elsewhere),
+                Datum::Bytes(bytes) => bytes.counter.exempt(&elsewhere),
                 _ => {}
             }
         }
@@ -197,24 +233,24 @@ impl Bytes for Vec<u8> {
     }
 }
 
-/// The text of a shared string or the bytes of a byte string, with the [`Ledger`] that counts
-/// it once a row holding it was counted, which stops counting it as it drops.
-pub(crate) struct Counted<T: Bytes> {
-    value: T,
+/// The bytes of a shared string or byte string, with the [`Ledger`] that counts them once a
+/// row holding the value was counted, which stops counting them as the counter drops.
+pub(crate) struct Counter {
     ledger: OnceLock<Arc<Ledger>>,
+    bytes: usize,
 }
 
-impl<T: Bytes> Counted<T> {
-    #[inline]
-    pub(crate) fn new(value: T) -> Self {
+impl Counter {
+    fn new(bytes: usize) -> Self {
         Self {
-            value,
             ledger: OnceLock::new(),
+            bytes,
         }
     }
 
-    /// Counts the value in the [`Ledger`] this thread entered unless a ledger counts it already,
-    /// and says whether a ledger counts it, which none does on a thread that entered none.
+    /// Counts the bytes in the [`Ledger`] this thread entered unless a ledger counts them
+    /// already, and says whether a ledger counts them, which none does on a thread that entered
+    /// none.
     #[inline]
     pub(crate) fn hold(&self) -> bool {
         self.ledger.get().is_some() || self.count()
@@ -225,7 +261,7 @@ impl<T: Bytes> Counted<T> {
         ENTERED.with_borrow(|entered| match entered {
             Some(ledger) => {
                 if self.ledger.set(Arc::clone(ledger)).is_ok() {
-                    ledger.live.fetch_add(self.value.bytes(), Relaxed);
+                    ledger.live.fetch_add(self.bytes, Relaxed);
                 }
                 true
             }
@@ -233,30 +269,55 @@ impl<T: Bytes> Counted<T> {
         })
     }
 
-    /// The bytes a ledger counts for the value.
-    pub(crate) fn counted(&self) -> usize {
+    fn counted(&self) -> usize {
         if self.ledger.get().is_some() {
-            self.value.bytes()
+            self.bytes
         } else {
             0
         }
     }
 
-    /// The value, which no ledger counts once taken out.
-    pub(crate) fn into_inner(mut self) -> T {
+    fn exempt(&self, elsewhere: &Arc<Ledger>) {
+        let _ = self.ledger.set(Arc::clone(elsewhere));
+    }
+
+    fn release(&mut self) {
         if let Some(ledger) = self.ledger.take() {
-            ledger.live.fetch_sub(self.value.bytes(), Relaxed);
+            ledger.live.fetch_sub(self.bytes, Relaxed);
         }
-        std::mem::take(&mut self.value)
     }
 }
 
-impl<T: Bytes> Drop for Counted<T> {
+impl Drop for Counter {
     #[inline]
     fn drop(&mut self) {
-        if let Some(ledger) = self.ledger.get() {
-            ledger.live.fetch_sub(self.value.bytes(), Relaxed);
-        }
+        self.release();
+    }
+}
+
+/// A built string or a byte string, with the [`Counter`] of its bytes.
+pub(crate) struct Counted<T: Bytes> {
+    value: T,
+    counter: Counter,
+}
+
+impl<T: Bytes> Counted<T> {
+    #[inline]
+    pub(crate) fn new(value: T) -> Self {
+        let counter = Counter::new(value.bytes());
+        Self { value, counter }
+    }
+
+    /// Counts the value as [`Counter::hold`] does.
+    #[inline]
+    pub(crate) fn hold(&self) -> bool {
+        self.counter.hold()
+    }
+
+    /// The value, which no ledger counts once taken out.
+    pub(crate) fn into_inner(mut self) -> T {
+        self.counter.release();
+        self.value
     }
 }
 
@@ -300,3 +361,7 @@ impl<T: Bytes + fmt::Debug> fmt::Debug for Counted<T> {
         self.value.fmt(f)
     }
 }
+
+#[cfg(test)]
+#[path = "string.test.rs"]
+mod tests;

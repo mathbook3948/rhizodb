@@ -109,9 +109,9 @@ pub(crate) enum Probe<'a> {
 impl Probe<'_> {
     fn matches(&self, held: &Datum) -> bool {
         match self {
-            Probe::Text(text) => {
-                matches!(held, Datum::String(held) if held.as_bytes() == text.bytes())
-            }
+            Probe::Text(text) => held
+                .text()
+                .is_some_and(|held| held.as_bytes() == text.bytes()),
             Probe::Value(value) => order(held, value) == Ordering::Equal,
         }
     }
@@ -225,6 +225,7 @@ fn hash_value(value: &Datum, hasher: &mut impl Hasher) -> bool {
         Datum::Integer(value) => (2u8, value).hash(hasher),
         Datum::Float(value) => float(*value, hasher),
         Datum::String(value) => hash_text(value.as_bytes(), hasher),
+        Datum::LongString(value) => hash_text(value.as_bytes(), hasher),
         Datum::Bytes(value) => (4u8, value).hash(hasher),
         Datum::Node(id) => (5u8, id.0).hash(hasher),
         Datum::Relationship(id) => (6u8, id.0).hash(hasher),
