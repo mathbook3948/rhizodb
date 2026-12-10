@@ -1125,13 +1125,75 @@ pub(crate) type HeldRecords<'a> = Vec<(usize, Cow<'a, [u8]>)>;
 
 #[derive(Clone, Debug)]
 enum Held {
-    Records(Vec<(u8, Box<[u8]>)>),
+    Records(Box<Records>),
     Stored { chunk: Box<[u8]>, kept: u32 },
 }
 
 impl Default for Held {
     fn default() -> Self {
-        Held::Records(Vec::new())
+        Held::Records(Box::default())
+    }
+}
+
+/// The records of a decoded chunk, in one buffer, each at the range of its slot. A record put
+/// again over a longer one leaves the old bytes behind, and the buffer is packed again once
+/// such bytes outnumber the records' own.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Records {
+    buffer: Vec<u8>,
+    present: u32,
+    at: [(u32, u32); CHUNK_SLOTS],
+    live: usize,
+}
+
+impl Records {
+    fn get(&self, slot: usize) -> Option<&[u8]> {
+        (self.present & (1 << slot) != 0).then(|| {
+            let (start, end) = self.at[slot];
+            &self.buffer[start as usize..end as usize]
+        })
+    }
+
+    fn is_empty(&self) -> bool {
+        self.present == 0
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (usize, &[u8])> {
+        (0..CHUNK_SLOTS).filter_map(|slot| self.get(slot).map(|record| (slot, record)))
+    }
+
+    fn put(&mut self, slot: usize, record: Option<&[u8]>) {
+        let before = self.get(slot).map_or(0, <[u8]>::len);
+        self.live -= before;
+        self.present &= !(1 << slot);
+        if let Some(record) = record {
+            let start = match before >= record.len() {
+                true => self.at[slot].0 as usize,
+                false => {
+                    self.buffer.extend_from_slice(record);
+                    self.buffer.len() - record.len()
+                }
+            };
+            self.buffer[start..start + record.len()].copy_from_slice(record);
+            self.at[slot] = (start as u32, (start + record.len()) as u32);
+            self.present |= 1 << slot;
+            self.live += record.len();
+        }
+        if self.buffer.len() > 2 * self.live {
+            self.pack();
+        }
+    }
+
+    fn pack(&mut self) {
+        let mut buffer = Vec::with_capacity(self.live);
+        for slot in 0..CHUNK_SLOTS {
+            if let Some(record) = self.get(slot) {
+                let start = buffer.len();
+                buffer.extend_from_slice(record);
+                self.at[slot] = (start as u32, buffer.len() as u32);
+            }
+        }
+        self.buffer = buffer;
     }
 }
 
@@ -1139,16 +1201,14 @@ impl ChunkEdit {
     /// The chunk stored under `key`, checked against its checksum and read whole, with its
     /// records decoded, for a transaction about to put a record into it.
     pub(crate) fn load_records(key: &[u8], bytes: &[u8]) -> Result<Self, GraphError> {
-        let mut records = Vec::new();
-        let mut held = 0;
+        let mut records = Box::<Records>::default();
         for entry in ChunkRef::parse(key, bytes)?.entries() {
             let (slot, record) = entry?;
-            held += record.len();
-            records.push((slot as u8, record.into_boxed_slice()));
+            records.put(slot, Some(&record));
         }
         Ok(Self {
+            bytes: records.live,
             held: Held::Records(records),
-            bytes: held,
         })
     }
 
@@ -1188,10 +1248,7 @@ impl ChunkEdit {
     /// The record in `slot`, if it holds one.
     pub(crate) fn get(&self, slot: usize) -> Result<Option<Cow<'_, [u8]>>, GraphError> {
         match &self.held {
-            Held::Records(records) => Ok(records
-                .binary_search_by_key(&slot, |(held, _)| usize::from(*held))
-                .ok()
-                .map(|at| Cow::Borrowed(records[at].1.as_ref()))),
+            Held::Records(records) => Ok(records.get(slot).map(Cow::Borrowed)),
             Held::Stored { chunk, kept } => match kept & (1 << slot) {
                 0 => Ok(None),
                 _ => Ok(ChunkRef::unsealed(chunk)?.get(slot)?.map(Cow::Owned)),
@@ -1209,40 +1266,22 @@ impl ChunkEdit {
         let Held::Records(records) = &mut self.held else {
             return Err(GraphError::Corrupt("a relationship chunk edit vanished"));
         };
-        let bytes = &mut self.bytes;
-        match (
-            records.binary_search_by_key(&slot, |(held, _)| usize::from(*held)),
-            record,
-        ) {
-            (Ok(at), Some(record)) => {
-                *bytes = *bytes - records[at].1.len() + record.len();
-                records[at].1 = Box::from(record);
-            }
-            (Ok(at), None) => {
-                *bytes -= records.remove(at).1.len();
-            }
-            (Err(at), Some(record)) => {
-                *bytes += record.len();
-                records.insert(at, (slot as u8, Box::from(record)));
-            }
-            (Err(_), None) => {}
-        }
+        records.put(slot, record);
+        self.bytes = records.live;
         Ok(())
     }
 
     fn decode(&mut self) -> Result<(), GraphError> {
         if let Held::Stored { chunk, kept } = &self.held {
-            let mut records = Vec::new();
-            let mut bytes = 0;
+            let mut records = Box::<Records>::default();
             for entry in ChunkRef::unsealed(chunk)?.entries() {
                 let (slot, record) = entry?;
                 if kept & (1 << slot) != 0 {
-                    bytes += record.len();
-                    records.push((slot as u8, record.into_boxed_slice()));
+                    records.put(slot, Some(&record));
                 }
             }
+            self.bytes = records.live;
             self.held = Held::Records(records);
-            self.bytes = bytes;
         }
         Ok(())
     }
@@ -1252,7 +1291,7 @@ impl ChunkEdit {
         match &self.held {
             Held::Records(records) => Ok(records
                 .iter()
-                .map(|(slot, record)| (usize::from(*slot), Cow::Borrowed(record.as_ref())))
+                .map(|(slot, record)| (slot, Cow::Borrowed(record)))
                 .collect()),
             Held::Stored { chunk, kept } => ChunkRef::unsealed(chunk)?
                 .entries()
@@ -1279,9 +1318,9 @@ impl ChunkEdit {
             return Ok(None);
         }
         let mut present = 0u32;
-        let mut ends = Vec::with_capacity(records.len());
+        let mut ends = Vec::with_capacity(records.present.count_ones() as usize);
         let mut properties: Vec<Property<'_>> = Vec::new();
-        for (slot, record) in records {
+        for (slot, record) in records.iter() {
             present |= 1 << slot;
             let mut reader = Reader::new(record);
             ends.push([
@@ -1296,7 +1335,7 @@ impl ChunkEdit {
                 let value = &record[start..record.len() - reader.remaining()];
                 properties.push(Property {
                     key,
-                    slot: *slot,
+                    slot: slot as u8,
                     integer,
                     value,
                 });

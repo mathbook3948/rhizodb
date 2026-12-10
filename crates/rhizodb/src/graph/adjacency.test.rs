@@ -464,10 +464,10 @@ fn fetch_from(
 
 fn lays_out_as_slot_by_slot(edit: &SegmentEdit, stored: &BTreeMap<Vec<u8>, Vec<u8>>) {
     let fetch = fetch_from(stored);
-    for kept in [edit.kept_deltas(), BTreeSet::new()] {
+    for kept in [edit.kept_deltas(), SlotSet::default()] {
         assert_eq!(
-            edit.lay_out_again(&ID, &kept, &fetch).ok(),
-            edit.laid_out_slot_by_slot(&ID, &kept, &fetch).ok(),
+            edit.lay_out_again(&ID, kept, &fetch).ok(),
+            edit.laid_out_slot_by_slot(&ID, kept, &fetch).ok(),
             "a segment laid out through one buffer differs from one laid out slot by slot"
         );
     }
