@@ -20,7 +20,7 @@ impl Packed {
         if self.rows == 0 {
             self.width = width;
         }
-        debug_assert_eq!(width, self.width, "packed rows are all as wide");
+        assert_eq!(width, self.width, "packed rows are all as wide");
         self.rows += 1;
         self.rows - 1
     }

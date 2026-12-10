@@ -148,8 +148,10 @@ impl Sorted {
             self.slots = row.len();
             let row = self.rows.push(row.into_iter().chain(self.keys.drain(..)));
             self.ranks.push(Held { position, row });
-            let (rows, slots) = (&self.rows, self.slots);
-            sift_up(&mut self.ranks, |a, b| compare(order_by, rows, slots, a, b));
+            if self.limit.is_some() {
+                let (rows, slots) = (&self.rows, self.slots);
+                sift_up(&mut self.ranks, |a, b| compare(order_by, rows, slots, a, b));
+            }
         } else if let Some(&last) = self.ranks.first() {
             let (last_row, last_keys) = self.rows.row(last.row).split_at(self.slots);
             if rank(

@@ -1,7 +1,17 @@
 use proptest::prelude::*;
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use super::*;
 use crate::graph::NodeId;
+use crate::temporal::Date;
+use crate::temporal::DateTime;
+use crate::temporal::Duration;
+use crate::temporal::LocalDateTime;
+use crate::temporal::LocalTime;
+use crate::temporal::Temporal;
+use crate::temporal::Time;
 use crate::test_scale;
 
 const FLOATS: [f64; 14] = [
@@ -33,10 +43,42 @@ fn datum() -> impl Strategy<Value = Datum> {
             .prop_map(|text| Datum::string(text.to_owned())),
         prop::sample::select(vec![vec![], vec![0u8], vec![1u8]]).prop_map(Datum::bytes),
         (0u64..3).prop_map(|id| Datum::Node(NodeId(id))),
+        temporal().prop_map(Datum::Temporal),
     ];
     leaf.prop_recursive(2, 6, 3, |inner| {
-        prop::collection::vec(inner, 0..3).prop_map(Datum::list)
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..3).prop_map(Datum::list),
+            prop::collection::btree_map(
+                prop::sample::select(vec!["a", "b"]).prop_map(Arc::<str>::from),
+                inner,
+                0..3
+            )
+            .prop_map(|entries: BTreeMap<Arc<str>, Datum>| Datum::map(entries)),
+        ]
     })
+}
+
+fn temporal() -> impl Strategy<Value = Temporal> {
+    let local = |hour: u32| {
+        LocalDateTime::new(
+            Date::from_ymd(2024, 3, 1).unwrap(),
+            LocalTime::from_hms_nano(hour, 0, 0, 0).unwrap(),
+        )
+    };
+    prop_oneof![
+        (0u32..2)
+            .prop_map(|hour| Temporal::LocalTime(LocalTime::from_hms_nano(hour, 0, 0, 0).unwrap())),
+        (0u32..2, prop::sample::select(vec![0, 3600])).prop_map(|(hour, offset)| Temporal::Time(
+            Time::new(LocalTime::from_hms_nano(hour, 0, 0, 0).unwrap(), offset).unwrap()
+        )),
+        (0u32..2, prop::sample::select(vec![0, 3600])).prop_map(move |(hour, offset)| {
+            Temporal::DateTime(DateTime::with_offset(local(hour), offset).unwrap())
+        }),
+        (0u32..2).prop_map(move |hour| {
+            Temporal::DateTime(DateTime::in_zone(local(hour), "Europe/Paris").unwrap())
+        }),
+        (0i64..2).prop_map(|seconds| Temporal::Duration(Duration::new(0, 0, seconds, 0).unwrap())),
+    ]
 }
 
 fn row() -> impl Strategy<Value = Vec<Datum>> {
@@ -54,7 +96,7 @@ fn equal_integers_and_floats_share_a_hash() {
     ] {
         assert_eq!(
             hash(&state, &[Datum::Integer(integer)]),
-            hash(&state, &[Datum::Float(float)])
+            hash(&state, &[Datum::Float(float)]),
         );
     }
     assert_eq!(

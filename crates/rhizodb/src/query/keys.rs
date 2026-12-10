@@ -23,8 +23,8 @@ const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
 
 /// Rows of values of one width, each kept once up to equivalence, which [`order`] decides, and
 /// numbered in the order they were added. The rows are [`Packed`], so holding one costs no
-/// allocation of its own: rows of scalars are found by a hash that equivalent values share, and
-/// every other row, or one whose hash a different row took first, in order.
+/// allocation of its own. A row is found by a hash that equivalent values share, and a row whose
+/// hash a different row took first is also kept in order, which a seeded 64-bit hash makes rare.
 #[derive(Debug, Default)]
 pub(crate) struct KeyIndex {
     state: Seed,
@@ -131,14 +131,10 @@ impl KeyIndex {
     /// The number of the row equivalent to `key`.
     pub(crate) fn get(&self, key: &[Datum]) -> Option<usize> {
         let mut hasher = self.state.build_hasher();
-        if key.iter().all(|value| hash_value(value, &mut hasher)) {
-            let position = *self.hashed.get(&hasher.finish())?;
-            if equivalent(self.row(position), key) {
-                return Some(position);
-            }
-        }
-        if self.ordered.is_empty() {
-            return None;
+        key.iter().for_each(|value| hash_value(value, &mut hasher));
+        let position = *self.hashed.get(&hasher.finish())?;
+        if equivalent(self.rows.row(position), key) {
+            return Some(position);
         }
         self.ordered.get(&Key(key.to_vec())).copied()
     }
@@ -146,26 +142,23 @@ impl KeyIndex {
     /// The number of the row equivalent to `probe`.
     pub(crate) fn probe(&self, probe: &[Probe<'_>]) -> Result<Option<usize>, Error> {
         let mut hasher = self.state.build_hasher();
-        let hashed = probe.iter().all(|value| match value {
-            Probe::Text(text) => {
-                hash_text(text.bytes(), &mut hasher);
-                true
+        for value in probe {
+            match value {
+                Probe::Text(text) => hash_text(text.bytes(), &mut hasher),
+                Probe::Value(value) => hash_value(value, &mut hasher),
             }
-            Probe::Value(value) => hash_value(value, &mut hasher),
-        });
-        if hashed {
-            let Some(&position) = self.hashed.get(&hasher.finish()) else {
-                return Ok(None);
-            };
-            let row = self.row(position);
-            if row.len() == probe.len()
-                && row
-                    .iter()
-                    .zip(probe)
-                    .all(|(held, value)| value.matches(held))
-            {
-                return Ok(Some(position));
-            }
+        }
+        let Some(&position) = self.hashed.get(&hasher.finish()) else {
+            return Ok(None);
+        };
+        let row = self.rows.row(position);
+        if row.len() == probe.len()
+            && row
+                .iter()
+                .zip(probe)
+                .all(|(held, value)| value.matches(held))
+        {
+            return Ok(Some(position));
         }
         if self.ordered.is_empty() {
             return Ok(None);
@@ -180,12 +173,14 @@ impl KeyIndex {
         let position = self.rows.push(key);
         let row = self.rows.row(position);
         let mut hasher = self.state.build_hasher();
-        if row.iter().all(|value| hash_value(value, &mut hasher))
-            && let Entry::Vacant(free) = self.hashed.entry(hasher.finish())
-        {
-            free.insert(position);
-        } else {
-            self.ordered.insert(Key(row.to_vec()), position);
+        row.iter().for_each(|value| hash_value(value, &mut hasher));
+        match self.hashed.entry(hasher.finish()) {
+            Entry::Vacant(free) => {
+                free.insert(position);
+            }
+            Entry::Occupied(_) => {
+                self.ordered.insert(Key(row.to_vec()), position);
+            }
         }
         position
     }
@@ -243,7 +238,7 @@ fn hash_text(bytes: &[u8], hasher: &mut impl Hasher) {
     hasher.write_u8(0xff);
 }
 
-fn hash_value(value: &Datum, hasher: &mut impl Hasher) -> bool {
+fn hash_value(value: &Datum, hasher: &mut impl Hasher) {
     match value {
         Datum::Null => 0u8.hash(hasher),
         Datum::Boolean(value) => (1u8, value).hash(hasher),
@@ -254,17 +249,30 @@ fn hash_value(value: &Datum, hasher: &mut impl Hasher) -> bool {
         Datum::Bytes(value) => (4u8, value).hash(hasher),
         Datum::Node(id) => (5u8, id.0).hash(hasher),
         Datum::Relationship(id) => (6u8, id.0).hash(hasher),
-        Datum::List(_) | Datum::Map(_) | Datum::Path(_) | Datum::Temporal(_) => return false,
+        Datum::List(items) => {
+            (9u8, items.len()).hash(hasher);
+            items.iter().for_each(|item| hash_value(item, hasher));
+        }
+        Datum::Map(entries) => {
+            (10u8, entries.len()).hash(hasher);
+            for (key, value) in entries.iter() {
+                hash_text(key.as_bytes(), hasher);
+                hash_value(value, hasher);
+            }
+        }
+        Datum::Path(path) => (11u8, &path.nodes, &path.relationships).hash(hasher),
+        Datum::Temporal(value) => {
+            12u8.hash(hasher);
+            value.hash_order(hasher);
+        }
     }
-    true
 }
 
 #[cfg(test)]
-fn hash(state: &Seed, key: &[Datum]) -> Option<u64> {
+fn hash(state: &Seed, key: &[Datum]) -> u64 {
     let mut hasher = state.build_hasher();
-    key.iter()
-        .all(|value| hash_value(value, &mut hasher))
-        .then(|| hasher.finish())
+    key.iter().for_each(|value| hash_value(value, &mut hasher));
+    hasher.finish()
 }
 
 fn float(value: f64, hasher: &mut impl Hasher) {
