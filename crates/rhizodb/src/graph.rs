@@ -2279,11 +2279,12 @@ impl<T: ReadTransaction> GraphTx<T> {
         found: &mut impl FoundAdjacent,
     ) -> Result<(), GraphError> {
         if direction != Direction::Incoming {
-            self.visit_adjacency(reader, (Side::Outgoing, node), rel_type, None, found)?;
+            self.visit_adjacency::<false>(reader, (Side::Outgoing, node), rel_type, found)?;
         }
-        if direction != Direction::Outgoing {
-            let skip = (direction == Direction::Both).then_some(node);
-            self.visit_adjacency(reader, (Side::Incoming, node), rel_type, skip, found)?;
+        if direction == Direction::Both {
+            self.visit_adjacency::<true>(reader, (Side::Incoming, node), rel_type, found)?;
+        } else if direction == Direction::Incoming {
+            self.visit_adjacency::<false>(reader, (Side::Incoming, node), rel_type, found)?;
         }
         Ok(())
     }
@@ -2354,12 +2355,11 @@ impl<T: ReadTransaction> GraphTx<T> {
         }
     }
 
-    fn visit_adjacency(
+    fn visit_adjacency<const SKIPS_SELF: bool>(
         &self,
         reader: &mut AdjacencyReader,
         (side, node): (Side, NodeId),
         rel_type: Option<Token<RelationshipType>>,
-        skip: Option<NodeId>,
         found: &mut impl FoundAdjacent,
     ) -> Result<(), GraphError> {
         let (first, position) = adjacency::locate(side, node, 0);
@@ -2368,7 +2368,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 rel_type: rel_type.id(),
                 ..first
             };
-            return self.visit_typed_adjacency(reader, &id, (position, skip), found);
+            return self.visit_typed_adjacency::<SKIPS_SELF>(reader, &id, (position, node), found);
         }
         let last = SegmentId {
             rel_type: u32::MAX,
@@ -2394,14 +2394,14 @@ impl<T: ReadTransaction> GraphTx<T> {
                     .is_none_or(|(held, _)| *held != id.rel_type)
                 {
                     if let Some((held, read)) = current.take() {
-                        read.finish(&mut Typed::of(held, skip, found))?;
+                        read.finish(&mut Typed::<_, SKIPS_SELF>::of(held, node, found))?;
                     }
                     while let Some((edit_id, edit)) =
                         edits.next_if(|(edit_id, _)| edit_id.rel_type <= id.rel_type)
                     {
                         edit.visit(
                             position,
-                            &mut Typed::of(edit_id.rel_type, skip, found),
+                            &mut Typed::<_, SKIPS_SELF>::of(edit_id.rel_type, node, found),
                             &fetch,
                         )?;
                         if edit_id.rel_type == id.rel_type {
@@ -2416,37 +2416,33 @@ impl<T: ReadTransaction> GraphTx<T> {
                         entry,
                         position,
                         (key, value, verified),
-                        &mut Typed::of(*held, skip, found),
+                        &mut Typed::<_, SKIPS_SELF>::of(*held, node, found),
                     ),
                     None => Ok(()),
                 }
             },
         )?;
         if let Some((held, read)) = current {
-            read.finish(&mut Typed::of(held, skip, found))?;
+            read.finish(&mut Typed::<_, SKIPS_SELF>::of(held, node, found))?;
         }
         for (edit_id, edit) in edits {
             edit.visit(
                 position,
-                &mut Typed::of(edit_id.rel_type, skip, found),
+                &mut Typed::<_, SKIPS_SELF>::of(edit_id.rel_type, node, found),
                 &fetch,
             )?;
         }
         Ok(())
     }
 
-    fn visit_typed_adjacency(
+    fn visit_typed_adjacency<const SKIPS_SELF: bool>(
         &self,
         reader: &mut AdjacencyReader,
         id: &SegmentId,
-        (position, skip): (usize, Option<NodeId>),
+        (position, node): (usize, NodeId),
         found: &mut impl FoundAdjacent,
     ) -> Result<(), GraphError> {
-        let mut found = Typed {
-            rel_type: id.rel_type,
-            skip,
-            found,
-        };
+        let mut found = Typed::<_, SKIPS_SELF>::of(id.rel_type, node, found);
         if let Some(edit) = self.adjacency.get(id) {
             return edit.visit(position, &mut found, &|key| {
                 fetch_adjacency(&self.transaction, key)
@@ -3480,25 +3476,26 @@ fn adjacency_edit<'a>(
     })
 }
 
-struct Typed<'a, F> {
+struct Typed<'a, F, const SKIPS_SELF: bool> {
     rel_type: u32,
-    skip: Option<NodeId>,
+    node: NodeId,
     found: &'a mut F,
 }
 
-impl<'a, F> Typed<'a, F> {
-    fn of(rel_type: u32, skip: Option<NodeId>, found: &'a mut F) -> Self {
+impl<'a, F, const SKIPS_SELF: bool> Typed<'a, F, SKIPS_SELF> {
+    fn of(rel_type: u32, node: NodeId, found: &'a mut F) -> Self {
         Self {
             rel_type,
-            skip,
+            node,
             found,
         }
     }
 }
 
-impl<F: FoundAdjacent> adjacency::Found for Typed<'_, F> {
+impl<F: FoundAdjacent, const SKIPS_SELF: bool> adjacency::Found for Typed<'_, F, SKIPS_SELF> {
+    #[inline]
     fn edge(&mut self, edge: Edge) {
-        if self.skip != Some(edge.other) {
+        if !(SKIPS_SELF && edge.other == self.node) {
             self.found.adjacent(Adjacent {
                 relationship: edge.relationship,
                 rel_type: Token::new(self.rel_type),
@@ -3507,14 +3504,27 @@ impl<F: FoundAdjacent> adjacency::Found for Typed<'_, F> {
         }
     }
 
+    #[inline]
     fn stored(
         &mut self,
         encoded: &[u8],
         change: Option<&adjacency::Change>,
     ) -> Result<(), GraphError> {
+        if !F::KEEPS_ENCODED {
+            let (rel_type, node, found) = (Token::new(self.rel_type), self.node, &mut *self.found);
+            return adjacency::visit_amended(encoded, change, &mut |edge: Edge| {
+                if !(SKIPS_SELF && edge.other == node) {
+                    found.adjacent(Adjacent {
+                        relationship: edge.relationship,
+                        rel_type,
+                        other: edge.other,
+                    });
+                }
+            });
+        }
         self.found.slot(adjacency::StoredSlot {
             rel_type: self.rel_type,
-            skip: self.skip,
+            skip: SKIPS_SELF.then_some(self.node),
             encoded,
             change,
         })

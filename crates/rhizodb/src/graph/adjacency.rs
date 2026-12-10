@@ -962,7 +962,7 @@ impl<F: FnMut(Edge)> Found for F {
     }
 }
 
-fn visit_amended(
+pub(crate) fn visit_amended(
     encoded: &[u8],
     change: Option<&Change>,
     emit: &mut impl FnMut(Edge),
@@ -1002,31 +1002,27 @@ impl StoredSlot<'_> {
 
 /// Takes the relationships a read of a node's adjacency finds, in the order it finds them.
 pub(crate) trait FoundAdjacent {
+    /// Whether [`FoundAdjacent::slot`] keeps a slot encoded, rather than decode it as a read
+    /// finds it.
+    const KEEPS_ENCODED: bool = false;
+
     fn adjacent(&mut self, adjacent: Adjacent);
 
-    fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError>;
+    /// Takes the relationships of a stored slot, decoding them as it finds them unless
+    /// [`FoundAdjacent::KEEPS_ENCODED`] says otherwise.
+    fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
+        visit_amended(slot.encoded, slot.change, &mut |edge| {
+            if let Some(adjacent) = slot.adjacent(edge) {
+                self.adjacent(adjacent);
+            }
+        })
+    }
 }
 
 impl FoundAdjacent for Vec<Adjacent> {
+    #[inline]
     fn adjacent(&mut self, adjacent: Adjacent) {
         self.push(adjacent);
-    }
-
-    fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
-        if slot.skip.is_none() && slot.change.is_none() {
-            let rel_type = Token::new(slot.rel_type);
-            return visit_edges(slot.encoded, |edge| {
-                self.push(Adjacent {
-                    relationship: edge.relationship,
-                    rel_type,
-                    other: edge.other,
-                });
-                Ok(())
-            });
-        }
-        visit_amended(slot.encoded, slot.change, &mut |edge| {
-            self.extend(slot.adjacent(edge));
-        })
     }
 }
 
@@ -1271,13 +1267,15 @@ impl Runs {
 }
 
 impl FoundAdjacent for Adjacents {
+    const KEEPS_ENCODED: bool = true;
+
     fn adjacent(&mut self, adjacent: Adjacent) {
         self.ready.push(adjacent);
     }
 
     fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
         if slot.encoded.len() <= DECODED_AT_ONCE {
-            return self.ready.slot(slot);
+            return FoundAdjacent::slot(&mut self.ready, slot);
         }
         let stored = self.stored.get_or_insert_default();
         let (removed, added) = (stored.removed.len(), stored.added.len());
