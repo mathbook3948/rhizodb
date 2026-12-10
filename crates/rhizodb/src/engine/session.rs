@@ -245,6 +245,10 @@ pub(crate) enum Joined {
     /// No session can hold the file here, so it opens alone as a phase 1 read-only open, and
     /// fails when `recheck` and a side file appeared once it holds its shared lock.
     Alone { recheck: bool },
+    /// The directory refuses this user a new side file, so no session starts from here: a
+    /// read-only open opens alone as with `Alone { recheck: true }`, since a user the directory
+    /// takes it from may start one meanwhile, and an open that writes cannot share the file.
+    SideRefused,
 }
 
 fn already_open(message: &'static str) -> EngineError {
@@ -296,7 +300,7 @@ fn alone(file: &impl BlockFile) -> Result<Joined, EngineError> {
 }
 
 // ast-grep-ignore
-// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file. A lock refused after no side file was found is looked at once more, since a first process that created the side file since holds the file until it is ready, and an exclusive open leaves none.
+// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file. A lock refused after no side file was found is looked at once more, since a first process that created the side file since holds the file until it is ready, and an exclusive open leaves none. On Windows a refused create may be a side file still being removed rather than a directory that refuses one.
 fn open_or_create<F: FileSystem>(
     fs: &F,
     name: &str,
@@ -356,13 +360,16 @@ fn open_or_create<F: FileSystem>(
             Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                 return alone_unless_held(file);
             }
+            Err(error) if being_removed(&error) => {
+                return Ok(Err(Joined::Alone { recheck: true }));
+            }
             Err(error)
                 if matches!(
                     error.kind(),
                     io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
                 ) =>
             {
-                return Ok(Err(Joined::Alone { recheck: true }));
+                return Ok(Err(Joined::SideRefused));
             }
             Err(error) => return Err(error.into()),
         }

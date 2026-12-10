@@ -551,6 +551,24 @@ fn a_writer_where_side_files_cannot_reserve_blocks_is_refused_and_leaves_none() 
 }
 
 #[test]
+fn a_writer_where_the_directory_refuses_side_files_fails_as_storage_and_leaves_none() {
+    let fs = written(1);
+    fs.refuse_side_files();
+    let refused = writer(&fs, EngineOptions::default()).unwrap_err();
+    let expected = if cfg!(windows) {
+        ErrorKind::DatabaseAlreadyOpen
+    } else {
+        ErrorKind::Storage
+    };
+    assert_eq!(kind(refused), expected);
+    assert!(
+        !fs.names().unwrap().contains(&side_name(NAME)),
+        "left a side file"
+    );
+    assert_eq!(items(&reader(&fs, 0).unwrap()), 1);
+}
+
+#[test]
 fn a_read_only_open_beside_a_side_file_that_cannot_be_shared_refuses_the_file() {
     let fs = written(1);
     fs.create(
@@ -789,7 +807,7 @@ fn no_second_session_starts_over_a_file_that_a_session_through_another_name_hold
     fs.rename(&side_name(NAME), "elsewhere-shm").unwrap();
     match join(&fs, NAME, &file) {
         Err(error) => assert_eq!(kind(error), ErrorKind::DatabaseAlreadyOpen),
-        Ok(Joined::Alone { .. }) => {}
+        Ok(Joined::Alone { .. } | Joined::SideRefused) => {}
         Ok(Joined::Session(_)) => panic!("a second session started over one file"),
     }
 }
