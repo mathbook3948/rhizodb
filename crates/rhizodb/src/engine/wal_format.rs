@@ -400,6 +400,7 @@ fn batch_body<'a>(
     for op in ops {
         encode_op(&mut record, op)?;
     }
+    debug_assert_eq!(record.len(), length);
     Ok(record)
 }
 
