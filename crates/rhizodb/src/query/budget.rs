@@ -63,11 +63,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         let held = self.held.get().saturating_add(bytes);
         self.held.set(held);
         self.charged.set(self.charged.get().saturating_add(bytes));
-        let ledger = &self.now.ledger;
-        if held.saturating_add(ledger.live()) <= self.limits.query_bytes {
-            return Ok(());
-        }
-        check(self.limits, held.saturating_add(ledger.settled()))
+        check(self.limits, held.saturating_add(self.now.ledger.live()))
     }
 
     /// Counts `row`, which a clause adds to the rows it gives, as [`Env::charge`] does.

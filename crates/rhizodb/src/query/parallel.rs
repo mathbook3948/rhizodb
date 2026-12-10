@@ -773,7 +773,7 @@ impl<'q> Split<'q, '_> {
             .into_inner()
             .saturating_add(row_bytes(self.row, Holder::Row))
             .saturating_add(rows_bytes(&rows))
-            .saturating_add(now.ledger.settled());
+            .saturating_add(now.ledger.live());
         (bound <= limits.query_bytes).then_some((rows, applied))
     }
 

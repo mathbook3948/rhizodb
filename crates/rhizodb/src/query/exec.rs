@@ -66,6 +66,8 @@ use super::shape::admits;
 use super::shape::procedure_parameter;
 use super::stop;
 use super::stream::Sure;
+use super::string::Counted;
+use super::string::Ledger;
 use super::string::StringValue;
 use super::update::Graveyard;
 use super::update::Writer;
@@ -139,7 +141,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
 ) -> Result<QueryResult, Error> {
     now.stop.check()?;
     let _ledger = now.ledger.enter();
-    now.ledger.exempt(parameters);
+    Ledger::exempt(parameters);
     let graveyard = Graveyard::default();
     let patterns = Patterns::default();
     let env = Env::new(
@@ -173,7 +175,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
 ) -> Result<QueryResult, Error> {
     now.stop.check()?;
     let _ledger = now.ledger.enter();
-    now.ledger.exempt(parameters);
+    Ledger::exempt(parameters);
     let slots = program.slot_count;
     let mut graveyard = Graveyard::default();
     let patterns = Patterns::default();
@@ -434,7 +436,9 @@ fn materialize<T: ReadTransaction>(
         .into_iter()
         .map(|row| {
             let moving = row.iter().fold(0, |bytes: usize, value| match value {
-                Datum::String(StringValue::Shared(text)) => bytes.saturating_add(text.moving()),
+                Datum::String(StringValue::Shared(text)) if Arc::strong_count(text) == 1 => {
+                    bytes.saturating_add(text.counted())
+                }
                 _ => bytes,
             });
             env.charge(
@@ -1193,7 +1197,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             Datum::Integer(value) => Value::Integer(value),
             Datum::Float(value) => Value::Float(value),
             Datum::String(value) => Value::String(value.into_string()),
-            Datum::Bytes(value) => Value::Bytes(Arc::unwrap_or_clone(value)),
+            Datum::Bytes(value) => Value::Bytes(
+                Arc::try_unwrap(value).map_or_else(|value| Vec::clone(&value), Counted::into_inner),
+            ),
             Datum::Temporal(value) => Value::Temporal(value),
             Datum::List(items) => Value::List(self.list_value(owned(items), graveyard)?),
             Datum::Map(entries) => Value::Map(self.map_value(owned(entries), graveyard)?),

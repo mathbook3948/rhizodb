@@ -17,8 +17,8 @@ use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 
 use super::shape::Shape;
+use super::string::Counted;
 use super::string::StringValue;
-use super::string::hold_bytes;
 
 /// A value while a query runs. Graph elements are referred to by ID and read on demand.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,7 +28,7 @@ pub(crate) enum Datum {
     Integer(i64),
     Float(f64),
     String(StringValue),
-    Bytes(Arc<Vec<u8>>),
+    Bytes(Arc<Counted<Vec<u8>>>),
     List(Arc<Measured<Vec<Datum>>>),
     Map(Arc<Measured<BTreeMap<Arc<str>, Datum>>>),
     Node(NodeId),
@@ -173,7 +173,7 @@ impl Datum {
 
     /// The byte string `bytes`.
     pub(crate) fn bytes(bytes: Vec<u8>) -> Self {
-        Datum::Bytes(Arc::new(bytes))
+        Datum::Bytes(Arc::new(Counted::new(bytes)))
     }
 
     /// The map of `entries`, not yet measured.
@@ -822,15 +822,9 @@ pub(crate) enum Holder {
 #[inline]
 pub(crate) fn heap_bytes(value: &Datum, holder: Holder) -> usize {
     match value {
-        Datum::String(StringValue::Shared(text)) if holder != Holder::Result => {
-            text.hold();
-            0
-        }
+        Datum::String(StringValue::Shared(text)) if holder != Holder::Result && text.hold() => 0,
         Datum::String(text) => text.len(),
-        Datum::Bytes(bytes) if holder != Holder::Result => {
-            hold_bytes(bytes);
-            0
-        }
+        Datum::Bytes(bytes) if holder != Holder::Result && bytes.hold() => 0,
         Datum::Bytes(bytes) => bytes.len(),
         Datum::Path(path) => (path.nodes.len() + path.relationships.len())
             .saturating_mul(std::mem::size_of::<NodeId>()),
