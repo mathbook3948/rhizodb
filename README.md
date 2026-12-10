@@ -9,10 +9,7 @@ English | [한국어](https://github.com/mathbook3948/rhizodb/blob/main/README.k
 
 An embedded, schemaless property graph database for Rust, queried with GQL.
 
-RhizoDB runs inside your program, with no server: a database is one file and its write-ahead log, or memory.
-It stores nodes with labels, relationships with a type, and properties on both, and answers ISO GQL queries.
-Cypher's `CREATE` is accepted as GQL `INSERT`.
-Node properties live in typed columns and relationships in compressed sparse row segments, so scans, aggregates, and multi-hop traversals read only the data they need.
+RhizoDB runs inside your program, with no server to set up. A database is one file and its write-ahead log, or lives in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with ISO GQL, the standard graph query language. Cypher's `CREATE` works too.
 
 ```rust
 use rhizodb::Database;
@@ -37,15 +34,14 @@ fn main() -> Result<(), rhizodb::Error> {
 ```
 
 `Database::open("graph.rhizodb")` keeps the same graph in a file instead.
-More runnable programs are in [`crates/rhizodb/examples`](https://github.com/mathbook3948/rhizodb/tree/main/crates/rhizodb/examples): a file-backed social graph with transactions and traversals, keyword and vector search, and a host-registered procedure.
+[`crates/rhizodb/examples`](https://github.com/mathbook3948/rhizodb/tree/main/crates/rhizodb/examples) has more programs: a file-backed social graph with transactions and traversals, keyword and vector search, and a host-registered procedure.
 Run one from a clone with `cargo run --example social`.
 
 ## Status
 
-RhizoDB is in early development, below 1.0, and is meant for Rust programs that want a graph store in-process, the way SQLite is a relational one.
+RhizoDB is in early development, below 1.0. Think of it as SQLite for graphs: a graph store for Rust programs that want one in-process.
 A breaking change to the API or the on-disk format raises the minor version and is listed in [CHANGELOG.md](https://github.com/mathbook3948/rhizodb/blob/main/CHANGELOG.md).
-A database written by an older version is upgraded in place when this version first opens it as its writer.
-The [upgrade guide](https://docs.rs/rhizodb/latest/rhizodb/#upgrades) says what that means for backups.
+A database written by an older version is upgraded in place the first time a newer version opens it for writing. The [upgrade guide](https://docs.rs/rhizodb/latest/rhizodb/#upgrades) explains what that means for backups.
 RhizoDB needs Rust 1.100 or later.
 
 ```bash
@@ -57,22 +53,20 @@ cargo add rhizodb
 * GQL queries: `MATCH`, `OPTIONAL MATCH`, `INSERT`, `SET`, `REMOVE`, `DELETE`, `MERGE`, `FILTER`, `LET`, variable-length paths, label expressions, every GQL edge orientation, aggregation, ordering with `NULLS FIRST` and `NULLS LAST`, and simple `CASE` branches with lists of values and comparisons.
 * Subqueries and query composition: `EXISTS`, `COUNT`, and `COLLECT` subqueries, `CALL { ... }` subqueries, `UNION`, `EXCEPT`, `INTERSECT`, and `OTHERWISE`.
 * Values: strings with `||` concatenation and regular expression matching, lists, byte strings, dates, times, datetimes with zones, and durations.
-* ACID transactions with one writer and snapshot readers that never block each other, through `begin_read`, `begin_write`, or a one-shot `execute`.
-* Crash safe by default: a commit returns once it is synced, and tests fail each storage operation in turn, cut power, and kill writing processes before checking the reopened file.
-* Damage is detected, not served: every page carries a checksum, and a damaged file fails with `ErrorKind::CorruptData`.
+* ACID transactions: one writer and snapshot readers that never block each other, through `begin_read`, `begin_write`, or a one-shot `execute`.
+* Crash safe by default: a commit returns only once it is on disk, and tests cut power and kill writers mid-write to prove it.
+* Corruption is reported, never served: a damaged file fails with `ErrorKind::CorruptData`.
 * Property indexes, BM25 keyword indexes with phrases and prefixes, and exact vector indexes, all updated in the same transaction as the data they index.
 * Online backups, and a versioned JSON Lines export and import.
-* Embedded replication that the host wires up: one writer, replicas that apply its changes and relay them, terms that fence an old writer, a handover that loses no write, and snapshots that seed a new replica while writes go on.
-* Multi-process access, opted into with `OpenOptions::multi_process`: several processes on one machine open one database file at once, any number of them read it, and one write transaction at a time, from any of them, writes it. It needs a local file system with byte-range locks and shared mappings.
-* Limits on what one query takes: its rows held at once, 1 GiB by default, its running time, and its thread stack, so a runaway query fails with an error of its own instead of exhausting the host, and `Database::interrupt` stops the queries running on a handle.
-* Procedures that the host program registers and queries run with `CALL`.
-* No `unsafe` code in `rhizodb`, which forbids it. The library's only unsafe code of its own is in the small `rhizodb-shm` crate: the atomic view of a shared file mapping and the byte-range lock calls, and on Windows the calls for file identity, file-system queries, and a rename that never replaces a file.
+* Replication that your program wires up: one writer and any number of replicas, with a writer handover that loses no write and new replicas seeded while writes go on.
+* Several processes on one machine can share a database with `OpenOptions::multi_process`.
+* Per-query limits on the rows held in memory (1 GiB by default), running time, and stack, so a runaway query fails with an error instead of taking down your program. `Database::interrupt` stops running queries.
+* Procedures your program registers, called from queries with `CALL`.
+* No `unsafe` code in the `rhizodb` crate. The few unsafe calls for shared memory and file locks live in the small `rhizodb-shm` crate.
 
 ## Benchmarks
 
-RhizoDB against [LadybugDB](https://ladybugdb.com/), an embedded graph database written in C++, on one generated social graph, both file-backed with their default durability.
-Every run checks that both engines return the same rows, and bulk load uses each engine's own fastest path.
-The suite and every query are in [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench), and `mise run bench-readme` measures again and rewrites this table.
+RhizoDB against [LadybugDB](https://ladybugdb.com/), an embedded graph database written in C++, on a generated social graph, both file-backed with default durability. Every run checks that the two return the same rows. The workloads are in [`crates/bench`](https://github.com/mathbook3948/rhizodb/tree/main/crates/bench), and `mise run bench-readme` measures again and rewrites the table.
 
 <!-- bench-table:start -->
 Measured on 2026-12-01 on 8 CPUs (Apple M1), Darwin 27.2.0, at the `medium` scale (20000 persons, 200000 `KNOWS` edges, 100 cities), with 5 repetitions per workload. Times are medians in milliseconds for the whole workload, lower is better, and a row is marked similar when its ranges of runs overlap, or, for the file size, when the sizes differ by less than 5 percent.
@@ -99,12 +93,8 @@ Measured on 2026-12-01 on 8 CPUs (Apple M1), Darwin 27.2.0, at the `medium` scal
 | File size after bulk load | 12.9 MiB | 13.0 MiB | similar |
 <!-- bench-table:end -->
 
-The table is measured again on whatever machine runs it, so a later table may come from a different host than an earlier one.
-A row times a whole batch of operations, such as 100 point lookups or 500 small commits, so compare the engines within a row rather than reading a time as one query's latency.
+Each row times a whole batch, such as 100 point lookups or 500 small commits, so compare within a row rather than reading a time as one query's latency.
 [`crates/bench/ENGINES.md`](https://github.com/mathbook3948/rhizodb/blob/main/crates/bench/ENGINES.md) compares RhizoDB with SQLite, DuckDB, CozoDB, Neo4j, Memgraph, and FalkorDB on the same workloads.
-RhizoDB's vector index is exact and LadybugDB's is an HNSW graph, and both found every true nearest neighbour here.
-The two engines keep files of a similar size and are similar on the filtered scan and the bulk update.
-LadybugDB is faster at summing a relationship property over every relationship.
 
 ## Development
 
@@ -115,12 +105,9 @@ mise install
 mise run check
 ```
 
-`mise run check` runs formatting, lints, the deterministic tests, the examples, and the repository guards, as CI does on Linux, macOS, and Windows for every pull request.
-The tests include the openCypher TCK and hand-written GQL scenarios.
-`mise run random` runs the randomized, crash, and stress tests that `mise run check` leaves out, as CI does for every push to `main`.
-`mise run differential` compares query results with LadybugDB, and the nightly workflow adds `mise run storage-deep`, `mise run random-deep`, `mise run soak`, and fuzzing.
-The design decisions are in [`docs/`](https://github.com/mathbook3948/rhizodb/blob/main/docs/README.md).
-To contribute, read [CONTRIBUTING](https://github.com/mathbook3948/rhizodb/blob/main/.github/CONTRIBUTING.md), and to report a security problem, follow the [security policy](https://github.com/mathbook3948/rhizodb/blob/main/.github/SECURITY.md).
+`mise run check` runs what CI runs on every pull request: formatting, lints, the tests (including the openCypher TCK), the examples, and the repository guards. Slower randomized, crash, and stress tests run with `mise run random`.
+Design decisions are in [`docs/`](https://github.com/mathbook3948/rhizodb/blob/main/docs/README.md).
+Read [CONTRIBUTING](https://github.com/mathbook3948/rhizodb/blob/main/.github/CONTRIBUTING.md) before contributing, and report security problems as the [security policy](https://github.com/mathbook3948/rhizodb/blob/main/.github/SECURITY.md) describes.
 
 ## License
 
