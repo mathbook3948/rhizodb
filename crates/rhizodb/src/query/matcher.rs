@@ -863,7 +863,7 @@ impl<T: ReadTransaction> Matches<'_, '_, T> {
                                     adjacents: search.expand(
                                         node,
                                         &part.steps[step_index].relationship,
-                                        false,
+                                        search.whole,
                                     )?,
                                     extended: false,
                                 };
@@ -980,7 +980,7 @@ impl<'s, T: ReadTransaction> Search<'s, '_, T> {
             None => Frame::Hop {
                 index,
                 step_index,
-                adjacents: self.expand(current, &step.relationship, false)?,
+                adjacents: self.expand(current, &step.relationship, self.whole)?,
                 extended: false,
             },
             Some(hops) => Frame::Walk {
