@@ -407,7 +407,7 @@ fn visit_edges(
 }
 
 fn crc(key: &[u8], body: &[u8]) -> u32 {
-    let mut hasher = crc32fast::Hasher::new();
+    let mut hasher = super::checksum::hasher();
     hasher.update(key);
     hasher.update(body);
     hasher.finalize()
@@ -894,12 +894,12 @@ impl SlotRead {
     /// once its part is read.
     /// `checked` holds the entry's layout once a read checked it, and is set once this read
     /// checks it.
-    pub(crate) fn visit(
+    pub(crate) fn visit<F: Found>(
         &mut self,
         entry: Entry,
         position: usize,
         (key, value, checked): (&[u8], &[u8], &mut Option<Checked>),
-        found: &mut impl Found,
+        found: &mut F,
     ) -> Result<(), GraphError> {
         match entry {
             Entry::Delta(at) if at == position => {
@@ -926,7 +926,20 @@ impl SlotRead {
                             part
                         }
                     };
-                    found.stored(part.encoded(position), self.change.as_ref())?;
+                    let encoded = part.encoded(position);
+                    match &self.change {
+                        change if F::KEEPS_ENCODED => found.stored(encoded, change.as_ref())?,
+                        None => visit_edges(encoded, |edge| {
+                            found.edge(edge);
+                            Ok(())
+                        })?,
+                        Some(change) => {
+                            let emit = &mut |edge| found.edge(edge);
+                            let mut amended = Amended::new(Some(change));
+                            visit_edges(encoded, |edge| amended.stored(edge, emit))?;
+                            amended.finish(emit)?;
+                        }
+                    }
                 }
             }
         }
@@ -948,6 +961,10 @@ impl SlotRead {
 /// Takes the relationships a read of one slot finds, one at a time or as the encoded
 /// relationships of a stored part.
 pub(crate) trait Found {
+    /// Whether a read hands a stored slot to [`Found::stored`] whole, rather than decode it
+    /// and give its relationships one at a time.
+    const KEEPS_ENCODED: bool = false;
+
     fn edge(&mut self, edge: Edge);
 
     /// Takes the relationships `encoded` holds, amended by `change`.

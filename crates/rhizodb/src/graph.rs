@@ -30,6 +30,7 @@ use crate::value::Reader;
 mod adjacency;
 mod budget;
 mod check;
+mod checksum;
 mod columns;
 mod dump;
 #[cfg(any(test, fuzzing))]
@@ -3493,6 +3494,8 @@ impl<'a, F, const SKIPS_SELF: bool> Typed<'a, F, SKIPS_SELF> {
 }
 
 impl<F: FoundAdjacent, const SKIPS_SELF: bool> adjacency::Found for Typed<'_, F, SKIPS_SELF> {
+    const KEEPS_ENCODED: bool = F::KEEPS_ENCODED;
+
     #[inline]
     fn edge(&mut self, edge: Edge) {
         if !(SKIPS_SELF && edge.other == self.node) {
@@ -3504,24 +3507,11 @@ impl<F: FoundAdjacent, const SKIPS_SELF: bool> adjacency::Found for Typed<'_, F,
         }
     }
 
-    #[inline]
     fn stored(
         &mut self,
         encoded: &[u8],
         change: Option<&adjacency::Change>,
     ) -> Result<(), GraphError> {
-        if !F::KEEPS_ENCODED {
-            let (rel_type, node, found) = (Token::new(self.rel_type), self.node, &mut *self.found);
-            return adjacency::visit_amended(encoded, change, &mut |edge: Edge| {
-                if !(SKIPS_SELF && edge.other == node) {
-                    found.adjacent(Adjacent {
-                        relationship: edge.relationship,
-                        rel_type,
-                        other: edge.other,
-                    });
-                }
-            });
-        }
         self.found.slot(adjacency::StoredSlot {
             rel_type: self.rel_type,
             skip: SKIPS_SELF.then_some(self.node),
