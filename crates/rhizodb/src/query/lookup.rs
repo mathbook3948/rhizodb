@@ -30,6 +30,12 @@ impl Lookups {
         self.sources.len()
     }
 
+    /// The slots of the nodes the lookups found, each holding a node that was live when it was
+    /// looked up.
+    pub(crate) fn nodes(&self) -> &[Slot] {
+        &self.slots[1..]
+    }
+
     /// The index of the input row that the `at`th row given extends.
     pub(crate) fn source(&self, at: usize) -> usize {
         self.sources[at]

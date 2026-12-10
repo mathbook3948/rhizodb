@@ -163,6 +163,31 @@ fn a_relationship_to_a_node_no_group_or_a_deleted_node_holds_fails_as_not_found(
 }
 
 #[test]
+fn a_relationship_between_nodes_seen_live_checks_them_again_once_a_node_was_deleted() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    let knows: Token<RelationshipType> = write.intern_token("KNOWS").unwrap();
+    let a = write.create_node(node_with(&[])).unwrap();
+    let b = write.create_node(node_with(&[])).unwrap();
+    let c = write.create_node(node_with(&[])).unwrap();
+    let seen = write.node_deaths();
+    let id = write
+        .create_relationship_seen_live(&relationship(knows, a, b), seen)
+        .unwrap();
+    assert_eq!(
+        write.relationship(id).unwrap(),
+        Some(relationship(knows, a, b))
+    );
+    assert_eq!(write.node_deaths(), seen);
+    write.delete_node(c).unwrap();
+    assert_ne!(write.node_deaths(), seen);
+    assert!(matches!(
+        write.create_relationship_seen_live(&relationship(knows, a, c), seen),
+        Err(GraphError::NodeNotFound(found)) if found == c
+    ));
+}
+
+#[test]
 fn adjacency_is_visible_from_both_ends_and_filters_by_type() {
     let graph = memory_graph();
     let mut write = graph.write().unwrap();
