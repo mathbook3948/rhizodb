@@ -2347,6 +2347,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         if self.shared.is_poisoned() {
             return Err(self.shared.refusal());
         }
+        self.shared.start_empty_segment(&mut writer)?;
         if let Some(job) = self.shared.freeze(&mut writer, true) {
             self.shared.run_checkpoint(job, false);
         }
@@ -3042,6 +3043,30 @@ impl<F: FileSystem + 'static> Shared<F> {
                 .wait(running)
                 .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    // ast-grep-ignore
+    // Publishes the new tail so the other processes of the session follow the log to the empty segment, as they do after a segment that a commit starts.
+    fn start_empty_segment(&self, writer: &mut Writer<F>) -> Result<(), EngineError> {
+        let Some(wal) = writer.wal.as_mut() else {
+            return Ok(());
+        };
+        if !wal.start_empty_segment(writer.last_hlc)? {
+            return Ok(());
+        }
+        self.wal_bytes.store(wal.size(), Ordering::Relaxed);
+        if let Some(session) = &self.session {
+            let _cursor = lock(&self.follow);
+            let (segment, end_block, next_lsn) = wal.tail()?;
+            session.publish_tail(Tail {
+                segment,
+                end_block,
+                next_lsn,
+                chain: writer.chain,
+                hlc: writer.last_hlc,
+            });
+        }
+        Ok(())
     }
 
     fn drop_segments(&self, writer: &mut Writer<F>) {

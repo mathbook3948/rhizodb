@@ -389,3 +389,175 @@ fn a_compaction_over_a_log_of_overwrites_and_deletes_leaves_no_free_extent_below
     );
     db.check().unwrap();
 }
+
+const ERASED: &str = "ErasedValue7Marker";
+
+fn erased(db: &Database, query: &str) {
+    db.execute(
+        query,
+        &Parameters::from([("s".to_owned(), Value::String(ERASED.repeat(4)))]),
+    )
+    .unwrap();
+}
+
+fn files_holding_erased(directory: &std::path::Path) -> Vec<String> {
+    holding_erased(directory, |_| true)
+}
+
+// ast-grep-ignore
+// Windows refuses every read of a database file that an open database locks, so there only its log segments are read while it is open, and the file itself once it is closed.
+fn open_files_holding_erased(directory: &std::path::Path) -> Vec<String> {
+    holding_erased(directory, |name| !cfg!(windows) || name != "graph.db")
+}
+
+fn holding_erased(directory: &std::path::Path, read: impl Fn(&str) -> bool) -> Vec<String> {
+    let marker = ERASED.to_lowercase().into_bytes();
+    let mut holding = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !read(&name) {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).unwrap().to_ascii_lowercase();
+        if bytes.windows(marker.len()).any(|window| window == marker) {
+            holding.push(name);
+        }
+    }
+    holding
+}
+
+fn group_of_settled_nodes(db: &Database) {
+    run(
+        db,
+        "UNWIND range(1, 5000) AS i CREATE (:Item {i: i, text: 'item ' + toString(i)})",
+    );
+}
+
+#[test]
+fn compacting_leaves_no_byte_of_a_removed_value_in_any_file() {
+    let cases = [
+        ("CREATE (:Secret {s: $s})", "MATCH (n:Secret) DELETE n"),
+        (
+            "CREATE (:Secret {s: $s})",
+            "MATCH (n:Secret) SET n.s = null",
+        ),
+        (
+            "CREATE (:Secret {s: $s})",
+            "MATCH (n:Secret) SET n.s = 'plain'",
+        ),
+        (
+            "CREATE (:Secret {s: $s + ' among words'})",
+            "MATCH (n:Secret) DETACH DELETE n",
+        ),
+        (
+            "MATCH (a:Item {i: 5}), (b:Item {i: 6}) CREATE (a)-[:Knows {s: $s}]->(b)",
+            "MATCH ()-[r:Knows]->() DELETE r",
+        ),
+    ];
+    for (write, remove) in cases {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph.db");
+        let db = Database::open(&path).unwrap();
+        db.create_keyword_index("secrets", rhizodb::IndexTarget::Label("Secret"), &["s"])
+            .unwrap();
+        db.create_property_index("by_s", rhizodb::IndexTarget::Label("Secret"), "s")
+            .unwrap();
+        group_of_settled_nodes(&db);
+        erased(&db, write);
+        assert!(
+            !open_files_holding_erased(directory.path()).is_empty(),
+            "{write}"
+        );
+        group_of_settled_nodes(&db);
+        db.compact().unwrap();
+        run(&db, remove);
+        db.compact().unwrap();
+        assert_eq!(
+            open_files_holding_erased(directory.path()),
+            Vec::<String>::new(),
+            "{write} then {remove}"
+        );
+        assert_eq!(
+            single(&db, "MATCH (n:Item) RETURN count(*)"),
+            Value::Integer(10000)
+        );
+        db.check().unwrap();
+        drop(db);
+        assert_eq!(
+            files_holding_erased(directory.path()),
+            Vec::<String>::new(),
+            "{write} then {remove}, closed"
+        );
+        let reopened = Database::open(&path).unwrap();
+        reopened.check().unwrap();
+        assert_eq!(
+            single(&reopened, "MATCH (n:Item) RETURN count(*)"),
+            Value::Integer(10000)
+        );
+    }
+}
+
+#[test]
+fn compacting_keeps_a_removed_value_in_the_log_a_peer_holds_until_the_peer_is_forgotten() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().join("graph.db")).unwrap();
+    group_of_settled_nodes(&db);
+    db.acknowledge(b"peer", &db.position()).unwrap();
+    erased(&db, "CREATE (:Secret {s: $s})");
+    run(&db, "MATCH (n:Secret) DELETE n");
+    db.compact().unwrap();
+    assert_eq!(
+        open_files_holding_erased(directory.path()).len(),
+        1,
+        "the log kept for the peer holds the value"
+    );
+    assert!(db.forget_peer(b"peer").unwrap());
+    db.compact().unwrap();
+    assert_eq!(
+        open_files_holding_erased(directory.path()),
+        Vec::<String>::new()
+    );
+    drop(db);
+    assert_eq!(files_holding_erased(directory.path()), Vec::<String>::new());
+}
+
+#[test]
+fn compacting_keeps_a_removed_value_that_a_snapshot_reads_until_it_is_dropped() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().join("graph.db")).unwrap();
+    group_of_settled_nodes(&db);
+    erased(&db, "CREATE (:Secret {s: $s})");
+    db.compact().unwrap();
+    let snapshot = db.snapshot().unwrap();
+    run(&db, "MATCH (n:Secret) DELETE n");
+    db.compact().unwrap();
+    assert!(db.stats().unwrap().held_bytes > 0);
+    drop(snapshot);
+    db.compact().unwrap();
+    assert_eq!(
+        open_files_holding_erased(directory.path()),
+        Vec::<String>::new()
+    );
+    assert_eq!(db.stats().unwrap().held_bytes, 0);
+    drop(db);
+    assert_eq!(files_holding_erased(directory.path()), Vec::<String>::new());
+}
+
+#[test]
+fn a_second_compaction_commits_nothing() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = Database::open(directory.path().join("graph.db")).unwrap();
+    group_of_settled_nodes(&db);
+    run(
+        &db,
+        "MATCH (n:Item) WHERE n.i % 7 = 0 SET n.text = 'changed'",
+    );
+    run(&db, "MATCH (n:Item) WHERE n.i % 11 = 0 DELETE n");
+    db.compact().unwrap();
+    let wal_bytes = db.stats().unwrap().wal_bytes;
+    let position = db.position();
+    db.compact().unwrap();
+    assert_eq!(db.position(), position);
+    assert_eq!(db.stats().unwrap().wal_bytes, wal_bytes);
+}

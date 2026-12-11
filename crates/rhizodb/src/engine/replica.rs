@@ -1102,11 +1102,11 @@ pub(crate) fn follow_published<F: FileSystem>(
     loop {
         let (file, segment) = match open_segment(fs, name, sequence, header.database_id) {
             Ok(opened) => opened,
-            Err(error) if is_gone(&error) => return Ok(false),
+            Err(error) if is_gone(&error) => return Ok(released(cursor)),
             Err(error) => return Err(error),
         };
         if segment.salt != header.wal.salt {
-            return Ok(false);
+            return Ok(released(cursor));
         }
         let seed = segment.record_seed();
         let upto = until.min(next_segment_start(fs, name, header, sequence, last_segment));
@@ -1134,11 +1134,18 @@ pub(crate) fn follow_published<F: FileSystem>(
             Ok((_, following)) if following.salt == header.wal.salt => {
                 start = ((following.unit() / WAL_BLOCK) as u64, following.first_lsn);
             }
-            Ok(_) => return Ok(false),
-            Err(error) if is_gone(&error) => return Ok(false),
+            Ok(_) => return Ok(released(cursor)),
+            Err(error) if is_gone(&error) => return Ok(released(cursor)),
             Err(error) => return Err(error),
         }
     }
+}
+
+// ast-grep-ignore
+// Forgets where the cursor points once the segment it names is gone or belongs to a newer log, so the next follow finds its first segment from the header it adopts rather than reading the removed segment again, as a cursor left at the end of a segment that a checkpoint released would make it do forever.
+fn released(cursor: &mut Cursor) -> bool {
+    cursor.at = None;
+    false
 }
 
 /// Hands each record of the log that `header` starts, after its checkpoint and up to `until`,

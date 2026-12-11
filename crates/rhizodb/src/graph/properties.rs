@@ -147,14 +147,15 @@ impl ScanGroup<'_> {
 }
 
 impl<T: ReadTransaction> GraphTx<T> {
-    /// The row groups, from the delta key `cursor` on, whose deltas hold a value too large to
-    /// share a part, found by the length or the bytes the store holds at hand for each delta,
-    /// never by reading a value stored apart, as many as `budget` allows by the bytes of their
-    /// deltas, and the key to go on from when it stopped early.
-    pub(crate) fn large_delta_groups(
+    /// The row groups, from the delta key `cursor` on, whose deltas `folding` picks, as many as
+    /// `budget` allows by the bytes of their deltas, and the key to go on from when it stopped
+    /// early. A group whose deltas hold a value too large to share a part is found by the length
+    /// or the bytes the store holds at hand for each delta, never by reading a value stored apart.
+    pub(crate) fn delta_groups(
         &self,
         cursor: Option<&[u8]>,
         budget: &mut UpgradeBudget,
+        folding: Folding,
     ) -> Result<(Vec<u64>, Option<Vec<u8>>), GraphError> {
         let (start, end) = columns::all_deltas_range();
         let mut groups: Vec<u64> = Vec::new();
@@ -177,7 +178,8 @@ impl<T: ReadTransaction> GraphTx<T> {
                     budget.spend(length);
                     return Ok(());
                 }
-                let large = match peek {
+                let picked = match peek {
+                    _ if folding == Folding::Every => true,
                     Peek::Apart(length) if length <= PART_BYTES => false,
                     Peek::Apart(_) => match self.transaction.get(Table::NodeColumns, key) {
                         Ok(Some(bytes)) => holds_alone(DeltaRef::parse(key, &bytes)?)?,
@@ -190,7 +192,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     },
                     Peek::Bytes(bytes) => holds_alone(DeltaRef::parse(key, bytes)?)?,
                 };
-                if large {
+                if picked {
                     if budget.full() {
                         next = Some(columns::delta_key(group, 0).to_vec());
                         return Err(upgrade::Scan::Full);
@@ -1318,15 +1320,16 @@ impl SlotChanges<'_> {
 }
 
 impl<T: WriteTransaction> GraphTx<T> {
-    /// Folds every delta of each row group, from the delta key `cursor` on, whose deltas hold a
-    /// value too large to share a part into its segments, as many groups as `budget` allows, so
-    /// no read of their deltas loads such a value, and gives the key to go on from.
-    pub(crate) fn fold_large_deltas_from(
+    /// Folds every delta of each row group, from the delta key `cursor` on, whose deltas
+    /// `folding` picks into its segments, as many groups as `budget` allows, and gives the key to
+    /// go on from.
+    pub(crate) fn fold_deltas_from(
         &mut self,
         cursor: Option<&[u8]>,
         budget: &mut UpgradeBudget,
+        folding: Folding,
     ) -> Result<Option<Vec<u8>>, GraphError> {
-        let (groups, next) = self.large_delta_groups(cursor, budget)?;
+        let (groups, next) = self.delta_groups(cursor, budget, folding)?;
         for group in groups {
             self.fold_group_columns(group)?;
         }
@@ -1469,6 +1472,17 @@ impl<T: WriteTransaction> GraphTx<T> {
         }
         Ok(())
     }
+}
+
+/// Which row groups a fold of deltas rewrites.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Folding {
+    /// The groups whose deltas hold a value too large to share a part, so no read of their deltas
+    /// loads such a value.
+    Large,
+    /// Every group that keeps a delta, so no segment keeps a value that a delta replaced or
+    /// removed.
+    Every,
 }
 
 fn holds_alone(created: DeltaRef<'_>) -> Result<bool, GraphError> {
