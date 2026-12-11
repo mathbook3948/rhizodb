@@ -103,6 +103,19 @@ fn counts_a_step_that_runs_the_task_command_itself() {
 }
 
 #[test]
+fn counts_only_run_values_and_the_lines_of_run_blocks() {
+    let tasks = tasks(MISE);
+    let workflow = "jobs:\n  a:\n    steps:\n      - name: mise run models\n        env:\n          NOTE: mise run models\n        run: |\n          # mise run models\n          echo start\n\n          mise run check\n      - run: echo done\n      - name: mise run bench\n";
+
+    let reached = run_by_workflows(&tasks, &[workflow]);
+
+    assert_eq!(
+        reached.into_iter().collect::<Vec<_>>(),
+        vec!["check", "check-fast"]
+    );
+}
+
+#[test]
 fn does_not_count_a_task_whose_name_only_starts_another() {
     let tasks = tasks(MISE);
 

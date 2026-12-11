@@ -68,12 +68,33 @@ pub fn tasks(mise: &str) -> Vec<Task<'_>> {
     tasks
 }
 
-fn workflow_lines(workflow: &str) -> impl Iterator<Item = &str> {
-    workflow.lines().map(|line| {
-        let line = line.trim_start();
-        let line = line.strip_prefix("- ").unwrap_or(line);
-        line.strip_prefix("run: ").unwrap_or(line)
-    })
+fn run_lines(workflow: &str) -> Vec<&str> {
+    let mut lines = Vec::new();
+    let mut block: Option<usize> = None;
+    for line in workflow.lines() {
+        let indent = line.len() - line.trim_start().len();
+        let text = line.trim();
+        if let Some(run_indent) = block {
+            if text.is_empty() {
+                continue;
+            }
+            if indent > run_indent {
+                if !text.starts_with('#') {
+                    lines.push(text);
+                }
+                continue;
+            }
+            block = None;
+        }
+        let Some(value) = text.strip_prefix("- ").unwrap_or(text).strip_prefix("run:") else {
+            continue;
+        };
+        match value.trim() {
+            "|" | ">" | "|-" | ">-" => block = Some(indent),
+            command => lines.push(command),
+        }
+    }
+    lines
 }
 
 fn runs_command(step: &str, command: &str) -> bool {
@@ -93,7 +114,7 @@ fn named_by_mise_run(step: &str) -> impl Iterator<Item = &str> {
 pub fn run_by_workflows<'a>(tasks: &[Task<'a>], workflows: &[&str]) -> BTreeSet<&'a str> {
     let steps: Vec<&str> = workflows
         .iter()
-        .flat_map(|workflow| workflow_lines(workflow))
+        .flat_map(|workflow| run_lines(workflow))
         .collect();
     let mut reached: BTreeSet<&str> = tasks
         .iter()
