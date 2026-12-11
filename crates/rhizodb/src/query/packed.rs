@@ -1,14 +1,26 @@
 use std::cmp::Ordering;
 
 use super::datum::Datum;
+use super::reap::reap;
+use super::reap::reaping;
 
 /// Rows of values of one width, which the first row sets, end to end in one buffer, so that
 /// holding a row costs no allocation of its own and letting go of every row frees one buffer.
+/// Dropped while its thread lets go of what a stopped query held, it hands its values to
+/// [`reap`].
 #[derive(Debug, Default)]
 pub(crate) struct Packed {
     width: usize,
     rows: usize,
     values: Vec<Datum>,
+}
+
+impl Drop for Packed {
+    fn drop(&mut self) {
+        if !self.values.is_empty() && reaping() {
+            reap(std::mem::take(&mut self.values));
+        }
+    }
 }
 
 impl Packed {
@@ -53,8 +65,8 @@ impl Packed {
     }
 
     /// The values of its rows, one row after another in the order they were added.
-    pub(crate) fn into_values(self) -> std::vec::IntoIter<Datum> {
-        self.values.into_iter()
+    pub(crate) fn into_values(mut self) -> std::vec::IntoIter<Datum> {
+        std::mem::take(&mut self.values).into_iter()
     }
 }
 

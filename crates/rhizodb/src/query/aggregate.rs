@@ -28,6 +28,7 @@ use super::plan::Aggregate;
 use super::plan::AggregateFunction;
 use super::plan::Expr;
 use super::plan::Slot;
+use super::rows::Rows;
 use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
@@ -348,14 +349,14 @@ impl<'p> Groups<'p> {
         mut self,
         env: &Env<'_, T>,
         finals: &[(Expr, Slot)],
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<Rows, Error> {
         if self.keys.is_empty() && self.index.len() == 0 {
             self.add_group(Vec::new());
         }
         let groups = self.index.len();
         let mut values = self.index.into_values();
         let mut accumulators = self.accumulators.into_iter();
-        let mut out = Vec::with_capacity(groups);
+        let mut out = Rows::with_capacity(groups);
         for group in env.walk(0..groups) {
             group?;
             let mut row = vec![Datum::Null; env.slots];
@@ -399,11 +400,11 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// final expressions filled in. Without keys, even no rows make one group.
     pub(crate) fn aggregate(
         &self,
-        rows: Vec<Row>,
+        rows: Rows,
         keys: &[(Expr, Slot)],
         aggregates: &[(Aggregate, Slot)],
         finals: &[(Expr, Slot)],
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<Rows, Error> {
         let mut groups = Groups::new(keys, aggregates, self.limits);
         for row in self.walk(&rows) {
             groups.add(self, row?)?;

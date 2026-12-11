@@ -1,0 +1,7 @@
+id: held-rows-are-rows
+valid:
+  - "fn f(rows: Rows) -> Rows { rows }"
+  - "fn f(row: Row) -> Vec<Datum> { row }"
+invalid:
+  - "fn f(rows: Vec<Row>) {}"
+  - "fn f() -> Vec<Vec<Datum>> { Vec::new() }"

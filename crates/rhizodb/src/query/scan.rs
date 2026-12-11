@@ -53,6 +53,7 @@ use super::plan::SeekElement;
 use super::plan::SeekKey;
 use super::plan::Slot;
 use super::plan::Step;
+use super::rows::Rows;
 use super::stop::Stop;
 use super::stream::Sure;
 
@@ -1122,12 +1123,12 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         scan: NodeScan<'_>,
         found: &MatchClause,
         rows: &[Row],
-    ) -> Result<Option<Vec<Row>>, Error> {
+    ) -> Result<Option<Rows>, Error> {
         let Some(plan) = self.scan_plan(scan, found)? else {
             return Ok(None);
         };
         let mut scanned = self.scan_rows(plan, Input::Many(rows))?;
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         while let Some(row) = scanned.next()? {
             out.push(row);
         }
@@ -1181,7 +1182,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         found: &MatchClause,
         projection: &Projection,
         rows: &[Row],
-    ) -> Result<Option<Vec<Row>>, Error> {
+    ) -> Result<Option<Rows>, Error> {
         let mut compiler = Compiler::new(self, scan.slot);
         let Some(filter) = self.scan_filter(&mut compiler, &scan, found)? else {
             return Ok(None);
@@ -1429,7 +1430,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         filter: Option<Pred>,
         projection: &Projection,
         rows: &[Row],
-    ) -> Result<Option<Vec<Row>>, Error> {
+    ) -> Result<Option<Rows>, Error> {
         let Items::Plain(items) = &projection.items else {
             return Ok(None);
         };
@@ -1588,7 +1589,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         {
             self.raise_morsel_bar(scan.part, worst);
         }
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         let holds_items = chosen.items;
         let (ranks, mut held) = chosen.sorted(ordered, &self.now.stop, self.ticks())?;
         for ranked in self.walk(
@@ -1617,7 +1618,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             out.push(row);
         }
         if let Some(filter) = &projection.filter {
-            let mut kept = Vec::new();
+            let mut kept = Rows::new();
             for row in self.walk(out) {
                 let row = row?;
                 if self.predicate(filter, &row)? {

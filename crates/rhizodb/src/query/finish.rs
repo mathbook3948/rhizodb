@@ -18,6 +18,7 @@ use super::plan::Items;
 use super::plan::MatchClause;
 use super::plan::ReadClause;
 use super::plan::Slot;
+use super::rows::Rows;
 use super::stop::stopped;
 
 type Finishing<'c> = (&'c MatchClause, &'c [(Expr, Slot)]);
@@ -98,7 +99,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     pub(crate) fn finish_match(
         &self,
         clauses: &[ReadClause],
-        rows: Vec<Row>,
+        rows: Rows,
         output: &[Slot],
     ) -> Result<Outputs, Error> {
         let Some((found, items)) = self.finished_by_match(clauses)? else {
@@ -108,7 +109,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let projection = Projection::new(items, output);
         let mut scratch = Row::new();
         let mut computed = Vec::with_capacity(items.len());
-        let mut outputs = Vec::new();
+        let mut outputs = Rows::new();
         let filter = Cell::new(None);
         let mut each = EachMatch::new(|matched: &Row| {
             if let Some(filter) = filter.get()

@@ -10,6 +10,7 @@ use super::datum::Limits;
 use super::datum::heap_bytes;
 use super::eval::Env;
 use super::eval::Row;
+use super::rows::Rows;
 
 /// The bytes `row` takes as `holder` holds it: its slots and what its values own, as
 /// [`heap_bytes`] counts them.
@@ -104,7 +105,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn settle<A>(
         &self,
         mark: Mark,
-        result: &mut Result<(Vec<Row>, A), Error>,
+        result: &mut Result<(Rows, A), Error>,
         changed: Option<isize>,
     ) -> Option<usize> {
         let mut counted = None;
@@ -132,7 +133,7 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     /// [`Env::settle`] for a clause that gives rows alone.
     #[inline(never)]
-    pub(crate) fn settle_rows(&self, mark: Mark, result: &mut Result<Vec<Row>, Error>) {
+    pub(crate) fn settle_rows(&self, mark: Mark, result: &mut Result<Rows, Error>) {
         if let Ok(out) = result {
             self.held.set(mark.base);
             if let Err(error) = self.charge(rows_bytes(out)) {
