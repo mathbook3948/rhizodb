@@ -305,6 +305,8 @@ struct Shared<F: FileSystem> {
     durable: Mutex<Durable>,
     identity: Mutex<Identity>,
     droppable: Mutex<Option<u64>>,
+    releases_seen: AtomicU64,
+    release_held: AtomicBool,
     running: Mutex<bool>,
     finished: Condvar,
     failure: Mutex<Option<(bool, String)>>,
@@ -1165,7 +1167,7 @@ fn make_recovery_durable<F: FileSystem + 'static>(
     if !durable.header.clean {
         return Err(EngineError::Poisoned);
     }
-    lock(&shared.droppable).take();
+    shared.keep_droppable();
     if let (Some(torn), Some(wal)) = (torn, writer.wal.as_mut()) {
         wal.repair(torn)?;
     }
@@ -1740,6 +1742,8 @@ impl<F: FileSystem + 'static> Engine<F> {
                 tree,
             }),
             droppable: Mutex::new(None),
+            releases_seen: AtomicU64::new(0),
+            release_held: AtomicBool::new(false),
             running: Mutex::new(false),
             finished: Condvar::new(),
             failure: Mutex::new(None),
@@ -2152,7 +2156,7 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     fn drop_segments_aside(&self, writer: &mut Writer<F>) {
-        let Some(sequence) = lock(&self.shared.droppable).take() else {
+        let Some(sequence) = self.shared.take_droppable() else {
             return;
         };
         let Some(wal) = writer.wal.as_mut() else {
@@ -2210,7 +2214,7 @@ impl<F: FileSystem + 'static> Engine<F> {
         if let Some(job) = self.shared.freeze(&mut writer, true) {
             self.shared.run_checkpoint(job, false);
         }
-        lock(&self.shared.droppable).take();
+        self.shared.keep_droppable();
         if self.shared.is_poisoned() {
             return Err(self.shared.refusal());
         }
@@ -3000,7 +3004,7 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     fn drop_segments(&self, writer: &mut Writer<F>) {
-        let Some(sequence) = lock(&self.droppable).take() else {
+        let Some(sequence) = self.take_droppable() else {
             return;
         };
         if let Some(wal) = writer.wal.as_mut() {
@@ -3014,6 +3018,12 @@ impl<F: FileSystem + 'static> Shared<F> {
     // ast-grep-ignore
     // Never past the log that a peer kept now needs from the position the newest durable header records for it, since recovery keeps each peer at that position and forgets one whose log is gone; the next header records the newer position and lets the log go.
     fn releasable_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
+        let from = self.recorded_releasable_from(wal, needed);
+        self.release_held.store(from < needed, Ordering::SeqCst);
+        from
+    }
+
+    fn recorded_releasable_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
         let keep = self.retained_from(wal, needed);
         let Some(recorded) = self.durable_recorded_peers() else {
             return 0;
@@ -3168,6 +3178,35 @@ impl<F: FileSystem + 'static> Shared<F> {
     fn reconsider_retention(&self) {
         let needed = self.needed.load(Ordering::Relaxed);
         lock(&self.droppable).get_or_insert(needed);
+        if let Some(session) = &self.session {
+            session.note_release();
+        }
+    }
+
+    // ast-grep-ignore
+    // The segment before which this process may release the log, after a checkpoint or a change of what this process holds, or after any process of the session let go of log while the last release here was held back. A pin that another process drops after this reads the count raises it again, so a release that the pin held back is tried at the next commit.
+    fn take_droppable(&self) -> Option<u64> {
+        let mut droppable = lock(&self.droppable);
+        if let Some(session) = &self.session {
+            let releases = session.releases();
+            if self.releases_seen.swap(releases, Ordering::SeqCst) != releases
+                && self.release_held.load(Ordering::SeqCst)
+            {
+                droppable.get_or_insert(self.needed.load(Ordering::Relaxed));
+            }
+        }
+        droppable.take()
+    }
+
+    // ast-grep-ignore
+    // Keeps the log that this process may release now, until the next checkpoint or change of what a process of the session holds.
+    fn keep_droppable(&self) {
+        let mut droppable = lock(&self.droppable);
+        if let Some(session) = &self.session {
+            self.releases_seen
+                .store(session.releases(), Ordering::SeqCst);
+        }
+        droppable.take();
     }
 
     // ast-grep-ignore
@@ -3838,7 +3877,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         if let Some(wal) = writer.wal.take() {
             let _ = wal.close_keeping(keep);
         }
-        lock(&self.droppable).take();
+        self.keep_droppable();
     }
 }
 
