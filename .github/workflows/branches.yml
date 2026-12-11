@@ -61,7 +61,7 @@ jobs:
             done
           }
           list "repos/$GH_REPO/pulls?state=open" '.[] | .head.ref, .base.ref' > open.txt
-          list "repos/$GH_REPO/pulls?state=closed" '.[].head.ref' > closed.txt
+          list "repos/$GH_REPO/pulls?state=closed" '.[] | .head.ref + " " + .head.sha' > closed.txt
           list "repos/$GH_REPO/branches?protected=false" '.[].name' > branches.txt
           cutoff="$(date -u -d '3 days ago' +%s)"
           grep '^claude/' branches.txt | while read -r branch; do
@@ -75,7 +75,7 @@ jobs:
             status="$(gh api "repos/$GH_REPO/compare/main...$sha" --jq '.status' </dev/null)"
             if [ "$status" = identical ] || [ "$status" = behind ]; then
               reason="its commits are in main"
-            elif grep -qxF "$branch" closed.txt; then
+            elif grep -qxF "$branch $sha" closed.txt; then
               reason="its pull request is closed"
             elif [ "$UNMERGED" = true ]; then
               reason="the run was asked to delete unmerged branches"
