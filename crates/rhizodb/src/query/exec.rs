@@ -99,6 +99,7 @@ pub(crate) fn run_read<T: ReadTransaction>(
 
 /// How row `a` ranks against row `b`, each given by its sort keys and its position: by the keys
 /// in the directions of `order_by`, then by position, so rows with equal keys keep their order.
+#[inline]
 pub(crate) fn rank(
     order_by: &[(Expr, SortDirection)],
     a: (&[Datum], &[Datum], usize),
@@ -1201,27 +1202,30 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             self.hold(&row_keys)?;
             keys.push(row_keys.drain(..));
         }
-        let mut keyed: Vec<(usize, Row)> = rows.into_iter().enumerate().collect();
-        let compare = |(a_position, a_row): &(usize, Row), (b_position, b_row): &(usize, Row)| {
+        let mut rows = rows;
+        let mut order: Vec<usize> = (0..rows.len()).collect();
+        let compare = |a: &usize, b: &usize| {
             rank(
                 order_by,
-                (keys.row(*a_position), a_row, *a_position),
-                (keys.row(*b_position), b_row, *b_position),
+                (keys.row(*a), &rows[*a], *a),
+                (keys.row(*b), &rows[*b], *b),
             )
         };
-        if let Some(kept) = kept
-            && kept < keyed.len()
-        {
-            match kept.checked_sub(1) {
-                Some(last) => {
-                    keyed.select_nth_unstable_by(last, compare);
-                    keyed.truncate(kept);
-                }
-                None => keyed.clear(),
+        let stop = &self.now.stop;
+        match kept {
+            Some(0) => order.clear(),
+            Some(kept) => {
+                stop.select_by(self.ticks(), &mut order, kept, compare)?;
+                order.truncate(kept);
             }
+            None => {}
         }
-        keyed.sort_unstable_by(compare);
-        Ok(keyed.into_iter().map(|(_, row)| row).collect())
+        stop.sort_by(self.ticks(), &mut order, compare)?;
+        let mut sorted = Vec::with_capacity(order.len());
+        for at in self.walk(order) {
+            sorted.push(std::mem::take(&mut rows[at?]));
+        }
+        Ok(sorted)
     }
 
     /// Turns a runtime value into a public value, reading graph elements as they are now and

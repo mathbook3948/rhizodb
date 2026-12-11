@@ -71,7 +71,12 @@ The executor applied each clause to every row before the next clause began, so `
 - `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
-- A sort and the body of a host procedure run to their end before the query looks again, and the query looks once more before it turns its rows into the result and as it turns each, so a stop during the last of them still fails the query, while the commit of a query that updates comes after that last look and is never stopped.
+- A sort counts each row it places in each of its passes, and picking the first rows of a sort for a `LIMIT` counts each row each round looks at, so a query stops within a step while it sorts.
+- A sort first orders runs of 4096 rows, as many as the steps between two looks at the clock, and leaves each run unchecked while it sorts, since shorter runs add merge passes that cost more than the sort they replace.
+- A sort requires a comparison that tells apart any two rows that are not the same, which ties broken by position give, so a run sorts without the cost of stability and the result is still the one a stable sort gives.
+- A merge gallops, copying a stretch from one run after a search, once that run wins several times in a row, so keys with few distinct values merge in about one pass of copies.
+- Picking rows gathers the rows equal to its pivot in one range, so a percentile over few distinct values ends after a pass or two.
+- The body of a host procedure runs to its end before the query looks again, and the query looks once more before it turns its rows into the result and as it turns each, so a stop during the body or the conversion still fails the query, while the commit of a query that updates comes after that last look and is never stopped.
 - Tests stop queries after a set number of steps instead of a time, so where a query stops is the same on every run.
 - Tests compare streamed runs with every clause applied in turn, on one thread and split across threads, over random graphs and queries that include failing expressions, and count the matches a run produces to check where it stops.
 

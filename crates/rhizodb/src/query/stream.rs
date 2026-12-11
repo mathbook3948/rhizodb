@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -40,6 +41,7 @@ use super::plan::UpdateClause;
 use super::scan::Input;
 use super::scan::ScanRows;
 use super::seek;
+use super::stop::Stop;
 use super::stop::stopped;
 
 /// How a streamed run ended: with every row it gave passed on, or unfinished, so its clauses
@@ -170,18 +172,26 @@ impl Sorted {
     }
 
     /// The rows it holds, in order, or the first error a sort key raised.
-    pub(crate) fn finish(&mut self, order_by: &[(Expr, SortDirection)]) -> Result<Vec<Row>, Error> {
+    pub(crate) fn finish(
+        &mut self,
+        order_by: &[(Expr, SortDirection)],
+        stop: &Stop,
+        left: &Cell<u32>,
+    ) -> Result<Vec<Row>, Error> {
         if let Some(error) = self.failed.take() {
             return Err(error);
         }
         let mut ranks = std::mem::take(&mut self.ranks);
         let mut rows = std::mem::take(&mut self.rows);
         let slots = self.slots;
-        ranks.sort_unstable_by(|a, b| compare(order_by, &rows, slots, *a, *b));
-        Ok(ranks
-            .iter()
-            .map(|held| rows.take(held.row).take(slots).collect())
-            .collect())
+        stop.sort_by(left, &mut ranks, |a, b| {
+            compare(order_by, &rows, slots, *a, *b)
+        })?;
+        let mut sorted = Vec::with_capacity(ranks.len());
+        for held in stop.walk(left, &ranks) {
+            sorted.push(rows.take(held?.row).take(slots).collect());
+        }
+        Ok(sorted)
     }
 }
 
@@ -586,7 +596,7 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
         };
         match &mut stage.state {
             State::Sorted(sorted) => {
-                let rows = sorted.finish(&projection.order_by)?;
+                let rows = sorted.finish(&projection.order_by, &env.now.stop, env.ticks())?;
                 env.page(projection, rows, sorted.skip, sorted.limit)
                     .map(Some)
             }

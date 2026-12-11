@@ -25,6 +25,7 @@ mod scalars;
 mod scan;
 mod seek;
 mod shape;
+mod sort;
 pub(crate) mod stop;
 mod stream;
 pub(crate) mod string;

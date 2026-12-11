@@ -378,7 +378,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     ) -> Result<Option<Sought>, Error> {
         for seek in &part.seeks {
             let (elements, served) = match &seek.key {
-                SeekKey::Id => match self.id_seek(seek, row) {
+                SeekKey::Id => match self.id_seek(seek, row)? {
                     Some(ids) if ids.len() > limit => return Ok(None),
                     Some(ids) => (ids, None),
                     None => continue,
@@ -456,24 +456,31 @@ impl<T: ReadTransaction> Env<'_, T> {
         })
     }
 
-    fn id_seek(&self, seek: &Seek, row: &Row) -> Option<Vec<u64>> {
-        seek.tests.iter().find_map(|test| match test {
-            SeekTest::Equal(expr) => {
-                let value = self.eval(expr, row).ok()?;
-                Some(id(&value).into_iter().collect())
-            }
-            SeekTest::In(expr) => match self.eval(expr, row).ok()? {
-                Datum::Null => Some(Vec::new()),
-                Datum::List(items) => {
-                    let mut ids: Vec<u64> = items.iter().filter_map(id).collect();
-                    ids.sort_unstable();
-                    ids.dedup();
-                    Some(ids)
+    fn id_seek(&self, seek: &Seek, row: &Row) -> Result<Option<Vec<u64>>, Error> {
+        for test in &seek.tests {
+            match test {
+                SeekTest::Equal(expr) => {
+                    if let Ok(value) = self.eval(expr, row) {
+                        return Ok(Some(id(&value).into_iter().collect()));
+                    }
                 }
-                _ => None,
-            },
-            SeekTest::Compare(..) => None,
-        })
+                SeekTest::In(expr) => match self.eval(expr, row) {
+                    Ok(Datum::Null) => return Ok(Some(Vec::new())),
+                    Ok(Datum::List(items)) => {
+                        let mut ids = Vec::with_capacity(items.len());
+                        for item in self.walk(items.iter()) {
+                            ids.extend(id(item?));
+                        }
+                        self.now.stop.sort_by(self.ticks(), &mut ids, Ord::cmp)?;
+                        ids.dedup();
+                        return Ok(Some(ids));
+                    }
+                    Ok(_) | Err(_) => {}
+                },
+                SeekTest::Compare(..) => {}
+            }
+        }
+        Ok(None)
     }
 
     fn property_seek(
@@ -554,8 +561,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             Direction::Undirected => (false, false),
         };
         let mut nodes = Vec::new();
-        for relationship in relationships {
-            if let Some(record) = self.tx.relationship(RelationshipId(relationship))? {
+        for relationship in self.walk(relationships) {
+            if let Some(record) = self.tx.relationship(RelationshipId(relationship?))? {
                 if sources {
                     nodes.push(record.source);
                 }
@@ -564,7 +571,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 }
             }
         }
-        nodes.sort_unstable();
+        self.now.stop.sort_by(self.ticks(), &mut nodes, Ord::cmp)?;
         nodes.dedup();
         Ok(nodes)
     }

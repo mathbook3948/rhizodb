@@ -681,7 +681,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
             }
             Ok(())
         })?;
-        nodes.sort_unstable();
+        self.now
+            .stop
+            .sort_by(&self.caches.ticks.0, &mut nodes, Ord::cmp)?;
         nodes.dedup();
         if detach {
             let mut reader = AdjacencyReader::default();
@@ -701,7 +703,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(())
             })?;
         }
-        relationships.sort_unstable();
+        self.now
+            .stop
+            .sort_by(&self.caches.ticks.0, &mut relationships, Ord::cmp)?;
         relationships.dedup();
         self.each(relationships, |writer, relationship| {
             if let Some(record) = writer.tx.delete_relationship(relationship)?
