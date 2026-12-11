@@ -139,8 +139,51 @@ jobs:
           name: fuzz-artifacts
           path: fuzz/artifacts
 
+  loom:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - shell: bash
+        run: mise run loom 2>&1 | tee loom.log
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: log-loom
+          path: loom.log
+          if-no-files-found: ignore
+
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: crates/bench
+          key: all-engines
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: crates/bench/.lbug-extensions
+          key: lbug-extensions-${{ hashFiles('crates/bench/Cargo.toml', 'crates/bench/scripts/lbug-extensions.sh') }}
+      - shell: bash
+        run: mise run bench-test-all 2>&1 | tee bench.log
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: log-bench
+          path: bench.log
+          if-no-files-found: ignore
+
   report:
-    needs: [storage, random, soak, advisories, fuzz]
+    needs: [storage, random, soak, advisories, fuzz, loom, bench]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) }}
     permissions:
       contents: read

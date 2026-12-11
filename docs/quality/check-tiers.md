@@ -16,7 +16,11 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - The child process entry points of the kill tests are ignored too, and they do nothing without the environment variable their parent sets.
 - Every pull request and push to `main` also fuzzes each fuzz target for a fixed time and compares query results with LadybugDB, beside running every benchmark workload at a tiny scale.
 - Every push to `main` runs `mise run random` on Linux, macOS, and Windows.
-- The nightly workflow runs the ignored storage and integration tests at a hundred times the cases, beside the soak, advisory, and fuzz jobs.
+- The nightly workflow runs the ignored storage and integration tests at a hundred times the cases, beside the soak, advisory, fuzz, loom, and every-engine benchmark jobs.
+- The loom job runs the session's loom models in a release build with debug assertions and more preemptions than the check's debug run explores.
+- The benchmark job runs every workload at a tiny scale with DuckDB and CozoDB too, whose C++ builds are too long for every pull request.
+- Every mise task that checks the code runs from a workflow, named by `mise run` or as the command of a step, or through a task that such a task depends on or calls.
+- Only the tasks that measure the engine or rewrite files in the repository run on demand, a guard keeps their list, and a check fails when a task is in neither group.
 - A deep test whose cases at a hundred times would keep its nightly job past its timeout stops at a bound of its own, which a scale of one never reaches.
 - Every test that scales its cases with `RHIZODB_TEST_SCALE` is selected by the nightly's deep tasks, and a check fails when one is not.
 - A workflow job that sets up mise installs its tools only in that step, and its `mise run` steps never install one.
@@ -36,7 +40,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - That workflow installs bindfs, Samba, and cifs-utils from the runner's packages, since mise provides none of them, and a failed run on `main` reports as the random workflow does.
 - The runs of every ignored test leave out the foreign file system tests, which fail without the mounts that workflow sets up.
 - A failure found on `main` is fixed in a new pull request.
-- Nothing is published except by the release workflow, run on a `v*` tag or dispatched on `main`, and a release runs `mise run random` before it publishes.
+- Nothing is published except by the release workflow, run on a `v*` tag or dispatched on `main`, and a release runs `mise run random` and `mise run loom` before it publishes.
 
 ## Open
 
