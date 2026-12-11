@@ -1423,8 +1423,8 @@ impl Database {
     /// Writes every committed transaction into the database file, moves the live data into as
     /// little of the file as it needs, and shortens the file to fit.
     ///
-    /// Once it returns, no file of the database holds a value that a commit removed or
-    /// replaced, with two exceptions. The log kept for a peer, as
+    /// Once it returns, no file of the database holds a value that a commit finished before the
+    /// call removed or replaced, with two exceptions. The log kept for a peer, as
     /// [`Database::acknowledge`] keeps it, still holds the commits after the peer's position
     /// until [`Database::forget_peer`] or a newer position lets them go and `compact` runs
     /// again. The older state that a [`Snapshot`] or a read transaction holds, which
