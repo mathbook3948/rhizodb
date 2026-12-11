@@ -72,6 +72,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
 - A sort counts each row it places in each of its passes, and picking the first rows of a sort for a `LIMIT` counts each row each round looks at, so a query stops within a step while it sorts.
+- A sort first orders runs of 1024 rows, each unchecked for a few microseconds, since shorter runs compare each row several more times.
+- Picking rows gathers the rows equal to its pivot in one range, so a percentile over few distinct values ends after a pass or two.
 - The body of a host procedure runs to its end before the query looks again, and the query looks once more before it turns its rows into the result and as it turns each, so a stop during the body or the conversion still fails the query, while the commit of a query that updates comes after that last look and is never stopped.
 - Tests stop queries after a set number of steps instead of a time, so where a query stops is the same on every run.
 - Tests compare streamed runs with every clause applied in turn, on one thread and split across threads, over random graphs and queries that include failing expressions, and count the matches a run produces to check where it stops.

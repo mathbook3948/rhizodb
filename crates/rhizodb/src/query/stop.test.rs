@@ -548,6 +548,8 @@ fn an_interrupt_stops_a_sort_within_a_step() {
         "UNWIND $keys AS k RETURN k ORDER BY k LIMIT 10",
         "UNWIND $keys AS k WITH k ORDER BY k RETURN count(*)",
         "UNWIND $keys AS k RETURN percentileDisc(k, 0.5), percentileCont(k, 0.3)",
+        "UNWIND $keys AS k RETURN percentileCont(k % 2, 0.3)",
+        "MATCH (n) WHERE id(n) IN $keys RETURN n",
     ] {
         stops_within_a_step_at_each_point(|| Database::in_memory().unwrap(), text, &sort_keys());
     }
@@ -565,7 +567,29 @@ fn a_sort_counts_a_step_for_each_row_of_each_of_its_passes() {
     let sorted = taken("UNWIND $keys AS k RETURN k ORDER BY k");
     db.interrupt_after(None);
     assert!(
-        sorted >= plain + 5000 * 8,
+        sorted >= plain + 5000 * 4,
         "{sorted} steps sorted, {plain} not"
+    );
+}
+
+#[test]
+fn a_seek_counts_the_steps_of_sorting_the_ids_it_is_given() {
+    let db = Database::in_memory().unwrap();
+    let taken = |keys: Vec<i64>| {
+        let parameters = Parameters::from([(
+            "keys".to_owned(),
+            Value::List(keys.into_iter().map(Value::Integer).collect()),
+        )]);
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute("MATCH (n) WHERE id(n) IN $keys RETURN n", &parameters)
+            .unwrap();
+        i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let sorted = taken((0..5000).collect());
+    let unsorted = taken((0..5000).map(|i| i * 7919 % 5000).collect());
+    db.interrupt_after(None);
+    assert!(
+        unsorted >= sorted + 5000 * 3,
+        "{unsorted} steps unsorted, {sorted} sorted"
     );
 }

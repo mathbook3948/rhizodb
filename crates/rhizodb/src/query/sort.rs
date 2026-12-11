@@ -5,7 +5,16 @@ use crate::error::Error;
 
 use super::stop::Stop;
 
-const RUN: usize = 32;
+const RUN: usize = 1024;
+
+/// What [`Stop::select_by`] leaves in the items it selects from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Selected {
+    /// The items were already in order, so every one is in its place.
+    Sorted,
+    /// Only the items up to the one selected are in their place.
+    Through,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Presorted {
@@ -61,33 +70,36 @@ impl Stop {
 
     /// Moves the `count` least items of `items` by `compare` to its front, in some order, with
     /// the next least right after them when there is one, as `select_nth_unstable_by` does.
-    /// Each item a pass looks at counts as a step of work, as in [`Stop::sort_by`].
+    /// Each item a pass looks at counts as a step of work, as in [`Stop::sort_by`]. Items equal
+    /// to a pivot gather in one range, so many equal items end the search early.
     pub(crate) fn select_by<T: Copy>(
         &self,
         left: &Cell<u32>,
         items: &mut [T],
         count: usize,
         mut compare: impl FnMut(&T, &T) -> Ordering,
-    ) -> Result<(), Error> {
+    ) -> Result<Selected, Error> {
         let (mut low, mut high) = (0, items.len());
-        if count >= high || self.presorted(left, items, &mut compare)? == Some(Presorted::Ascending)
-        {
-            return Ok(());
+        if count >= high {
+            return Ok(Selected::Through);
+        }
+        if self.presorted(left, items, &mut compare)? == Some(Presorted::Ascending) {
+            return Ok(Selected::Sorted);
         }
         let mut rounds = 2 * (usize::BITS - high.leading_zeros());
-        while high - low > RUN {
-            if rounds == 0 {
-                return self.sort_by(left, &mut items[low..high], compare);
-            }
+        while high - low > RUN && rounds > 0 {
             rounds -= 1;
-            let pivot = low + self.partition(left, &mut items[low..high], &mut compare)?;
-            match pivot.cmp(&count) {
-                Ordering::Less => low = pivot + 1,
-                Ordering::Greater => high = pivot,
-                Ordering::Equal => return Ok(()),
+            let (less, more) = self.partition(left, &mut items[low..high], &mut compare)?;
+            if count < low + less {
+                high = low + less;
+            } else if count >= low + more {
+                low += more;
+            } else {
+                return Ok(Selected::Through);
             }
         }
-        self.sort_by(left, &mut items[low..high], compare)
+        self.sort_by(left, &mut items[low..high], compare)?;
+        Ok(Selected::Through)
     }
 
     fn merge_runs<T: Copy>(
@@ -153,21 +165,35 @@ impl Stop {
         items: &[T],
         compare: &mut impl FnMut(&T, &T) -> Ordering,
     ) -> Result<Option<Presorted>, Error> {
-        let (mut ascending, mut descending) = (true, items.len() > 1);
+        let Some((first, second)) = items.first().zip(items.get(1)) else {
+            return Ok(Some(Presorted::Ascending));
+        };
+        self.tick(left, 1)?;
+        let rest = &items[1..];
+        let ordered = if compare(second, first).is_lt() {
+            self.ordered(left, rest, compare, Ordering::is_lt)?
+                .then_some(Presorted::Descending)
+        } else {
+            self.ordered(left, rest, compare, Ordering::is_ge)?
+                .then_some(Presorted::Ascending)
+        };
+        Ok(ordered)
+    }
+
+    fn ordered<T>(
+        &self,
+        left: &Cell<u32>,
+        items: &[T],
+        compare: &mut impl FnMut(&T, &T) -> Ordering,
+        holds: impl Fn(Ordering) -> bool,
+    ) -> Result<bool, Error> {
         for pair in items.windows(2) {
             self.tick(left, 1)?;
-            let ordering = compare(&pair[1], &pair[0]);
-            ascending &= ordering != Ordering::Less;
-            descending &= ordering == Ordering::Less;
-            if !ascending && !descending {
-                return Ok(None);
+            if !holds(compare(&pair[1], &pair[0])) {
+                return Ok(false);
             }
         }
-        Ok(Some(if ascending {
-            Presorted::Ascending
-        } else {
-            Presorted::Descending
-        }))
+        Ok(true)
     }
 
     fn partition<T: Copy>(
@@ -175,21 +201,26 @@ impl Stop {
         left: &Cell<u32>,
         items: &mut [T],
         compare: &mut impl FnMut(&T, &T) -> Ordering,
-    ) -> Result<usize, Error> {
-        let last = items.len() - 1;
+    ) -> Result<(usize, usize), Error> {
         let middle = items.len() / 2;
-        let median = median_of_three(items, [0, middle, last], compare);
-        items.swap(median, last);
-        let mut store = 0;
-        for at in 0..last {
+        let pivot = items[median_of_three(items, [0, middle, items.len() - 1], compare)];
+        let (mut less, mut at, mut more) = (0, 0, items.len());
+        while at < more {
             self.tick(left, 1)?;
-            if compare(&items[at], &items[last]) == Ordering::Less {
-                items.swap(at, store);
-                store += 1;
+            match compare(&items[at], &pivot) {
+                Ordering::Less => {
+                    items.swap(less, at);
+                    less += 1;
+                    at += 1;
+                }
+                Ordering::Greater => {
+                    more -= 1;
+                    items.swap(at, more);
+                }
+                Ordering::Equal => at += 1,
             }
         }
-        items.swap(store, last);
-        Ok(store)
+        Ok((less, more))
     }
 }
 

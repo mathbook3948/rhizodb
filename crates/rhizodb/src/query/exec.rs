@@ -1212,9 +1212,13 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             )
         };
         let stop = &self.now.stop;
-        if let Some(kept) = kept {
-            stop.select_by(self.ticks(), &mut order, kept, compare)?;
-            order.truncate(kept);
+        match kept {
+            Some(0) => order.clear(),
+            Some(kept) => {
+                stop.select_by(self.ticks(), &mut order, kept, compare)?;
+                order.truncate(kept);
+            }
+            None => {}
         }
         stop.sort_by(self.ticks(), &mut order, compare)?;
         let mut sorted = Vec::with_capacity(order.len());

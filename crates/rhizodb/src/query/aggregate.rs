@@ -31,6 +31,7 @@ use super::plan::Slot;
 use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
+use super::sort::Selected;
 use super::stop::Stop;
 
 #[derive(Default)]
@@ -710,9 +711,9 @@ fn percentile_of(
     let lower = exact.floor() as usize;
     let upper = (exact.ceil() as usize).min(last);
     let fraction = exact - lower as f64;
-    stop.select_by(left, &mut numbers, lower, f64::total_cmp)?;
+    let selected = stop.select_by(left, &mut numbers, lower, f64::total_cmp)?;
     let mut above = numbers[upper];
-    if upper > lower {
+    if upper > lower && selected == Selected::Through {
         for number in stop.walk(left, &numbers[upper + 1..]) {
             let number = *number?;
             if number.total_cmp(&above).is_lt() {
