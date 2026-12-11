@@ -2530,6 +2530,21 @@ impl<T: ReadTransaction> GraphTx<T> {
 }
 
 impl<T: WriteTransaction> GraphTx<T> {
+    /// Takes the edits this transaction holds and leaves it with none, so that the caller can
+    /// let go of them elsewhere before it rolls the transaction back.
+    pub(crate) fn shed(&mut self) -> impl Send + 'static {
+        (
+            std::mem::take(&mut self.meta),
+            std::mem::take(&mut self.columns),
+            std::mem::take(&mut self.adjacency),
+            std::mem::take(&mut self.relationship_chunks),
+            std::mem::take(&mut self.new_label_sets),
+            std::mem::take(&mut self.own_column_deltas),
+            std::mem::take(&mut self.counters),
+            std::mem::take(&mut self.record_buffer),
+        )
+    }
+
     pub(crate) fn commit(mut self) -> Result<(), GraphError> {
         self.committing = true;
         self.flush()?;

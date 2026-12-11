@@ -1382,7 +1382,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     ) -> Result<(usize, Vec<Datum>), Error> {
         let mut count = 0usize;
         let mut kept = Vec::new();
-        for next in self.in_turn(clauses, vec![row.clone()])? {
+        for next in self.in_turn(clauses, vec![row.clone()].into())? {
             count += 1;
             keep(kind, &mut kept, next, count);
         }

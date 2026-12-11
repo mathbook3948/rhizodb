@@ -62,6 +62,7 @@ use super::plan::Slot;
 use super::regex::Patterns;
 use super::relationship_scan::Partial;
 use super::relationship_scan::Prepared;
+use super::rows::Rows;
 use super::seek;
 use super::shape::Shape;
 use super::shape::admits;
@@ -141,7 +142,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
     parameters: &[Datum],
     now: &Clocks,
     limits: Limits,
-    read: impl Fn(&Env<'_, T>, &[&ReadClause], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
+    read: impl Fn(&Env<'_, T>, &[&ReadClause], Rows) -> Result<(Rows, usize), Error>,
 ) -> Result<QueryResult, Error> {
     now.stop.check()?;
     let _ledger = now.ledger.enter();
@@ -234,19 +235,19 @@ pub(crate) fn run_write<W: WriteTransaction>(
     materialize(&env, &graveyard, &program.columns, rows)
 }
 
-pub(crate) type Outputs = Result<Vec<Vec<Datum>>, Vec<Row>>;
+pub(crate) type Outputs = Result<Vec<Vec<Datum>>, Rows>;
 
 fn run<C>(
     program: &Program<C>,
     stop: &Stop,
-    mut apply: impl FnMut(&[C], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
-    mut finish: impl FnMut(&[C], Vec<Row>, &[Slot]) -> Result<Outputs, Error>,
+    mut apply: impl FnMut(&[C], Rows) -> Result<(Rows, usize), Error>,
+    mut finish: impl FnMut(&[C], Rows, &[Slot]) -> Result<Outputs, Error>,
 ) -> Result<Vec<Vec<Datum>>, Error> {
     let left = stop::first_steps();
     let mut results = Vec::new();
     'parts: for part in &program.parts {
         let mut part_rows = Vec::new();
-        let mut rows = vec![vec![Datum::Null; program.slot_count]];
+        let mut rows: Rows = vec![vec![Datum::Null; program.slot_count]].into();
         let mut clauses = part.clauses.as_slice();
         while !clauses.is_empty() {
             if !part.output.is_empty() {
@@ -383,7 +384,7 @@ pub(crate) fn counted_label<'q>(
 /// The values of a branch's output slots in each row it gave.
 pub(crate) fn branch_rows<C>(
     branch: &Pipeline<C>,
-    rows: Vec<Row>,
+    rows: Rows,
     stop: &Stop,
     left: &Cell<u32>,
 ) -> Result<Vec<Vec<Datum>>, Error> {
@@ -408,9 +409,9 @@ pub(crate) fn table_rows<C>(
     slots: usize,
     stop: &Stop,
     left: &Cell<u32>,
-) -> Result<Vec<Row>, Error> {
+) -> Result<Rows, Error> {
     if call.outputs.is_empty() {
-        return Ok(vec![vec![Datum::Null; slots]]);
+        return Ok(vec![vec![Datum::Null; slots]].into());
     }
     combine(call.combine, parts, stop, left)?
         .into_iter()
@@ -430,7 +431,7 @@ pub(crate) fn extend_row<C>(
     call: &CallSubquery<C>,
     row: Row,
     parts: Vec<Vec<Vec<Datum>>>,
-    out: &mut Vec<Row>,
+    out: &mut Rows,
     stop: &Stop,
     left: &Cell<u32>,
 ) -> Result<(), Error> {
@@ -495,8 +496,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     pub(crate) fn read_clauses(
         &self,
         clauses: &[&ReadClause],
-        rows: Vec<Row>,
-    ) -> Result<(Vec<Row>, usize), Error> {
+        rows: Rows,
+    ) -> Result<(Rows, usize), Error> {
         self.read_clauses_at(clauses, self.streamed(clauses), rows)
     }
 
@@ -508,13 +509,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     pub(crate) fn read_run(
         &self,
         clauses: &[&ReadClause],
-        mut rows: Vec<Row>,
-        mut step: impl FnMut(
-            &[&ReadClause],
-            Option<usize>,
-            Vec<Row>,
-        ) -> Result<(Vec<Row>, usize), Error>,
-    ) -> Result<(Vec<Row>, usize), Error> {
+        mut rows: Rows,
+        mut step: impl FnMut(&[&ReadClause], Option<usize>, Rows) -> Result<(Rows, usize), Error>,
+    ) -> Result<(Rows, usize), Error> {
         let streamed = self.streamed(clauses);
         let end = streamed.unwrap_or_else(|| {
             clauses
@@ -564,8 +561,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         &self,
         clauses: &[&ReadClause],
         streamed: Option<usize>,
-        rows: Vec<Row>,
-    ) -> Result<(Vec<Row>, usize), Error> {
+        rows: Rows,
+    ) -> Result<(Rows, usize), Error> {
         let Some(&clause) = clauses.first() else {
             return Ok((rows, 0));
         };
@@ -626,7 +623,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         clauses: &[&ReadClause],
         rows: &[Row],
         run: impl FnOnce(&Prepared) -> Result<Option<Partial>, Error>,
-    ) -> Result<Option<(Vec<Row>, usize)>, Error> {
+    ) -> Result<Option<(Rows, usize)>, Error> {
         let (Some(ReadClause::Match(found)), Some(ReadClause::Project(projection))) =
             (clauses.first(), clauses.get(1))
         else {
@@ -702,11 +699,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     /// Applies `clause` to `rows`, counting the rows it holds toward what the query may hold,
     /// and counting the clause as a step of work besides each row it walks.
-    pub(crate) fn read_clause(
-        &self,
-        clause: &ReadClause,
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
+    pub(crate) fn read_clause(&self, clause: &ReadClause, rows: Rows) -> Result<Rows, Error> {
         if self.stops(1) {
             return self.stopped();
         }
@@ -716,7 +709,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         applied
     }
 
-    fn apply_read(&self, clause: &ReadClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn apply_read(&self, clause: &ReadClause, rows: Rows) -> Result<Rows, Error> {
         match clause {
             ReadClause::Match(found) => self.match_clause(found, rows),
             ReadClause::Unwind { expr, slot } => self.unwind_rows(expr, *slot, rows),
@@ -729,7 +722,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     }
 
     #[inline(never)]
-    fn unwind_rows(&self, expr: &Expr, slot: Slot, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn unwind_rows(&self, expr: &Expr, slot: Slot, rows: Rows) -> Result<Rows, Error> {
         let mut out = Vec::new();
         for row in self.walk(rows) {
             let row = row?;
@@ -748,11 +741,11 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 out.push(next);
             }
         }
-        Ok(out)
+        Ok(out.into())
     }
 
     #[inline(never)]
-    fn filter_rows(&self, condition: &Expr, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn filter_rows(&self, condition: &Expr, rows: Rows) -> Result<Rows, Error> {
         let mut kept = Vec::new();
         let mut dropped = 0usize;
         for row in self.walk(rows) {
@@ -765,11 +758,11 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
         self.changed
             .set(Some(0isize.saturating_sub_unsigned(dropped)));
-        Ok(kept)
+        Ok(kept.into())
     }
 
     #[inline(never)]
-    fn let_rows(&self, bindings: &[(Expr, Slot)], rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn let_rows(&self, bindings: &[(Expr, Slot)], rows: Rows) -> Result<Rows, Error> {
         let mut changed = 0isize;
         let mut rows = rows;
         for row in self.walk(&mut rows) {
@@ -789,11 +782,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         Ok(rows)
     }
 
-    fn call_subquery(
-        &self,
-        call: &CallSubquery<ReadClause>,
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
+    fn call_subquery(&self, call: &CallSubquery<ReadClause>, rows: Rows) -> Result<Rows, Error> {
         if call.table {
             let mut parts = Vec::new();
             for branch in &call.branches {
@@ -805,7 +794,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             }
             return table_rows(call, parts, self.slots, &self.now.stop, self.ticks());
         }
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         for row in self.walk(rows) {
             let from = out.len();
             self.subquery_row(call, row?, &mut out)?;
@@ -821,11 +810,11 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         &self,
         call: &CallSubquery<ReadClause>,
         row: Row,
-        out: &mut Vec<Row>,
+        out: &mut Rows,
     ) -> Result<(), Error> {
         let mut parts = Vec::new();
         for branch in &call.branches {
-            let mut inner = vec![row.clone()];
+            let mut inner: Rows = vec![row.clone()].into();
             for clause in &branch.clauses {
                 inner = self.read_clause(clause, inner)?;
             }
@@ -834,7 +823,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         extend_row(call, row, parts, out, &self.now.stop, self.ticks())
     }
 
-    fn call_procedure(&self, call: &CallClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn call_procedure(&self, call: &CallClause, rows: Rows) -> Result<Rows, Error> {
         let mut out = Vec::new();
         for row in self.walk(rows) {
             let mut called = self.call_rows(call, row?)?;
@@ -843,7 +832,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 out.push(next);
             }
         }
-        Ok(out)
+        Ok(out.into())
     }
 
     /// The rows a procedure call gives for `row`, read one at a time. The procedure runs here,
@@ -926,7 +915,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         Ok(rows)
     }
 
-    fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn match_clause(&self, found: &MatchClause, rows: Rows) -> Result<Rows, Error> {
         let mut out = Vec::new();
         for row in self.walk(rows) {
             let mut matched = self.match_rows(found, row?)?;
@@ -935,7 +924,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 out.push(row);
             }
         }
-        Ok(out)
+        Ok(out.into())
     }
 
     /// The rows that `found` gives for `row`, read one at a time.
@@ -999,7 +988,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }))
     }
 
-    fn project(&self, projection: &Projection, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn project(&self, projection: &Projection, rows: Rows) -> Result<Rows, Error> {
         let rows = match &projection.items {
             Items::Plain(items) if !projection.distinct && projection.order_by.is_empty() => {
                 let mut rows = rows;
@@ -1045,11 +1034,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         rows
     }
 
-    pub(crate) fn arrange(
-        &self,
-        projection: &Projection,
-        mut rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
+    pub(crate) fn arrange(&self, projection: &Projection, mut rows: Rows) -> Result<Rows, Error> {
         if projection.distinct {
             let mut seen = KeySet::default();
             let mut kept = Vec::new();
@@ -1065,7 +1050,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     kept.push(row);
                 }
             }
-            rows = kept;
+            rows = kept.into();
         }
         let (skip, limit) = self.window(projection)?;
         if !projection.order_by.is_empty() {
@@ -1080,10 +1065,10 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     pub(crate) fn page(
         &self,
         projection: &Projection,
-        rows: Vec<Row>,
+        rows: Rows,
         skip: usize,
         limit: Option<usize>,
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<Rows, Error> {
         self.page_counted(projection, rows, skip, limit)
             .map(|(rows, _)| rows)
     }
@@ -1091,13 +1076,14 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     fn page_counted(
         &self,
         projection: &Projection,
-        mut rows: Vec<Row>,
+        mut rows: Rows,
         skip: usize,
         limit: Option<usize>,
-    ) -> Result<(Vec<Row>, usize), Error> {
+    ) -> Result<(Rows, usize), Error> {
         let mut dropped = 0usize;
         if skip > 0 {
-            let kept = rows.split_off(skip.min(rows.len()));
+            let at = skip.min(rows.len());
+            let kept: Rows = rows.split_off(at).into();
             dropped = rows_bytes(&rows);
             rows = kept;
         }
@@ -1117,7 +1103,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     dropped = dropped.saturating_add(row_bytes(&row, Holder::Row));
                 }
             }
-            rows = kept;
+            rows = kept.into();
         }
         Ok((rows, dropped))
     }
@@ -1185,10 +1171,10 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     fn sort(
         &self,
-        rows: Vec<Row>,
+        rows: Rows,
         order_by: &[(Expr, SortDirection)],
         kept: Option<usize>,
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<Rows, Error> {
         let mut keys = Packed::default();
         let mut row_keys = Vec::with_capacity(order_by.len());
         for row in self.walk(&rows) {
@@ -1225,7 +1211,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         for at in self.walk(order) {
             sorted.push(std::mem::take(&mut rows[at?]));
         }
-        Ok(sorted)
+        Ok(sorted.into())
     }
 
     /// Turns a runtime value into a public value, reading graph elements as they are now and

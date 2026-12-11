@@ -14,6 +14,7 @@ use super::eval::set;
 use super::plan::Expr;
 use super::plan::ReadClause;
 use super::plan::Slot;
+use super::rows::Rows;
 use super::seek;
 use super::stop::stopped;
 
@@ -61,7 +62,7 @@ impl Lookups {
         mut self,
         env: &Env<'_, T>,
         rows: &[Row],
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<Rows, Error> {
         let mut out = Vec::with_capacity(self.len());
         for at in 0..self.len() {
             let mut row = rows[self.source(at)].clone();
@@ -69,7 +70,7 @@ impl Lookups {
             env.hold(&row)?;
             out.push(row);
         }
-        Ok(out)
+        Ok(out.into())
     }
 }
 

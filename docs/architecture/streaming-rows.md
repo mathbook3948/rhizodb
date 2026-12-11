@@ -70,6 +70,9 @@ The executor applied each clause to every row before the next clause began, so `
 - A function whose string result is the whole of its string argument, such as `trim` of a string with nothing to trim, gives that string rather than a copy.
 - `toLower` cuts a long string only between two ASCII characters that a final sigma does not look past, unless the string holds no capital sigma, so each part lowers as the whole string would.
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
+- Held rows, packed buffers, and the edits of a stopped updating query in its own transaction that a stopped query drops go to one detached reaper thread that frees them, so the error returns without waiting for the frees.
+- Only a stop reaps: a query that ends or fails on its own frees what it held where it is, so memory is back before it returns and nothing crosses threads.
+- Held rows live in `Rows`, a vector of rows that a drop while reaping hands over whole, so the check costs one branch per vector, not per row.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
 - A sort counts each row it places in each of its passes, and picking the first rows of a sort for a `LIMIT` counts each row each round looks at, so a query stops within a step while it sorts.
 - A sort splits its rows into a power of two of equal runs of 4096 to 8191 rows, about as many as the steps between two looks at the clock, and leaves each run unchecked while it sorts, since each merge pass costs more than the part of the sort it replaces, and runs cut at a fixed 4096 rows take one pass more.

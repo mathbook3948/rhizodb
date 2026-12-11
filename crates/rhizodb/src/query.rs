@@ -19,8 +19,10 @@ mod orient;
 mod packed;
 mod parallel;
 mod plan;
+mod reap;
 mod regex;
 mod relationship_scan;
+mod rows;
 mod scalars;
 mod scan;
 mod seek;
@@ -166,6 +168,7 @@ pub(crate) fn execute<S: Storage>(
 where
     for<'a> GraphTx<S::Read<'a>>: Sync,
 {
+    let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
     match &*plan {
         Plan::ReadOnly(program) => parallel::run_read(
@@ -185,7 +188,12 @@ where
                 &values,
                 &Clocks::for_own_transaction().stopping(statements.stop()),
                 statements.limits,
-            )?;
+            )
+            .inspect_err(|_| {
+                if reap::reaping() {
+                    reap::reap(tx.shed());
+                }
+            })?;
             tx.commit()?;
             Ok(result)
         }
@@ -203,6 +211,7 @@ pub(crate) fn execute_read<T: ReadTransaction>(
 where
     GraphTx<T>: Sync,
 {
+    let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
     match &*plan {
         Plan::ReadOnly(program) => parallel::run_read(
@@ -230,6 +239,7 @@ pub(crate) fn execute_write<W: WriteTransaction>(
     query: &str,
     parameters: &Parameters,
 ) -> Result<QueryResult, Error> {
+    let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
     match &*plan {
         Plan::ReadOnly(program) => exec::run_read(
