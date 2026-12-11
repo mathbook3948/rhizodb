@@ -5,7 +5,9 @@ use crate::error::Error;
 
 use super::stop::Stop;
 
-const RUN: usize = 1024;
+const RUN: usize = 4096;
+
+const GALLOP: usize = 7;
 
 /// What [`Stop::select_by`] leaves in the items it selects from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +25,9 @@ enum Presorted {
 }
 
 impl Stop {
-    /// Sorts `items` by `compare`, keeping equal items in their order. Each pass places every
+    /// Sorts `items` by `compare`, which must tell any two items apart that are not the same,
+    /// as a sort of rows does by breaking ties on their position, so the order is the one a
+    /// stable sort gives without paying for stability within a run. Each pass places every
     /// item once and counts it as a step of work against `left`, as [`Stop::walk`] does, so a
     /// query stops within a few thousand steps while it sorts, and a stopped sort leaves `items`
     /// in some order.
@@ -45,7 +49,7 @@ impl Stop {
             for _ in 0..run.len() {
                 self.tick(left, 1)?;
             }
-            run.sort_by(&mut compare);
+            run.sort_unstable_by(&mut compare);
         }
         if items.len() <= RUN {
             return Ok(());
@@ -130,9 +134,40 @@ impl Stop {
                 continue;
             }
             let (mut a, mut b, mut at) = (0, 0, 0);
+            let (mut streak, mut second_wins, mut gallop) = (0, false, GALLOP);
             while a < first.len() && b < second.len() {
+                if streak >= gallop {
+                    let taken = if second_wins {
+                        let ahead = &first[a];
+                        let taken = leading(&second[b..], |item| compare(item, ahead).is_lt());
+                        self.copy(left, &second[b..b + taken], &mut to[at..at + taken])?;
+                        b += taken;
+                        taken
+                    } else {
+                        let ahead = &second[b];
+                        let taken = leading(&first[a..], |item| compare(ahead, item).is_ge());
+                        self.copy(left, &first[a..a + taken], &mut to[at..at + taken])?;
+                        a += taken;
+                        taken
+                    };
+                    at += taken;
+                    gallop = if taken >= GALLOP {
+                        gallop.saturating_sub(1).max(1)
+                    } else {
+                        gallop + 2
+                    };
+                    streak = 0;
+                    continue;
+                }
                 self.tick(left, 1)?;
-                if compare(&second[b], &first[a]) == Ordering::Less {
+                let takes_second = compare(&second[b], &first[a]) == Ordering::Less;
+                streak = if takes_second == second_wins {
+                    streak + 1
+                } else {
+                    1
+                };
+                second_wins = takes_second;
+                if takes_second {
                     to[at] = second[b];
                     b += 1;
                 } else {
@@ -222,6 +257,15 @@ impl Stop {
         }
         Ok((less, more))
     }
+}
+
+fn leading<T>(items: &[T], mut holds: impl FnMut(&T) -> bool) -> usize {
+    let mut end = 1;
+    while end <= items.len() && holds(&items[end - 1]) {
+        end *= 2;
+    }
+    let start = end / 2;
+    start + items[start..(end - 1).min(items.len())].partition_point(holds)
 }
 
 fn median_of_three<T>(

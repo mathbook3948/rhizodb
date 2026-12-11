@@ -585,11 +585,11 @@ fn a_seek_counts_the_steps_of_sorting_the_ids_it_is_given() {
             .unwrap();
         i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
     };
-    let sorted = taken((0..5000).collect());
-    let unsorted = taken((0..5000).map(|i| i * 7919 % 5000).collect());
+    let sorted = taken((0..20_000).collect());
+    let unsorted = taken((0..20_000).map(|i| i * 7919 % 20_000).collect());
     db.interrupt_after(None);
     assert!(
-        unsorted >= sorted + 5000 * 3,
+        unsorted >= sorted + 20_000 * 3,
         "{unsorted} steps unsorted, {sorted} sorted"
     );
 }
