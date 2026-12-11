@@ -54,6 +54,10 @@ fn a_log_size_below_the_floor_acts_as_the_floor() {
         commit(&db, 16);
     }
     assert_eq!(db.stats().unwrap().file_bytes, file);
+    for _ in 0..100 {
+        commit(&db, 16);
+    }
+    assert_ne!(db.stats().unwrap().file_bytes, file);
 }
 
 #[test]
@@ -64,6 +68,10 @@ fn a_memtable_size_below_the_floor_acts_as_the_floor() {
         commit(&db, 64 << 10);
     }
     assert_eq!(db.stats().unwrap().file_bytes, file);
+    for _ in 0..10 {
+        commit(&db, 64 << 10);
+    }
+    assert_ne!(db.stats().unwrap().file_bytes, file);
 }
 
 #[test]
