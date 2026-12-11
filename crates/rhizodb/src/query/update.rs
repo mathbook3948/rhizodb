@@ -157,7 +157,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 self.each(rows, |writer, row| {
                     let mut parts = Vec::new();
                     for branch in &call.branches {
-                        let inner = writer.run(&branch.clauses, vec![row.clone()].into())?;
+                        let inner = writer.run(&branch.clauses, Rows::one(row.clone()))?;
                         parts.push(branch_rows(
                             branch,
                             inner,

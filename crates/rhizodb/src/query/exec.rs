@@ -248,7 +248,7 @@ fn run<C>(
     let mut results = Vec::new();
     'parts: for part in &program.parts {
         let mut part_rows = Rows::new();
-        let mut rows: Rows = vec![vec![Datum::Null; program.slot_count]].into();
+        let mut rows = Rows::one(vec![Datum::Null; program.slot_count]);
         let mut clauses = part.clauses.as_slice();
         while !clauses.is_empty() {
             if !part.output.is_empty() {
@@ -412,7 +412,7 @@ pub(crate) fn table_rows<C>(
     left: &Cell<u32>,
 ) -> Result<Rows, Error> {
     if call.outputs.is_empty() {
-        return Ok(vec![vec![Datum::Null; slots]].into());
+        return Ok(Rows::one(vec![Datum::Null; slots]));
     }
     combine(call.combine, parts, stop, left)?
         .into_iter()
@@ -823,7 +823,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     ) -> Result<(), Error> {
         let mut parts = Vec::new();
         for branch in &call.branches {
-            let mut inner: Rows = vec![row.clone()].into();
+            let mut inner = Rows::one(row.clone());
             for clause in &branch.clauses {
                 inner = self.read_clause(clause, inner)?;
             }
@@ -1092,7 +1092,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let mut dropped = 0usize;
         if skip > 0 {
             let at = skip.min(rows.len());
-            let kept: Rows = rows.split_off(at).into();
+            let kept = rows.split_off(at);
             dropped = rows_bytes(&rows);
             rows = kept;
         }

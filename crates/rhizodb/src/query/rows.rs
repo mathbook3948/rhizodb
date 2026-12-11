@@ -19,6 +19,16 @@ impl Rows {
         Self(Vec::with_capacity(capacity))
     }
 
+    /// Holds only `row`.
+    pub(crate) fn one(row: Row) -> Self {
+        Self(vec![row])
+    }
+
+    /// Splits off the rows from `at` on, leaving the ones before it.
+    pub(crate) fn split_off(&mut self, at: usize) -> Self {
+        Self(self.0.split_off(at))
+    }
+
     /// The rows as a plain vector, which a stop no longer hands to [`reap`].
     pub(crate) fn into_vec(mut self) -> Vec<Row> {
         std::mem::take(&mut self.0)
@@ -44,12 +54,6 @@ impl Deref for Rows {
 impl DerefMut for Rows {
     fn deref_mut(&mut self) -> &mut Vec<Row> {
         &mut self.0
-    }
-}
-
-impl From<Vec<Row>> for Rows {
-    fn from(rows: Vec<Row>) -> Self {
-        Self(rows)
     }
 }
 

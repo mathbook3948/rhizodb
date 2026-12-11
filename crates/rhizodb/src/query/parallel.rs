@@ -796,7 +796,8 @@ impl<'q> Split<'q, '_> {
             },
             Job::Rows { next, .. } => {
                 let clauses: Vec<&ReadClause> = std::iter::once(self.clause).chain(next).collect();
-                let (rows, applied) = worker.read_clauses(&clauses, rows.to_vec().into())?;
+                let (rows, applied) =
+                    worker.read_clauses(&clauses, rows.iter().cloned().collect())?;
                 Ok(Part::Rows(rows, applied))
             }
         }
