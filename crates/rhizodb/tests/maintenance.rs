@@ -405,9 +405,9 @@ fn files_holding_erased(directory: &std::path::Path) -> Vec<String> {
 }
 
 // ast-grep-ignore
-// Windows refuses every read of a database file that an open database locks, so while one is open only its log segments are read, and the file itself once it is closed.
-fn logs_holding_erased(directory: &std::path::Path) -> Vec<String> {
-    holding_erased(directory, |name| name != "graph.db")
+// Windows refuses every read of a database file that an open database locks, so there only its log segments are read while it is open, and the file itself once it is closed.
+fn open_files_holding_erased(directory: &std::path::Path) -> Vec<String> {
+    holding_erased(directory, |name| !cfg!(windows) || name != "graph.db")
 }
 
 fn holding_erased(directory: &std::path::Path, read: impl Fn(&str) -> bool) -> Vec<String> {
@@ -465,13 +465,16 @@ fn compacting_leaves_no_byte_of_a_removed_value_in_any_file() {
             .unwrap();
         group_of_settled_nodes(&db);
         erased(&db, write);
-        assert!(!logs_holding_erased(directory.path()).is_empty(), "{write}");
+        assert!(
+            !open_files_holding_erased(directory.path()).is_empty(),
+            "{write}"
+        );
         group_of_settled_nodes(&db);
         db.compact().unwrap();
         run(&db, remove);
         db.compact().unwrap();
         assert_eq!(
-            logs_holding_erased(directory.path()),
+            open_files_holding_erased(directory.path()),
             Vec::<String>::new(),
             "{write} then {remove}"
         );
@@ -505,13 +508,16 @@ fn compacting_keeps_a_removed_value_in_the_log_a_peer_holds_until_the_peer_is_fo
     run(&db, "MATCH (n:Secret) DELETE n");
     db.compact().unwrap();
     assert_eq!(
-        logs_holding_erased(directory.path()).len(),
+        open_files_holding_erased(directory.path()).len(),
         1,
         "the log kept for the peer holds the value"
     );
     assert!(db.forget_peer(b"peer").unwrap());
     db.compact().unwrap();
-    assert_eq!(logs_holding_erased(directory.path()), Vec::<String>::new());
+    assert_eq!(
+        open_files_holding_erased(directory.path()),
+        Vec::<String>::new()
+    );
     drop(db);
     assert_eq!(files_holding_erased(directory.path()), Vec::<String>::new());
 }
@@ -529,7 +535,10 @@ fn compacting_keeps_a_removed_value_that_a_snapshot_reads_until_it_is_dropped() 
     assert!(db.stats().unwrap().held_bytes > 0);
     drop(snapshot);
     db.compact().unwrap();
-    assert_eq!(logs_holding_erased(directory.path()), Vec::<String>::new());
+    assert_eq!(
+        open_files_holding_erased(directory.path()),
+        Vec::<String>::new()
+    );
     assert_eq!(db.stats().unwrap().held_bytes, 0);
     drop(db);
     assert_eq!(files_holding_erased(directory.path()), Vec::<String>::new());
