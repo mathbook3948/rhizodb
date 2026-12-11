@@ -386,7 +386,9 @@ impl OpenOptions {
     /// size, up to 16 MiB, since a checkpoint gives the log back only by whole segments. A size
     /// below 1 MiB acts as 1 MiB, since below it a segment holds only a few commits and the log
     /// starts a new segment every few commits. The log kept for peers, which
-    /// [`OpenOptions::max_retained_bytes`] bounds, does not count toward it. Each process of a
+    /// [`OpenOptions::max_retained_bytes`] bounds, does not count toward it but is kept in these
+    /// segments too, so a small size beside a large retained log leaves many segment files beside
+    /// the database, each of which an open reads. Each process of a
     /// [multi-process](OpenOptions::multi_process) session starts checkpoints by this size of its
     /// own.
     ///
