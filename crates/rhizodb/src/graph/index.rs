@@ -215,50 +215,40 @@ const LANES: usize = 4;
 
 const ITERATOR_SUM_START: f64 = -0.0;
 
-struct Batch {
+// ast-grep-ignore
+// The batches of vectors that searches on this thread scored, which tests read.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCORED_BATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct Batch<T> {
     ids: [u64; LANES],
-    singles: Vec<[f32; LANES]>,
-    doubles: Vec<[f64; LANES]>,
-    single: bool,
+    rows: Vec<[T; LANES]>,
     len: usize,
 }
 
-impl Batch {
+impl<T: Copy + Default + Into<f64>> Batch<T> {
     fn new(dimension: usize) -> Self {
         Self {
             ids: [0; LANES],
-            singles: vec![[0.0; LANES]; dimension],
-            doubles: vec![[0.0; LANES]; dimension],
-            single: true,
+            rows: vec![[T::default(); LANES]; dimension],
             len: 0,
         }
     }
 
-    fn holds_another_width(&self, stored: &StoredVector<'_>) -> bool {
-        self.len > 0 && self.single != matches!(stored, StoredVector::Single(_))
-    }
-
-    fn push(&mut self, id: u64, stored: StoredVector<'_>) {
+    fn push<const WIDTH: usize>(
+        &mut self,
+        id: u64,
+        numbers: &[[u8; WIDTH]],
+        read: impl Fn([u8; WIDTH]) -> T,
+    ) -> bool {
         let lane = self.len;
         self.ids[lane] = id;
-        match stored {
-            StoredVector::Single(numbers) => {
-                self.single = true;
-                for (row, bytes) in self.singles.iter_mut().zip(numbers) {
-                    row[lane] = f32::from_be_bytes(*bytes);
-                }
-            }
-            StoredVector::Double(numbers) => {
-                self.single = false;
-                for (row, bytes) in self.doubles.iter_mut().zip(numbers) {
-                    row[lane] = f64::from_be_bytes(*bytes);
-                }
-            }
+        for (row, bytes) in self.rows.iter_mut().zip(numbers) {
+            row[lane] = read(*bytes);
         }
         self.len += 1;
-    }
-
-    fn is_full(&self) -> bool {
         self.len == LANES
     }
 
@@ -269,11 +259,12 @@ impl Batch {
         query_norm: f64,
         scored: &mut Vec<(u64, f64)>,
     ) {
-        let (sums, squares) = if self.single {
-            lane_sums(metric, query, &self.singles)
-        } else {
-            lane_sums(metric, query, &self.doubles)
-        };
+        if self.len == 0 {
+            return;
+        }
+        #[cfg(test)]
+        SCORED_BATCHES.set(SCORED_BATCHES.get() + 1);
+        let (sums, squares) = lane_sums(metric, query, &self.rows);
         for lane in 0..self.len {
             let score = match metric {
                 VectorMetric::Cosine => sums[lane] / (query_norm * squares[lane].sqrt()),
@@ -286,6 +277,7 @@ impl Batch {
     }
 }
 
+#[inline(never)]
 fn lane_sums<T: Copy + Into<f64>>(
     metric: VectorMetric,
     query: &[f64],
@@ -1234,23 +1226,30 @@ impl<T: ReadTransaction> GraphTx<T> {
         }
         let query_norm = norm(query);
         let mut scored = Vec::new();
-        let mut batch = Batch::new(query.len());
+        let mut singles = Batch::<f32>::new(query.len());
+        let mut doubles = Batch::<f64>::new(query.len());
         self.transaction.visit_prefix(
             Table::Vectors,
             &keys::index_prefix(id),
             |key, value| -> Result<(), GraphError> {
-                let stored = stored_vector(value, query.len())?;
-                if batch.holds_another_width(&stored) {
-                    batch.score_into(metric, query, query_norm, &mut scored);
-                }
-                batch.push(keys::parse_index_entry_key(key)?, stored);
-                if batch.is_full() {
-                    batch.score_into(metric, query, query_norm, &mut scored);
+                let id = keys::parse_index_entry_key(key)?;
+                match stored_vector(value, query.len())? {
+                    StoredVector::Single(numbers) => {
+                        if singles.push(id, numbers, f32::from_be_bytes) {
+                            singles.score_into(metric, query, query_norm, &mut scored);
+                        }
+                    }
+                    StoredVector::Double(numbers) => {
+                        if doubles.push(id, numbers, f64::from_be_bytes) {
+                            doubles.score_into(metric, query, query_norm, &mut scored);
+                        }
+                    }
                 }
                 Ok(())
             },
         )?;
-        batch.score_into(metric, query, query_norm, &mut scored);
+        singles.score_into(metric, query, query_norm, &mut scored);
+        doubles.score_into(metric, query, query_norm, &mut scored);
         Ok(best(scored, limit))
     }
 
@@ -1558,12 +1557,14 @@ impl<T: WriteTransaction> GraphTx<T> {
                 IndexKind::Keyword { .. } | IndexKind::Property { .. } => None,
             })
             .collect();
+        let mut after_every_entry = keys::index_entry_key(u32::MAX, u64::MAX).to_vec();
+        after_every_entry.push(0);
         let mut narrowed = Vec::new();
         let mut next = None;
         let complete = finished(self.transaction.visit_range(
             Table::Vectors,
             cursor.unwrap_or_default(),
-            &[0xff; 13],
+            &after_every_entry,
             |key, value| {
                 let Some(dimension) = key
                     .first_chunk::<4>()

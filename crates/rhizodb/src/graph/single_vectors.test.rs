@@ -1,6 +1,7 @@
 use super::*;
 use crate::IndexTarget;
 use crate::engine::sim_fs::SimFs;
+use crate::graph::index::SCORED_BATCHES;
 use crate::graph::index::VectorMetric;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
@@ -204,4 +205,47 @@ fn the_step_that_narrows_vectors_stops_once_its_budget_is_full() {
     }
     assert!(commits > 5, "{commits} commits");
     assert_eq!(stored_lengths(&graph), expected_lengths());
+}
+
+#[test]
+fn a_search_over_alternating_widths_scores_full_batches_of_each() {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    write
+        .create_vector_index(
+            "mixed",
+            IndexTarget::Label("Doc"),
+            "v",
+            2,
+            VectorMetric::DotProduct,
+        )
+        .unwrap();
+    let label = write.intern_token("Doc").unwrap();
+    let v = write.intern_token("v").unwrap();
+    for element in 0..40 {
+        let second = if element % 2 == 0 { 0.5 } else { 0.1 };
+        write
+            .create_node(NodeRecord {
+                labels: [label].into(),
+                properties: Properties::from([(
+                    v,
+                    PropertyValue::List(vec![
+                        PropertyValue::Float(f64::from(element)),
+                        PropertyValue::Float(second),
+                    ]),
+                )]),
+            })
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let read = graph.read().unwrap();
+    SCORED_BATCHES.set(0);
+    let found = read
+        .vector_search("mixed", ElementKind::Node, &[1.0, 1.0], 3)
+        .unwrap();
+    assert_eq!(SCORED_BATCHES.get(), 10);
+    assert_eq!(
+        found.iter().map(|(_, score)| *score).collect::<Vec<_>>(),
+        [39.1, 38.5, 37.1]
+    );
 }
