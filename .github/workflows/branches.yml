@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "17 3 * * *"
   workflow_dispatch:
+    inputs:
+      unmerged:
+        description: Also delete idle claude/* branches whose commits are not in main and that never had a pull request
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -26,9 +31,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          open="$(gh api "repos/$GH_REPO/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq length)"
-          if [ "$BRANCH" != main ] && [ "$open" = 0 ]; then
+          heads="$(gh api "repos/$GH_REPO/pulls?state=open&head=$GITHUB_REPOSITORY_OWNER:$BRANCH" --jq length)"
+          bases="$(gh api "repos/$GH_REPO/pulls?state=open&base=$BRANCH" --jq length)"
+          if [ "$BRANCH" != main ] && [ "$heads" = 0 ] && [ "$bases" = 0 ]; then
+            echo "Deleting $BRANCH at $SHA" | tee -a "$GITHUB_STEP_SUMMARY"
             gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$BRANCH"
           fi
 
@@ -37,33 +45,44 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Delete claude/* branches idle for three days with no open pull request
+      - name: Delete claude/* branches idle for three days that no open pull request uses
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          UNMERGED: ${{ inputs.unmerged || false }}
         run: |
-          page=1
-          : > open.txt
-          while :; do
-            names="$(gh api "repos/$GH_REPO/pulls?state=open&per_page=100&page=$page" --jq '.[].head.ref')"
-            [ -z "$names" ] && break
-            printf '%s\n' "$names" >> open.txt
-            page=$((page + 1))
-          done
-          page=1
-          : > branches.txt
-          while :; do
-            names="$(gh api "repos/$GH_REPO/branches?per_page=100&page=$page" --jq '.[].name')"
-            [ -z "$names" ] && break
-            printf '%s\n' "$names" >> branches.txt
-            page=$((page + 1))
-          done
+          list() {
+            page=1
+            while :; do
+              names="$(gh api "$1&per_page=100&page=$page" --jq "$2" </dev/null)"
+              [ -z "$names" ] && break
+              printf '%s\n' "$names"
+              page=$((page + 1))
+            done
+          }
+          list "repos/$GH_REPO/pulls?state=open" '.[] | .head.ref, .base.ref' > open.txt
+          list "repos/$GH_REPO/pulls?state=closed" '.[].head.ref' > closed.txt
+          list "repos/$GH_REPO/branches?protected=false" '.[].name' > branches.txt
           cutoff="$(date -u -d '3 days ago' +%s)"
           grep '^claude/' branches.txt | while read -r branch; do
             grep -qxF "$branch" open.txt && continue
-            committed="$(gh api "repos/$GH_REPO/branches/$branch" </dev/null --jq '.commit.commit.committer.date')"
-            if [ "$(date -u -d "$committed" +%s)" -lt "$cutoff" ]; then
-              echo "Deleting $branch, last commit $committed"
-              gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$branch"
+            sha="$(gh api "repos/$GH_REPO/branches/$branch" --jq '.commit.sha' </dev/null)"
+            pushed="$(gh api "repos/$GH_REPO/activity?ref=refs/heads/$branch&per_page=1" --jq '.[0].timestamp // empty' </dev/null)"
+            if [ -z "$pushed" ]; then
+              pushed="$(gh api "repos/$GH_REPO/commits/$sha" --jq '.commit.committer.date' </dev/null)"
             fi
+            [ "$(date -u -d "$pushed" +%s)" -lt "$cutoff" ] || continue
+            status="$(gh api "repos/$GH_REPO/compare/main...$sha" --jq '.status' </dev/null)"
+            if [ "$status" = identical ] || [ "$status" = behind ]; then
+              reason="its commits are in main"
+            elif grep -qxF "$branch" closed.txt; then
+              reason="its pull request is closed"
+            elif [ "$UNMERGED" = true ]; then
+              reason="the run was asked to delete unmerged branches"
+            else
+              echo "Keeping $branch at $sha, last pushed $pushed: its commits are not in main and it never had a pull request" | tee -a "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            echo "Deleting $branch at $sha, last pushed $pushed: $reason" | tee -a "$GITHUB_STEP_SUMMARY"
+            gh api -X DELETE "repos/$GH_REPO/git/refs/heads/$branch" </dev/null
           done
