@@ -32,6 +32,7 @@ fn quoted(text: &str) -> Vec<&str> {
 pub fn tasks(mise: &str) -> Vec<Task<'_>> {
     let mut tasks: Vec<Task> = Vec::new();
     let mut in_task = false;
+    let mut in_depends = false;
     for line in mise.lines() {
         if let Some(name) = line
             .strip_prefix("[tasks.")
@@ -52,8 +53,12 @@ pub fn tasks(mise: &str) -> Vec<Task<'_>> {
             continue;
         };
         let line = line.trim();
-        if let Some(depends) = line.strip_prefix("depends = ") {
+        if in_depends {
+            task.calls.extend(quoted(line));
+            in_depends = !line.contains(']');
+        } else if let Some(depends) = line.strip_prefix("depends = ") {
             task.calls.extend(quoted(depends));
+            in_depends = !depends.contains(']');
         } else if let Some(called) = line.strip_prefix("{ task = ") {
             task.calls.extend(quoted(called).first());
         } else if let Some(run) = line.strip_prefix("run = \"") {
@@ -63,11 +68,11 @@ pub fn tasks(mise: &str) -> Vec<Task<'_>> {
     tasks
 }
 
-fn workflow_steps(workflow: &str) -> impl Iterator<Item = &str> {
-    workflow.lines().filter_map(|line| {
+fn workflow_lines(workflow: &str) -> impl Iterator<Item = &str> {
+    workflow.lines().map(|line| {
         let line = line.trim_start();
         let line = line.strip_prefix("- ").unwrap_or(line);
-        line.strip_prefix("run: ")
+        line.strip_prefix("run: ").unwrap_or(line)
     })
 }
 
@@ -88,7 +93,7 @@ fn named_by_mise_run(step: &str) -> impl Iterator<Item = &str> {
 pub fn run_by_workflows<'a>(tasks: &[Task<'a>], workflows: &[&str]) -> BTreeSet<&'a str> {
     let steps: Vec<&str> = workflows
         .iter()
-        .flat_map(|workflow| workflow_steps(workflow))
+        .flat_map(|workflow| workflow_lines(workflow))
         .collect();
     let mut reached: BTreeSet<&str> = tasks
         .iter()

@@ -21,6 +21,9 @@ run = [
 ]
 
 [tasks.deep-parallel]
+depends = [
+  "extensions",
+]
 run = "cargo test --release --tests"
 
 [tasks.fuzz]
@@ -39,7 +42,7 @@ postinstall = "git config core.hooksPath .githooks"
 "#;
 
 const CHECK: &str = "jobs:\n  check:\n    steps:\n      - run: mise run check\n";
-const NIGHTLY: &str = "jobs:\n  deep:\n    steps:\n      - shell: bash\n        run: mise run deep 2>&1 | tee deep.log\n  fuzz:\n    steps:\n      - run: sh fuzz/run.sh 600 2>&1 | tee fuzz.log\n";
+const NIGHTLY: &str = "jobs:\n  deep:\n    steps:\n      - shell: bash\n        run: |\n          mise run deep 2>&1 | tee deep.log\n  fuzz:\n    steps:\n      - run: sh fuzz/run.sh 600 2>&1 | tee fuzz.log\n";
 
 fn names<'a>(tasks: &[Task<'a>]) -> Vec<&'a str> {
     tasks.iter().map(|task| task.name).collect()
@@ -64,6 +67,7 @@ fn reads_every_task_and_nothing_after_another_table() {
     );
     assert_eq!(tasks[1].calls, vec!["check-fast"]);
     assert_eq!(tasks[2].calls, vec!["deep-parallel"]);
+    assert_eq!(tasks[3].calls, vec!["extensions"]);
     assert_eq!(tasks[4].command, Some("sh fuzz/run.sh"));
     assert_eq!(tasks[7].command, Some("bash extensions.sh"));
     assert!(tasks[0].command.is_none());
@@ -77,14 +81,21 @@ fn follows_dependencies_and_called_tasks_from_what_a_workflow_runs() {
 
     assert_eq!(
         reached.into_iter().collect::<Vec<_>>(),
-        vec!["check", "check-fast", "deep", "deep-parallel", "fuzz"]
+        vec![
+            "check",
+            "check-fast",
+            "deep",
+            "deep-parallel",
+            "extensions",
+            "fuzz"
+        ]
     );
 }
 
 #[test]
 fn counts_a_step_that_runs_the_task_command_itself() {
     let tasks = tasks(MISE);
-    let workflow = "steps:\n  - run: sh fuzz/run.sh.bak\n  - run: bash extensions.sh\n";
+    let workflow = "steps:\n  - run: sh fuzz/run.sh.bak\n  - run: |\n      bash extensions.sh\n";
 
     let reached = run_by_workflows(&tasks, &[workflow]);
 
@@ -104,7 +115,7 @@ fn does_not_count_a_task_whose_name_only_starts_another() {
 fn reports_a_checking_task_that_no_workflow_runs() {
     let tasks = tasks(MISE);
 
-    let problems = problems(&tasks, &[CHECK, NIGHTLY], &["bench", "extensions"]);
+    let problems = problems(&tasks, &[CHECK, NIGHTLY], &["bench"]);
 
     assert_eq!(problems.len(), 1);
     assert!(problems[0].starts_with("`mise run models` checks the code"));
@@ -115,11 +126,7 @@ fn reports_an_on_demand_task_that_a_workflow_runs_or_that_is_gone() {
     let tasks = tasks(MISE);
     let workflow = "- run: mise run models\n- run: mise run bench\n";
 
-    let problems = problems(
-        &tasks,
-        &[CHECK, NIGHTLY, workflow],
-        &["bench", "extensions", "removed"],
-    );
+    let problems = problems(&tasks, &[CHECK, NIGHTLY, workflow], &["bench", "removed"]);
 
     assert_eq!(problems.len(), 2);
     assert!(problems[0].starts_with("`mise run bench` is listed as run on demand"));
