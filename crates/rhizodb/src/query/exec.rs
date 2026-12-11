@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
@@ -66,6 +67,7 @@ use super::shape::Shape;
 use super::shape::admits;
 use super::shape::procedure_parameter;
 use super::stop;
+use super::stop::Stop;
 use super::stream::Sure;
 use super::string::Counted;
 use super::string::Ledger;
@@ -159,6 +161,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
     env.check_closed(&program.closed)?;
     let rows = run(
         program,
+        &now.stop,
         |clauses, rows| read(&env, &clauses.iter().collect::<Vec<_>>(), rows),
         |clauses, rows, output| env.finish_match(clauses, rows, output),
     )?;
@@ -208,11 +211,13 @@ pub(crate) fn run_write<W: WriteTransaction>(
     };
     let rows = run(
         program,
+        &now.stop,
         |clauses, rows| writer.step(clauses, rows),
         |_, rows, _| Ok(Err(rows)),
     )?;
-    for node in &graveyard.deleted_nodes {
-        tx.ensure_detached(*node)?;
+    let left = stop::first_steps();
+    for node in now.stop.walk(&left, &graveyard.deleted_nodes) {
+        tx.ensure_detached(*node?)?;
     }
     now.stop.check()?;
     let env = Env::new(
@@ -232,9 +237,11 @@ pub(crate) type Outputs = Result<Vec<Vec<Datum>>, Vec<Row>>;
 
 fn run<C>(
     program: &Program<C>,
+    stop: &Stop,
     mut apply: impl FnMut(&[C], Vec<Row>) -> Result<(Vec<Row>, usize), Error>,
     mut finish: impl FnMut(&[C], Vec<Row>, &[Slot]) -> Result<Outputs, Error>,
 ) -> Result<Vec<Vec<Datum>>, Error> {
+    let left = stop::first_steps();
     let mut results = Vec::new();
     'parts: for part in &program.parts {
         let mut part_rows = Vec::new();
@@ -271,7 +278,8 @@ fn run<C>(
             })
             .collect();
         let mut taken: Vec<Datum> = Vec::with_capacity(part.output.len());
-        for mut row in rows {
+        for row in stop.walk(&left, rows) {
+            let mut row = row?;
             for (slot, earlier) in part.output.iter().zip(&earlier) {
                 let value = match earlier {
                     Some(earlier) => taken[*earlier].clone(),
@@ -288,10 +296,15 @@ fn run<C>(
         }
         results.push(part_rows);
     }
-    Ok(combine(program.combine, results))
+    combine(program.combine, results, stop, &left)
 }
 
-fn combine(kind: UnionKind, parts: Vec<Vec<Vec<Datum>>>) -> Vec<Vec<Datum>> {
+fn combine(
+    kind: UnionKind,
+    parts: Vec<Vec<Vec<Datum>>>,
+    stop: &Stop,
+    left: &Cell<u32>,
+) -> Result<Vec<Vec<Datum>>, Error> {
     let mut parts = parts.into_iter();
     let mut rows = parts.next().unwrap_or_default();
     for next in parts {
@@ -305,7 +318,8 @@ fn combine(kind: UnionKind, parts: Vec<Vec<Vec<Datum>>>) -> Vec<Vec<Datum>> {
             UnionKind::Except { .. } | UnionKind::Intersect { .. } => {
                 let mut index = KeyIndex::default();
                 let mut counts: Vec<usize> = Vec::new();
-                for row in next {
+                for row in stop.walk(left, next) {
+                    let row = row?;
                     match index.get(&row) {
                         Some(at) => counts[at] += 1,
                         None => {
@@ -319,7 +333,7 @@ fn combine(kind: UnionKind, parts: Vec<Vec<Vec<Datum>>>) -> Vec<Vec<Datum>> {
                     kind,
                     UnionKind::Except { all: true } | UnionKind::Intersect { all: true }
                 );
-                rows.retain(|row| {
+                stop.retain(left, &mut rows, |row| {
                     let Some(at) = index.get(row) else {
                         return !keep_found;
                     };
@@ -327,13 +341,13 @@ fn combine(kind: UnionKind, parts: Vec<Vec<Vec<Datum>>>) -> Vec<Vec<Datum>> {
                         return keep_found;
                     }
                     match counts[at].checked_sub(1) {
-                        Some(left) => {
-                            counts[at] = left;
+                        Some(rest) => {
+                            counts[at] = rest;
                             keep_found
                         }
                         None => !keep_found,
                     }
-                });
+                })?;
                 rows
             }
         };
@@ -345,9 +359,9 @@ fn combine(kind: UnionKind, parts: Vec<Vec<Vec<Datum>>>) -> Vec<Vec<Datum>> {
             | UnionKind::Intersect { all: false }
     ) {
         let mut seen = KeySet::default();
-        rows.retain(|row| seen.insert(row));
+        stop.retain(left, &mut rows, |row| seen.insert(row))?;
     }
-    rows
+    Ok(rows)
 }
 
 /// The label whose nodes `found` counts, or none for every node, when the aggregates only count
@@ -366,16 +380,24 @@ pub(crate) fn counted_label<'q>(
 }
 
 /// The values of a branch's output slots in each row it gave.
-pub(crate) fn branch_rows<C>(branch: &Pipeline<C>, rows: Vec<Row>) -> Vec<Vec<Datum>> {
-    rows.iter()
-        .map(|row| {
+pub(crate) fn branch_rows<C>(
+    branch: &Pipeline<C>,
+    rows: Vec<Row>,
+    stop: &Stop,
+    left: &Cell<u32>,
+) -> Result<Vec<Vec<Datum>>, Error> {
+    let mut values = Vec::with_capacity(rows.len());
+    for row in stop.walk(left, &rows) {
+        let row = row?;
+        values.push(
             branch
                 .output
                 .iter()
                 .map(|slot| row.get(*slot).cloned().unwrap_or(Datum::Null))
-                .collect()
-        })
-        .collect()
+                .collect(),
+        );
+    }
+    Ok(values)
 }
 
 /// The rows a `table` call gives from the rows of each branch.
@@ -383,18 +405,21 @@ pub(crate) fn table_rows<C>(
     call: &CallSubquery<C>,
     parts: Vec<Vec<Vec<Datum>>>,
     slots: usize,
-) -> Vec<Row> {
+    stop: &Stop,
+    left: &Cell<u32>,
+) -> Result<Vec<Row>, Error> {
     if call.outputs.is_empty() {
-        return vec![vec![Datum::Null; slots]];
+        return Ok(vec![vec![Datum::Null; slots]]);
     }
-    combine(call.combine, parts)
+    combine(call.combine, parts, stop, left)?
         .into_iter()
         .map(|values| {
+            stop.tick(left, 1)?;
             let mut row = vec![Datum::Null; slots];
             for (slot, value) in call.outputs.iter().zip(values) {
                 set(&mut row, *slot, value);
             }
-            row
+            Ok(row)
         })
         .collect()
 }
@@ -405,23 +430,26 @@ pub(crate) fn extend_row<C>(
     row: Row,
     parts: Vec<Vec<Vec<Datum>>>,
     out: &mut Vec<Row>,
-) {
+    stop: &Stop,
+    left: &Cell<u32>,
+) -> Result<(), Error> {
     if call.outputs.is_empty() {
         out.push(row);
-        return;
+        return Ok(());
     }
-    let results = combine(call.combine, parts);
+    let results = combine(call.combine, parts, stop, left)?;
     if results.is_empty() && call.optional {
         out.push(row);
-        return;
+        return Ok(());
     }
-    for values in results {
+    for values in stop.walk(left, results) {
         let mut next = row.clone();
-        for (slot, value) in call.outputs.iter().zip(values) {
+        for (slot, value) in call.outputs.iter().zip(values?) {
             set(&mut next, *slot, value);
         }
         out.push(next);
     }
+    Ok(())
 }
 
 fn materialize<T: ReadTransaction>(
@@ -436,6 +464,7 @@ fn materialize<T: ReadTransaction>(
     let rows = rows
         .into_iter()
         .map(|row| {
+            env.step()?;
             let moving = row.iter().fold(0, |bytes: usize, value| match value {
                 Datum::LongString(text) => bytes.saturating_add(text.moving()),
                 _ => bytes,
@@ -495,7 +524,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let mut at = 0;
         let mut counted = None;
         loop {
-            if self.stops(u32::try_from(rows.len()).unwrap_or(u32::MAX).max(1)) {
+            if self.stops(1) {
                 return self.stopped();
             }
             let mark = match counted.take() {
@@ -664,20 +693,20 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             }
             Ok(())
         });
-        for row in rows {
-            self.match_patterns(&found.patterns, row, &mut each)?;
+        for row in self.walk(rows) {
+            self.match_patterns(&found.patterns, row?, &mut each)?;
         }
         Ok(groups)
     }
 
     /// Applies `clause` to `rows`, counting the rows it holds toward what the query may hold,
-    /// and counting each row it reads, or the clause when there is none, as a step of work.
+    /// and counting the clause as a step of work besides each row it walks.
     pub(crate) fn read_clause(
         &self,
         clause: &ReadClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
-        if self.stops(u32::try_from(rows.len()).unwrap_or(u32::MAX).max(1)) {
+        if self.stops(1) {
             return self.stopped();
         }
         let mark = self.enter(&rows);
@@ -701,7 +730,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     #[inline(never)]
     fn unwind_rows(&self, expr: &Expr, slot: Slot, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
-        for row in rows {
+        for row in self.walk(rows) {
+            let row = row?;
             let items = match self.eval(expr, &row)? {
                 Datum::Null => Arc::default(),
                 Datum::List(items) => items,
@@ -724,7 +754,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     fn filter_rows(&self, condition: &Expr, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut kept = Vec::new();
         let mut dropped = 0usize;
-        for row in rows {
+        for row in self.walk(rows) {
+            let row = row?;
             if self.predicate(condition, &row)? {
                 kept.push(row);
             } else {
@@ -739,22 +770,20 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     #[inline(never)]
     fn let_rows(&self, bindings: &[(Expr, Slot)], rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut changed = 0isize;
-        let rows = rows
-            .into_iter()
-            .map(|mut row| {
-                for (expr, slot) in bindings {
-                    let value = self.eval(expr, &row)?;
-                    let before = row
-                        .get(*slot)
-                        .map_or(0, |held| heap_bytes(held, Holder::Row));
-                    changed = changed
-                        .saturating_add_unsigned(heap_bytes(&value, Holder::Row))
-                        .saturating_sub_unsigned(before);
-                    set(&mut row, *slot, value);
-                }
-                Ok(row)
-            })
-            .collect::<Result<Vec<Row>, Error>>()?;
+        let mut rows = rows;
+        for row in self.walk(&mut rows) {
+            let row = row?;
+            for (expr, slot) in bindings {
+                let value = self.eval(expr, row)?;
+                let before = row
+                    .get(*slot)
+                    .map_or(0, |held| heap_bytes(held, Holder::Row));
+                changed = changed
+                    .saturating_add_unsigned(heap_bytes(&value, Holder::Row))
+                    .saturating_sub_unsigned(before);
+                set(row, *slot, value);
+            }
+        }
         self.changed.set(Some(changed));
         Ok(rows)
     }
@@ -771,14 +800,14 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 for clause in &branch.clauses {
                     inner = self.read_clause(clause, inner)?;
                 }
-                parts.push(branch_rows(branch, inner));
+                parts.push(branch_rows(branch, inner, &self.now.stop, self.ticks())?);
             }
-            return Ok(table_rows(call, parts, self.slots));
+            return table_rows(call, parts, self.slots, &self.now.stop, self.ticks());
         }
         let mut out = Vec::new();
-        for row in rows {
+        for row in self.walk(rows) {
             let from = out.len();
-            self.subquery_row(call, row, &mut out)?;
+            self.subquery_row(call, row?, &mut out)?;
             if self.passes(&out[from..]) {
                 return self.exceeded();
             }
@@ -799,16 +828,15 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             for clause in &branch.clauses {
                 inner = self.read_clause(clause, inner)?;
             }
-            parts.push(branch_rows(branch, inner));
+            parts.push(branch_rows(branch, inner, &self.now.stop, self.ticks())?);
         }
-        extend_row(call, row, parts, out);
-        Ok(())
+        extend_row(call, row, parts, out, &self.now.stop, self.ticks())
     }
 
     fn call_procedure(&self, call: &CallClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
-        for row in rows {
-            let mut called = self.call_rows(call, row)?;
+        for row in self.walk(rows) {
+            let mut called = self.call_rows(call, row?)?;
             while let Some(next) = called.next()? {
                 self.hold(&next)?;
                 out.push(next);
@@ -899,8 +927,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     fn match_clause(&self, found: &MatchClause, rows: Vec<Row>) -> Result<Vec<Row>, Error> {
         let mut out = Vec::new();
-        for row in rows {
-            let mut matched = self.match_rows(found, row)?;
+        for row in self.walk(rows) {
+            let mut matched = self.match_rows(found, row?)?;
             while let Some(row) = matched.next()? {
                 self.hold(&row)?;
                 out.push(row);
@@ -975,7 +1003,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             Items::Plain(items) if !projection.distinct && projection.order_by.is_empty() => {
                 let mut rows = rows;
                 let mut changed = 0isize;
-                for row in &mut rows {
+                for row in self.walk(&mut rows) {
+                    let row = row?;
                     for (expr, slot) in items {
                         let value = self.eval(expr, row)?;
                         let before = row
@@ -995,7 +1024,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             }
             Items::Plain(items) => {
                 let mut rows = rows;
-                for row in &mut rows {
+                for row in self.walk(&mut rows) {
+                    let row = row?;
                     for (expr, slot) in items {
                         let value = self.eval(expr, row)?;
                         set(row, *slot, value);
@@ -1022,7 +1052,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         if projection.distinct {
             let mut seen = KeySet::default();
             let mut kept = Vec::new();
-            for row in rows {
+            for row in self.walk(rows) {
+                let row = row?;
                 let outputs = projection
                     .outputs
                     .iter()
@@ -1077,7 +1108,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
         if let Some(filter) = &projection.filter {
             let mut kept = Vec::new();
-            for row in rows {
+            for row in self.walk(rows) {
+                let row = row?;
                 if self.predicate(filter, &row)? {
                     kept.push(row);
                 } else {
@@ -1158,7 +1190,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     ) -> Result<Vec<Row>, Error> {
         let mut keys = Packed::default();
         let mut row_keys = Vec::with_capacity(order_by.len());
-        for row in &rows {
+        for row in self.walk(&rows) {
+            let row = row?;
             for (expr, _) in order_by {
                 row_keys.push(match expr {
                     Expr::Slot(_) => Datum::Null,

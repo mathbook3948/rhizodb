@@ -121,8 +121,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             outputs.push(values);
             Ok(())
         });
-        let ran = rows.iter().try_for_each(|row| {
-            let mut row = row.clone();
+        let ran = self.walk(&rows).try_for_each(|row| {
+            let mut row = row?.clone();
             let (mut matches, filtered) = match self.match_by_id(found, &mut row)? {
                 None => (self.matches(&found.patterns, row), found.filter.as_ref()),
                 Some(Found::Search { matches, filter }) => (matches, filter),

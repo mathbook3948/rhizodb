@@ -816,7 +816,7 @@ impl<'q> Split<'q, '_> {
                     let Part::Groups(part) = part else {
                         return Ok(None);
                     };
-                    groups.merge(part)?;
+                    groups.merge(env, part)?;
                 }
                 let rows = groups.finish(env, finals)?;
                 Ok(Some((env.arrange(projection, rows)?, 2)))
