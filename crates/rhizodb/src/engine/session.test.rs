@@ -2119,6 +2119,7 @@ fn a_crash_in_a_session_after_a_peer_moved_past_the_last_checkpoint_keeps_its_lo
     let fs = SimFs::new();
     let first = writer(&fs, by_hand).unwrap();
     let second = writer(&fs, by_hand).unwrap();
+    let idle = second.hold_catch_up();
     for round in 1..=20 {
         put_round(&first, round, 4);
     }
@@ -2138,6 +2139,7 @@ fn a_crash_in_a_session_after_a_peer_moved_past_the_last_checkpoint_keeps_its_lo
         "the log was never released past the old position"
     );
     let crashed = fs.crash(Crash::DropUnsynced);
+    drop(idle);
     drop((first, second));
     let alone = Engine::open(Arc::new(crashed), NAME, by_hand).unwrap();
     for round in 46..=65 {
@@ -2151,6 +2153,51 @@ fn a_crash_in_a_session_after_a_peer_moved_past_the_last_checkpoint_keeps_its_lo
         "a crash forgot a peer, whose log now starts at {start}, not {kept}"
     );
     assert!(alone.forget(b"peer"));
+}
+
+#[test]
+fn a_release_that_a_catch_up_in_another_process_held_back_happens_at_the_next_commit() {
+    let by_hand = EngineOptions {
+        memtable_limit: u64::MAX,
+        wal_limit: u64::MAX,
+        ..churning()
+    };
+    let fs = SimFs::new();
+    let first = Arc::new(writer(&fs, by_hand).unwrap());
+    let second = writer(&fs, by_hand).unwrap();
+    for round in 1..=20 {
+        put_round(&first, round, 4);
+    }
+    second.catch_up().unwrap();
+    let cursor = second.hold_catch_up();
+    for round in 21..=40 {
+        put_round(&first, round, 4);
+    }
+    let held_start = Arc::new(AtomicU64::new(0));
+    let checkpointer = Arc::clone(&first);
+    let seen = Arc::clone(&held_start);
+    crate::engine::crash_point::die_at(Some((
+        "bound-read",
+        1,
+        Box::new(move || {
+            checkpointer.checkpoint().unwrap();
+            seen.store(checkpointer.log_start(), Ordering::SeqCst);
+        }),
+    )));
+    second.catch_up_held(cursor).unwrap();
+    crate::engine::crash_point::die_at(None);
+    let _idle = second.hold_catch_up();
+    let held_start = held_start.load(Ordering::SeqCst);
+    assert!(
+        (1..=21).contains(&held_start),
+        "the checkpoint released the log that a catch-up was reading, from {held_start}"
+    );
+    put_round(&first, 41, 4);
+    let start = first.log_start();
+    assert!(
+        start > 21,
+        "the commit after the catch-up let go kept the log from {start}"
+    );
 }
 
 #[test]

@@ -24,6 +24,7 @@ git -C "$work/extensions" checkout --quiet "$commit"
 rm -rf "$work/ladybug/extension"
 ln -s "$work/extensions" "$work/ladybug/extension"
 
+cargo fetch --quiet --locked --manifest-path "$here/Cargo.toml"
 crate="$(ls -d "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/lbug-"$version"/lbug-src | head -n 1)"
 diff -rq "$work/ladybug/src" "$crate/src" > /dev/null || {
   echo "the engine sources of tag v$version differ from the lbug crate, refusing to build extensions" >&2

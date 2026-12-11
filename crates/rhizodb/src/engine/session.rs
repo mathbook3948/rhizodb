@@ -65,7 +65,11 @@ const PEERS: Record = Record {
     len: 1 + PEER_LIMIT * PEER_WORDS,
 };
 
-const _: () = assert!(PEERS.end() <= SLOT_BASE);
+// ast-grep-ignore
+// A count that every process raises when the log it held for others may go, read by each writer before it releases the log.
+const RELEASES: usize = PEERS.end();
+
+const _: () = assert!(RELEASES < SLOT_BASE);
 const _: () = assert!((Field::PeersVersion as usize) < HEADER.base);
 
 // ast-grep-ignore
@@ -1264,6 +1268,17 @@ impl Session {
             .word(SLOT_BASE + self.slot * SLOT_WORDS + 1)
             .store(lsn.map_or(0, |lsn| lsn + 1), Ordering::SeqCst);
         fence(Ordering::SeqCst);
+    }
+
+    /// Tells every writer of the session that the log this process held for a pin, a catch-up,
+    /// or a peer may go, so the next commit of whichever process writes reconsiders its release.
+    pub(crate) fn note_release(&self) {
+        self.words.word(RELEASES).fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How many times the processes of the session noted that held log may go.
+    pub(crate) fn releases(&self) -> u64 {
+        self.words.word(RELEASES).load(Ordering::SeqCst)
     }
 
     /// The oldest LSN after which a snapshot pin of another live process needs the log.

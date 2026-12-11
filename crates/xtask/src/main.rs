@@ -5,6 +5,7 @@ mod forbidden_chars;
 mod hooks;
 mod readme;
 mod scaled;
+mod tasks;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -30,9 +31,10 @@ fn main() -> ExitCode {
         ),
         "readme" => readme::check(&workspace_root),
         "scaled" => scaled::check(&workspace_root),
+        "tasks" => tasks::check(&workspace_root),
         _ => {
             eprintln!(
-                "usage: xtask <commit-msg|commits|forbidden-chars|docs|docs-write|hooks|failures|readme|scaled>"
+                "usage: xtask <commit-msg|commits|forbidden-chars|docs|docs-write|hooks|failures|readme|scaled|tasks>"
             );
             return ExitCode::from(2);
         }
