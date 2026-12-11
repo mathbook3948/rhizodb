@@ -209,7 +209,7 @@ fn assert_crashes_resume_to_every_value(points: Option<u64>) {
 }
 
 #[test]
-fn compact_folds_only_the_groups_whose_deltas_really_hold_a_large_value() {
+fn only_the_groups_whose_deltas_really_hold_a_large_value_count_as_large() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
     let db = crate::Database::open(&path).unwrap();
@@ -221,19 +221,13 @@ fn compact_folds_only_the_groups_whose_deltas_really_hold_a_large_value() {
         db.execute(&format!("INSERT {node}, {node}"), &crate::Parameters::new())
             .unwrap();
     }
-    for round in 0..3 {
-        let before = db.position();
-        db.compact().unwrap();
-        if round > 0 {
-            assert_eq!(
-                db.position(),
-                before,
-                "compaction {round} committed a fold of deltas that hold only small values"
-            );
-        }
-    }
     drop(db);
     let graph = Graph::open(test_engine::open(&path)).unwrap();
+    assert_eq!(
+        large_delta_groups(&graph),
+        Vec::<u64>::new(),
+        "deltas longer than a part that hold only small values"
+    );
     let mut write = graph.write().unwrap();
     let large = write.intern_token::<PropertyKey>("large").unwrap();
     write.commit().unwrap();
@@ -265,14 +259,18 @@ fn compact_folds_only_the_groups_whose_deltas_really_hold_a_large_value() {
     .unwrap();
     raw.commit().unwrap();
     assert_eq!(deltas_holding_large_values(&graph).len(), 1);
+    assert_eq!(large_delta_groups(&graph).len(), 1);
     drop(graph);
     let db = crate::Database::open(&path).unwrap();
     let before = db.position();
     db.compact().unwrap();
-    assert_ne!(
+    assert_ne!(db.position(), before, "the deltas were not folded");
+    let folded = db.position();
+    db.compact().unwrap();
+    assert_eq!(
         db.position(),
-        before,
-        "the group with a large value was not folded"
+        folded,
+        "a second compaction committed a fold of a file that keeps no delta"
     );
     let count = db
         .execute(
@@ -289,6 +287,20 @@ fn compact_folds_only_the_groups_whose_deltas_really_hold_a_large_value() {
     );
     drop(db);
     let graph = Graph::open(test_engine::open(&path)).unwrap();
-    assert_eq!(deltas_holding_large_values(&graph), Vec::<Vec<u8>>::new());
+    let read = graph.storage.begin_read().unwrap();
+    let (start, end) = columns::all_deltas_range();
+    assert_eq!(
+        read.scan_range(Table::NodeColumns, &start, &end).unwrap(),
+        vec![]
+    );
+    drop(read);
     assert_eq!(graph.read().unwrap().check_integrity().unwrap(), vec![]);
+}
+
+fn large_delta_groups(graph: &Graph<TestStorage>) -> Vec<u64> {
+    let (groups, rest) = GraphTx::bare(graph.storage.begin_read().unwrap())
+        .delta_groups(None, &mut UpgradeBudget::new(usize::MAX), Folding::Large)
+        .unwrap();
+    assert_eq!(rest, None);
+    groups
 }
