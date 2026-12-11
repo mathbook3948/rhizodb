@@ -64,6 +64,25 @@ impl Drop for Reaping {
     }
 }
 
+/// Holds `T` and, when dropped while its thread is [`reaping`], has [`reap`] free it.
+#[derive(Debug, Default)]
+pub(crate) struct Reaped<T: Send + Default + 'static>(pub(crate) T);
+
+impl<T: Send + Default + 'static> Reaped<T> {
+    /// Gives back the held value, which the caller then frees itself.
+    pub(crate) fn into_inner(mut self) -> T {
+        std::mem::take(&mut self.0)
+    }
+}
+
+impl<T: Send + Default + 'static> Drop for Reaped<T> {
+    fn drop(&mut self) {
+        if reaping() {
+            reap(std::mem::take(&mut self.0));
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "reap.test.rs"]
 mod tests;

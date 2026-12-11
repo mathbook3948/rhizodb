@@ -356,7 +356,7 @@ impl<'p> Groups<'p> {
         let groups = self.index.len();
         let mut values = self.index.into_values();
         let mut accumulators = self.accumulators.into_iter();
-        let mut out = Vec::with_capacity(groups);
+        let mut out = Rows::with_capacity(groups);
         for group in env.walk(0..groups) {
             group?;
             let mut row = vec![Datum::Null; env.slots];
@@ -378,7 +378,7 @@ impl<'p> Groups<'p> {
             }
             out.push(row);
         }
-        Ok(out.into())
+        Ok(out)
     }
 }
 

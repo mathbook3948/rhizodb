@@ -28,6 +28,8 @@ fn a_stopped_query_hands_the_rows_it_held_to_the_reaper() {
         "MATCH (n:P) RETURN DISTINCT [n.id]",
         "MATCH (n:P) WITH n, n.id AS i ORDER BY i DESC RETURN count(*)",
         "MATCH (n:P) WITH n, [n.id] AS l WITH n, l WHERE size(l) > 0 RETURN count(*)",
+        "MATCH (n:P) RETURN [n.id]",
+        "UNWIND range(1, 20000) AS i RETURN [i]",
     ] {
         db.interrupt_after(Some(30_000));
         let mut kind = None;

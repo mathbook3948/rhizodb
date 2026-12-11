@@ -109,7 +109,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let projection = Projection::new(items, output);
         let mut scratch = Row::new();
         let mut computed = Vec::with_capacity(items.len());
-        let mut outputs = Vec::new();
+        let mut outputs = Rows::new();
         let filter = Cell::new(None);
         let mut each = EachMatch::new(|matched: &Row| {
             if let Some(filter) = filter.get()

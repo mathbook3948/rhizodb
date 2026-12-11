@@ -250,7 +250,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             return Ok(None);
         };
         let later_clauses_read_rows = clauses.len() > applied;
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         let mut row = Row::new();
         let mut source = None;
         self.each(0..found.len(), |writer, at| {
@@ -267,7 +267,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             }
             Ok(())
         })?;
-        Ok(Some((out.into(), applied)))
+        Ok(Some((out, applied)))
     }
 
     fn run(&mut self, clauses: &[Clause], mut rows: Rows) -> Result<Rows, Error> {

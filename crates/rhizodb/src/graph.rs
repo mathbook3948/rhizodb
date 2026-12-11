@@ -2542,6 +2542,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             std::mem::take(&mut self.own_column_deltas),
             std::mem::take(&mut self.counters),
             std::mem::take(&mut self.record_buffer),
+            std::mem::take(&mut self.postings),
         )
     }
 

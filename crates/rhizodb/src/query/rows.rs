@@ -15,6 +15,10 @@ impl Rows {
         Self(Vec::new())
     }
 
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+
     /// The rows as a plain vector, which a stop no longer hands to [`reap`].
     pub(crate) fn into_vec(mut self) -> Vec<Row> {
         std::mem::take(&mut self.0)

@@ -191,11 +191,11 @@ impl Sorted {
             #[inline(always)]
             |a, b| compare(order_by, &rows, slots, *a, *b),
         )?;
-        let mut sorted = Vec::with_capacity(ranks.len());
+        let mut sorted = Rows::with_capacity(ranks.len());
         for held in stop.walk(left, &ranks) {
             sorted.push(rows.take(held?.row).take(slots).collect());
         }
-        Ok(sorted.into())
+        Ok(sorted)
     }
 }
 
@@ -381,12 +381,12 @@ impl<T: ReadTransaction> Env<'_, T> {
         clauses: &[&ReadClause],
         rows: Rows,
     ) -> Result<Rows, Error> {
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         match self.each_row(clauses, &rows, &mut |row, _| {
             out.push(row);
             Ok(true)
         })? {
-            Streamed::Done => Ok(out.into()),
+            Streamed::Done => Ok(out),
             Streamed::Redo => self.in_turn(clauses, rows),
         }
     }

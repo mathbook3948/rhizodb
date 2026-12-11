@@ -63,14 +63,14 @@ impl Lookups {
         env: &Env<'_, T>,
         rows: &[Row],
     ) -> Result<Rows, Error> {
-        let mut out = Vec::with_capacity(self.len());
+        let mut out = Rows::with_capacity(self.len());
         for at in 0..self.len() {
             let mut row = rows[self.source(at)].clone();
             self.fill(at, &mut row);
             env.hold(&row)?;
             out.push(row);
         }
-        Ok(out.into())
+        Ok(out)
     }
 }
 

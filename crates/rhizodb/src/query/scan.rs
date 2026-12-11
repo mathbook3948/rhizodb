@@ -1128,11 +1128,11 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             return Ok(None);
         };
         let mut scanned = self.scan_rows(plan, Input::Many(rows))?;
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         while let Some(row) = scanned.next()? {
             out.push(row);
         }
-        Ok(Some(out.into()))
+        Ok(Some(out))
     }
 
     /// What a scan for the rows of [`Env::scan_match`] reads and tests. `None` when the filter
@@ -1589,7 +1589,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         {
             self.raise_morsel_bar(scan.part, worst);
         }
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         let holds_items = chosen.items;
         let (ranks, mut held) = chosen.sorted(ordered, &self.now.stop, self.ticks())?;
         for ranked in self.walk(
@@ -1618,7 +1618,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             out.push(row);
         }
         if let Some(filter) = &projection.filter {
-            let mut kept = Vec::new();
+            let mut kept = Rows::new();
             for row in self.walk(out) {
                 let row = row?;
                 if self.predicate(filter, &row)? {
@@ -1627,7 +1627,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             }
             out = kept;
         }
-        Ok(Some(out.into()))
+        Ok(Some(out))
     }
 }
 
