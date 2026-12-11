@@ -89,9 +89,11 @@ fn run_lines(workflow: &str) -> Vec<&str> {
         let Some(value) = text.strip_prefix("- ").unwrap_or(text).strip_prefix("run:") else {
             continue;
         };
-        match value.trim() {
-            "|" | ">" | "|-" | ">-" => block = Some(indent),
-            command => lines.push(command),
+        let value = value.trim();
+        if value.starts_with(['|', '>']) {
+            block = Some(indent);
+        } else {
+            lines.push(value);
         }
     }
     lines

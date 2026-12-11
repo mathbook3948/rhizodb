@@ -95,7 +95,7 @@ fn follows_dependencies_and_called_tasks_from_what_a_workflow_runs() {
 #[test]
 fn counts_a_step_that_runs_the_task_command_itself() {
     let tasks = tasks(MISE);
-    let workflow = "steps:\n  - run: sh fuzz/run.sh.bak\n  - run: |\n      bash extensions.sh\n";
+    let workflow = "steps:\n  - run: sh fuzz/run.sh.bak\n  - run: |+\n      bash extensions.sh\n";
 
     let reached = run_by_workflows(&tasks, &[workflow]);
 
