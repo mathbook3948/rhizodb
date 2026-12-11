@@ -216,7 +216,9 @@ An off-the-shelf B-tree store sets a floor under the cost of a put, the growth o
 - A stage's header keeps the LSN the log replays from and records the LSN its tree holds, and a crash after it replays the log over that tree, which ends in the same state since every logged operation sets or removes its keys outright.
 - Each stage publishes its tree, so a reader that begins during a staged checkpoint reads the frozen memtable over the newest stage.
 - Commits go on into a new memtable while a background checkpoint or compaction runs, and a commit waits for it once the new memtable reaches twice the limit.
-- A checkpoint starts when the memtable passes 64 MiB or the log passes 256 MiB.
+- A checkpoint starts when the memtable or the log since the last checkpoint passes its limit, which `OpenOptions::memtable_bytes` and `OpenOptions::checkpoint_log_bytes` set, 64 MiB and 256 MiB by default.
+- Neither limit goes below 1 MiB, since below it each checkpoint writes so few commits that its header writes and syncs, or the new segments of the log, take most of the time a write spends.
+- A log segment is a sixteenth of the log's limit, up to 16 MiB, since a checkpoint releases the log only by whole segments and so never brings it below the segment that takes the next commit.
 - Log segments before the one that holds the checkpoint's next LSN are removed after the header that no longer needs them is durable.
 - With background checkpoints, the writer only drops those segments from the log's list and the checkpoint thread removes their files, so no commit waits for the removal.
 - A segment file that fails to be removed, or is already gone, poisons nothing, since no durable header needs it, and the next open removes it.

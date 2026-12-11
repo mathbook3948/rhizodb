@@ -185,6 +185,40 @@ impl Default for EngineOptions {
     }
 }
 
+/// The least memtable size that starts a checkpoint which [`EngineOptions::with_memtable_limit`]
+/// takes, since below it each checkpoint writes so few commits that its header writes and syncs
+/// take most of the time a write spends.
+pub(crate) const MIN_MEMTABLE_LIMIT: u64 = 1 << 20;
+
+/// The least log size that starts a checkpoint which [`EngineOptions::with_log_limit`] takes,
+/// since every commit takes at least a 4 KiB unit of a segment, so a sixteenth of a smaller log
+/// holds so few commits that the log starts a segment file every few commits.
+pub(crate) const MIN_WAL_LIMIT: u64 = 1 << 20;
+
+impl EngineOptions {
+    /// These options with `bytes`, or [`MIN_MEMTABLE_LIMIT`] when that is more, as the memtable
+    /// size that starts a checkpoint.
+    pub(crate) fn with_memtable_limit(self, bytes: u64) -> Self {
+        Self {
+            memtable_limit: bytes.max(MIN_MEMTABLE_LIMIT),
+            ..self
+        }
+    }
+
+    /// These options with `bytes`, or [`MIN_WAL_LIMIT`] when that is more, as the log size that
+    /// starts a checkpoint, and log segments a sixteenth of it, up to the default 16 MiB, since
+    /// a checkpoint releases the log only by whole segments and so never brings the log below
+    /// the segment that takes the next commit.
+    pub(crate) fn with_log_limit(self, bytes: u64) -> Self {
+        let wal_limit = bytes.max(MIN_WAL_LIMIT);
+        Self {
+            wal_limit,
+            segment_target: (wal_limit / 16).min(Self::default().segment_target),
+            ..self
+        }
+    }
+}
+
 pub(crate) fn block_size() -> Result<BlockSize, EngineError> {
     BlockSize::new(BLOCK).ok_or(EngineError::TooLarge)
 }

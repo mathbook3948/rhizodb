@@ -1,0 +1,72 @@
+use super::*;
+use crate::engine::store::CheckpointMode;
+use crate::result::Value;
+
+const MIB: u64 = 1 << 20;
+
+fn in_memory(options: OpenOptions) -> Database {
+    let mut options = options;
+    options.engine.checkpoint = CheckpointMode::Inline;
+    options.in_memory().unwrap()
+}
+
+fn commit(db: &Database, bytes: usize) {
+    let mut parameters = Parameters::new();
+    parameters.insert("s", Value::String("x".repeat(bytes)));
+    db.execute("INSERT (:N {s: $s})", &parameters).unwrap();
+}
+
+fn peak_log(db: &Database, commits: usize, bytes: usize) -> u64 {
+    (0..commits)
+        .map(|_| {
+            commit(db, bytes);
+            db.stats().unwrap().wal_bytes
+        })
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn the_log_size_that_starts_a_checkpoint_bounds_the_log() {
+    let limit = 2 * MIB;
+    let db = in_memory(OpenOptions::new().checkpoint_log_bytes(limit));
+    let peak = peak_log(&db, 2000, 16);
+    assert!(peak <= limit + limit / 8, "{peak} bytes of log");
+    let db = in_memory(OpenOptions::new());
+    assert!(peak_log(&db, 2000, 16) > 4 * limit);
+}
+
+#[test]
+fn the_memtable_size_that_starts_a_checkpoint_bounds_the_log_it_outlives() {
+    let limit = 2 * MIB;
+    let log = OpenOptions::new().checkpoint_log_bytes(32 * MIB);
+    let db = in_memory(log.clone().memtable_bytes(limit as usize));
+    let peak = peak_log(&db, 200, 64 << 10);
+    assert!(peak <= 3 * limit, "{peak} bytes of log");
+    assert!(peak_log(&in_memory(log), 200, 64 << 10) > 4 * limit);
+}
+
+#[test]
+fn a_log_size_below_the_floor_acts_as_the_floor() {
+    let db = in_memory(OpenOptions::new().checkpoint_log_bytes(0));
+    let commits = 200;
+    let held = peak_log(&db, commits, 16);
+    assert!(held >= commits as u64 * 4096, "{held} bytes of log");
+    assert!(held < MIB);
+}
+
+#[test]
+fn a_memtable_size_below_the_floor_acts_as_the_floor() {
+    let db = in_memory(OpenOptions::new().memtable_bytes(0).checkpoint_log_bytes(0));
+    let commits = 12;
+    let held = peak_log(&db, commits, 64 << 10);
+    assert!(held >= commits as u64 * (64 << 10), "{held} bytes of log");
+}
+
+#[test]
+fn the_default_log_size_keeps_the_default_segments() {
+    let default = EngineOptions::default();
+    let tuned = default.with_log_limit(default.wal_limit);
+    assert_eq!(tuned.segment_target, default.segment_target);
+    assert_eq!(tuned.wal_limit, default.wal_limit);
+}
