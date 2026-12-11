@@ -11,6 +11,7 @@ use crate::value::DecodeError;
 use crate::value::PropertyValue;
 use crate::value::Reader;
 use crate::value::put_varint;
+use crate::value::single_precision;
 
 use super::ColumnReader;
 use super::GraphError;
@@ -214,30 +215,40 @@ const LANES: usize = 4;
 
 const ITERATOR_SUM_START: f64 = -0.0;
 
-struct Batch {
+// ast-grep-ignore
+// The batches of vectors that searches on this thread scored, which tests read.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SCORED_BATCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+struct Batch<T> {
     ids: [u64; LANES],
-    numbers: Vec<[f64; LANES]>,
+    rows: Vec<[T; LANES]>,
     len: usize,
 }
 
-impl Batch {
+impl<T: Copy + Default + Into<f64>> Batch<T> {
     fn new(dimension: usize) -> Self {
         Self {
             ids: [0; LANES],
-            numbers: vec![[0.0; LANES]; dimension],
+            rows: vec![[T::default(); LANES]; dimension],
             len: 0,
         }
     }
 
-    fn push(&mut self, id: u64, stored: &[[u8; 8]]) {
-        for (row, bytes) in self.numbers.iter_mut().zip(stored) {
-            row[self.len] = f64::from_be_bytes(*bytes);
+    fn push<const WIDTH: usize>(
+        &mut self,
+        id: u64,
+        numbers: &[[u8; WIDTH]],
+        read: impl Fn([u8; WIDTH]) -> T,
+    ) -> bool {
+        let lane = self.len;
+        self.ids[lane] = id;
+        for (row, bytes) in self.rows.iter_mut().zip(numbers) {
+            row[lane] = read(*bytes);
         }
-        self.ids[self.len] = id;
         self.len += 1;
-    }
-
-    fn is_full(&self) -> bool {
         self.len == LANES
     }
 
@@ -248,32 +259,12 @@ impl Batch {
         query_norm: f64,
         scored: &mut Vec<(u64, f64)>,
     ) {
-        let mut sums = [ITERATOR_SUM_START; LANES];
-        let mut squares = [ITERATOR_SUM_START; LANES];
-        match metric {
-            VectorMetric::Cosine => {
-                for (left, row) in query.iter().zip(&self.numbers) {
-                    for lane in 0..LANES {
-                        sums[lane] += left * row[lane];
-                        squares[lane] += row[lane] * row[lane];
-                    }
-                }
-            }
-            VectorMetric::Euclidean => {
-                for (left, row) in query.iter().zip(&self.numbers) {
-                    for lane in 0..LANES {
-                        sums[lane] += (left - row[lane]) * (left - row[lane]);
-                    }
-                }
-            }
-            VectorMetric::DotProduct => {
-                for (left, row) in query.iter().zip(&self.numbers) {
-                    for lane in 0..LANES {
-                        sums[lane] += left * row[lane];
-                    }
-                }
-            }
+        if self.len == 0 {
+            return;
         }
+        #[cfg(test)]
+        SCORED_BATCHES.set(SCORED_BATCHES.get() + 1);
+        let (sums, squares) = lane_sums(metric, query, &self.rows);
         for lane in 0..self.len {
             let score = match metric {
                 VectorMetric::Cosine => sums[lane] / (query_norm * squares[lane].sqrt()),
@@ -284,6 +275,44 @@ impl Batch {
         }
         self.len = 0;
     }
+}
+
+#[inline(never)]
+fn lane_sums<T: Copy + Into<f64>>(
+    metric: VectorMetric,
+    query: &[f64],
+    rows: &[[T; LANES]],
+) -> ([f64; LANES], [f64; LANES]) {
+    let mut sums = [ITERATOR_SUM_START; LANES];
+    let mut squares = [ITERATOR_SUM_START; LANES];
+    match metric {
+        VectorMetric::Cosine => {
+            for (left, row) in query.iter().zip(rows) {
+                let row = row.map(Into::into);
+                for lane in 0..LANES {
+                    sums[lane] += left * row[lane];
+                    squares[lane] += row[lane] * row[lane];
+                }
+            }
+        }
+        VectorMetric::Euclidean => {
+            for (left, row) in query.iter().zip(rows) {
+                let row = row.map(Into::into);
+                for lane in 0..LANES {
+                    sums[lane] += (left - row[lane]) * (left - row[lane]);
+                }
+            }
+        }
+        VectorMetric::DotProduct => {
+            for (left, row) in query.iter().zip(rows) {
+                let row = row.map(Into::into);
+                for lane in 0..LANES {
+                    sums[lane] += left * row[lane];
+                }
+            }
+        }
+    }
+    (sums, squares)
 }
 
 fn dot(left: &[f64], right: &[f64]) -> f64 {
@@ -659,11 +688,7 @@ impl Index {
                 entry_key,
                 encode_document(document),
             )],
-            Entry::Vector(vector) => vec![(
-                Table::Vectors,
-                entry_key,
-                vector.iter().flat_map(|item| item.to_be_bytes()).collect(),
-            )],
+            Entry::Vector(vector) => vec![(Table::Vectors, entry_key, encode_vector(vector))],
             Entry::Property(value) => vec![(
                 Table::PropertyEntries,
                 keys::property_entry_key(self.id, value, element),
@@ -826,13 +851,36 @@ fn decode_row_posting(bytes: &[u8]) -> Result<(Vec<u32>, u32), DecodeError> {
     Ok((positions, length))
 }
 
-fn stored_vector(bytes: &[u8], dimension: usize) -> Result<&[[u8; 8]], DecodeError> {
-    let (numbers, rest) = bytes.as_chunks::<8>();
-    match numbers.len().cmp(&dimension) {
-        Ordering::Less => Err(DecodeError::UnexpectedEnd),
-        Ordering::Equal if rest.is_empty() => Ok(numbers),
-        Ordering::Equal | Ordering::Greater => Err(DecodeError::TrailingBytes),
+fn encode_vector(vector: &[f64]) -> Vec<u8> {
+    match vector
+        .iter()
+        .map(|item| single_precision(*item))
+        .collect::<Option<Vec<f32>>>()
+    {
+        Some(single) => single.iter().flat_map(|item| item.to_be_bytes()).collect(),
+        None => vector.iter().flat_map(|item| item.to_be_bytes()).collect(),
     }
+}
+
+enum StoredVector<'a> {
+    Single(&'a [[u8; 4]]),
+    Double(&'a [[u8; 8]]),
+}
+
+fn stored_vector(bytes: &[u8], dimension: usize) -> Result<StoredVector<'_>, DecodeError> {
+    let single = dimension
+        .checked_mul(4)
+        .ok_or(DecodeError::LengthOverflow)?;
+    if bytes.len() < single {
+        return Err(DecodeError::UnexpectedEnd);
+    }
+    if bytes.len() == single {
+        return Ok(StoredVector::Single(bytes.as_chunks::<4>().0));
+    }
+    if bytes.len() - single == single {
+        return Ok(StoredVector::Double(bytes.as_chunks::<8>().0));
+    }
+    Err(DecodeError::TrailingBytes)
 }
 
 fn bm25(idf: f64, frequency: u32, length: u32, average_length: f64) -> f64 {
@@ -1178,22 +1226,30 @@ impl<T: ReadTransaction> GraphTx<T> {
         }
         let query_norm = norm(query);
         let mut scored = Vec::new();
-        let mut batch = Batch::new(query.len());
+        let mut singles = Batch::<f32>::new(query.len());
+        let mut doubles = Batch::<f64>::new(query.len());
         self.transaction.visit_prefix(
             Table::Vectors,
             &keys::index_prefix(id),
             |key, value| -> Result<(), GraphError> {
-                batch.push(
-                    keys::parse_index_entry_key(key)?,
-                    stored_vector(value, query.len())?,
-                );
-                if batch.is_full() {
-                    batch.score_into(metric, query, query_norm, &mut scored);
+                let id = keys::parse_index_entry_key(key)?;
+                match stored_vector(value, query.len())? {
+                    StoredVector::Single(numbers) => {
+                        if singles.push(id, numbers, f32::from_be_bytes) {
+                            singles.score_into(metric, query, query_norm, &mut scored);
+                        }
+                    }
+                    StoredVector::Double(numbers) => {
+                        if doubles.push(id, numbers, f64::from_be_bytes) {
+                            doubles.score_into(metric, query, query_norm, &mut scored);
+                        }
+                    }
                 }
                 Ok(())
             },
         )?;
-        batch.score_into(metric, query, query_norm, &mut scored);
+        singles.score_into(metric, query, query_norm, &mut scored);
+        doubles.score_into(metric, query, query_norm, &mut scored);
         Ok(best(scored, limit))
     }
 
@@ -1479,6 +1535,67 @@ impl<T: WriteTransaction> GraphTx<T> {
             .collect();
         keyword.sort_by_key(|index| index.id);
         Ok(keyword)
+    }
+
+    /// Stores each vector of a vector index that single precision holds bit for bit in four bytes
+    /// a number, from `cursor` on, until `budget` is full, as graph formats before 18 stored every
+    /// vector in eight. Returns where the next commit resumes, or `None` once every vector is
+    /// stored as this build stores it. A vector already in four bytes a number is left as it is,
+    /// so the step can restart from its beginning.
+    pub(crate) fn narrow_vectors_from(
+        &mut self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<Option<Vec<u8>>, GraphError> {
+        let dimensions: BTreeMap<[u8; 4], usize> = self
+            .indexes()?
+            .into_iter()
+            .filter_map(|(_, index)| match index.definition.kind {
+                IndexKind::Vector { dimension, .. } => usize::try_from(dimension)
+                    .ok()
+                    .map(|dimension| (keys::index_prefix(index.id), dimension)),
+                IndexKind::Keyword { .. } | IndexKind::Property { .. } => None,
+            })
+            .collect();
+        let mut after_every_entry = keys::index_entry_key(u32::MAX, u64::MAX).to_vec();
+        after_every_entry.push(0);
+        let mut narrowed = Vec::new();
+        let mut next = None;
+        let complete = finished(self.transaction.visit_range(
+            Table::Vectors,
+            cursor.unwrap_or_default(),
+            &after_every_entry,
+            |key, value| {
+                let Some(dimension) = key
+                    .first_chunk::<4>()
+                    .and_then(|index| dimensions.get(index))
+                else {
+                    return Ok(());
+                };
+                let StoredVector::Double(numbers) = stored_vector(value, *dimension)? else {
+                    return Ok(());
+                };
+                let vector: Vec<f64> = numbers
+                    .iter()
+                    .map(|bytes| f64::from_be_bytes(*bytes))
+                    .collect();
+                let encoded = encode_vector(&vector);
+                if encoded.len() == value.len() {
+                    return Ok(());
+                }
+                if budget.full() {
+                    next = Some(key.to_vec());
+                    return Err(Scan::Full);
+                }
+                budget.spend(key.len() + encoded.len());
+                narrowed.push((key.to_vec(), encoded));
+                Ok(())
+            },
+        ))?;
+        for (key, value) in narrowed {
+            self.transaction.put(Table::Vectors, &key, &value)?;
+        }
+        Ok(if complete { None } else { next })
     }
 
     /// Rebuilds the keyword indexes for this build's tokenizer from `cursor` on, until `budget`

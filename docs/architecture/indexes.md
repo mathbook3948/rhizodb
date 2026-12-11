@@ -79,6 +79,9 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - Any other value leaves the element out of the vector index without an error.
 - A query vector that breaks the same rules fails the query.
 - Vectors are stored in a table of their own, so a search reads no node or relationship records.
+- A vector index stores a vector in four bytes a number when single precision holds each of its numbers bit for bit, as a property list of such floats is stored, and in eight otherwise, so it keeps every number exactly and scores as before.
+- The index's dimension tells the two widths apart by the stored length, so a vector carries no width mark.
+- Opening a database written before graph format 18 stores each vector that fits in four bytes a number as a step of the upgrade, and the step leaves a vector already in four bytes as it is, so it can restart from its beginning.
 - Vector search is exact: each query reads and scores every vector in its index.
 - RhizoDB offers no approximate vector index, such as HNSW.
 - A host with more vectors than one query can scan keeps an approximate index of its own outside the database and reads the elements it returns by ID.
