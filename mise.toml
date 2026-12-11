@@ -18,6 +18,7 @@ run = [
   "cargo run --quiet --package xtask -- hooks",
   "cargo run --quiet --package xtask -- readme",
   "cargo run --quiet --package xtask -- scaled",
+  "cargo run --quiet --package xtask -- tasks",
   "cargo deny check licenses bans sources",
   "cargo deny --manifest-path crates/differential/Cargo.toml check licenses bans sources",
   "cargo fmt --manifest-path crates/bench/Cargo.toml --check",
