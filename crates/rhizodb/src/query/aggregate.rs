@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::hash::BuildHasherDefault;
@@ -30,6 +31,7 @@ use super::plan::Slot;
 use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
+use super::stop::Stop;
 
 #[derive(Default)]
 struct Seen {
@@ -362,7 +364,11 @@ impl<'p> Groups<'p> {
             for ((aggregate, slot), accumulator) in
                 self.aggregates.iter().zip(accumulators.by_ref())
             {
-                set(&mut row, *slot, accumulator.finish(aggregate)?);
+                set(
+                    &mut row,
+                    *slot,
+                    accumulator.finish(&env.now.stop, env.ticks(), aggregate)?,
+                );
             }
             for (expr, slot) in finals {
                 let value = env.eval(expr, &row)?;
@@ -545,7 +551,7 @@ impl Accumulator {
         Ok(())
     }
 
-    fn finish(self, aggregate: &Aggregate) -> Result<Datum, Error> {
+    fn finish(self, stop: &Stop, left: &Cell<u32>, aggregate: &Aggregate) -> Result<Datum, Error> {
         let (values, list, percentile) = match self.kept {
             Some(kept) => (kept.values, Some(kept.list), kept.percentile),
             None => (Vec::new(), None, None),
@@ -582,7 +588,9 @@ impl Accumulator {
                     None => Some(Datum::Null),
                 };
                 match percentile {
-                    Some(percentile) => percentile_of(aggregate.function, values, &percentile),
+                    Some(percentile) => {
+                        percentile_of(stop, left, aggregate.function, values, &percentile)
+                    }
                     None => Ok(Datum::Null),
                 }
             }
@@ -660,6 +668,8 @@ fn floats(values: &[Datum]) -> Result<Vec<f64>, Error> {
 }
 
 fn percentile_of(
+    stop: &Stop,
+    left: &Cell<u32>,
     function: AggregateFunction,
     values: Vec<Datum>,
     percentile: &Datum,
@@ -687,19 +697,31 @@ fn percentile_of(
     }
     let last = numbers.len() - 1;
     if function == AggregateFunction::PercentileDisc {
-        let mut sorted = values;
-        sorted.sort_by(order);
         let position = (percentile * numbers.len() as f64).ceil() as usize;
         let index = position.saturating_sub(1).min(last);
-        return Ok(sorted.swap_remove(index));
+        let mut ranks: Vec<usize> = (0..values.len()).collect();
+        stop.select_by(left, &mut ranks, index, |a, b| {
+            order(&values[*a], &values[*b]).then(a.cmp(b))
+        })?;
+        let mut values = values;
+        return Ok(values.swap_remove(ranks[index]));
     }
-    numbers.sort_by(f64::total_cmp);
     let exact = percentile * last as f64;
     let lower = exact.floor() as usize;
-    let upper = exact.ceil() as usize;
+    let upper = (exact.ceil() as usize).min(last);
     let fraction = exact - lower as f64;
+    stop.select_by(left, &mut numbers, lower, f64::total_cmp)?;
+    let mut above = numbers[upper];
+    if upper > lower {
+        for number in stop.walk(left, &numbers[upper + 1..]) {
+            let number = *number?;
+            if number.total_cmp(&above).is_lt() {
+                above = number;
+            }
+        }
+    }
     Ok(Datum::Float(
-        numbers[lower] + (numbers[upper.min(last)] - numbers[lower]) * fraction,
+        numbers[lower] + (above - numbers[lower]) * fraction,
     ))
 }
 

@@ -154,7 +154,7 @@ pub(crate) struct Walk<'s, I> {
 impl<I: Iterator> Iterator for Walk<'_, I> {
     type Item = Result<I::Item, Error>;
 
-    #[inline]
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let item = self.items.next()?;
         Some(self.stop.tick(self.left, 1).map(|()| item))

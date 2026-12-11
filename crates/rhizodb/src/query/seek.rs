@@ -554,8 +554,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             Direction::Undirected => (false, false),
         };
         let mut nodes = Vec::new();
-        for relationship in relationships {
-            if let Some(record) = self.tx.relationship(RelationshipId(relationship))? {
+        for relationship in self.walk(relationships) {
+            if let Some(record) = self.tx.relationship(RelationshipId(relationship?))? {
                 if sources {
                     nodes.push(record.source);
                 }
@@ -564,7 +564,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 }
             }
         }
-        nodes.sort_unstable();
+        self.now.stop.sort_by(self.ticks(), &mut nodes, Ord::cmp)?;
         nodes.dedup();
         Ok(nodes)
     }

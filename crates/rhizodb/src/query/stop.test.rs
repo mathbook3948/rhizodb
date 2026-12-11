@@ -534,3 +534,38 @@ fn an_interrupt_stops_an_updating_clause_within_a_step_of_the_rows_it_writes() {
         stops_within_a_step_at_each_point(written, &text, &parameters);
     }
 }
+
+fn sort_keys() -> Parameters {
+    let keys = Value::List((0..5000).map(|i| Value::Integer(i * 7919 % 5000)).collect());
+    Parameters::from([("keys".to_owned(), keys)])
+}
+
+#[test]
+fn an_interrupt_stops_a_sort_within_a_step() {
+    for text in [
+        "UNWIND $keys AS k RETURN k ORDER BY k",
+        "UNWIND $keys AS k RETURN k ORDER BY toString(k) DESC",
+        "UNWIND $keys AS k RETURN k ORDER BY k LIMIT 10",
+        "UNWIND $keys AS k WITH k ORDER BY k RETURN count(*)",
+        "UNWIND $keys AS k RETURN percentileDisc(k, 0.5), percentileCont(k, 0.3)",
+    ] {
+        stops_within_a_step_at_each_point(|| Database::in_memory().unwrap(), text, &sort_keys());
+    }
+}
+
+#[test]
+fn a_sort_counts_a_step_for_each_row_of_each_of_its_passes() {
+    let db = Database::in_memory().unwrap();
+    let taken = |text: &str| {
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute(text, &sort_keys()).unwrap();
+        i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let plain = taken("UNWIND $keys AS k RETURN k");
+    let sorted = taken("UNWIND $keys AS k RETURN k ORDER BY k");
+    db.interrupt_after(None);
+    assert!(
+        sorted >= plain + 5000 * 8,
+        "{sorted} steps sorted, {plain} not"
+    );
+}

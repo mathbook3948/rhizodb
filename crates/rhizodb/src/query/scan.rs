@@ -53,6 +53,7 @@ use super::plan::SeekElement;
 use super::plan::SeekKey;
 use super::plan::Slot;
 use super::plan::Step;
+use super::stop::Stop;
 use super::stream::Sure;
 
 const SCAN_STEPS: usize = 256;
@@ -935,20 +936,25 @@ impl<'d> Chosen<'d> {
         self.ranks.len()
     }
 
-    fn sorted(self, ordered: bool) -> (Vec<Ranked>, Packed) {
+    fn sorted(
+        self,
+        ordered: bool,
+        stop: &Stop,
+        left: &std::cell::Cell<u32>,
+    ) -> Result<(Vec<Ranked>, Packed), Error> {
         let mut ranks = self.ranks;
         if ordered {
             let width = self.directions.len();
             let rows = &self.rows;
-            ranks.sort_unstable_by(|a, b| {
+            stop.sort_by(left, &mut ranks, |a, b| {
                 rank_keys(
                     (&rows.row(a.row)[..width], a.position),
                     (&rows.row(b.row)[..width], b.position),
                     self.directions,
                 )
-            });
+            })?;
         }
-        (ranks, self.rows)
+        Ok((ranks, self.rows))
     }
 }
 
@@ -1579,7 +1585,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         }
         let mut out = Vec::new();
         let holds_items = chosen.items;
-        let (ranks, mut held) = chosen.sorted(ordered);
+        let (ranks, mut held) = chosen.sorted(ordered, &self.now.stop, self.ticks())?;
         for ranked in self.walk(
             ranks
                 .into_iter()
