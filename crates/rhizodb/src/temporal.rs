@@ -623,6 +623,24 @@ impl Temporal {
         }
     }
 
+    /// Feeds `state` what [`Temporal::order`] compares, so values it calls equal hash alike.
+    pub(crate) fn hash_order<H: std::hash::Hasher>(&self, state: &mut H) {
+        use std::hash::Hash;
+        self.rank().hash(state);
+        match self {
+            Temporal::Date(value) => value.hash(state),
+            Temporal::LocalTime(value) => value.hash(state),
+            Temporal::LocalDateTime(value) => value.hash(state),
+            Temporal::Time(value) => (value.utc_nanos(), value.offset).hash(state),
+            Temporal::DateTime(value) => {
+                (value.epoch_nanos(), value.offset, &value.zone).hash(state);
+            }
+            Temporal::Duration(value) => {
+                (value.months, value.days, value.seconds, value.nanoseconds).hash(state);
+            }
+        }
+    }
+
     /// How two values compare for `<` and its siblings: times and datetimes by instant alone,
     /// other values of one type other than durations in their sort order, and anything else
     /// does not compare.

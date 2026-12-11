@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::hash::Hasher;
@@ -40,6 +39,9 @@ use super::eval::set;
 use super::keys::KeySet;
 use super::keys::Probe;
 use super::matcher::HopRead;
+use super::packed::Packed;
+use super::packed::sift_down;
+use super::packed::sift_up;
 use super::parallel::MorselNodes;
 use super::plan::Aggregate;
 use super::plan::Expr;
@@ -820,66 +822,47 @@ impl At<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
 struct Ranked {
-    keys: Vec<Datum>,
     position: usize,
     node: NodeId,
     input: usize,
-    items: Option<Vec<Datum>>,
+    row: usize,
 }
 
-fn rank(a: &Ranked, b: &Ranked, directions: &[SortDirection]) -> Ordering {
-    rank_keys(&a.keys, a.position, b, directions)
-}
-
-#[inline(always)]
-fn rank_keys(
-    keys: &[Datum],
-    position: usize,
-    b: &Ranked,
-    directions: &[SortDirection],
-) -> Ordering {
-    for ((x, y), direction) in keys.iter().zip(&b.keys).zip(directions) {
+fn rank_keys(a: (&[Datum], usize), b: (&[Datum], usize), directions: &[SortDirection]) -> Ordering {
+    for ((x, y), direction) in a.0.iter().zip(b.0).zip(directions) {
         let ordering = sort_order(*direction, x, y);
         if ordering != Ordering::Equal {
             return ordering;
         }
     }
-    position.cmp(&b.position)
+    a.1.cmp(&b.1)
 }
 
-struct Heaped<'d>(Ranked, &'d [SortDirection]);
-
-impl PartialEq for Heaped<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other) == Ordering::Equal
-    }
-}
-
-impl Eq for Heaped<'_> {}
-
-impl PartialOrd for Heaped<'_> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Heaped<'_> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        rank(&self.0, &other.0, self.1)
-    }
-}
-
-enum Chosen<'d> {
-    All(Vec<Ranked>),
-    Top(BinaryHeap<Heaped<'d>>, usize, Option<Vec<Datum>>),
+struct Chosen<'d> {
+    directions: &'d [SortDirection],
+    rows: Packed,
+    items: bool,
+    ranks: Vec<Ranked>,
+    top: Option<usize>,
+    floor: Option<Vec<Datum>>,
 }
 
 impl<'d> Chosen<'d> {
-    fn new(kept: Option<usize>, ordered: bool, floor: Option<Vec<Datum>>) -> Self {
-        match kept {
-            Some(kept) if ordered => Chosen::Top(BinaryHeap::new(), kept, floor),
-            _ => Chosen::All(Vec::new()),
+    fn new(
+        kept: Option<usize>,
+        directions: &'d [SortDirection],
+        items: bool,
+        floor: Option<Vec<Datum>>,
+    ) -> Self {
+        Self {
+            directions,
+            rows: Packed::default(),
+            items,
+            ranks: Vec::new(),
+            top: kept.filter(|_| !directions.is_empty()),
+            floor,
         }
     }
 
@@ -888,28 +871,50 @@ impl<'d> Chosen<'d> {
         keys: &mut Vec<Datum>,
         (position, node, input): (usize, NodeId, usize),
         items: Option<Vec<Datum>>,
-        directions: &'d [SortDirection],
     ) {
-        let ranked = |keys: &mut Vec<Datum>, items| Ranked {
-            keys: std::mem::take(keys),
-            position,
-            node,
-            input,
-            items,
+        let directions = self.directions;
+        let width = directions.len();
+        let rank = |rows: &Packed, a: Ranked, b: Ranked| {
+            rank_keys(
+                (&rows.row(a.row)[..width], a.position),
+                (&rows.row(b.row)[..width], b.position),
+                directions,
+            )
         };
-        match self {
-            Chosen::All(all) => all.push(ranked(keys, items)),
-            Chosen::Top(heap, kept, _) => {
-                if heap.len() < *kept {
-                    heap.push(Heaped(ranked(keys, items), directions));
-                } else if let Some(mut worst) = heap.peek_mut()
-                    && rank_keys(keys, position, &worst.0, directions) == Ordering::Less
+        match self.top {
+            Some(top) if self.ranks.len() >= top => {
+                if let Some(&worst) = self.ranks.first()
+                    && rank_keys(
+                        (keys, position),
+                        (&self.rows.row(worst.row)[..width], worst.position),
+                        directions,
+                    ) == Ordering::Less
                 {
-                    std::mem::swap(&mut worst.0.keys, keys);
-                    worst.0.position = position;
-                    worst.0.node = node;
-                    worst.0.input = input;
-                    worst.0.items = items;
+                    self.rows
+                        .replace(worst.row, keys.drain(..).chain(items.into_iter().flatten()));
+                    self.ranks[0] = Ranked {
+                        position,
+                        node,
+                        input,
+                        row: worst.row,
+                    };
+                    let rows = &self.rows;
+                    sift_down(&mut self.ranks, |a, b| rank(rows, a, b));
+                }
+            }
+            top => {
+                let row = self
+                    .rows
+                    .push(keys.drain(..).chain(items.into_iter().flatten()));
+                self.ranks.push(Ranked {
+                    position,
+                    node,
+                    input,
+                    row,
+                });
+                if top.is_some() {
+                    let rows = &self.rows;
+                    sift_up(&mut self.ranks, |a, b| rank(rows, a, b));
                 }
             }
         }
@@ -917,34 +922,33 @@ impl<'d> Chosen<'d> {
     }
 
     fn worst(&self) -> Option<&[Datum]> {
-        match self {
-            Chosen::Top(heap, kept, floor) => {
-                if heap.len() >= *kept {
-                    heap.peek().map(|worst| worst.0.keys.as_slice())
-                } else {
-                    floor.as_deref()
-                }
-            }
-            _ => None,
+        let top = self.top?;
+        if self.ranks.len() >= top {
+            let worst = self.ranks.first()?;
+            Some(&self.rows.row(worst.row)[..self.directions.len()])
+        } else {
+            self.floor.as_deref()
         }
     }
 
     fn len(&self) -> usize {
-        match self {
-            Chosen::All(all) => all.len(),
-            Chosen::Top(heap, _, _) => heap.len(),
-        }
+        self.ranks.len()
     }
 
-    fn sorted(self, directions: &[SortDirection], ordered: bool) -> Vec<Ranked> {
-        let mut chosen = match self {
-            Chosen::All(all) => all,
-            Chosen::Top(heap, _, _) => heap.into_iter().map(|heaped| heaped.0).collect(),
-        };
+    fn sorted(self, ordered: bool) -> (Vec<Ranked>, Packed) {
+        let mut ranks = self.ranks;
         if ordered {
-            chosen.sort_unstable_by(|a, b| rank(a, b, directions));
+            let width = self.directions.len();
+            let rows = &self.rows;
+            ranks.sort_unstable_by(|a, b| {
+                rank_keys(
+                    (&rows.row(a.row)[..width], a.position),
+                    (&rows.row(b.row)[..width], b.position),
+                    self.directions,
+                )
+            });
         }
-        chosen
+        (ranks, self.rows)
     }
 }
 
@@ -1505,7 +1509,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             None
         };
         let mut seen = KeySet::default();
-        let mut chosen = Chosen::new(kept, ordered, floor);
+        let mut chosen = Chosen::new(kept, &directions, !early, floor);
         let mut keys = Vec::with_capacity(sort_values.len());
         let mut position = 0usize;
         self.scan(&scan, rows, &tokens, filter.as_ref(), &mut |at, input| {
@@ -1564,7 +1568,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             for value in &sort_values[keys.len()..] {
                 keys.push(at.datum(value)?);
             }
-            chosen.offer(&mut keys, (position, at.node, input), values, &directions);
+            chosen.offer(&mut keys, (position, at.node, input), values);
             position += 1;
             Ok(!stops || chosen.len() < kept.unwrap_or(usize::MAX))
         })?;
@@ -1574,8 +1578,9 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             self.raise_morsel_bar(scan.part, worst);
         }
         let mut out = Vec::new();
-        for ranked in chosen
-            .sorted(&directions, ordered)
+        let holds_items = chosen.items;
+        let (ranks, mut held) = chosen.sorted(ordered);
+        for ranked in ranks
             .into_iter()
             .skip(skip)
             .take(limit.unwrap_or(usize::MAX))
@@ -1585,17 +1590,15 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             };
             let mut row = input.clone();
             set(&mut row, scan.slot, Datum::Node(ranked.node));
-            match ranked.items {
-                Some(values) => {
-                    for ((_, slot), value) in items.iter().zip(values) {
-                        set(&mut row, *slot, value);
-                    }
+            if holds_items {
+                let values = held.take(ranked.row).skip(directions.len());
+                for ((_, slot), value) in items.iter().zip(values) {
+                    set(&mut row, *slot, value);
                 }
-                None => {
-                    for (expr, slot) in items {
-                        let value = self.eval(expr, &row)?;
-                        set(&mut row, *slot, value);
-                    }
+            } else {
+                for (expr, slot) in items {
+                    let value = self.eval(expr, &row)?;
+                    set(&mut row, *slot, value);
                 }
             }
             out.push(row);

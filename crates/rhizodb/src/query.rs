@@ -16,6 +16,7 @@ mod keys;
 mod lookup;
 mod matcher;
 mod orient;
+mod packed;
 mod parallel;
 mod plan;
 mod regex;

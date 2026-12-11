@@ -26,6 +26,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A projection with `ORDER BY` or an aggregate holds what it needs until its input ends and then passes its rows on, and an aggregate holds one state per group.
 - A projection with `ORDER BY` evaluates the sort keys of each row as it arrives and, under a `LIMIT`, holds only the `SKIP` plus `LIMIT` rows that rank first so far in a bounded heap.
 - Rows that tie on every sort key rank by arrival, as in the stable full sort, so the heap keeps the same rows in the same order.
+- A sort, `DISTINCT`, and grouping hold the rows, sort keys, and group keys of one projection end to end in one buffer, with no allocation per row, so a query that stops while it holds many rows frees a few buffers rather than one allocation per row.
+- An aggregate's state beyond its counts, its total, and its best value is made only once it keeps a value, so a group of aggregates that keep none stays small.
 - An item error of a sorted projection is raised as its row arrives, and its first sort key error only once the input ends, since applying the clauses in turn evaluates the items of every row before any sort key.
 - A plain projection with a `LIMIT` stops the clauses before it once it has its rows only when no clause since the last holding projection can fail on a row it has not read, and none of its own items can fail.
 - A clause that might still fail on a later row keeps reading its input to the end, evaluating every item that might fail, and only the rows past the limit are dropped.
