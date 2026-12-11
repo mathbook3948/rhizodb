@@ -14,6 +14,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Added
 
+- `WriteTransaction::create_keyword_index`, `create_vector_index`, and `create_property_index`: a write transaction creates indexes, so a host that sets up a new database commits its indexes and first data in one commit instead of one commit per index, and a failed creation rolls back the whole transaction. Each commit flushes the log to disk, which costs tens of milliseconds on some Windows disks, so setting up a dozen indexes flushes once rather than a dozen times.
 - `ErrorKind::TransactionTooLarge`: a write transaction's changes pass the 1 GiB the log holds in one record. The commit writes nothing and the database keeps accepting writes, so the host splits the transaction rather than opening the file again, as it would after `ErrorKind::Storage`. The commit now checks the size before it encodes any change, so it no longer builds most of a record it then refuses.
 
 ### Changed
