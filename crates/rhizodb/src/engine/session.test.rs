@@ -480,6 +480,8 @@ fn a_writer_keeps_the_log_after_the_checkpoint_a_reader_in_another_process_pins(
         "the log a pin needs is gone"
     );
     drop(pin);
+    follower.catch_up().unwrap();
+    let _idle = follower.hold_catch_up();
     put_round(&writer, 30, 64);
     writer.checkpoint().unwrap();
     assert!(

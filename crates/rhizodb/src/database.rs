@@ -352,6 +352,59 @@ impl OpenOptions {
         self
     }
 
+    /// How many bytes of commits the memtable may hold before a checkpoint writes them into the
+    /// database file, which defaults to 64 MiB. The memtable holds every commit since the last
+    /// checkpoint on the heap, a file-backed database's as much as an
+    /// [in-memory](OpenOptions::in_memory) one's. Commits go on into a new memtable while a
+    /// checkpoint writes out the old one, and a commit waits for the checkpoint once the new one
+    /// holds twice this, so the two together take at most about four times this, plus one
+    /// commit. A smaller size bounds that memory, at the cost of more checkpoints, each of which
+    /// writes and syncs a header. A size below 1 MiB acts as 1 MiB, since below it those writes
+    /// and syncs take most of the time a write spends. Each process of a
+    /// [multi-process](OpenOptions::multi_process) session keeps a memtable of its own of this
+    /// size.
+    ///
+    /// ```
+    /// use rhizodb::OpenOptions;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = OpenOptions::new().memtable_bytes(4 << 20).in_memory()?;
+    /// db.execute("INSERT (:Person {name: 'Ada'})", &Parameters::new())?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn memtable_bytes(mut self, bytes: usize) -> Self {
+        self.engine = self.engine.with_memtable_limit(bytes as u64);
+        self
+    }
+
+    /// How many bytes of write-ahead log written since the last checkpoint start the next one,
+    /// which defaults to 256 MiB. Every commit adds at least 4 KiB to the log, so many small
+    /// commits reach this before they fill the [memtable](OpenOptions::memtable_bytes). The log
+    /// lives on the heap of an [in-memory](OpenOptions::in_memory) database and on disk beside
+    /// the file of any other, and goes on growing while a checkpoint runs. A smaller size bounds
+    /// it, at the cost of more checkpoints, and the log holds up to about this size plus one
+    /// segment. The log is kept in segments of a sixteenth of this size, at least 1 MiB and at
+    /// most 16 MiB, since a checkpoint gives the log back only by whole segments, so the log
+    /// that [`OpenOptions::max_retained_bytes`] keeps for peers, which does not count toward
+    /// this size, spans at most one segment file per MiB. A size below 1 MiB acts as 1 MiB, one
+    /// segment of the least size, since a checkpoint always keeps the segment that takes the next
+    /// commit. Each process of a
+    /// [multi-process](OpenOptions::multi_process) session starts checkpoints by this size of its
+    /// own.
+    ///
+    /// ```
+    /// use rhizodb::OpenOptions;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = OpenOptions::new().checkpoint_log_bytes(8 << 20).in_memory()?;
+    /// db.execute("INSERT (:Person {name: 'Ada'})", &Parameters::new())?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn checkpoint_log_bytes(mut self, bytes: u64) -> Self {
+        self.engine = self.engine.with_log_limit(bytes);
+        self
+    }
+
     /// Whether [`OpenOptions::install_snapshot`] replaces a database it would otherwise keep,
     /// which it does not unless this is set to `true`: one that has seen a newer term of its
     /// history than the snapshot holds, refused with
@@ -493,8 +546,10 @@ impl OpenOptions {
     /// Creates a database with these settings that lives in memory and is gone when dropped, as
     /// [`Database::in_memory`] describes. Its file, its write-ahead log, its memtables, and its
     /// [cache](OpenOptions::cache_bytes) all live on the heap, so under sustained writes even a
-    /// small graph grows to about the cache size plus the 256 MiB of log that starts a checkpoint
-    /// plus two 64 MiB memtables, and lowering [`OpenOptions::cache_bytes`] bounds it.
+    /// small graph grows to about the cache size plus the
+    /// [log that starts a checkpoint](OpenOptions::checkpoint_log_bytes) plus the
+    /// [memtables](OpenOptions::memtable_bytes), 1 GiB, 256 MiB, and up to 256 MiB by default,
+    /// and lowering those three settings bounds it.
     ///
     /// Fails with [`ErrorKind::DatabaseNotFound`](crate::ErrorKind::DatabaseNotFound) when
     /// [`OpenOptions::read_only`] is `true`, since a database in memory starts with nothing to
@@ -755,9 +810,9 @@ impl Database {
     ///
     /// The database keeps its file, its write-ahead log, its memtables, and its page cache on
     /// the heap, so under sustained writes even a small graph grows to about the cache size,
-    /// 1 GiB by default, plus the 256 MiB of log that starts a checkpoint plus two 64 MiB
-    /// memtables. [`OpenOptions::cache_bytes`] lowers the first of these, through
-    /// [`OpenOptions::in_memory`].
+    /// 1 GiB by default, plus the 256 MiB of log that starts a checkpoint plus up to 256 MiB of
+    /// memtables. [`OpenOptions::cache_bytes`], [`OpenOptions::checkpoint_log_bytes`], and
+    /// [`OpenOptions::memtable_bytes`] lower them, through [`OpenOptions::in_memory`].
     ///
     /// ```
     /// let db = rhizodb::Database::in_memory()?;
@@ -1498,3 +1553,7 @@ mod error_tests;
 #[cfg(test)]
 #[path = "database_compaction.test.rs"]
 mod compaction_tests;
+
+#[cfg(test)]
+#[path = "database_limits.test.rs"]
+mod limits_tests;
