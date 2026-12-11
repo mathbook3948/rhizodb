@@ -79,7 +79,7 @@ impl Stop {
     pub(crate) fn tick(&self, left: &Cell<u32>, steps: u32) -> Result<(), Error> {
         #[cfg(test)]
         if let Some(hook) = &self.hook
-            && hook.fetch_sub(i64::from(steps), Ordering::Relaxed) <= i64::from(steps)
+            && hook_stops(hook, i64::from(steps))
         {
             return Err(interrupted());
         }
@@ -227,6 +227,20 @@ impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn stopped<R>(&self) -> Result<R, Error> {
         Err(self.now.stop.error())
     }
+}
+
+#[cfg(test)]
+fn hook_stops(hook: &std::sync::atomic::AtomicI64, steps: i64) -> bool {
+    let Ok(before) = hook.try_update(Ordering::Relaxed, Ordering::Relaxed, |before| {
+        Some(if (1..=steps).contains(&before) {
+            0
+        } else {
+            before - steps
+        })
+    }) else {
+        return true;
+    };
+    before <= steps
 }
 
 #[cfg(test)]

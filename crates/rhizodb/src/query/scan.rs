@@ -946,13 +946,18 @@ impl<'d> Chosen<'d> {
         if ordered {
             let width = self.directions.len();
             let rows = &self.rows;
-            stop.sort_by(left, &mut ranks, |a, b| {
-                rank_keys(
-                    (&rows.row(a.row)[..width], a.position),
-                    (&rows.row(b.row)[..width], b.position),
-                    self.directions,
-                )
-            })?;
+            stop.sort_by(
+                left,
+                &mut ranks,
+                #[inline(always)]
+                |a, b| {
+                    rank_keys(
+                        (&rows.row(a.row)[..width], a.position),
+                        (&rows.row(b.row)[..width], b.position),
+                        self.directions,
+                    )
+                },
+            )?;
         }
         Ok((ranks, self.rows))
     }

@@ -184,9 +184,12 @@ impl Sorted {
         let mut ranks = std::mem::take(&mut self.ranks);
         let mut rows = std::mem::take(&mut self.rows);
         let slots = self.slots;
-        stop.sort_by(left, &mut ranks, |a, b| {
-            compare(order_by, &rows, slots, *a, *b)
-        })?;
+        stop.sort_by(
+            left,
+            &mut ranks,
+            #[inline(always)]
+            |a, b| compare(order_by, &rows, slots, *a, *b),
+        )?;
         let mut sorted = Vec::with_capacity(ranks.len());
         for held in stop.walk(left, &ranks) {
             sorted.push(rows.take(held?.row).take(slots).collect());

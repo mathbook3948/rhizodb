@@ -27,10 +27,10 @@ enum Presorted {
 impl Stop {
     /// Sorts `items` by `compare`, which must tell any two items apart that are not the same,
     /// as a sort of rows does by breaking ties on their position, so the order is the one a
-    /// stable sort gives without paying for stability within a run. Each pass places every
-    /// item once and counts it as a step of work against `left`, as [`Stop::walk`] does, so a
-    /// query stops within a few thousand steps while it sorts, and a stopped sort leaves `items`
-    /// in some order.
+    /// stable sort gives without paying for stability within a run. Runs of up to twice
+    /// `RUN` items sort unchecked, then each merge pass places every item once and counts it as
+    /// a step of work against `left`, as [`Stop::walk`] does, so a query stops within a few
+    /// thousand steps while it sorts, and a stopped sort leaves `items` in some order.
     pub(crate) fn sort_by<T: Copy>(
         &self,
         left: &Cell<u32>,
@@ -45,18 +45,24 @@ impl Stop {
             }
             None => {}
         }
-        for run in items.chunks_mut(RUN) {
-            for _ in 0..run.len() {
-                self.tick(left, 1)?;
-            }
-            run.sort_unstable_by(&mut compare);
+        let halvings = (items.len() / RUN).checked_ilog2().unwrap_or(0);
+        let run = items.len().div_ceil(1 << halvings);
+        let passes = items.len().div_ceil(run.max(1)).next_power_of_two().ilog2();
+        let (Some(&first), 1..) = (items.first(), passes) else {
+            return self.sort_run(left, items, &mut compare);
+        };
+        let starts_in_spare = !passes.is_multiple_of(2);
+        let mut spare = if starts_in_spare {
+            items.to_vec()
+        } else {
+            vec![first; items.len()]
+        };
+        let sorted: &mut [T] = if starts_in_spare { &mut spare } else { items };
+        for run in sorted.chunks_mut(run) {
+            self.sort_run(left, run, &mut compare)?;
         }
-        if items.len() <= RUN {
-            return Ok(());
-        }
-        let mut spare = items.to_vec();
-        let mut width = RUN;
-        let mut in_items = true;
+        let mut width = run;
+        let mut in_items = !starts_in_spare;
         while width < items.len() {
             if in_items {
                 self.merge_runs(left, items, &mut spare, width, &mut compare)?;
@@ -66,9 +72,19 @@ impl Stop {
             in_items = !in_items;
             width = width.saturating_mul(2);
         }
-        if !in_items {
-            items.copy_from_slice(&spare);
+        Ok(())
+    }
+
+    fn sort_run<T>(
+        &self,
+        left: &Cell<u32>,
+        run: &mut [T],
+        compare: &mut impl FnMut(&T, &T) -> Ordering,
+    ) -> Result<(), Error> {
+        for _ in 0..run.len() {
+            self.tick(left, 1)?;
         }
+        run.sort_unstable_by(compare);
         Ok(())
     }
 
@@ -133,63 +149,76 @@ impl Stop {
                 self.copy(left, first, high)?;
                 continue;
             }
-            let (mut a, mut b, mut at) = (0, 0, 0);
-            let (mut streak, mut second_wins, mut gallop) = (0, false, GALLOP);
-            while a < first.len() && b < second.len() {
-                if streak >= gallop {
-                    let taken = if second_wins {
-                        let ahead = &first[a];
-                        let taken = leading(&second[b..], |item| compare(item, ahead).is_lt());
-                        self.copy(left, &second[b..b + taken], &mut to[at..at + taken])?;
-                        b += taken;
-                        taken
-                    } else {
-                        let ahead = &second[b];
-                        let taken = leading(&first[a..], |item| compare(ahead, item).is_ge());
-                        self.copy(left, &first[a..a + taken], &mut to[at..at + taken])?;
-                        a += taken;
-                        taken
-                    };
-                    at += taken;
-                    gallop = if taken >= GALLOP {
-                        gallop.saturating_sub(1).max(1)
-                    } else {
-                        gallop + 2
-                    };
-                    streak = 0;
-                    continue;
-                }
-                self.tick(left, 1)?;
-                let takes_second = compare(&second[b], &first[a]) == Ordering::Less;
-                streak = if takes_second == second_wins {
-                    streak + 1
-                } else {
-                    1
-                };
-                second_wins = takes_second;
-                if takes_second {
-                    to[at] = second[b];
-                    b += 1;
-                } else {
-                    to[at] = first[a];
-                    a += 1;
-                }
-                at += 1;
-            }
-            let (rest, done) = if a < first.len() {
-                (&first[a..], at)
-            } else {
-                (&second[b..], at)
-            };
-            self.copy(left, rest, &mut to[done..])?;
+            self.merge_pair(left, first, second, to, compare)?;
         }
         Ok(())
     }
 
-    fn copy<T: Copy>(&self, left: &Cell<u32>, from: &[T], to: &mut [T]) -> Result<(), Error> {
-        for (from, to) in from.iter().zip(to) {
+    fn merge_pair<T: Copy>(
+        &self,
+        left: &Cell<u32>,
+        mut first: &[T],
+        mut second: &[T],
+        to: &mut [T],
+        compare: &mut impl FnMut(&T, &T) -> Ordering,
+    ) -> Result<(), Error> {
+        let mut out = to;
+        let (mut streak, mut second_wins, mut gallop) = (0, false, GALLOP);
+        while let (Some((ahead_first, rest_first)), Some((ahead_second, rest_second))) =
+            (first.split_first(), second.split_first())
+        {
+            if streak >= gallop {
+                let taken = if second_wins {
+                    let taken = leading(second, |item| compare(item, ahead_first).is_lt());
+                    let (run, rest) = second.split_at(taken);
+                    second = rest;
+                    run
+                } else {
+                    let taken = leading(first, |item| compare(ahead_second, item).is_ge());
+                    let (run, rest) = first.split_at(taken);
+                    first = rest;
+                    run
+                };
+                let (filled, rest) = std::mem::take(&mut out).split_at_mut(taken.len());
+                self.copy(left, taken, filled)?;
+                out = rest;
+                gallop = if taken.len() >= GALLOP {
+                    gallop.saturating_sub(1).max(1)
+                } else {
+                    gallop + 2
+                };
+                streak = 0;
+                continue;
+            }
             self.tick(left, 1)?;
-            *to = *from;
+            let takes_second = compare(ahead_second, ahead_first).is_lt();
+            let Some((slot, rest)) = std::mem::take(&mut out).split_first_mut() else {
+                break;
+            };
+            if takes_second {
+                *slot = *ahead_second;
+                second = rest_second;
+            } else {
+                *slot = *ahead_first;
+                first = rest_first;
+            }
+            out = rest;
+            streak = if takes_second == second_wins {
+                streak + 1
+            } else {
+                1
+            };
+            second_wins = takes_second;
+        }
+        let (rest_first, rest_second) = out.split_at_mut(first.len());
+        self.copy(left, first, rest_first)?;
+        self.copy(left, second, rest_second)
+    }
+
+    fn copy<T: Copy>(&self, left: &Cell<u32>, from: &[T], to: &mut [T]) -> Result<(), Error> {
+        for (from, to) in from.chunks(RUN).zip(to.chunks_mut(RUN)) {
+            self.tick(left, from.len() as u32)?;
+            to.copy_from_slice(from);
         }
         Ok(())
     }
