@@ -24,7 +24,7 @@ fn a_sort_stops_within_a_step_and_compares_nothing_after() {
     let items: Vec<(u8, usize)> = (0..10_000)
         .map(|at| ((at * 7919 % 251) as u8, at))
         .collect();
-    for steps in [1, 100, 5000, 15_000, 25_000] {
+    for steps in [1, 100, 5000, 12_000, 19_000] {
         let (stop, hook) = stopping_after(steps);
         let mut sorted = items.clone();
         let mut compared_after = 0;
@@ -77,7 +77,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(test_scale::cases(256)))]
 
     #[test]
-    fn a_sort_orders_items_that_break_ties_by_position_as_a_stable_sort_does(keys in prop::collection::vec(0u8..8, 0..13_000)) {
+    fn a_sort_orders_items_that_break_ties_by_position_as_a_stable_sort_does(keys in prop::collection::vec(0u8..8, 0..20_000)) {
         let items: Vec<(u8, usize)> = keys.into_iter().zip(0..).collect();
         let mut expected = items.clone();
         expected.sort_by(by_key);

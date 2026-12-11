@@ -72,7 +72,8 @@ The executor applied each clause to every row before the next clause began, so `
 - A query compares a count of interrupts that it read when it started, so an interrupt never reaches a later query and nothing resets it.
 - A stopped query raises its error at once, never starts over with each clause applied in turn, and never runs again on one thread, since stopping is not an error of the query.
 - A sort counts each row it places in each of its passes, and picking the first rows of a sort for a `LIMIT` counts each row each round looks at, so a query stops within a step while it sorts.
-- A sort first orders runs of 4096 rows, as many as the steps between two looks at the clock, and leaves each run unchecked while it sorts, since shorter runs add merge passes that cost more than the sort they replace.
+- A sort splits its rows into a power of two of equal runs of 4096 to 8191 rows, about as many as the steps between two looks at the clock, and leaves each run unchecked while it sorts, since each merge pass costs more than the part of the sort it replaces, and runs cut at a fixed 4096 rows take one pass more.
+- Merging into a spare buffer starts in whichever buffer makes the last pass end in the rows' own, so a sort copies its rows at most once beyond the merges.
 - A sort requires a comparison that tells apart any two rows that are not the same, which ties broken by position give, so a run sorts without the cost of stability and the result is still the one a stable sort gives.
 - A merge gallops, copying a stretch from one run after a search, once that run wins several times in a row, so keys with few distinct values merge in about one pass of copies.
 - Picking rows gathers the rows equal to its pivot in one range, so a percentile over few distinct values ends after a pass or two.

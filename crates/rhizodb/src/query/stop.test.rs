@@ -558,16 +558,22 @@ fn an_interrupt_stops_a_sort_within_a_step() {
 #[test]
 fn a_sort_counts_a_step_for_each_row_of_each_of_its_passes() {
     let db = Database::in_memory().unwrap();
+    let keys = Value::List(
+        (0..20_000)
+            .map(|i| Value::Integer(i * 7919 % 20_000))
+            .collect(),
+    );
+    let parameters = Parameters::from([("keys".to_owned(), keys)]);
     let taken = |text: &str| {
         let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
-        db.execute(text, &sort_keys()).unwrap();
+        db.execute(text, &parameters).unwrap();
         i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
     };
     let plain = taken("UNWIND $keys AS k RETURN k");
     let sorted = taken("UNWIND $keys AS k RETURN k ORDER BY k");
     db.interrupt_after(None);
     assert!(
-        sorted >= plain + 5000 * 4,
+        sorted >= plain + 20_000 * 3,
         "{sorted} steps sorted, {plain} not"
     );
 }
@@ -589,7 +595,7 @@ fn a_seek_counts_the_steps_of_sorting_the_ids_it_is_given() {
     let unsorted = taken((0..20_000).map(|i| i * 7919 % 20_000).collect());
     db.interrupt_after(None);
     assert!(
-        unsorted >= sorted + 20_000 * 3,
+        unsorted >= sorted + 20_000 * 2,
         "{unsorted} steps unsorted, {sorted} sorted"
     );
 }
