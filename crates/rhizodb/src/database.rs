@@ -382,13 +382,13 @@ impl OpenOptions {
     /// commits reach this before they fill the [memtable](OpenOptions::memtable_bytes). The log
     /// lives on the heap of an [in-memory](OpenOptions::in_memory) database and on disk beside
     /// the file of any other, and goes on growing while a checkpoint runs. A smaller size bounds
-    /// it, at the cost of more checkpoints. The log is kept in segments of a sixteenth of this
-    /// size, up to 16 MiB, since a checkpoint gives the log back only by whole segments. A size
-    /// below 1 MiB acts as 1 MiB, since below it a segment holds only a few commits and the log
-    /// starts a new segment every few commits. The log kept for peers, which
-    /// [`OpenOptions::max_retained_bytes`] bounds, does not count toward it but is kept in these
-    /// segments too, so a small size beside a large retained log leaves many segment files beside
-    /// the database, each of which an open reads. Each process of a
+    /// it, at the cost of more checkpoints, and the log holds up to about this size plus one
+    /// segment. The log is kept in segments of a sixteenth of this size, at least 1 MiB and at
+    /// most 16 MiB, since a checkpoint gives the log back only by whole segments, so the log
+    /// that [`OpenOptions::max_retained_bytes`] keeps for peers, which does not count toward
+    /// this size, spans at most one segment file per MiB. A size below 1 MiB acts as 1 MiB, one
+    /// segment of the least size, since a checkpoint always keeps the segment that takes the next
+    /// commit. Each process of a
     /// [multi-process](OpenOptions::multi_process) session starts checkpoints by this size of its
     /// own.
     ///

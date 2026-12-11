@@ -31,7 +31,7 @@ fn the_log_size_that_starts_a_checkpoint_bounds_the_log() {
     let limit = 2 * MIB;
     let db = in_memory(OpenOptions::new().checkpoint_log_bytes(limit));
     let peak = peak_log(&db, 2000, 16);
-    assert!(peak <= limit + limit / 8, "{peak} bytes of log");
+    assert!(peak <= limit + MIB + MIB / 8, "{peak} bytes of log");
     let db = in_memory(OpenOptions::new());
     assert!(peak_log(&db, 2000, 16) > 4 * limit);
 }
@@ -49,18 +49,30 @@ fn the_memtable_size_that_starts_a_checkpoint_bounds_the_log_it_outlives() {
 #[test]
 fn a_log_size_below_the_floor_acts_as_the_floor() {
     let db = in_memory(OpenOptions::new().checkpoint_log_bytes(0));
-    let commits = 200;
-    let held = peak_log(&db, commits, 16);
-    assert!(held >= commits as u64 * 4096, "{held} bytes of log");
-    assert!(held < MIB);
+    let file = db.stats().unwrap().file_bytes;
+    for _ in 0..200 {
+        commit(&db, 16);
+    }
+    assert_eq!(db.stats().unwrap().file_bytes, file);
 }
 
 #[test]
 fn a_memtable_size_below_the_floor_acts_as_the_floor() {
-    let db = in_memory(OpenOptions::new().memtable_bytes(0).checkpoint_log_bytes(0));
-    let commits = 12;
-    let held = peak_log(&db, commits, 64 << 10);
-    assert!(held >= commits as u64 * (64 << 10), "{held} bytes of log");
+    let db = in_memory(OpenOptions::new().memtable_bytes(0));
+    let file = db.stats().unwrap().file_bytes;
+    for _ in 0..8 {
+        commit(&db, 64 << 10);
+    }
+    assert_eq!(db.stats().unwrap().file_bytes, file);
+}
+
+#[test]
+fn a_small_log_keeps_segments_of_at_least_a_mebibyte() {
+    let default = EngineOptions::default();
+    for limit in [0, MIB, 4 * MIB, 16 * MIB] {
+        assert_eq!(default.with_log_limit(limit).segment_target, MIB);
+    }
+    assert_eq!(default.with_log_limit(64 * MIB).segment_target, 4 * MIB);
 }
 
 #[test]
