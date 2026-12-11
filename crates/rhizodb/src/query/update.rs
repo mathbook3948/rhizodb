@@ -92,44 +92,40 @@ pub(crate) struct Writer<'a, W> {
 
 impl<W: WriteTransaction> Writer<'_, W> {
     /// Applies one updating clause to every row, in row order. Later rows see earlier rows' writes.
-    /// Each row counts as a step of work.
+    /// The clause and each row it walks count as steps of work.
     pub(crate) fn apply(
         &mut self,
         clause: &UpdateClause,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Error> {
-        if self.stops(rows.len()) {
-            return Err(self.now.stop.error());
-        }
+        self.step_once()?;
         match clause {
             UpdateClause::Create(parts) => {
                 let mut rows = rows;
-                for row in &mut rows {
+                self.each(&mut rows, |writer, row| {
                     for part in parts {
-                        self.create(part, row, false, None)?;
+                        writer.create(part, row, false, None)?;
                     }
-                }
+                    Ok(())
+                })?;
                 Ok(rows)
             }
             UpdateClause::Merge(merge) => {
                 let mut out = Vec::new();
-                for row in rows {
-                    self.merge(merge, row, &mut out)?;
-                }
+                self.each(rows, |writer, row| writer.merge(merge, row, &mut out))?;
                 Ok(out)
             }
             UpdateClause::Set(actions) => {
-                for row in &rows {
-                    self.set_all(actions, row)?;
-                }
+                self.each(&rows, |writer, row| writer.set_all(actions, row))?;
                 Ok(rows)
             }
             UpdateClause::Remove(actions) => {
-                for row in &rows {
+                self.each(&rows, |writer, row| {
                     for action in actions {
-                        self.remove(action, row)?;
+                        writer.remove(action, row)?;
                     }
-                }
+                    Ok(())
+                })?;
                 Ok(rows)
             }
             UpdateClause::Delete {
@@ -144,29 +140,63 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 let mut parts = Vec::new();
                 for branch in &call.branches {
                     let inner = self.run(&branch.clauses, rows.clone())?;
-                    parts.push(branch_rows(branch, inner));
+                    parts.push(branch_rows(
+                        branch,
+                        inner,
+                        &self.now.stop,
+                        &self.caches.ticks.0,
+                    )?);
                 }
-                Ok(table_rows(call, parts, self.slots))
+                table_rows(
+                    call,
+                    parts,
+                    self.slots,
+                    &self.now.stop,
+                    &self.caches.ticks.0,
+                )
             }
             UpdateClause::CallSubquery(call) => {
                 let mut out = Vec::new();
-                for row in rows {
+                self.each(rows, |writer, row| {
                     let mut parts = Vec::new();
                     for branch in &call.branches {
-                        let inner = self.run(&branch.clauses, vec![row.clone()])?;
-                        parts.push(branch_rows(branch, inner));
+                        let inner = writer.run(&branch.clauses, vec![row.clone()])?;
+                        parts.push(branch_rows(
+                            branch,
+                            inner,
+                            &writer.now.stop,
+                            &writer.caches.ticks.0,
+                        )?);
                     }
-                    extend_row(call, row, parts, &mut out);
-                }
+                    extend_row(
+                        call,
+                        row,
+                        parts,
+                        &mut out,
+                        &writer.now.stop,
+                        &writer.caches.ticks.0,
+                    )
+                })?;
                 Ok(out)
             }
         }
     }
 
     #[inline(never)]
-    fn stops(&self, rows: usize) -> bool {
-        let steps = u32::try_from(rows).unwrap_or(u32::MAX).max(1);
-        self.now.stop.tick(&self.caches.ticks.0, steps).is_err()
+    fn step_once(&self) -> Result<(), Error> {
+        self.now.stop.tick(&self.caches.ticks.0, 1)
+    }
+
+    fn each<I: IntoIterator>(
+        &mut self,
+        items: I,
+        mut apply: impl FnMut(&mut Self, I::Item) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        for item in items {
+            self.step_once()?;
+            apply(self, item)?;
+        }
+        Ok(())
     }
 
     /// Applies the first of `clauses`, with the one after it when a read can fuse the two, and
@@ -226,26 +256,24 @@ impl<W: WriteTransaction> Writer<'_, W> {
         let Some(mut found) = env.unwind_lookups(expr, *slot, &lookups, rows)? else {
             return Ok(None);
         };
-        if self.stops(found.len()) {
-            return Err(self.now.stop.error());
-        }
         let later_clauses_read_rows = clauses.len() > applied;
         let mut out = Vec::new();
         let mut row = Row::new();
         let mut source = None;
-        for at in 0..found.len() {
+        self.each(0..found.len(), |writer, at| {
             if source != Some(found.source(at)) {
                 source = Some(found.source(at));
                 row.clone_from(&rows[found.source(at)]);
             }
             found.fill(at, &mut row);
             for part in parts {
-                self.create(part, &mut row, false, Some((seen, found.nodes())))?;
+                writer.create(part, &mut row, false, Some((seen, found.nodes())))?;
             }
             if later_clauses_read_rows {
                 out.push(row.clone());
             }
-        }
+            Ok(())
+        })?;
         Ok(Some((out, applied)))
     }
 
@@ -647,20 +675,21 @@ impl<W: WriteTransaction> Writer<'_, W> {
     ) -> Result<(), Error> {
         let mut nodes: Vec<NodeId> = Vec::new();
         let mut relationships: Vec<RelationshipId> = Vec::new();
-        for row in rows {
+        self.each(rows, |writer, row| {
             for target in targets {
-                collect_targets(self.eval(target, row)?, &mut nodes, &mut relationships)?;
+                collect_targets(writer.eval(target, row)?, &mut nodes, &mut relationships)?;
             }
-        }
+            Ok(())
+        })?;
         nodes.sort_unstable();
         nodes.dedup();
         if detach {
             let mut reader = AdjacencyReader::default();
             let mut adjacent = Vec::new();
-            for node in &nodes {
-                if self.tx.node_label_set(*node)?.is_some() {
+            self.each(&nodes, |writer, node| {
+                if writer.tx.node_label_set(*node)?.is_some() {
                     adjacent.clear();
-                    self.tx.adjacent_into(
+                    writer.tx.adjacent_into(
                         &mut reader,
                         *node,
                         Adjacency::Both,
@@ -669,26 +698,28 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     )?;
                     relationships.extend(adjacent.iter().map(|found| found.relationship));
                 }
-            }
+                Ok(())
+            })?;
         }
         relationships.sort_unstable();
         relationships.dedup();
-        for relationship in relationships {
-            if let Some(record) = self.tx.delete_relationship(relationship)?
+        self.each(relationships, |writer, relationship| {
+            if let Some(record) = writer.tx.delete_relationship(relationship)?
                 && retain
             {
-                self.graveyard.relationships.insert(relationship, record);
+                writer.graveyard.relationships.insert(relationship, record);
             }
-        }
-        for node in nodes {
-            if let Some(record) = self.tx.delete_node(node)? {
-                self.graveyard.deleted_nodes.insert(node);
+            Ok(())
+        })?;
+        self.each(nodes, |writer, node| {
+            if let Some(record) = writer.tx.delete_node(node)? {
+                writer.graveyard.deleted_nodes.insert(node);
                 if retain {
-                    self.graveyard.nodes.insert(node, record);
+                    writer.graveyard.nodes.insert(node, record);
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 }
 

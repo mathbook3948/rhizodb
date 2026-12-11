@@ -1580,11 +1580,13 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         let mut out = Vec::new();
         let holds_items = chosen.items;
         let (ranks, mut held) = chosen.sorted(ordered);
-        for ranked in ranks
-            .into_iter()
-            .skip(skip)
-            .take(limit.unwrap_or(usize::MAX))
-        {
+        for ranked in self.walk(
+            ranks
+                .into_iter()
+                .skip(skip)
+                .take(limit.unwrap_or(usize::MAX)),
+        ) {
+            let ranked = ranked?;
             let Some(input) = rows.get(ranked.input) else {
                 continue;
             };
@@ -1605,7 +1607,8 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         }
         if let Some(filter) = &projection.filter {
             let mut kept = Vec::new();
-            for row in out {
+            for row in self.walk(out) {
+                let row = row?;
                 if self.predicate(filter, &row)? {
                     kept.push(row);
                 }

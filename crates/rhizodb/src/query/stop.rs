@@ -75,6 +75,7 @@ impl Stop {
 
     /// Counts `steps` more steps of work against `left`, the steps until the next look at
     /// whether the query must stop, and looks once they run out.
+    #[inline]
     pub(crate) fn tick(&self, left: &Cell<u32>, steps: u32) -> Result<(), Error> {
         #[cfg(test)]
         if let Some(hook) = &self.hook
@@ -87,19 +88,80 @@ impl Stop {
                 left.set(rest);
                 Ok(())
             }
-            _ => {
-                left.set(STEPS);
-                self.check()
-            }
+            _ => self.look(left),
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn look(&self, left: &Cell<u32>) -> Result<(), Error> {
+        left.set(STEPS);
+        self.check()
     }
 }
 
 impl Stop {
+    /// Walks `items`, counting each one it takes as a step of work against `left`, as
+    /// [`Stop::tick`] does, and giving the error in its place once the query must stop.
+    pub(crate) fn walk<'s, I: IntoIterator>(
+        &'s self,
+        left: &'s Cell<u32>,
+        items: I,
+    ) -> Walk<'s, I::IntoIter> {
+        Walk {
+            items: items.into_iter(),
+            stop: self,
+            left,
+        }
+    }
+
+    /// Keeps the items that `keep` keeps, in place, counting each item as a step of work as
+    /// [`Stop::walk`] does, and drops the rest once the query must stop.
+    pub(crate) fn retain<T>(
+        &self,
+        left: &Cell<u32>,
+        items: &mut Vec<T>,
+        mut keep: impl FnMut(&T) -> bool,
+    ) -> Result<(), Error> {
+        let mut stopped = Ok(());
+        items.retain(|item| {
+            stopped.is_ok()
+                && match self.tick(left, 1) {
+                    Ok(()) => keep(item),
+                    Err(error) => {
+                        stopped = Err(error);
+                        false
+                    }
+                }
+        });
+        stopped
+    }
+
     /// The error of a query that must stop: the one [`Stop::check`] gives, and otherwise an
     /// interruption, which is what the test hook stands for.
     pub(crate) fn error(&self) -> Error {
         self.check().err().unwrap_or_else(interrupted)
+    }
+}
+
+/// Items taken one at a time, each a step of work, from [`Stop::walk`].
+pub(crate) struct Walk<'s, I> {
+    items: I,
+    stop: &'s Stop,
+    left: &'s Cell<u32>,
+}
+
+impl<I: Iterator> Iterator for Walk<'_, I> {
+    type Item = Result<I::Item, Error>;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        let item = self.items.next()?;
+        Some(self.stop.tick(self.left, 1).map(|()| item))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.items.size_hint()
     }
 }
 
@@ -139,7 +201,23 @@ impl<T: ReadTransaction> Env<'_, T> {
     /// recursive loops that call it keep their frames small.
     #[inline(never)]
     pub(crate) fn stops(&self, steps: u32) -> bool {
-        self.now.stop.tick(&self.caches.ticks.0, steps).is_err()
+        self.now.stop.tick(self.ticks(), steps).is_err()
+    }
+
+    /// Walks `items`, counting each one it takes as a step of work, as [`Stop::walk`] does.
+    pub(crate) fn walk<I: IntoIterator>(&self, items: I) -> Walk<'_, I::IntoIter> {
+        self.now.stop.walk(self.ticks(), items)
+    }
+
+    /// Counts one step of work, as [`Env::walk`] does for each item it takes, for a pass that
+    /// maps the rows it holds into new ones in place, which a walk would copy instead.
+    pub(crate) fn step(&self) -> Result<(), Error> {
+        self.now.stop.tick(self.ticks(), 1)
+    }
+
+    /// The steps of work left until the query next looks at whether it must stop.
+    pub(crate) fn ticks(&self) -> &Cell<u32> {
+        &self.caches.ticks.0
     }
 
     /// The error of a query that [`Env::stops`] says must stop, as the whole result, which a

@@ -139,7 +139,8 @@ impl<T: ReadTransaction> Env<'_, T> {
             sources: Vec::new(),
             values: Vec::new(),
         };
-        for (source, row) in rows.iter().enumerate() {
+        for (source, row) in self.walk(rows).enumerate() {
+            let row = row?;
             let Some(items) = self.unwinding(expr, row)? else {
                 continue;
             };

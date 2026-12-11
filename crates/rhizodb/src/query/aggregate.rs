@@ -176,19 +176,24 @@ impl<'p> Groups<'p> {
 
     /// Adds the groups and states of `other`, found by a worker of a parallel read, as if its
     /// rows came after every row added so far.
-    pub(crate) fn merge(&mut self, other: Groups<'_>) -> Result<(), Error> {
+    pub(crate) fn merge<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        other: Groups<'_>,
+    ) -> Result<(), Error> {
         let (aggregates, limits) = (self.aggregates, self.limits);
         let width = other.keys.len();
         let groups = other.index.len();
         let mut values = other.index.into_values();
         let mut theirs = other.accumulators.into_iter();
-        for _ in 0..groups {
+        for group in env.walk(0..groups) {
+            group?;
             let position = self.group(values.by_ref().take(width).collect());
             for ((aggregate, _), (mine, theirs)) in aggregates
                 .iter()
                 .zip(self.states(position).iter_mut().zip(theirs.by_ref()))
             {
-                mine.merge(aggregate, theirs, limits)?;
+                mine.merge(env, aggregate, theirs, limits)?;
             }
         }
         Ok(())
@@ -348,7 +353,8 @@ impl<'p> Groups<'p> {
         let mut values = self.index.into_values();
         let mut accumulators = self.accumulators.into_iter();
         let mut out = Vec::with_capacity(groups);
-        for _ in 0..groups {
+        for group in env.walk(0..groups) {
+            group?;
             let mut row = vec![Datum::Null; env.slots];
             for ((_, slot), value) in self.keys.iter().zip(values.by_ref()) {
                 set(&mut row, *slot, value);
@@ -392,8 +398,8 @@ impl<T: ReadTransaction> Env<'_, T> {
         finals: &[(Expr, Slot)],
     ) -> Result<Vec<Row>, Error> {
         let mut groups = Groups::new(keys, aggregates, self.limits);
-        for row in &rows {
-            groups.add(self, row)?;
+        for row in self.walk(&rows) {
+            groups.add(self, row?)?;
         }
         groups.finish(self, finals)
     }
@@ -497,8 +503,9 @@ impl Accumulator {
         }
     }
 
-    fn merge(
+    fn merge<T: ReadTransaction>(
         &mut self,
+        env: &Env<'_, T>,
         aggregate: &Aggregate,
         other: Accumulator,
         limits: Limits,
@@ -516,7 +523,8 @@ impl Accumulator {
             mine.same_percentile(percentile)?;
         }
         if aggregate.distinct {
-            for value in other.list.into_items() {
+            for value in env.walk(other.list.into_items()) {
+                let value = value?;
                 if mine.seen.insert(&value) {
                     mine.list.push(value)?;
                 }
@@ -524,7 +532,8 @@ impl Accumulator {
         } else {
             mine.list.append(other.list)?;
         }
-        for value in other.values {
+        for value in env.walk(other.values) {
+            let value = value?;
             if !aggregate.distinct || mine.seen.insert(&value) {
                 match aggregate.function {
                     AggregateFunction::Count => self.counted += 1,

@@ -429,3 +429,108 @@ fn an_interrupt_stops_reading_in_what_a_host_procedure_returns() {
         [vec![Value::Integer(100_000)]]
     );
 }
+
+const HELD: &str = "UNWIND range(1, 1000) AS i WITH i, [i] AS l";
+
+fn passes_over_held_rows() -> Vec<(String, String)> {
+    let branches = |kind: &str| {
+        format!(
+            "UNWIND range(1, 1000) AS i RETURN [i] AS l \
+             {kind} UNWIND range(1001, 2000) AS i RETURN [i] AS l"
+        )
+    };
+    vec![
+        (
+            format!("{HELD} RETURN l"),
+            format!("{HELD} RETURN DISTINCT l"),
+        ),
+        (
+            format!("{HELD} RETURN l"),
+            format!("{HELD} RETURN l ORDER BY l"),
+        ),
+        (
+            format!("{HELD} WITH l RETURN l"),
+            format!("{HELD} WITH l WHERE size(l) > 0 RETURN l"),
+        ),
+        (
+            format!("{HELD} RETURN l"),
+            format!("{HELD} CALL {{ WITH l RETURN l AS m }} RETURN m"),
+        ),
+        (branches("UNION ALL"), branches("UNION")),
+        (branches("UNION ALL"), branches("EXCEPT")),
+    ]
+}
+
+#[test]
+fn each_pass_over_the_rows_a_query_holds_counts_a_step_for_each_row() {
+    let db = Database::in_memory().unwrap();
+    for (plain, walked) in passes_over_held_rows() {
+        let (plain_steps, walked_steps) = (steps_taken(&db, &plain), steps_taken(&db, &walked));
+        assert!(
+            walked_steps >= plain_steps + 1000,
+            "{walked} took {walked_steps} steps, {plain} took {plain_steps}"
+        );
+    }
+}
+
+fn stops_within_a_step_at_each_point(
+    db: impl Fn() -> Database,
+    text: &str,
+    parameters: &Parameters,
+) {
+    let measured = db();
+    let steps = measured.interrupt_after(Some(i64::MAX)).unwrap();
+    measured.execute(text, parameters).unwrap();
+    let taken = i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed);
+    for at in (100..taken).step_by(700) {
+        let db = db();
+        let steps = db.interrupt_after(Some(at)).unwrap();
+        assert_eq!(
+            db.execute(text, parameters).err().map(|error| error.kind()),
+            Some(ErrorKind::QueryInterrupted),
+            "{text} at step {at}"
+        );
+        let left = steps.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(
+            (-1..=0).contains(&left),
+            "{text} went on for {} steps past an interrupt at step {at}",
+            -left
+        );
+    }
+}
+
+#[test]
+fn an_interrupt_stops_a_pass_over_held_rows_within_a_step() {
+    for (_, walked) in passes_over_held_rows() {
+        stops_within_a_step_at_each_point(|| Database::in_memory().unwrap(), &walked, &none());
+    }
+}
+
+#[test]
+fn an_interrupt_stops_an_updating_clause_within_a_step_of_the_rows_it_writes() {
+    let written = || {
+        let db = Database::in_memory().unwrap();
+        db.execute("UNWIND range(1, 1000) AS i CREATE (:W {i: i})", &none())
+            .unwrap();
+        db
+    };
+    let ids = written()
+        .execute("MATCH (n:W) RETURN collect(id(n))", &none())
+        .unwrap()
+        .rows()[0][0]
+        .clone();
+    let parameters = Parameters::from([("ids".to_owned(), ids)]);
+    for update in [
+        "SET n.x = [n.i]",
+        "REMOVE n.i",
+        "SET n:L",
+        "CREATE (:Made)",
+        "MERGE (n)-[:Own]->(:Mine)",
+        "DETACH DELETE n",
+        "CREATE (n)-[:R]->(:Made)",
+        "CALL { WITH n SET n.y = 1 }",
+    ] {
+        let text = format!("UNWIND $ids AS i MATCH (n) WHERE id(n) = i {update}");
+        stops_within_a_step_at_each_point(written, &text, &parameters);
+    }
+}
