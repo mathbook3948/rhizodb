@@ -123,7 +123,7 @@ use upgrade::UpgradeStep;
 use written::Recorded;
 use written::Written;
 
-pub(crate) const FORMAT_VERSION: u32 = 17;
+pub(crate) const FORMAT_VERSION: u32 = 18;
 
 /// The node and relationship counters never pass this, so every ID and next ID that a query
 /// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.
@@ -176,7 +176,8 @@ const POSTING_BLOCKS_FORMAT_VERSION: u32 = 14;
 const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
 const LABEL_SET_USES_FORMAT_VERSION: u32 = 17;
-const UPGRADE_STEPS: [(u32, UpgradeStep); 7] = [
+const SINGLE_VECTORS_FORMAT_VERSION: u32 = 18;
+const UPGRADE_STEPS: [(u32, UpgradeStep); 8] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
         UpgradeStep::RelationshipChunks,
@@ -193,6 +194,7 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 7] = [
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::OrphanColumns),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LabelSetUses),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LargeDeltas),
+    (SINGLE_VECTORS_FORMAT_VERSION, UpgradeStep::SingleVectors),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
 const LABEL_SET_MISSING: GraphError =
@@ -2728,6 +2730,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget)?,
             UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget)?,
             UpgradeStep::LargeDeltas => self.fold_large_deltas_from(cursor, budget)?,
+            UpgradeStep::SingleVectors => self.narrow_vectors_from(cursor, budget)?,
         };
         upgrade::advanced(cursor, next)
     }
@@ -3620,3 +3623,7 @@ fn amend(ids: &mut Vec<NodeId>, node: NodeId, was: bool, is: bool) -> Result<(),
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "graph/single_vectors.test.rs"]
+mod single_vectors_tests;
