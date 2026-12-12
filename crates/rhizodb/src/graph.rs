@@ -75,6 +75,7 @@ pub(crate) use meta::LabelReader;
 #[cfg(test)]
 pub(crate) use meta::SLOTS;
 pub(crate) use meta::row_group;
+use properties::Folding;
 pub(crate) use properties::ScanGroup;
 pub(crate) use records::NodeRecord;
 pub(crate) use records::Properties;
@@ -1191,23 +1192,27 @@ impl<S: Storage> Graph<S> {
         Ok(work(&self.storage))
     }
 
-    /// Folds the deltas of every row group whose deltas hold a value too large to share a part
-    /// into its segments, in write transactions of bounded size, as the upgrade to the current
-    /// graph format does, unless the graph refuses local writes or no group needs it.
-    pub(crate) fn fold_large_deltas(&self) -> Result<(), GraphError> {
+    /// Folds the deltas of every row group into its segments, in write transactions of bounded
+    /// size, so no segment keeps a value that a delta replaced or removed and no delta holds a
+    /// value too large to share a part, unless the graph refuses local writes or no group keeps a
+    /// delta.
+    pub(crate) fn fold_deltas(&self) -> Result<(), GraphError> {
         let mut cursor: Option<Vec<u8>> = None;
         loop {
             if self.refuses_writes() {
                 return Ok(());
             }
-            let (found, _) = GraphTx::bare(self.storage.begin_read()?)
-                .large_delta_groups(cursor.as_deref(), &mut UpgradeBudget::new(1))?;
+            let (found, _) = GraphTx::bare(self.storage.begin_read()?).delta_groups(
+                cursor.as_deref(),
+                &mut UpgradeBudget::new(1),
+                Folding::Every,
+            )?;
             if found.is_empty() {
                 return Ok(());
             }
             let mut tx = self.write()?;
             let mut budget = UpgradeBudget::new(UPGRADE_BATCH_BYTES);
-            let next = tx.fold_large_deltas_from(cursor.as_deref(), &mut budget)?;
+            let next = tx.fold_deltas_from(cursor.as_deref(), &mut budget, Folding::Every)?;
             tx.commit()?;
             match next {
                 Some(next) => cursor = Some(next),
@@ -2727,7 +2732,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             }
             UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget)?,
             UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget)?,
-            UpgradeStep::LargeDeltas => self.fold_large_deltas_from(cursor, budget)?,
+            UpgradeStep::LargeDeltas => self.fold_deltas_from(cursor, budget, Folding::Large)?,
         };
         upgrade::advanced(cursor, next)
     }
