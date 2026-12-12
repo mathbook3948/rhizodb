@@ -604,7 +604,7 @@ pub(crate) fn install<F: FileSystem + 'static>(
             replication: Replication {
                 incarnation: new_incarnation(),
                 replica: true,
-                seen_term: local_term.max(snapshot_term),
+                seen_term: snapshot_term,
                 ..header.replication
             },
             ..header
