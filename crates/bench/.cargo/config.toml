@@ -2,5 +2,7 @@
 LBUG_BUILD_FROM_SOURCE = "1"
 # The RocksDB that cozorocks bundles uses the fixed-width integer types without including
 # <cstdint>, which libstdc++ from GCC 15 no longer pulls in through other headers.
+# The cc crate reads only the first of CXXFLAGS_<target> and CXXFLAGS it finds, so on these targets
+# this replaces a plain CXXFLAGS set in the shell.
 CXXFLAGS_x86_64_unknown_linux_gnu = "-include cstdint"
 CXXFLAGS_aarch64_unknown_linux_gnu = "-include cstdint"
