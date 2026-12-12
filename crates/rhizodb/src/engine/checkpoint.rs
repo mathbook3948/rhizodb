@@ -774,8 +774,9 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         self.extents.evacuate();
     }
 
-    /// Writes every entry of `table` as `tree` holds it into new, full pages, copying each long
-    /// value into a run of its own.
+    /// Writes every entry of `table` as `tree` holds it with `changes`, every key's newest
+    /// version in key order, applied, into new, full pages, copying each long value into a run
+    /// of its own.
     /// `known` is the long values of `table` in key order with where `tree` keeps them, when the
     /// copy that wrote `tree` recorded them, so the copy need not walk the table to find them, and
     /// `written` receives the long values this copy writes, in key order.
@@ -783,10 +784,11 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
         &mut self,
         table: TableId,
         tree: &Tree,
+        changes: &[(Bytes, Slot)],
         known: Option<LongValues>,
         written: &mut LongValues,
     ) -> Result<Option<Root>, EngineError> {
-        if !tree.roots.contains_key(&table) {
+        if !tree.roots.contains_key(&table) && changes.is_empty() {
             return Ok(None);
         }
         let walk = |tree: &Tree| -> Result<LongValues, EngineError> {
@@ -799,7 +801,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             })?;
             Ok(long)
         };
-        let long = match known {
+        let stored = match known {
             Some(long) => {
                 debug_assert_eq!(walk(tree)?, long);
                 long
@@ -807,7 +809,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             None => walk(tree)?,
         };
         let file = self.pages.file_bytes()?;
-        let claimed = long
+        let claimed = stored
             .iter()
             .try_fold(0u64, |sum, (_, blob)| sum.checked_add(blob.length));
         if claimed.is_none_or(|claimed| claimed > file) {
@@ -815,17 +817,14 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
                 "the values of a table claim more bytes than the file holds",
             ));
         }
+        let long = long_values_after(stored, changes);
         let mut planned: Vec<Vec<RunRef>> = long
             .iter()
-            .map(|(_, blob)| {
-                let length = usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)?;
-                Ok(vec![RunRef::default(); split_runs(length).len()])
-            })
+            .map(|(_, value)| Ok(vec![RunRef::default(); split_runs(value.length()?).len()]))
             .collect::<Result<_, EngineError>>()?;
         let mut order: Vec<(u32, usize, usize)> = Vec::new();
-        for (item, (_, blob)) in long.iter().enumerate() {
-            let length = usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)?;
-            for (index, payload) in split_runs(length).into_iter().enumerate() {
+        for (item, (_, value)) in long.iter().enumerate() {
+            for (index, payload) in split_runs(value.length()?).into_iter().enumerate() {
                 order.push((run_blocks(payload), item, index));
             }
         }
@@ -842,31 +841,123 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             };
         }
         let mut moved = BTreeMap::new();
-        for ((key, blob), runs) in long.into_iter().zip(planned) {
-            let value = load_blob(&*tree.source, &blob, Role::Value)?;
-            let blob = self.write_runs(&runs, Role::Value, table, &key, &value)?;
+        for ((key, value), runs) in long.into_iter().zip(planned) {
+            let blob = match value {
+                LongValue::Stored(blob) => {
+                    let bytes = load_blob(&*tree.source, &blob, Role::Value)?;
+                    self.write_runs(&runs, Role::Value, table, &key, &bytes)?
+                }
+                LongValue::Changed(bytes) => {
+                    self.write_runs(&runs, Role::Value, table, &key, &bytes)?
+                }
+            };
             written.push((key.clone(), blob));
             moved.insert(key, StoredValue::External(blob));
         }
         let mut builder = Builder::default();
+        let mut pending = changes.iter().peekable();
         tree.scan::<EngineError>(
             table,
             Bound::Unbounded,
             Bound::Unbounded,
             &mut |key, value| {
+                while let Some(change) = pending.next_if(|(changed, _)| **changed < *key) {
+                    self.push_change(&mut builder, &mut moved, table, change)?;
+                }
+                if let Some(change) = pending.next_if(|(changed, _)| **changed == *key) {
+                    return self.push_change(&mut builder, &mut moved, table, change);
+                }
                 let key = Bytes::from(key);
                 let value = match value {
                     CellValue::Inline(value) => self.stored(table, &key, &Bytes::from(value))?,
-                    CellValue::External(_) => moved.remove(&key).ok_or_else(|| {
-                        EngineError::corrupt("a long value changed while the file was compacted")
-                    })?,
+                    CellValue::External(_) => moved_value(&mut moved, &key)?,
                 };
                 builder.push_leaf(self, table, LeafEntry { key, value })?;
                 Ok(())
             },
         )?;
+        for change in pending {
+            self.push_change(&mut builder, &mut moved, table, change)?;
+        }
         builder.finish(self, table)
     }
+
+    fn push_change(
+        &mut self,
+        builder: &mut Builder,
+        moved: &mut BTreeMap<Bytes, StoredValue>,
+        table: TableId,
+        (key, slot): &(Bytes, Slot),
+    ) -> Result<(), EngineError> {
+        let Some(bytes) = slot else {
+            return Ok(());
+        };
+        let value = changed_value(moved, key, bytes)?;
+        builder.push_leaf(
+            self,
+            table,
+            LeafEntry {
+                key: key.clone(),
+                value,
+            },
+        )
+    }
+}
+
+fn moved_value(
+    moved: &mut BTreeMap<Bytes, StoredValue>,
+    key: &Bytes,
+) -> Result<StoredValue, EngineError> {
+    moved
+        .remove(key)
+        .ok_or_else(|| EngineError::corrupt("a long value changed while the file was compacted"))
+}
+
+fn changed_value(
+    moved: &mut BTreeMap<Bytes, StoredValue>,
+    key: &Bytes,
+    value: &Bytes,
+) -> Result<StoredValue, EngineError> {
+    if value.len() <= INLINE_VALUE {
+        return Ok(StoredValue::Inline(value.clone()));
+    }
+    moved_value(moved, key)
+}
+
+// ast-grep-ignore
+// A long value a copy writes: one the tree keeps in runs, or a change's value.
+enum LongValue {
+    Stored(BlobRef),
+    Changed(Bytes),
+}
+
+impl LongValue {
+    fn length(&self) -> Result<usize, EngineError> {
+        match self {
+            LongValue::Stored(blob) => {
+                usize::try_from(blob.length).map_err(|_| EngineError::TooLarge)
+            }
+            LongValue::Changed(bytes) => Ok(bytes.len()),
+        }
+    }
+}
+
+// ast-grep-ignore
+// The long values of a table once `changes`, in key order, apply to the ones `stored` keeps, in key order: a changed key keeps its new value when that is long and loses the old one.
+fn long_values_after(stored: LongValues, changes: &[(Bytes, Slot)]) -> Vec<(Bytes, LongValue)> {
+    let mut long = Vec::with_capacity(stored.len());
+    let mut stored = stored.into_iter().peekable();
+    for (key, slot) in changes {
+        while let Some((kept, blob)) = stored.next_if(|(kept, _)| kept < key) {
+            long.push((kept, LongValue::Stored(blob)));
+        }
+        stored.next_if(|(kept, _)| kept == key);
+        if let Some(bytes) = slot.as_ref().filter(|bytes| bytes.len() > INLINE_VALUE) {
+            long.push((key.clone(), LongValue::Changed(bytes.clone())));
+        }
+    }
+    long.extend(stored.map(|(key, blob)| (key, LongValue::Stored(blob))));
+    long
 }
 
 /// The long values of a table, in key order, with the blob that keeps each.

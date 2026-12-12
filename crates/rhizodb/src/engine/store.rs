@@ -2348,26 +2348,27 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(self.shared.refusal());
         }
         self.shared.start_empty_segment(&mut writer)?;
-        if let Some(job) = self.shared.freeze(&mut writer, true) {
-            self.shared.run_checkpoint(job, false);
-        }
-        self.shared.drop_segments(&mut writer);
+        let job = self.shared.freeze(&mut writer, true);
         if self.shared.is_poisoned() {
             return Err(self.shared.refusal());
         }
-        if !self.shared.begin_checkpoint(true)? {
+        if job.is_none() && !self.shared.begin_checkpoint(true)? {
             return Err(self.shared.refusal());
         }
         let mut finish = EndCheckpointOnDrop {
             shared: &self.shared,
             completed: false,
         };
-        let compacted = self.shared.compact();
+        let compacted = self.shared.compact(job);
         finish.completed = true;
         drop(finish);
         if let Err(error) = compacted {
             self.shared.poison_with(&error);
             return Err(error);
+        }
+        self.shared.drop_segments(&mut writer);
+        if self.shared.is_poisoned() {
+            return Err(self.shared.refusal());
         }
         Ok(())
     }
@@ -3400,16 +3401,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         let result = self.write_checkpoint(&job, clean);
         match result {
             Ok(tree) => {
-                let mut published = lock(&self.published);
-                let active = Arc::clone(&published.view.layers.active);
-                published.view.layers = Arc::new(Layers {
-                    active,
-                    frozen: None,
-                    tree,
-                });
-                drop(published);
-                self.needed.store(job.first_segment, Ordering::Relaxed);
-                *lock(&self.droppable) = Some(job.first_segment);
+                self.publish_checkpoint(&job, tree);
                 let trimmed = self.trim(&mut lock(&self.durable));
                 if let Err(error) = trimmed {
                     self.poison_with(&error);
@@ -3424,13 +3416,28 @@ impl<F: FileSystem + 'static> Shared<F> {
         finish.completed = true;
     }
 
+    // ast-grep-ignore
+    // Readers take the tree that holds the job's commits in place of the frozen memtable, and the log before the segment the job needs may go.
+    fn publish_checkpoint(&self, job: &Job, tree: Arc<Tree>) {
+        let mut published = lock(&self.published);
+        let active = Arc::clone(&published.view.layers.active);
+        published.view.layers = Arc::new(Layers {
+            active,
+            frozen: None,
+            tree,
+        });
+        drop(published);
+        self.needed.store(job.first_segment, Ordering::Relaxed);
+        *lock(&self.droppable) = Some(job.first_segment);
+    }
+
     fn compact_unless_held(&self) {
         let durable = lock(&self.durable).tree.generation;
         if self.oldest_tree() < durable {
             self.compaction_due.store(true, Ordering::Release);
         } else {
             self.compaction_due.store(false, Ordering::Release);
-            if let Err(error) = self.compact() {
+            if let Err(error) = self.compact(None) {
                 self.poison_with(&error);
             }
         }
@@ -3801,35 +3808,56 @@ impl<F: FileSystem + 'static> Shared<F> {
         if self.oldest_tree() >= generation {
             return false;
         }
-        let live: u64 = extents
-            .entries
-            .values()
-            .map(|entry| u64::from(entry.live()))
-            .sum();
+        let live = live_blocks(&extents);
         let reusable = self.extents_to_place(&extents).reusable.len() as u64;
         reusable * u64::from(crate::engine::layout::EXTENT_BLOCKS) < live
     }
 
-    fn compact(&self) -> Result<(), EngineError> {
+    // ast-grep-ignore
+    // The first copy writes the commits of `frozen`, a job that froze the memtable for this compaction, together with the tree, so they are written once rather than merged into the tree first and copied after. It does so only when it lands above every slot in use, starting far enough up that the live data and those commits fit below it for the second copy; otherwise an ordinary checkpoint writes them first.
+    fn compact(&self, mut frozen: Option<Job>) -> Result<(), EngineError> {
         let mut copied = 0;
         let mut copy: Option<(Arc<Tree>, BTreeMap<TableId, LongValues>)> = None;
-        for pass in 0..2 {
+        let mut pass = 0;
+        while pass < 2 {
             self.wait_for_others_to_adopt();
             if self.copy_would_only_grow() {
                 self.compaction_due.store(true, Ordering::Release);
                 break;
             }
-            copied += 1;
             let alone = self.session.as_ref().is_none_or(|session| session.alone());
             let mut durable = lock(&self.durable);
             self.trim(&mut durable)?;
+            let above = pass == 0 && alone && self.own_oldest_tree() >= durable.tree.generation;
+            if !above && let Some(job) = frozen.take() {
+                drop(durable);
+                let tree = self.write_checkpoint(&job, false)?;
+                self.publish_checkpoint(&job, tree);
+                continue;
+            }
+            copied += 1;
             let generation = durable.header.generation + 1;
-            let lsn = durable.header.checkpoint_lsn;
+            let froze = frozen.is_some();
+            let job = frozen.take().unwrap_or_else(|| Job {
+                frozen: Arc::new(Memtable::default()),
+                lsn: durable.header.checkpoint_lsn,
+                hlc: durable.header.checkpoint_hlc,
+                chain: durable.header.replication.checkpoint_chain,
+                first_segment: durable.header.wal.first_segment,
+            });
             let mut extents = self.extents_to_place(&durable.extents);
-            if pass == 0 && alone && self.own_oldest_tree() >= durable.tree.generation {
+            if above {
                 extents.reusable.clear();
             }
-            let mut checkpointer = Checkpointer::new(&self.pages, extents, lsn, generation);
+            let mut changes = job.frozen.newest();
+            if froze {
+                let blocks =
+                    live_blocks(&durable.extents) + blocks_of(job.frozen.bytes(), &changes);
+                let room = blocks.div_ceil(u64::from(crate::engine::layout::EXTENT_BLOCKS))
+                    + crate::engine::header::OPEN_EXTENTS as u64;
+                extents.next_slot = extents.next_slot.max(room);
+            }
+            let mut checkpointer = Checkpointer::new(&self.pages, extents, job.lsn, generation);
             checkpointer.evacuate();
             let old = Arc::clone(&durable.tree);
             let mut known = copy
@@ -3838,24 +3866,23 @@ impl<F: FileSystem + 'static> Shared<F> {
                 .map(|(_, long)| long);
             let mut roots = BTreeMap::new();
             let mut written = BTreeMap::new();
-            for table in old.roots.keys() {
+            let tables: BTreeSet<TableId> =
+                old.roots.keys().chain(changes.keys()).copied().collect();
+            for table in tables {
                 let long = known
                     .as_mut()
-                    .map(|known| known.remove(table).unwrap_or_default());
+                    .map(|known| known.remove(&table).unwrap_or_default());
+                let table_changes = changes.remove(&table).unwrap_or_default();
                 let mut wrote = Vec::new();
-                if let Some(root) = checkpointer.rebuild(*table, &old, long, &mut wrote)? {
-                    roots.insert(*table, root);
+                if let Some(root) =
+                    checkpointer.rebuild(table, &old, &table_changes, long, &mut wrote)?
+                {
+                    roots.insert(table, root);
                 }
-                written.insert(*table, wrote);
+                written.insert(table, wrote);
+                crash_point::reached("table-copied");
             }
             let finished = checkpointer.finish(roots.clone(), &[])?;
-            let job = Job {
-                frozen: Arc::new(Memtable::default()),
-                lsn,
-                hlc: durable.header.checkpoint_hlc,
-                chain: durable.header.replication.checkpoint_chain,
-                first_segment: durable.header.wal.first_segment,
-            };
             let tree = self.install(
                 &mut durable,
                 roots,
@@ -3866,8 +3893,17 @@ impl<F: FileSystem + 'static> Shared<F> {
             copy = Some((Arc::clone(&tree), written));
             drop(durable);
             drop(old);
-            self.publish_tree(tree);
+            if froze {
+                self.publish_checkpoint(&job, tree);
+            } else {
+                self.publish_tree(tree);
+            }
             crash_point::reached("compacted");
+            pass += 1;
+        }
+        if let Some(job) = frozen {
+            let tree = self.write_checkpoint(&job, false)?;
+            self.publish_checkpoint(&job, tree);
         }
         if copied > 0 {
             self.wait_for_others_to_adopt();
@@ -3949,6 +3985,27 @@ impl<F: FileSystem + 'static> Shared<F> {
 
 impl<F: FileSystem + 'static> Shared<F> {
     fn leave_the_log_to_a_leaked_writer(&self) {}
+}
+
+// ast-grep-ignore
+// At least the blocks that `changes` take once written: the memory a memtable of `bytes` holds, which counts each version beyond what a page keeps of it, and each long value's run whole, rounded up to blocks.
+fn blocks_of(bytes: u64, changes: &BTreeMap<TableId, Vec<(Bytes, Slot)>>) -> u64 {
+    let runs: u64 = changes
+        .values()
+        .flatten()
+        .filter_map(|(_, slot)| slot.as_ref())
+        .filter(|value| value.len() > crate::engine::node::INLINE_VALUE)
+        .map(|value| (value.len() as u64).div_ceil(BLOCK as u64))
+        .sum();
+    bytes.div_ceil(BLOCK as u64) + runs
+}
+
+fn live_blocks(extents: &ExtentTable) -> u64 {
+    extents
+        .entries
+        .values()
+        .map(|entry| u64::from(entry.live()))
+        .sum()
 }
 
 struct EndCheckpointOnDrop<'a, F: FileSystem + 'static> {
