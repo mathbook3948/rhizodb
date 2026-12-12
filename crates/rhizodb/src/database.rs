@@ -412,10 +412,12 @@ impl OpenOptions {
     /// another database, refused with
     /// [`ErrorKind::DifferentDatabase`](crate::ErrorKind::DifferentDatabase), and one whose
     /// history of terms cannot be read, refused with
-    /// [`ErrorKind::CorruptData`](crate::ErrorKind::CorruptData). A snapshot of an older term
-    /// comes from a writer that a later one replaced, so a host forces it only to roll a node
-    /// back on purpose, forces another database only to reuse the file for it, and forces a
-    /// damaged database to resync it from the snapshot.
+    /// [`ErrorKind::CorruptData`](crate::ErrorKind::CorruptData). A forced install keeps nothing
+    /// of the database it replaces, not even the terms it had seen, so the node follows the
+    /// writer of the snapshot's history as any install does. A snapshot of an older term comes
+    /// from a writer that a later one replaced, so a host forces it only to roll a node back to
+    /// that writer on purpose, forces another database only to reuse the file for it, and
+    /// forces a damaged database to resync it from the snapshot.
     pub fn force_install(mut self, force: bool) -> Self {
         self.force_install = force;
         self

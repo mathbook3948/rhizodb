@@ -261,16 +261,18 @@ fn a_restarted_writer_still_serves_a_peer_that_lags_behind() {
 }
 
 #[test]
-fn an_install_carries_the_newest_term_forward_and_refuses_an_older_snapshot_unless_forced() {
+fn an_install_refuses_an_older_snapshot_unless_forced_and_a_forced_one_rolls_the_node_back() {
     let directory = tempfile::tempdir().unwrap();
     let old_writer = Database::open(directory.path().join("old.rhizodb")).unwrap();
     old_writer.promote(1, b"node-a").unwrap();
     load(&old_writer, 1, 20);
     old_writer.compact().unwrap();
     let old_bytes = stream(&old_writer.snapshot().unwrap());
-    let new_writer = Database::open(directory.path().join("new.rhizodb")).unwrap();
+    let new_writer =
+        Database::install_snapshot(directory.path().join("new.rhizodb"), old_bytes.as_slice())
+            .unwrap();
     new_writer.promote(3, b"node-b").unwrap();
-    load(&new_writer, 1, 30);
+    load(&new_writer, 21, 30);
     new_writer.compact().unwrap();
     let new_bytes = stream(&new_writer.snapshot().unwrap());
     let path = directory.path().join("replica.rhizodb");
@@ -294,16 +296,44 @@ fn an_install_carries_the_newest_term_forward_and_refuses_an_older_snapshot_unle
         count(&forced, "MATCH (n:Item) RETURN count(n)"),
         Value::Integer(20)
     );
+    assert_eq!(forced.position().term(), 1);
     load(&old_writer, 21, 25);
-    let stale = old_writer
+    let behind = old_writer
         .changes_since(&forced.position(), 1 << 20)
         .unwrap();
-    assert!(!stale.is_empty());
-    let error = forced.apply(&stale).unwrap_err();
+    forced.apply(&behind).unwrap();
     assert_eq!(
-        error.kind(),
-        ErrorKind::Fenced,
-        "a stale writer's changes were applied"
+        count(&forced, "MATCH (n:Item) RETURN count(n)"),
+        Value::Integer(25),
+        "the node did not follow the writer it was rolled back to"
+    );
+}
+
+#[test]
+fn a_file_forced_to_another_database_follows_its_writer_whatever_term_it_saw_before() {
+    let directory = tempfile::tempdir().unwrap();
+    let other = Database::open(directory.path().join("other.rhizodb")).unwrap();
+    other.promote(9, b"node-a").unwrap();
+    load(&other, 1, 5);
+    other.compact().unwrap();
+    let path = directory.path().join("replica.rhizodb");
+    drop(Database::install_snapshot(&path, stream(&other.snapshot().unwrap()).as_slice()).unwrap());
+    let writer = Database::open(directory.path().join("writer.rhizodb")).unwrap();
+    writer.promote(2, b"node-b").unwrap();
+    load(&writer, 1, 10);
+    writer.compact().unwrap();
+    let forced = OpenOptions::new()
+        .force_install(true)
+        .install_snapshot(&path, stream(&writer.snapshot().unwrap()).as_slice())
+        .unwrap();
+    load(&writer, 11, 12);
+    forced
+        .apply(&writer.changes_since(&forced.position(), 1 << 20).unwrap())
+        .unwrap();
+    assert_eq!(
+        count(&forced, "MATCH (n:Item) RETURN count(n)"),
+        Value::Integer(12),
+        "the term of the replaced database fenced the writer of the installed one"
     );
 }
 
