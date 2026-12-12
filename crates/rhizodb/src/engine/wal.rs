@@ -813,6 +813,18 @@ impl<F: FileSystem> Wal<F> {
         Ok(())
     }
 
+    /// Starts the next segment when the active one holds a record, so that once a checkpoint
+    /// holds every record no segment that holds one is needed, and returns whether it started
+    /// one.
+    pub(crate) fn start_empty_segment(&mut self, hlc: u64) -> Result<bool, EngineError> {
+        let used = self.active_segment()?.blocks * WAL_BLOCK as u64;
+        if used <= self.active_header.unit() as u64 {
+            return Ok(false);
+        }
+        self.roll_over(hlc)?;
+        Ok(true)
+    }
+
     /// The first segment a recovery from a checkpoint at `checkpoint_lsn` needs: the one that
     /// holds, or will hold, the next LSN.
     pub(crate) fn first_needed(&self, checkpoint_lsn: u64) -> u64 {

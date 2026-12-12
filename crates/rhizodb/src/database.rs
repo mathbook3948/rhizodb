@@ -1421,15 +1421,25 @@ impl Database {
     }
 
     /// Writes every committed transaction into the database file, moves the live data into as
-    /// little of the file as it needs, and shortens the file to fit. Reads go on while it runs,
-    /// and writing transactions wait for it. While a [`Snapshot`] or a read transaction of this
-    /// process, or of another process of its [multi-process](OpenOptions::multi_process)
-    /// session, holds an older state, the space that state reaches stays in use, so when the free
-    /// space it leaves cannot hold the live data, the move waits for a checkpoint after that
-    /// state is let go, rather than growing the file. In a session it first waits up to 300 ms
-    /// for the other processes to adopt its checkpoints, which an idle process does within that
-    /// time. It still returns `Ok(())` then, having
-    /// written every commit into the file and cut off the free space at its end, and
+    /// little of the file as it needs, and shortens the file to fit.
+    ///
+    /// Once it returns, no file of the database holds a value that a commit finished before the
+    /// call removed or replaced, with two exceptions. The log kept for a peer, as
+    /// [`Database::acknowledge`] keeps it, still holds the commits after the peer's position
+    /// until [`Database::forget_peer`] or a newer position lets them go and `compact` runs
+    /// again. The older state that a [`Snapshot`] or a read transaction holds, which
+    /// [`DatabaseStats::held_bytes`] counts, stays until it is dropped and `compact` runs again.
+    /// The names of labels, relationship types, and property keys are kept, and what the file
+    /// system or the device keeps of removed files and overwritten blocks is beyond it.
+    ///
+    /// Reads go on while it runs, and writing transactions wait for it. While a [`Snapshot`] or a
+    /// read transaction of this process, or of another process of its
+    /// [multi-process](OpenOptions::multi_process) session, holds an older state, the space that
+    /// state reaches stays in use, so when the free space it leaves cannot hold the live data,
+    /// the move waits for a checkpoint after that state is let go, rather than growing the file.
+    /// In a session it first waits up to 300 ms for the other processes to adopt its
+    /// checkpoints, which an idle process does within that time. It still returns `Ok(())` then,
+    /// having written every commit into the file and cut off the free space at its end, and
     /// [`DatabaseStats::held_bytes`] above zero tells that such a state kept space from it, so
     /// calling it again once that state is dropped gives the space back.
     ///
@@ -1439,7 +1449,7 @@ impl Database {
     /// [`ErrorKind::ReadOnly`](crate::ErrorKind::ReadOnly) on a database opened read-only.
     pub fn compact(&self) -> Result<(), Error> {
         self.graph.refuse_on_writer_thread()?;
-        self.graph.fold_large_deltas()?;
+        self.graph.fold_deltas()?;
         Ok(self.graph.maintain(Maintenance::compact)??)
     }
 
