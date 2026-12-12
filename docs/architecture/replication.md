@@ -55,6 +55,8 @@ A host that runs RhizoDB on several machines needs copies of one graph that serv
 - `changes_since` reads whole records from the log segments on disk after the asker's position, seeding each record with its own segment's salt, and holds no writer lock.
 - `changes_since` stops before a record that would pass its byte limit, except that it always returns one whole record when there is any.
 - `changes_since` fails with `TooFarBehind` when the segment that holds the next record is gone, including one removed while it reads.
+- `peers` counts the log each peer keeps from the segment headers on disk, as `changes_since` reads them, so it holds no writer lock and sees the same log in every process of a session.
+- A peer's kept log counts only the segments before the one recovery starts from, the measure `max_retained_bytes` caps, so a peer that is caught up keeps none.
 - `position`, `changes_since`, and `apply` read the database id and replication fields from a copy beside the durable state, so they never wait on a checkpoint.
 - An install compares the snapshot's term with the highest term the replaced file's header, history, and log segments hold, so a term begun after the last checkpoint counts after a crash.
 - An install over a file whose history cannot be read fails as `CorruptData` unless it is forced, so it fails closed and a forced install resyncs a damaged replica.
