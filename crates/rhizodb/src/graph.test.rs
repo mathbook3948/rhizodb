@@ -2063,3 +2063,29 @@ fn the_node_and_relationship_counters_stop_at_the_signed_limit() {
     assert_eq!(read.next_ids().unwrap(), (ELEMENT_ID_END, ELEMENT_ID_END));
     assert!(read.check_integrity().unwrap().is_empty());
 }
+
+#[test]
+fn shedding_a_write_takes_its_held_index_postings_and_property_edits() {
+    let graph = memory_graph();
+    let mut write = graph.write().unwrap();
+    write
+        .create_keyword_index("words", IndexTarget::Label("Doc"), &["text"])
+        .unwrap();
+    write.commit().unwrap();
+    let mut write = graph.write().unwrap();
+    let doc: Token<Label> = write.intern_token("Doc").unwrap();
+    let text: Token<PropertyKey> = write.intern_token("text").unwrap();
+    for at in 0..50 {
+        let id = write.create_node(node_with(&[doc])).unwrap();
+        write
+            .set_node_property(id, text, PropertyValue::String(format!("river {at}")))
+            .unwrap();
+    }
+    assert!(write.postings.bytes() > 0);
+    assert!(!write.columns.is_empty());
+    drop(write.shed());
+    assert_eq!(write.postings.bytes(), 0);
+    assert!(write.columns.is_empty());
+    drop(write);
+    assert!(graph.read().unwrap().node_ids().unwrap().is_empty());
+}

@@ -784,34 +784,72 @@ fn a_posting_row_cut_short_or_left_long_fails_to_decode() {
     assert!(decode_row_posting(&row_posting(&[], 0)).is_err());
 }
 
+fn stored_numbers(bytes: &[u8], dimension: usize) -> Result<Vec<f64>, DecodeError> {
+    Ok(match stored_vector(bytes, dimension)? {
+        StoredVector::Single(numbers) => numbers
+            .iter()
+            .map(|item| f64::from(f32::from_be_bytes(*item)))
+            .collect(),
+        StoredVector::Double(numbers) => numbers
+            .iter()
+            .map(|item| f64::from_be_bytes(*item))
+            .collect(),
+    })
+}
+
 #[test]
 fn a_stored_vector_reads_only_at_its_index_dimension() {
-    let bytes: Vec<u8> = [1.5f64, -2.0]
-        .iter()
-        .flat_map(|item| item.to_be_bytes())
-        .collect();
-    let numbers: Vec<f64> = stored_vector(&bytes, 2)
-        .unwrap()
-        .iter()
-        .map(|item| f64::from_be_bytes(*item))
-        .collect();
-    assert_eq!(numbers, [1.5, -2.0]);
-    assert!(matches!(
-        stored_vector(&bytes, 3),
-        Err(DecodeError::UnexpectedEnd)
-    ));
-    assert!(matches!(
-        stored_vector(&bytes[..15], 2),
-        Err(DecodeError::UnexpectedEnd)
-    ));
-    assert!(matches!(
-        stored_vector(&bytes, 1),
-        Err(DecodeError::TrailingBytes)
-    ));
-    assert!(matches!(
-        stored_vector(&bytes[..12], 1),
-        Err(DecodeError::TrailingBytes)
-    ));
+    let double = encode_vector(&[1.5, 0.1]);
+    assert_eq!(double.len(), 16);
+    assert_eq!(stored_numbers(&double, 2).unwrap(), [1.5, 0.1]);
+    let single = encode_vector(&[1.5, -2.0]);
+    assert_eq!(single.len(), 8);
+    assert_eq!(stored_numbers(&single, 2).unwrap(), [1.5, -2.0]);
+    for (bytes, dimension) in [(&double[..], 5), (&double[..7], 2), (&single[..7], 2)] {
+        assert!(
+            matches!(
+                stored_numbers(bytes, dimension),
+                Err(DecodeError::UnexpectedEnd)
+            ),
+            "{} bytes at {dimension}",
+            bytes.len()
+        );
+    }
+    for (bytes, dimension) in [
+        (&double[..], 3),
+        (&double[..], 1),
+        (&double[..12], 2),
+        (&double[..9], 1),
+    ] {
+        assert!(
+            matches!(
+                stored_numbers(bytes, dimension),
+                Err(DecodeError::TrailingBytes)
+            ),
+            "{} bytes at {dimension}",
+            bytes.len()
+        );
+    }
+}
+
+#[test]
+fn a_vector_is_stored_in_four_bytes_a_number_only_when_single_precision_holds_each_bit_for_bit() {
+    for (vector, width) in [
+        (vec![1.0, -0.0, 0.25, f64::from(f32::MAX)], 4),
+        (vec![1.0, 0.1], 8),
+        (vec![1.0, f64::from(f32::MAX) * 2.0], 8),
+        (vec![1.0, f64::from(f32::MIN_POSITIVE) / 2.0], 4),
+        (vec![1.0, f64::MIN_POSITIVE], 8),
+    ] {
+        let bytes = encode_vector(&vector);
+        assert_eq!(bytes.len(), vector.len() * width, "{vector:?}");
+        let read = stored_numbers(&bytes, vector.len()).unwrap();
+        assert_eq!(
+            read.iter().map(|item| item.to_bits()).collect::<Vec<_>>(),
+            vector.iter().map(|item| item.to_bits()).collect::<Vec<_>>(),
+            "{vector:?}"
+        );
+    }
 }
 
 #[test]

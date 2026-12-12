@@ -68,12 +68,15 @@ impl fmt::Display for DecodeError {
 
 impl Error for DecodeError {}
 
+/// `value` in single precision, when single precision holds it bit for bit.
+pub(crate) fn single_precision(value: f64) -> Option<f32> {
+    let narrow = value as f32;
+    (f64::from(narrow).to_bits() == value.to_bits()).then_some(narrow)
+}
+
 fn single_floats(items: &[PropertyValue]) -> Option<impl Iterator<Item = f32>> {
     let single = |item: &PropertyValue| match item {
-        PropertyValue::Float(value) => {
-            let narrow = *value as f32;
-            (f64::from(narrow).to_bits() == value.to_bits()).then_some(narrow)
-        }
+        PropertyValue::Float(value) => single_precision(*value),
         _ => None,
     };
     (!items.is_empty() && items.iter().all(|item| single(item).is_some()))

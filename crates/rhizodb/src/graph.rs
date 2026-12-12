@@ -124,7 +124,7 @@ use upgrade::UpgradeStep;
 use written::Recorded;
 use written::Written;
 
-pub(crate) const FORMAT_VERSION: u32 = 17;
+pub(crate) const FORMAT_VERSION: u32 = 18;
 
 /// The node and relationship counters never pass this, so every ID and next ID that a query
 /// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.
@@ -177,7 +177,8 @@ const POSTING_BLOCKS_FORMAT_VERSION: u32 = 14;
 const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
 const LABEL_SET_USES_FORMAT_VERSION: u32 = 17;
-const UPGRADE_STEPS: [(u32, UpgradeStep); 7] = [
+const SINGLE_VECTORS_FORMAT_VERSION: u32 = 18;
+const UPGRADE_STEPS: [(u32, UpgradeStep); 8] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
         UpgradeStep::RelationshipChunks,
@@ -194,6 +195,7 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 7] = [
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::OrphanColumns),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LabelSetUses),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LargeDeltas),
+    (SINGLE_VECTORS_FORMAT_VERSION, UpgradeStep::SingleVectors),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
 const LABEL_SET_MISSING: GraphError =
@@ -2535,6 +2537,22 @@ impl<T: ReadTransaction> GraphTx<T> {
 }
 
 impl<T: WriteTransaction> GraphTx<T> {
+    /// Takes the edits this transaction holds and leaves it with none, so that the caller can
+    /// let go of them elsewhere before it rolls the transaction back.
+    pub(crate) fn shed(&mut self) -> impl Send + 'static {
+        (
+            std::mem::take(&mut self.meta),
+            std::mem::take(&mut self.columns),
+            std::mem::take(&mut self.adjacency),
+            std::mem::take(&mut self.relationship_chunks),
+            std::mem::take(&mut self.new_label_sets),
+            std::mem::take(&mut self.own_column_deltas),
+            std::mem::take(&mut self.counters),
+            std::mem::take(&mut self.record_buffer),
+            std::mem::take(&mut self.postings),
+        )
+    }
+
     pub(crate) fn commit(mut self) -> Result<(), GraphError> {
         self.committing = true;
         self.flush()?;
@@ -2733,6 +2751,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             UpgradeStep::OrphanColumns => self.drop_orphan_columns_from(cursor, budget)?,
             UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget)?,
             UpgradeStep::LargeDeltas => self.fold_deltas_from(cursor, budget, Folding::Large)?,
+            UpgradeStep::SingleVectors => self.narrow_vectors_from(cursor, budget)?,
         };
         upgrade::advanced(cursor, next)
     }
@@ -3625,3 +3644,7 @@ fn amend(ids: &mut Vec<NodeId>, node: NodeId, was: bool, is: bool) -> Result<(),
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "graph/single_vectors.test.rs"]
+mod single_vectors_tests;
