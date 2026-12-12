@@ -2,6 +2,7 @@ use std::io;
 use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::TryLockError;
+use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 use std::time::Instant;
@@ -514,6 +515,58 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(too_far_behind(after, oldest));
         }
         Ok(records)
+    }
+
+    /// Every acknowledged peer of every process, by name, with the LSN it acknowledged and the
+    /// bytes of log kept for it beyond what recovery needs: the segments on disk before the one
+    /// recovery starts from that hold a record after that LSN. A peer whose next record the log
+    /// no longer holds keeps none.
+    pub(crate) fn peers(&self) -> Result<Vec<(Vec<u8>, u64, u64)>, EngineError> {
+        let shared = &*self.shared;
+        let peers = {
+            let mut retention = lock(&shared.retention);
+            shared.refresh_peers(&mut retention);
+            retention.peers.clone()
+        };
+        let needed = shared.needed.load(Ordering::Relaxed);
+        let database_id = lock(&shared.identity).database_id;
+        let mut releasable = Vec::new();
+        let mut next_first = u64::MAX;
+        let sequences = segment_files(&*shared.fs, &shared.name)?;
+        for sequence in sequences
+            .into_iter()
+            .rev()
+            .filter(|sequence| *sequence <= needed)
+        {
+            let (file, header) =
+                match open_segment(&*shared.fs, &shared.name, sequence, database_id) {
+                    Ok(segment) => segment,
+                    Err(error) if is_gone(&error) => break,
+                    Err(error) => return Err(error),
+                };
+            if sequence < needed {
+                let bytes = file.block_count()? * WAL_BLOCK as u64;
+                releasable.push((next_first, bytes));
+            }
+            next_first = header.first_lsn;
+        }
+        let oldest = next_first;
+        Ok(peers
+            .into_iter()
+            .map(|(peer, lsn)| {
+                let next = lsn.saturating_add(1);
+                let bytes = if oldest > next {
+                    0
+                } else {
+                    releasable
+                        .iter()
+                        .filter(|(next_first, _)| *next_first > next)
+                        .map(|(_, bytes)| bytes)
+                        .sum()
+                };
+                (peer, lsn, bytes)
+            })
+            .collect())
     }
 
     /// Applies `changes` to a replica in order: logs each record that follows the last one held,
