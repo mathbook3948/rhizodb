@@ -11,6 +11,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::graph::Access;
 use crate::graph::Graph;
+use crate::graph::IndexInfo;
 use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
 use crate::procedure::Procedure;
@@ -1583,6 +1584,30 @@ impl Database {
         let dropped = tx.drop_index(name)?;
         tx.commit()?;
         Ok(dropped)
+    }
+
+    /// Every index of the database, in ascending byte order of name, as the last commit left
+    /// them. Each names its kind, the label or relationship type it covers, its properties, and
+    /// the settings of its kind. Queries list them with `CALL db.indexes()`, which also sees the
+    /// indexes its own transaction created or dropped.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::IndexDetails;
+    /// use rhizodb::IndexTarget;
+    ///
+    /// let db = Database::in_memory()?;
+    /// db.create_property_index("by_id", IndexTarget::RelationshipType("PAID"), "id")?;
+    /// db.create_keyword_index("bios", IndexTarget::Label("Person"), &["bio", "name"])?;
+    /// let names: Vec<_> = db.indexes()?.iter().map(|index| index.name().to_owned()).collect();
+    /// assert_eq!(names, ["bios", "by_id"]);
+    /// let bios = &db.indexes()?[0];
+    /// assert_eq!(bios.target(), IndexTarget::Label("Person"));
+    /// assert!(matches!(bios.details(), IndexDetails::Keyword { properties, .. } if properties == &["bio", "name"]));
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn indexes(&self) -> Result<Vec<IndexInfo>, Error> {
+        Ok(self.graph.read()?.index_infos()?)
     }
 }
 

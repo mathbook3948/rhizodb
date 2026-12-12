@@ -3,7 +3,10 @@ mod support;
 use proptest::prelude::*;
 use rhizodb::Database;
 use rhizodb::ErrorKind;
+use rhizodb::IndexDetails;
+use rhizodb::IndexInfo;
 use rhizodb::IndexTarget;
+use rhizodb::OpenOptions;
 use rhizodb::Parameters;
 use rhizodb::Procedure;
 use rhizodb::ProcedureOutput;
@@ -458,6 +461,117 @@ fn creating_and_dropping_indexes_is_idempotent_and_names_are_unique() {
     assert_eq!(
         search_error(&db, KEYWORD_QUERY, "notes", string("x"), 1),
         ErrorKind::IndexNotFound
+    );
+}
+
+fn schema_db(path: &std::path::Path) -> Database {
+    let db = Database::open(path).unwrap();
+    db.create_property_index("paid_on", IndexTarget::RelationshipType("PAID"), "on")
+        .unwrap();
+    db.create_keyword_index(
+        "bios",
+        IndexTarget::Label("Person"),
+        &["name", "bio", "name"],
+    )
+    .unwrap();
+    db.create_vector_index(
+        "faces",
+        IndexTarget::Label("Person"),
+        "face",
+        3,
+        VectorMetric::DotProduct,
+    )
+    .unwrap();
+    db
+}
+
+#[test]
+fn indexes_lists_every_definition_by_name_across_reopens_and_drops() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    drop(schema_db(&path));
+    let db = Database::open(&path).unwrap();
+    let indexes = db.indexes().unwrap();
+    let names: Vec<_> = indexes.iter().map(IndexInfo::name).collect();
+    assert_eq!(names, ["bios", "faces", "paid_on"]);
+    assert_eq!(indexes[0].target(), IndexTarget::Label("Person"));
+    assert!(matches!(
+        indexes[0].details(),
+        IndexDetails::Keyword { properties, .. } if properties == &["bio", "name"]
+    ));
+    assert!(matches!(
+        indexes[1].details(),
+        IndexDetails::Vector { property, dimension: 3, metric: VectorMetric::DotProduct, .. }
+            if property == "face"
+    ));
+    assert_eq!(indexes[2].target(), IndexTarget::RelationshipType("PAID"));
+    assert!(matches!(
+        indexes[2].details(),
+        IndexDetails::Property { property, .. } if property == "on"
+    ));
+    assert!(db.drop_index("faces").unwrap());
+    drop(db);
+    let read_only = OpenOptions::new().read_only(true).open(&path).unwrap();
+    let names: Vec<_> = read_only
+        .indexes()
+        .unwrap()
+        .iter()
+        .map(|index| index.name().to_owned())
+        .collect();
+    assert_eq!(names, ["bios", "paid_on"]);
+}
+
+#[test]
+fn the_indexes_procedure_lists_what_its_own_transaction_sees() {
+    let directory = tempfile::tempdir().unwrap();
+    let db = schema_db(&directory.path().join("graph.rhizodb"));
+    assert_eq!(
+        run(&db, "CALL db.indexes()"),
+        [
+            vec![
+                string("bios"),
+                string("keyword"),
+                string("Person"),
+                Value::Null,
+                list([string("bio"), string("name")]),
+                Value::Null,
+                Value::Null,
+            ],
+            vec![
+                string("faces"),
+                string("vector"),
+                string("Person"),
+                Value::Null,
+                list([string("face")]),
+                int(3),
+                string("dot_product"),
+            ],
+            vec![
+                string("paid_on"),
+                string("property"),
+                Value::Null,
+                string("PAID"),
+                list([string("on")]),
+                Value::Null,
+                Value::Null,
+            ],
+        ]
+    );
+    let names = "CALL db.indexes() YIELD name WHERE name STARTS WITH 'n' RETURN name";
+    let mut tx = db.begin_write().unwrap();
+    tx.create_property_index("new_id", IndexTarget::Label("Item"), "id")
+        .unwrap();
+    assert_eq!(
+        tx.execute(names, &Parameters::new()).unwrap().rows(),
+        [vec![string("new_id")]]
+    );
+    tx.rollback().unwrap();
+    assert!(run(&db, names).is_empty());
+    assert!(
+        db.indexes()
+            .unwrap()
+            .iter()
+            .all(|index| index.name() != "new_id")
     );
 }
 

@@ -35,6 +35,8 @@ pub use gql::error::SyntaxErrorKind;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub use gql::parse_for_fuzzing;
+pub use graph::IndexDetails;
+pub use graph::IndexInfo;
 pub use graph::IndexTarget;
 pub use graph::NodeId;
 pub use graph::RelationshipId;

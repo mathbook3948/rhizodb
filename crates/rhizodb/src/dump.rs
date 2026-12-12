@@ -195,7 +195,7 @@ fn write_index<T: ReadTransaction>(
             let _ = write!(
                 line,
                 ",\"dimension\":{dimension},\"metric\":\"{}\"",
-                metric_name(*metric)
+                metric.name()
             );
         }
         IndexKind::Property { property } => {
@@ -205,14 +205,6 @@ fn write_index<T: ReadTransaction>(
     }
     line.push('}');
     Ok(())
-}
-
-fn metric_name(metric: VectorMetric) -> &'static str {
-    match metric {
-        VectorMetric::Cosine => "cosine",
-        VectorMetric::Euclidean => "euclidean",
-        VectorMetric::DotProduct => "dot_product",
-    }
 }
 
 fn write_properties<T: ReadTransaction>(

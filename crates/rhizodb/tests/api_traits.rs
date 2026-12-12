@@ -14,6 +14,8 @@ use rhizodb::Error;
 use rhizodb::ErrorKind;
 use rhizodb::History;
 use rhizodb::HistoryEntry;
+use rhizodb::IndexDetails;
+use rhizodb::IndexInfo;
 use rhizodb::IndexTarget;
 use rhizodb::Lineage;
 use rhizodb::LocalDateTime;
@@ -75,6 +77,8 @@ fn values_and_handles_move_and_share_across_threads() {
     shared::<Procedure>();
     shared::<ProcedureOutput>();
     shared::<ValueType>();
+    shared::<IndexInfo>();
+    shared::<IndexDetails>();
     shared::<IndexTarget<'static>>();
     shared::<VectorMetric>();
     shared::<ErrorKind>();

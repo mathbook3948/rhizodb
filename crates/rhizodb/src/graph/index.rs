@@ -184,6 +184,17 @@ pub enum VectorMetric {
 }
 
 impl VectorMetric {
+    /// The name of the metric in dumps and query results.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Cosine => "cosine",
+            Self::Euclidean => "euclidean",
+            Self::DotProduct => "dot_product",
+        }
+    }
+}
+
+impl VectorMetric {
     fn tag(self) -> u8 {
         match self {
             Self::Cosine => METRIC_COSINE,
@@ -346,6 +357,82 @@ pub enum IndexTarget<'a> {
     RelationshipType(&'a str),
 }
 
+/// An index of the database, as [`Database::indexes`](crate::Database::indexes) lists it.
+///
+/// ```
+/// use rhizodb::Database;
+/// use rhizodb::IndexDetails;
+/// use rhizodb::IndexTarget;
+/// use rhizodb::VectorMetric;
+///
+/// let db = Database::in_memory()?;
+/// db.create_vector_index("faces", IndexTarget::Label("Person"), "face", 2, VectorMetric::Cosine)?;
+/// let indexes = db.indexes()?;
+/// assert_eq!(indexes[0].name(), "faces");
+/// assert_eq!(indexes[0].target(), IndexTarget::Label("Person"));
+/// assert!(matches!(
+///     indexes[0].details(),
+///     IndexDetails::Vector { property, dimension: 2, metric: VectorMetric::Cosine, .. } if property == "face"
+/// ));
+/// # Ok::<(), rhizodb::Error>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct IndexInfo {
+    name: String,
+    element: ElementKind,
+    target: String,
+    details: IndexDetails,
+}
+
+impl IndexInfo {
+    /// The name the index was created under.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The label or relationship type whose elements the index covers.
+    pub fn target(&self) -> IndexTarget<'_> {
+        match self.element {
+            ElementKind::Node => IndexTarget::Label(&self.target),
+            ElementKind::Relationship => IndexTarget::RelationshipType(&self.target),
+        }
+    }
+
+    /// The kind of the index, with the properties it covers and the settings of that kind.
+    pub fn details(&self) -> &IndexDetails {
+        &self.details
+    }
+}
+
+/// The kind of an index, with the properties it covers and the settings of that kind, as given
+/// when it was created.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum IndexDetails {
+    /// A keyword index, from [`Database::create_keyword_index`](crate::Database::create_keyword_index).
+    #[non_exhaustive]
+    Keyword {
+        /// The properties whose words the index holds, in ascending byte order.
+        properties: Vec<String>,
+    },
+    /// A vector index, from [`Database::create_vector_index`](crate::Database::create_vector_index).
+    #[non_exhaustive]
+    Vector {
+        /// The property that holds each vector.
+        property: String,
+        /// The number of items of every vector the index holds.
+        dimension: usize,
+        /// How the index scores closeness.
+        metric: VectorMetric,
+    },
+    /// A property index, from [`Database::create_property_index`](crate::Database::create_property_index).
+    #[non_exhaustive]
+    Property {
+        /// The property whose values the index holds.
+        property: String,
+    },
+}
+
 /// The fields a search reads from the definition of the index it searches, which also fix
 /// which kind of index it searches.
 pub(crate) trait Searched: Sized {
@@ -396,7 +483,7 @@ impl Searched for VectorFields {
 }
 
 /// Whether an index holds nodes or relationships.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ElementKind {
     Node,
     Relationship,
@@ -923,6 +1010,50 @@ impl<T: ReadTransaction> GraphTx<T> {
             .map(|(name, value)| {
                 let name = String::from_utf8(name).map_err(|_| DecodeError::InvalidUtf8)?;
                 Ok((name, Index::decode(&value)?))
+            })
+            .collect()
+    }
+
+    /// Every index as the host sees it, in ascending byte order of name.
+    pub(crate) fn index_infos(&self) -> Result<Vec<IndexInfo>, GraphError> {
+        self.indexes()?
+            .into_iter()
+            .map(|(name, index)| {
+                let (element, target) = match index.definition.target {
+                    Target::Label(label) => (ElementKind::Node, self.token_name(label)?),
+                    Target::RelationshipType(rel_type) => {
+                        (ElementKind::Relationship, self.token_name(rel_type)?)
+                    }
+                };
+                let property = |key| self.token_name(key).map(|name| name.to_string());
+                let details = match index.definition.kind {
+                    IndexKind::Keyword { properties } => {
+                        let mut properties = properties
+                            .into_iter()
+                            .map(property)
+                            .collect::<Result<Vec<_>, _>>()?;
+                        properties.sort();
+                        IndexDetails::Keyword { properties }
+                    }
+                    IndexKind::Vector {
+                        property: key,
+                        dimension,
+                        metric,
+                    } => IndexDetails::Vector {
+                        property: property(key)?,
+                        dimension: dimension as usize,
+                        metric,
+                    },
+                    IndexKind::Property { property: key } => IndexDetails::Property {
+                        property: property(key)?,
+                    },
+                };
+                Ok(IndexInfo {
+                    name,
+                    element,
+                    target: target.to_string(),
+                    details,
+                })
             })
             .collect()
     }
