@@ -3849,9 +3849,10 @@ impl<F: FileSystem + 'static> Shared<F> {
             if above {
                 extents.reusable.clear();
             }
+            let mut changes = job.frozen.newest();
             if froze {
                 let blocks =
-                    live_blocks(&durable.extents) + job.frozen.bytes().div_ceil(BLOCK as u64);
+                    live_blocks(&durable.extents) + blocks_of(job.frozen.bytes(), &changes);
                 let room = blocks.div_ceil(u64::from(crate::engine::layout::EXTENT_BLOCKS))
                     + crate::engine::header::OPEN_EXTENTS as u64;
                 extents.next_slot = extents.next_slot.max(room);
@@ -3859,7 +3860,6 @@ impl<F: FileSystem + 'static> Shared<F> {
             let mut checkpointer = Checkpointer::new(&self.pages, extents, job.lsn, generation);
             checkpointer.evacuate();
             let old = Arc::clone(&durable.tree);
-            let mut changes = job.frozen.newest();
             let mut known = copy
                 .take()
                 .filter(|(tree, _)| Arc::ptr_eq(tree, &old))
@@ -3880,6 +3880,7 @@ impl<F: FileSystem + 'static> Shared<F> {
                     roots.insert(table, root);
                 }
                 written.insert(table, wrote);
+                crash_point::reached("table-copied");
             }
             let finished = checkpointer.finish(roots.clone(), &[])?;
             let tree = self.install(
@@ -3984,6 +3985,19 @@ impl<F: FileSystem + 'static> Shared<F> {
 
 impl<F: FileSystem + 'static> Shared<F> {
     fn leave_the_log_to_a_leaked_writer(&self) {}
+}
+
+// ast-grep-ignore
+// At least the blocks that `changes` take once written: the memory a memtable of `bytes` holds, which counts each version beyond what a page keeps of it, and each long value's run whole, rounded up to blocks.
+fn blocks_of(bytes: u64, changes: &BTreeMap<TableId, Vec<(Bytes, Slot)>>) -> u64 {
+    let runs: u64 = changes
+        .values()
+        .flatten()
+        .filter_map(|(_, slot)| slot.as_ref())
+        .filter(|value| value.len() > crate::engine::node::INLINE_VALUE)
+        .map(|value| (value.len() as u64).div_ceil(BLOCK as u64))
+        .sum();
+    bytes.div_ceil(BLOCK as u64) + runs
 }
 
 fn live_blocks(extents: &ExtentTable) -> u64 {

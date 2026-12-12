@@ -861,32 +861,11 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             Bound::Unbounded,
             Bound::Unbounded,
             &mut |key, value| {
-                while let Some((changed, slot)) = pending.next_if(|(changed, _)| **changed < *key) {
-                    if let Some(bytes) = slot {
-                        let value = changed_value(&mut moved, changed, bytes)?;
-                        builder.push_leaf(
-                            self,
-                            table,
-                            LeafEntry {
-                                key: changed.clone(),
-                                value,
-                            },
-                        )?;
-                    }
+                while let Some(change) = pending.next_if(|(changed, _)| **changed < *key) {
+                    self.push_change(&mut builder, &mut moved, table, change)?;
                 }
-                if let Some((changed, slot)) = pending.next_if(|(changed, _)| **changed == *key) {
-                    if let Some(bytes) = slot {
-                        let value = changed_value(&mut moved, changed, bytes)?;
-                        builder.push_leaf(
-                            self,
-                            table,
-                            LeafEntry {
-                                key: changed.clone(),
-                                value,
-                            },
-                        )?;
-                    }
-                    return Ok(());
+                if let Some(change) = pending.next_if(|(changed, _)| **changed == *key) {
+                    return self.push_change(&mut builder, &mut moved, table, change);
                 }
                 let key = Bytes::from(key);
                 let value = match value {
@@ -897,20 +876,31 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
                 Ok(())
             },
         )?;
-        for (changed, slot) in pending {
-            if let Some(bytes) = slot {
-                let value = changed_value(&mut moved, changed, bytes)?;
-                builder.push_leaf(
-                    self,
-                    table,
-                    LeafEntry {
-                        key: changed.clone(),
-                        value,
-                    },
-                )?;
-            }
+        for change in pending {
+            self.push_change(&mut builder, &mut moved, table, change)?;
         }
         builder.finish(self, table)
+    }
+
+    fn push_change(
+        &mut self,
+        builder: &mut Builder,
+        moved: &mut BTreeMap<Bytes, StoredValue>,
+        table: TableId,
+        (key, slot): &(Bytes, Slot),
+    ) -> Result<(), EngineError> {
+        let Some(bytes) = slot else {
+            return Ok(());
+        };
+        let value = changed_value(moved, key, bytes)?;
+        builder.push_leaf(
+            self,
+            table,
+            LeafEntry {
+                key: key.clone(),
+                value,
+            },
+        )
     }
 }
 
@@ -956,33 +946,17 @@ impl LongValue {
 // The long values of a table once `changes`, in key order, apply to the ones `stored` keeps, in key order: a changed key keeps its new value when that is long and loses the old one.
 fn long_values_after(stored: LongValues, changes: &[(Bytes, Slot)]) -> Vec<(Bytes, LongValue)> {
     let mut long = Vec::with_capacity(stored.len());
-    let mut changes = changes
-        .iter()
-        .map(|(key, slot)| {
-            let long = slot
-                .as_ref()
-                .filter(|bytes| bytes.len() > INLINE_VALUE)
-                .map(|bytes| LongValue::Changed(bytes.clone()));
-            (key, long)
-        })
-        .peekable();
-    for (key, blob) in stored {
-        while let Some((changed, value)) = changes.next_if(|(changed, _)| **changed < key) {
-            if let Some(value) = value {
-                long.push((changed.clone(), value));
-            }
+    let mut stored = stored.into_iter().peekable();
+    for (key, slot) in changes {
+        while let Some((kept, blob)) = stored.next_if(|(kept, _)| kept < key) {
+            long.push((kept, LongValue::Stored(blob)));
         }
-        match changes.next_if(|(changed, _)| **changed == key) {
-            Some((changed, Some(value))) => long.push((changed.clone(), value)),
-            Some((_, None)) => {}
-            None => long.push((key, LongValue::Stored(blob))),
+        stored.next_if(|(kept, _)| kept == key);
+        if let Some(bytes) = slot.as_ref().filter(|bytes| bytes.len() > INLINE_VALUE) {
+            long.push((key.clone(), LongValue::Changed(bytes.clone())));
         }
     }
-    for (changed, value) in changes {
-        if let Some(value) = value {
-            long.push((changed.clone(), value));
-        }
-    }
+    long.extend(stored.map(|(key, blob)| (key, LongValue::Stored(blob))));
     long
 }
 

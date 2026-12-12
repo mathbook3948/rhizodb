@@ -861,14 +861,9 @@ fn compacting_shrinks_the_file_to_its_live_data_and_keeps_every_entry() {
     engine.check().unwrap();
 }
 
-#[test]
-fn a_compaction_writes_the_commits_no_checkpoint_holds_with_the_tree() {
-    let fs = SimFs::new();
-    let options = EngineOptions {
-        checkpoint: CheckpointMode::Inline,
-        ..EngineOptions::default()
-    };
-    let engine = Engine::open(Arc::new(fs.clone()), NAME, options).unwrap();
+// ast-grep-ignore
+// Commits values on both sides of the inline limit and of a block, compacts them, and then overwrites, deletes, and adds values and a table that no checkpoint holds yet, returning every entry.
+fn commits_beside_a_compacted_tree(engine: &Engine<SimFs>) -> Vec<Entry> {
     let value = |item: u32, round: u8| {
         let length = [20, 1024, 1025, 5000][(item % 4) as usize];
         vec![round; length]
@@ -899,7 +894,18 @@ fn a_compaction_writes_the_commits_no_checkpoint_holds_with_the_tree() {
             .unwrap();
     }
     write.commit().unwrap();
-    let expected = everything(&engine).unwrap();
+    everything(engine).unwrap()
+}
+
+#[test]
+fn a_compaction_writes_the_commits_no_checkpoint_holds_with_the_tree() {
+    let fs = SimFs::new();
+    let options = EngineOptions {
+        checkpoint: CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, options).unwrap();
+    let expected = commits_beside_a_compacted_tree(&engine);
     engine.compact().unwrap();
     engine.check().unwrap();
     assert_eq!(everything(&engine).unwrap(), expected);
@@ -910,6 +916,64 @@ fn a_compaction_writes_the_commits_no_checkpoint_holds_with_the_tree() {
     let engine = Engine::open(Arc::new(crashed), NAME, EngineOptions::default()).unwrap();
     engine.check().unwrap();
     assert_eq!(everything(&engine).unwrap(), expected);
+}
+
+// ast-grep-ignore
+// The first copy of a compaction alone in the file writes commits that no checkpoint holds, so a crash at any step of either copy keeps them all, from the log until a header that holds them is durable.
+#[test]
+fn a_compaction_that_dies_while_it_writes_the_commits_with_its_copy_loses_none() {
+    let points = [
+        ("table-copied", 1),
+        ("table-copied", 2),
+        ("table-copied", 3),
+        ("header-written", 1),
+        ("compacted", 1),
+        ("header-written", 2),
+        ("compacted", 2),
+    ];
+    let crashes = [
+        Crash::DropUnsynced,
+        Crash::KeepUnsynced,
+        Crash::Reorder { seed: 1 },
+        Crash::Reorder { seed: 2 },
+    ];
+    for ((point, hit), crash) in points
+        .into_iter()
+        .flat_map(|point| crashes.map(|crash| (point, crash)))
+    {
+        let fs = SimFs::new();
+        let options = EngineOptions {
+            checkpoint: CheckpointMode::Inline,
+            ..EngineOptions::default()
+        };
+        let engine = Engine::open(Arc::new(fs.clone()), NAME, options).unwrap();
+        let expected = commits_beside_a_compacted_tree(&engine);
+        let crashed = Arc::new(Mutex::new(None));
+        let dying = (fs.clone(), Arc::clone(&crashed));
+        crash_point::die_at(Some((
+            point,
+            hit,
+            Box::new(move || {
+                let (fs, crashed) = dying;
+                *crashed.lock().unwrap() = Some(fs.crash(crash));
+                fs.fail_after(0, crate::engine::sim_fs::Failure::FromThenOn);
+            }),
+        )));
+        let compacted = engine.compact();
+        crash_point::die_at(None);
+        let crashed = crashed.lock().unwrap().take();
+        let crashed = crashed.unwrap_or_else(|| {
+            panic!("the compaction never reached {point} at hit {hit}: {compacted:?}")
+        });
+        drop(engine);
+        let engine = Engine::open(Arc::new(crashed), NAME, EngineOptions::default()).unwrap();
+        engine.check().unwrap();
+        assert_eq!(
+            everything(&engine).unwrap(),
+            expected,
+            "a compaction that died at {point}, hit {hit}, in a crash {crash:?}, lost a commit"
+        );
+    }
 }
 
 #[test]
