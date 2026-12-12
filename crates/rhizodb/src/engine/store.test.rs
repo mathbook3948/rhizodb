@@ -862,6 +862,57 @@ fn compacting_shrinks_the_file_to_its_live_data_and_keeps_every_entry() {
 }
 
 #[test]
+fn a_compaction_writes_the_commits_no_checkpoint_holds_with_the_tree() {
+    let fs = SimFs::new();
+    let options = EngineOptions {
+        checkpoint: CheckpointMode::Inline,
+        ..EngineOptions::default()
+    };
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, options).unwrap();
+    let value = |item: u32, round: u8| {
+        let length = [20, 1024, 1025, 5000][(item % 4) as usize];
+        vec![round; length]
+    };
+    let mut write = engine.begin_write().unwrap();
+    for item in 0..400u32 {
+        write
+            .put(Table::Nodes, &item.to_be_bytes(), &value(item, 1))
+            .unwrap();
+    }
+    write.commit().unwrap();
+    engine.compact().unwrap();
+    let mut write = engine.begin_write().unwrap();
+    for item in (0..400u32).step_by(3) {
+        write
+            .put(Table::Nodes, &item.to_be_bytes(), &value(item + 1, 2))
+            .unwrap();
+    }
+    for item in (1..400u32).step_by(5) {
+        write.delete(Table::Nodes, &item.to_be_bytes()).unwrap();
+    }
+    for item in 400..450u32 {
+        write
+            .put(Table::Nodes, &item.to_be_bytes(), &value(item, 3))
+            .unwrap();
+        write
+            .put(Table::Relationships, &item.to_be_bytes(), &value(item, 4))
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let expected = everything(&engine).unwrap();
+    engine.compact().unwrap();
+    engine.check().unwrap();
+    assert_eq!(everything(&engine).unwrap(), expected);
+    engine.compact().unwrap();
+    assert_eq!(everything(&engine).unwrap(), expected);
+    let crashed = fs.crash(Crash::DropUnsynced);
+    drop(engine);
+    let engine = Engine::open(Arc::new(crashed), NAME, EngineOptions::default()).unwrap();
+    engine.check().unwrap();
+    assert_eq!(everything(&engine).unwrap(), expected);
+}
+
+#[test]
 fn a_reader_holding_an_old_snapshot_through_a_compaction_reads_it_whole() {
     let fs = SimFs::new();
     let engine = Engine::open(Arc::new(fs.clone()), NAME, tiny(CheckpointMode::Inline)).unwrap();
