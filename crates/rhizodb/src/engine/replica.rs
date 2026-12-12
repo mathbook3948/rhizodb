@@ -554,12 +554,13 @@ impl<F: FileSystem + 'static> Engine<F> {
         Ok(peers
             .into_iter()
             .map(|(peer, lsn)| {
-                let bytes = if oldest > lsn + 1 {
+                let next = lsn.saturating_add(1);
+                let bytes = if oldest > next {
                     0
                 } else {
                     releasable
                         .iter()
-                        .filter(|(next_first, _)| *next_first > lsn + 1)
+                        .filter(|(next_first, _)| *next_first > next)
                         .map(|(_, bytes)| bytes)
                         .sum()
                 };

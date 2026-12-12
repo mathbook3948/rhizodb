@@ -870,10 +870,9 @@ fn the_peers_a_writer_keeps_log_for_are_listed_until_forgotten_and_survive_a_reo
 #[test]
 fn a_peer_behind_a_checkpoint_counts_the_log_it_keeps_and_forgetting_it_gives_that_log_back() {
     let dir = tempfile::tempdir().unwrap();
-    let db = OpenOptions::new()
-        .checkpoint_log_bytes(1 << 20)
-        .open(dir.path().join("graph.rhizodb"))
-        .unwrap();
+    let path = dir.path().join("graph.rhizodb");
+    let options = OpenOptions::new().checkpoint_log_bytes(1 << 20);
+    let db = options.open(&path).unwrap();
     db.acknowledge(b"behind", &db.position()).unwrap();
     let mut parameters = Parameters::new();
     parameters.insert("text", "x".repeat(64 << 10));
@@ -898,6 +897,11 @@ fn a_peer_behind_a_checkpoint_counts_the_log_it_keeps_and_forgetting_it_gives_th
         (2 << 20..before).contains(&behind),
         "the peer behind keeps {behind} bytes of the {before} the log takes"
     );
+    drop(db);
+    let read_only = OpenOptions::new().read_only(true).open(&path).unwrap();
+    assert_eq!(read_only.peers().unwrap(), peers);
+    drop(read_only);
+    let db = options.open(&path).unwrap();
     db.forget_peer(b"behind").unwrap();
     db.compact().unwrap();
     let after = db.stats().unwrap().wal_bytes;
