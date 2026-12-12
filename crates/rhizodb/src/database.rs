@@ -417,7 +417,9 @@ impl OpenOptions {
     /// writer of the snapshot's history as any install does. A snapshot of an older term comes
     /// from a writer that a later one replaced, so a host forces it only to roll a node back to
     /// that writer on purpose, forces another database only to reuse the file for it, and
-    /// forces a damaged database to resync it from the snapshot.
+    /// forces a damaged database to resync it from the snapshot. The node no longer remembers
+    /// the newer terms it had seen, so a host that later promotes it picks a term higher than
+    /// any writer has used.
     pub fn force_install(mut self, force: bool) -> Self {
         self.force_install = force;
         self

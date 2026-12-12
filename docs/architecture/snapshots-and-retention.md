@@ -34,6 +34,7 @@ A replica starts from a copy of the database file and then follows the log from 
 - An installed database removes the old log's segments as it opens, since its header is clean.
 - The installed image's header names a replica with a fresh incarnation, keeps the checkpoint's chain hash, and records as the highest term seen the snapshot's, so after any install the changes of a writer older than the snapshot are fenced.
 - A forced install keeps no term of the database it replaces, so a node rolled back to an older writer, or a file reused for another database, follows the writer of the snapshot's history.
+- A node rolled back by a forced install no longer remembers the newer terms it had seen, so the host promotes it only with a term higher than any writer has used.
 - Install refuses a snapshot whose newest term is older than the term the replaced database has seen, unless the host forces it.
 - Install refuses, as corrupt data, to replace a database that holds data but whose history of terms cannot be read, or whose log after the last checkpoint is damaged anywhere recovery would refuse it, unless the host forces it, so a damaged file never lets an older snapshot pass and a forced install resyncs it.
 - A torn tail of the replaced database's last log segment counts as no record, as recovery drops it.
