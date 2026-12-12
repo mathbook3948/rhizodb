@@ -45,9 +45,11 @@ use super::plan::PatternPart;
 use super::plan::Program;
 use super::plan::Projection;
 use super::plan::ReadClause;
+use super::reap::Reaping;
 use super::regex::Patterns;
 use super::relationship_scan::Partial;
 use super::relationship_scan::Prepared;
+use super::rows::Rows;
 use super::scan::row_at_a_time;
 use super::stop::Stop;
 use super::update::Graveyard;
@@ -263,7 +265,7 @@ where
 fn forgetting<'q, T: ReadTransaction>(
     env: &Env<'_, T>,
     read: Split<'q, '_>,
-) -> Option<(Vec<Row>, usize)>
+) -> Option<(Rows, usize)>
 where
     GraphTx<T>: Sync,
 {
@@ -332,7 +334,10 @@ where
     pool.in_place_scope(|scope| {
         let work = &work;
         for _ in 0..helpers.threads.min(pieces - 1) {
-            scope.spawn(move |_| work());
+            scope.spawn(move |_| {
+                let _reaping = Reaping::new();
+                work();
+            });
         }
         work();
     });
@@ -368,7 +373,7 @@ enum Job<'q> {
 
 enum Part<'q> {
     Groups(Groups<'q>),
-    Rows(Vec<Row>, usize),
+    Rows(Rows, usize),
 }
 
 enum Source {
@@ -615,7 +620,7 @@ fn per_morsel<T: ReadTransaction>(env: &Env<'_, T>, projection: &Projection) -> 
 }
 
 impl<'q> Split<'q, '_> {
-    fn run<T: ReadTransaction>(self, env: &Env<'_, T>) -> Option<(Vec<Row>, usize)>
+    fn run<T: ReadTransaction>(self, env: &Env<'_, T>) -> Option<(Rows, usize)>
     where
         GraphTx<T>: Sync,
     {
@@ -737,6 +742,7 @@ impl<'q> Split<'q, '_> {
             let (work, helped) = (&work, &helped);
             for _ in 0..helpers {
                 scope.spawn(move |_| {
+                    let _reaping = Reaping::new();
                     let done = work(usize::MAX);
                     helped
                         .lock()
@@ -786,11 +792,12 @@ impl<'q> Split<'q, '_> {
                 } => Ok(Part::Groups(
                     worker.match_groups(found, keys, aggregates, rows)?,
                 )),
-                Items::Plain(_) => Ok(Part::Rows(Vec::new(), 0)),
+                Items::Plain(_) => Ok(Part::Rows(Rows::new(), 0)),
             },
             Job::Rows { next, .. } => {
                 let clauses: Vec<&ReadClause> = std::iter::once(self.clause).chain(next).collect();
-                let (rows, applied) = worker.read_clauses(&clauses, rows.to_vec())?;
+                let (rows, applied) =
+                    worker.read_clauses(&clauses, rows.iter().cloned().collect())?;
                 Ok(Part::Rows(rows, applied))
             }
         }
@@ -800,7 +807,7 @@ impl<'q> Split<'q, '_> {
         &self,
         env: &Env<'_, T>,
         parts: Vec<Part<'q>>,
-    ) -> Result<Option<(Vec<Row>, usize)>, Error> {
+    ) -> Result<Option<(Rows, usize)>, Error> {
         match &self.job {
             Job::Groups { projection, .. } => {
                 let Items::Aggregate {
@@ -822,7 +829,7 @@ impl<'q> Split<'q, '_> {
                 Ok(Some((env.arrange(projection, rows)?, 2)))
             }
             Job::Rows { projection, .. } => {
-                let mut rows = Vec::new();
+                let mut rows = Rows::new();
                 let mut applied = None;
                 for part in parts {
                     let Part::Rows(part, part_applied) = part else {

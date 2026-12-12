@@ -30,7 +30,8 @@ impl Stop {
     /// stable sort gives without paying for stability within a run. Runs of up to twice
     /// `RUN` items sort unchecked, then each merge pass places every item once and counts it as
     /// a step of work against `left`, as [`Stop::walk`] does, so a query stops within a few
-    /// thousand steps while it sorts, and a stopped sort leaves `items` in some order.
+    /// thousand steps while it sorts, and a stopped sort may leave `items` in any state, with some
+    /// items twice and others gone, since every caller discards them on that error.
     pub(crate) fn sort_by<T: Copy>(
         &self,
         left: &Cell<u32>,

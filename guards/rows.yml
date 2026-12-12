@@ -1,0 +1,12 @@
+id: held-rows-are-rows
+language: rust
+severity: error
+message: Hold rows in `Rows`, which hands them to the reaper when a query stops, not in a plain vector.
+files:
+  - crates/rhizodb/src/query/**/*.rs
+ignores:
+  - crates/rhizodb/src/query/rows.rs
+  - crates/rhizodb/src/query/**/*.test.rs
+rule:
+  kind: generic_type
+  regex: ^Vec<\s*(Row|Vec<\s*Datum\s*>)\s*>$

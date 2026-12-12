@@ -12,6 +12,7 @@ use crate::procedure::ValueType;
 use crate::storage::ReadTransaction;
 
 use super::datum::Datum;
+use super::rows::Rows;
 
 /// The namespace whose procedures the engine provides. A host cannot register a procedure in it.
 pub(crate) const RESERVED_NAMESPACE: &str = "db";
@@ -99,15 +100,15 @@ impl Builtin {
         self,
         tx: &GraphTx<T>,
         args: &[Datum],
-    ) -> Result<Vec<Vec<Datum>>, Error> {
+    ) -> Result<Rows, Error> {
         if args.iter().any(Datum::is_null) {
-            return Ok(Vec::new());
+            return Ok(Rows::new());
         }
         let [index, query, Datum::Integer(limit)] = args else {
-            return Ok(Vec::new());
+            return Ok(Rows::new());
         };
         let Some(index) = index.text() else {
-            return Ok(Vec::new());
+            return Ok(Rows::new());
         };
         let name = &self.signature().name;
         let limit = usize::try_from(*limit).map_err(|_| {
@@ -140,7 +141,7 @@ impl Builtin {
                     })?;
                 tx.vector_search(index, element, &vector, limit)?
             }
-            _ => return Ok(Vec::new()),
+            _ => return Ok(Rows::new()),
         };
         found
             .into_iter()

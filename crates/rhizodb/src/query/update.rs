@@ -53,6 +53,7 @@ use super::plan::SetAction;
 use super::plan::Slot;
 use super::plan::UpdateClause;
 use super::regex::Patterns;
+use super::rows::Rows;
 
 /// What a query deleted. The records are kept so the query can still return them, and the
 /// deleted nodes are checked for relationships left behind once the query has run.
@@ -93,11 +94,7 @@ pub(crate) struct Writer<'a, W> {
 impl<W: WriteTransaction> Writer<'_, W> {
     /// Applies one updating clause to every row, in row order. Later rows see earlier rows' writes.
     /// The clause and each row it walks count as steps of work.
-    pub(crate) fn apply(
-        &mut self,
-        clause: &UpdateClause,
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
+    pub(crate) fn apply(&mut self, clause: &UpdateClause, rows: Rows) -> Result<Rows, Error> {
         self.step_once()?;
         match clause {
             UpdateClause::Create(parts) => {
@@ -111,7 +108,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(rows)
             }
             UpdateClause::Merge(merge) => {
-                let mut out = Vec::new();
+                let mut out = Rows::new();
                 self.each(rows, |writer, row| writer.merge(merge, row, &mut out))?;
                 Ok(out)
             }
@@ -156,11 +153,11 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 )
             }
             UpdateClause::CallSubquery(call) => {
-                let mut out = Vec::new();
+                let mut out = Rows::new();
                 self.each(rows, |writer, row| {
                     let mut parts = Vec::new();
                     for branch in &call.branches {
-                        let inner = writer.run(&branch.clauses, vec![row.clone()])?;
+                        let inner = writer.run(&branch.clauses, Rows::one(row.clone()))?;
                         parts.push(branch_rows(
                             branch,
                             inner,
@@ -201,11 +198,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
 
     /// Applies the first of `clauses`, with the one after it when a read can fuse the two, and
     /// says how many it applied.
-    pub(crate) fn step(
-        &mut self,
-        clauses: &[Clause],
-        rows: Vec<Row>,
-    ) -> Result<(Vec<Row>, usize), Error> {
+    pub(crate) fn step(&mut self, clauses: &[Clause], rows: Rows) -> Result<(Rows, usize), Error> {
         if let Some(applied) = self.create_from_lookups(clauses, &rows)? {
             return Ok(applied);
         }
@@ -232,7 +225,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         &mut self,
         clauses: &[Clause],
         rows: &[Row],
-    ) -> Result<Option<(Vec<Row>, usize)>, Error> {
+    ) -> Result<Option<(Rows, usize)>, Error> {
         let Some(Clause::Read(ReadClause::Unwind { expr, slot })) = clauses.first() else {
             return Ok(None);
         };
@@ -257,7 +250,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             return Ok(None);
         };
         let later_clauses_read_rows = clauses.len() > applied;
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         let mut row = Row::new();
         let mut source = None;
         self.each(0..found.len(), |writer, at| {
@@ -277,7 +270,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(Some((out, applied)))
     }
 
-    fn run(&mut self, clauses: &[Clause], mut rows: Vec<Row>) -> Result<Vec<Row>, Error> {
+    fn run(&mut self, clauses: &[Clause], mut rows: Rows) -> Result<Rows, Error> {
         let mut clauses = clauses;
         while !clauses.is_empty() {
             let (next, applied) = self.step(clauses, rows)?;
@@ -491,7 +484,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(())
     }
 
-    fn merge(&mut self, merge: &MergeClause, row: Row, out: &mut Vec<Row>) -> Result<(), Error> {
+    fn merge(&mut self, merge: &MergeClause, row: Row, out: &mut Rows) -> Result<(), Error> {
         let mut matches = Vec::new();
         self.env().match_patterns(
             std::slice::from_ref(&merge.pattern),

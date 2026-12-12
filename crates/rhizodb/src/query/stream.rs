@@ -38,6 +38,7 @@ use super::plan::Projection;
 use super::plan::ReadClause;
 use super::plan::Slot;
 use super::plan::UpdateClause;
+use super::rows::Rows;
 use super::scan::Input;
 use super::scan::ScanRows;
 use super::seek;
@@ -177,7 +178,7 @@ impl Sorted {
         order_by: &[(Expr, SortDirection)],
         stop: &Stop,
         left: &Cell<u32>,
-    ) -> Result<Vec<Row>, Error> {
+    ) -> Result<Rows, Error> {
         if let Some(error) = self.failed.take() {
             return Err(error);
         }
@@ -190,7 +191,7 @@ impl Sorted {
             #[inline(always)]
             |a, b| compare(order_by, &rows, slots, *a, *b),
         )?;
-        let mut sorted = Vec::with_capacity(ranks.len());
+        let mut sorted = Rows::with_capacity(ranks.len());
         for held in stop.walk(left, &ranks) {
             sorted.push(rows.take(held?.row).take(slots).collect());
         }
@@ -231,7 +232,7 @@ struct Stream<'s, 'e, T: ReadTransaction> {
 /// subquery gave, or the rows a stage that may give many for one row gives for it.
 pub(crate) enum Cursor<'s, 'e, T: ReadTransaction> {
     Input(std::slice::Iter<'s, Row>),
-    Held(std::vec::IntoIter<Row>),
+    Held(super::rows::Taken),
     Scan(ScanRows<'s, 'e, T>),
     Match(RowMatches<'s, 'e, T>),
     Unwind(Unwound),
@@ -378,9 +379,9 @@ impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn stream_clauses(
         &self,
         clauses: &[&ReadClause],
-        rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
-        let mut out = Vec::new();
+        rows: Rows,
+    ) -> Result<Rows, Error> {
+        let mut out = Rows::new();
         match self.each_row(clauses, &rows, &mut |row, _| {
             out.push(row);
             Ok(true)
@@ -391,11 +392,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     /// Applies `clauses` one at a time, each to every row.
-    pub(crate) fn in_turn(
-        &self,
-        clauses: &[&ReadClause],
-        mut rows: Vec<Row>,
-    ) -> Result<Vec<Row>, Error> {
+    pub(crate) fn in_turn(&self, clauses: &[&ReadClause], mut rows: Rows) -> Result<Rows, Error> {
         for clause in clauses {
             rows = self.read_clause(clause, rows)?;
         }
@@ -591,7 +588,7 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
 
     /// The rows stage `at` gives once its input ends, when it holds them until then.
     #[inline(never)]
-    pub(crate) fn held(&mut self, at: usize) -> Result<Option<Vec<Row>>, Error> {
+    pub(crate) fn held(&mut self, at: usize) -> Result<Option<Rows>, Error> {
         let env = self.env;
         let stage = &mut self.stages[at];
         let ReadClause::Project(projection) = stage.clause else {
@@ -739,7 +736,7 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
         call: &CallSubquery<ReadClause>,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        let mut out = Vec::new();
+        let mut out = Rows::new();
         self.env.subquery_row(call, row.into_owned(), &mut out)?;
         Ok(self.open(at, Cursor::Held(out.into_iter())))
     }

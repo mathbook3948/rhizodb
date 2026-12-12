@@ -10,6 +10,7 @@ use crate::error::ErrorKind;
 use crate::storage::ReadTransaction;
 
 use super::eval::Env;
+use super::reap;
 
 const STEPS: u32 = 4096;
 
@@ -60,11 +61,13 @@ impl Stop {
         if let Some(epochs) = &self.epochs
             && epochs.load(Ordering::Relaxed) != self.epoch
         {
+            reap::begin();
             return Err(interrupted());
         }
         if let Some((deadline, time)) = self.deadline
             && Instant::now() >= deadline
         {
+            reap::begin();
             return Err(Error::new(
                 ErrorKind::QueryTimedOut,
                 format!("the query ran longer than its limit of {time:?}"),
@@ -81,6 +84,7 @@ impl Stop {
         if let Some(hook) = &self.hook
             && hook_stops(hook, i64::from(steps))
         {
+            reap::begin();
             return Err(interrupted());
         }
         match left.get().checked_sub(steps) {
