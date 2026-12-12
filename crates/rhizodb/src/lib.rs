@@ -28,6 +28,7 @@ static TEST_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 pub use database::Database;
 pub use database::DatabaseStats;
 pub use database::OpenOptions;
+pub use database::Peer;
 pub use error::Error;
 pub use error::ErrorKind;
 pub use gql::error::SyntaxErrorKind;

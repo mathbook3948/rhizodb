@@ -740,6 +740,21 @@ pub struct DatabaseStats {
     pub held_bytes: u64,
 }
 
+/// A peer that the database keeps write-ahead log for, from [`Database::peers`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Peer {
+    /// The name [`Database::acknowledge`] recorded the peer by.
+    pub name: Vec<u8>,
+    /// The [`Position::lsn`] the peer last acknowledged, after which the log is kept for it.
+    pub acknowledged_lsn: u64,
+    /// The bytes of log this peer still needs beyond what recovery needs, which count toward
+    /// [`OpenOptions::max_retained_bytes`]. Peers share the log they both need, so the bytes of
+    /// several peers do not add up. A peer that is caught up with the last checkpoint keeps
+    /// none, and so does one whose next change the log no longer holds.
+    pub retained_bytes: u64,
+}
+
 /// An embedded graph database. Share one `Database` across threads: reads run concurrently, and
 /// writing queries run one at a time.
 #[derive(Debug)]
@@ -1117,6 +1132,41 @@ impl Database {
             .writable("forget a peer")
             .map_err(StorageError::from)?;
         Ok(storage.forget(peer))
+    }
+
+    /// Lists the peers that the database keeps write-ahead log for, by name, as
+    /// [`Database::acknowledge`] recorded them and [`Database::forget_peer`] leaves them, so a
+    /// host can find a peer it lost track of, see which peer holds the log, and forget one that
+    /// is gone. In a multi-process session it lists the peers of every process, and on a
+    /// database opened read-only the peers its file recorded.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    ///
+    /// let db = Database::in_memory()?;
+    /// db.acknowledge(b"replica-1", &db.position())?;
+    ///
+    /// let peers = db.peers()?;
+    /// assert_eq!(peers.len(), 1);
+    /// assert_eq!(peers[0].name, b"replica-1");
+    /// assert_eq!(peers[0].acknowledged_lsn, db.position().lsn());
+    /// assert_eq!(peers[0].retained_bytes, 0);
+    ///
+    /// db.forget_peer(b"replica-1")?;
+    /// assert!(db.peers()?.is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn peers(&self) -> Result<Vec<Peer>, Error> {
+        self.graph.catch_up()?;
+        let peers = self.graph.storage().peers().map_err(StorageError::from)?;
+        Ok(peers
+            .into_iter()
+            .map(|(name, acknowledged_lsn, retained_bytes)| Peer {
+                name,
+                acknowledged_lsn,
+                retained_bytes,
+            })
+            .collect())
     }
 
     /// Writes every index definition, node, and relationship of the committed database to `out`

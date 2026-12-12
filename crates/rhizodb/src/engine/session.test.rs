@@ -2076,6 +2076,28 @@ fn a_peer_one_process_acknowledges_keeps_the_log_from_the_checkpoints_of_every_p
 }
 
 #[test]
+fn every_process_lists_the_peers_another_acknowledged_with_the_log_kept_for_them() {
+    let fs = SimFs::new();
+    let first = writer(&fs, churning()).unwrap();
+    let second = writer(&fs, churning()).unwrap();
+    first.acknowledge(b"peer", 0).unwrap();
+    for round in 1..30 {
+        put_round(&first, round, 64);
+    }
+    first.checkpoint().unwrap();
+    second.catch_up().unwrap();
+    let listed = second.peers().unwrap();
+    assert_eq!(listed, first.peers().unwrap());
+    let [(peer, lsn, bytes)] = listed.as_slice() else {
+        panic!("the other process lists {listed:?}");
+    };
+    assert_eq!((peer.as_slice(), *lsn), (&b"peer"[..], 0));
+    assert!(*bytes > 0, "a peer behind a checkpoint keeps no log");
+    assert!(second.forget(b"peer"));
+    assert!(first.peers().unwrap().is_empty());
+}
+
+#[test]
 fn a_peer_one_process_acknowledges_survives_a_change_another_process_makes_from_an_older_table() {
     let fs = SimFs::new();
     let first = writer(&fs, roomy()).unwrap();

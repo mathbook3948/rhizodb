@@ -834,3 +834,80 @@ fn a_delta_another_writer_added_survives_a_write_after_handover() {
     );
     a.check().unwrap();
 }
+
+#[test]
+fn the_peers_a_writer_keeps_log_for_are_listed_until_forgotten_and_survive_a_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.rhizodb");
+    let db = Database::open(&path).unwrap();
+    db.execute("INSERT (:A)", &Parameters::new()).unwrap();
+    let first = db.position();
+    db.execute("INSERT (:A)", &Parameters::new()).unwrap();
+    db.acknowledge(b"b", &db.position()).unwrap();
+    db.acknowledge(b"a", &first).unwrap();
+    db.acknowledge(b"gone", &first).unwrap();
+    assert!(db.forget_peer(b"gone").unwrap());
+    let listed = |db: &Database| -> Vec<(Vec<u8>, u64)> {
+        db.peers()
+            .unwrap()
+            .into_iter()
+            .map(|peer| (peer.name, peer.acknowledged_lsn))
+            .collect()
+    };
+    let expected = vec![
+        (b"a".to_vec(), first.lsn()),
+        (b"b".to_vec(), db.position().lsn()),
+    ];
+    assert_eq!(listed(&db), expected);
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    assert_eq!(listed(&reopened), expected);
+    drop(reopened);
+    let read_only = OpenOptions::new().read_only(true).open(&path).unwrap();
+    assert_eq!(listed(&read_only), expected);
+}
+
+#[test]
+fn a_peer_behind_a_checkpoint_counts_the_log_it_keeps_and_forgetting_it_gives_that_log_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.rhizodb");
+    let options = OpenOptions::new().checkpoint_log_bytes(1 << 20);
+    let db = options.open(&path).unwrap();
+    db.acknowledge(b"behind", &db.position()).unwrap();
+    let mut parameters = Parameters::new();
+    parameters.insert("text", "x".repeat(64 << 10));
+    for _ in 0..48 {
+        db.execute("INSERT (:A {text: $text})", &parameters)
+            .unwrap();
+    }
+    db.acknowledge(b"current", &db.position()).unwrap();
+    db.compact().unwrap();
+    let peers = db.peers().unwrap();
+    let kept = |name: &[u8]| {
+        peers
+            .iter()
+            .find(|peer| peer.name == name)
+            .unwrap()
+            .retained_bytes
+    };
+    assert_eq!(kept(b"current"), 0);
+    let behind = kept(b"behind");
+    let before = db.stats().unwrap().wal_bytes;
+    assert!(
+        (2 << 20..before).contains(&behind),
+        "the peer behind keeps {behind} bytes of the {before} the log takes"
+    );
+    drop(db);
+    let read_only = OpenOptions::new().read_only(true).open(&path).unwrap();
+    assert_eq!(read_only.peers().unwrap(), peers);
+    drop(read_only);
+    let db = options.open(&path).unwrap();
+    db.forget_peer(b"behind").unwrap();
+    db.compact().unwrap();
+    let after = db.stats().unwrap().wal_bytes;
+    assert_eq!(
+        before - after,
+        behind,
+        "forgetting the peer took the log from {before} to {after} bytes"
+    );
+}
