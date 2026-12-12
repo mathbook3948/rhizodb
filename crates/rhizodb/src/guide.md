@@ -227,6 +227,10 @@ its schema commits the indexes and its first data in one commit.
   `CALL db.index.vector.queryNodes(name, vector, limit)` or `queryRelationships`. Vector search
   is exact and reads every vector of the index on each query.
 
+[`Database::indexes`] lists every index with its kind, target, properties, and settings, so a
+host that sets up its schema on startup sees what already exists. Queries list them with
+`CALL db.indexes()`.
+
 ```
 use rhizodb::Database;
 use rhizodb::IndexTarget;
@@ -251,6 +255,7 @@ let nearest = db.execute(
     &Parameters::new(),
 )?;
 assert_eq!(nearest.rows(), [vec![rhizodb::Value::String("Ada".to_owned())]]);
+assert_eq!(db.indexes()?.len(), 2);
 assert!(db.drop_index("faces")?);
 # Ok::<(), rhizodb::Error>(())
 ```

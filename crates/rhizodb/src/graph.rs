@@ -67,6 +67,8 @@ pub(crate) use ids::Token;
 pub(crate) use ids::TokenKind;
 pub(crate) use index::ElementKind;
 pub(crate) use index::IndexDefinition;
+pub use index::IndexDetails;
+pub use index::IndexInfo;
 pub(crate) use index::IndexKind;
 pub use index::IndexTarget;
 pub(crate) use index::Target;

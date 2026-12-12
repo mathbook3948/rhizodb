@@ -5,6 +5,9 @@ use crate::error::ErrorKind;
 use crate::graph::ElementKind;
 use crate::graph::GraphError;
 use crate::graph::GraphTx;
+use crate::graph::IndexDetails;
+use crate::graph::IndexInfo;
+use crate::graph::IndexTarget;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::procedure::Signature;
@@ -21,6 +24,13 @@ pub(crate) const RESERVED_NAMESPACE: &str = "db";
 /// transaction that calls it, including that transaction's own writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Builtin {
+    Indexes,
+    Search(Search),
+}
+
+/// A built-in procedure that searches one index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Search {
     KeywordNodes,
     KeywordRelationships,
     VectorNodes,
@@ -41,6 +51,22 @@ fn signature(name: &str, query: (&str, ValueType), element: &str) -> Signature {
         outputs: vec![element.to_owned(), "score".to_owned()],
     }
 }
+
+static INDEXES: LazyLock<Signature> = LazyLock::new(|| Signature {
+    name: "db.indexes".to_owned(),
+    parameters: Vec::new(),
+    outputs: [
+        "name",
+        "kind",
+        "label",
+        "relationshipType",
+        "properties",
+        "dimension",
+        "metric",
+    ]
+    .map(str::to_owned)
+    .to_vec(),
+});
 
 static KEYWORD_NODES: LazyLock<Signature> =
     LazyLock::new(|| signature("db.index.keyword.queryNodes", KEYWORD, "node"));
@@ -65,11 +91,12 @@ pub(crate) fn is_reserved(name: &str) -> bool {
 }
 
 impl Builtin {
-    const ALL: [Builtin; 4] = [
-        Builtin::KeywordNodes,
-        Builtin::KeywordRelationships,
-        Builtin::VectorNodes,
-        Builtin::VectorRelationships,
+    const ALL: [Builtin; 5] = [
+        Builtin::Indexes,
+        Builtin::Search(Search::KeywordNodes),
+        Builtin::Search(Search::KeywordRelationships),
+        Builtin::Search(Search::VectorNodes),
+        Builtin::Search(Search::VectorRelationships),
     ];
 
     pub(crate) fn named(name: &str) -> Option<Self> {
@@ -80,11 +107,69 @@ impl Builtin {
 
     pub(crate) fn signature(self) -> &'static Signature {
         match self {
-            Self::KeywordNodes => &KEYWORD_NODES,
-            Self::KeywordRelationships => &KEYWORD_RELATIONSHIPS,
-            Self::VectorNodes => &VECTOR_NODES,
-            Self::VectorRelationships => &VECTOR_RELATIONSHIPS,
+            Self::Indexes => &INDEXES,
+            Self::Search(Search::KeywordNodes) => &KEYWORD_NODES,
+            Self::Search(Search::KeywordRelationships) => &KEYWORD_RELATIONSHIPS,
+            Self::Search(Search::VectorNodes) => &VECTOR_NODES,
+            Self::Search(Search::VectorRelationships) => &VECTOR_RELATIONSHIPS,
         }
+    }
+
+    /// Runs the procedure on arguments that already match its parameters. A null argument to a
+    /// search gives no rows.
+    pub(crate) fn call<T: ReadTransaction>(
+        self,
+        tx: &GraphTx<T>,
+        args: &[Datum],
+    ) -> Result<Rows, Error> {
+        match self {
+            Self::Indexes => Ok(tx.index_infos()?.iter().map(index_row).collect()),
+            Self::Search(search) => search.call(tx, args),
+        }
+    }
+}
+
+fn index_row(index: &IndexInfo) -> Vec<Datum> {
+    let text = |text: &str| Datum::string(text.to_owned());
+    let (label, relationship_type) = match index.target() {
+        IndexTarget::Label(label) => (text(label), Datum::Null),
+        IndexTarget::RelationshipType(rel_type) => (Datum::Null, text(rel_type)),
+    };
+    let (kind, properties, dimension, metric) = match index.details() {
+        IndexDetails::Keyword { properties } => {
+            ("keyword", &properties[..], Datum::Null, Datum::Null)
+        }
+        IndexDetails::Vector {
+            property,
+            dimension,
+            metric,
+        } => (
+            "vector",
+            std::slice::from_ref(property),
+            Datum::Integer(*dimension as i64),
+            text(metric.name()),
+        ),
+        IndexDetails::Property { property } => (
+            "property",
+            std::slice::from_ref(property),
+            Datum::Null,
+            Datum::Null,
+        ),
+    };
+    vec![
+        text(index.name()),
+        text(kind),
+        label,
+        relationship_type,
+        Datum::list(properties.iter().map(|property| text(property)).collect()),
+        dimension,
+        metric,
+    ]
+}
+
+impl Search {
+    fn signature(self) -> &'static Signature {
+        Builtin::Search(self).signature()
     }
 
     fn element(self) -> ElementKind {
@@ -94,13 +179,7 @@ impl Builtin {
         }
     }
 
-    /// Runs the procedure on arguments that already match its parameters. A null argument gives
-    /// no rows.
-    pub(crate) fn call<T: ReadTransaction>(
-        self,
-        tx: &GraphTx<T>,
-        args: &[Datum],
-    ) -> Result<Rows, Error> {
+    fn call<T: ReadTransaction>(self, tx: &GraphTx<T>, args: &[Datum]) -> Result<Rows, Error> {
         if args.iter().any(Datum::is_null) {
             return Ok(Rows::new());
         }

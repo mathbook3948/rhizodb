@@ -25,6 +25,10 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - The database keeps the committed index definitions in memory, and a commit that changes them replaces that copy once its storage commit returns.
 - A commit that changes the index definitions holds no lock that reads wait for, and a transaction that begins while it runs reads the definitions from its own snapshot.
 - Dropping an index that does not exist succeeds and reports that nothing was dropped.
+- `Database::indexes` lists every committed index in byte order of name, with its kind, its label or relationship type, its properties, and the settings of its kind.
+- A listed index keeps its fields behind accessors, and its kind is a non-exhaustive enum whose variants are non-exhaustive, so a later kind or setting adds to the API instead of breaking it.
+- A keyword index lists its properties once each, in byte order.
+- Queries list the indexes their transaction sees with the built-in procedure `db.indexes()`, which yields `name`, `kind`, `label`, `relationshipType`, `properties`, `dimension`, and `metric`, with null for the target and settings an index does not have, and spells the metric as dumps do.
 - Each index has an internal ID that keys its entries, so a dropped index's name can be reused at once.
 - Queries search an index over a label with the built-in procedures `db.index.keyword.queryNodes(index, query, limit)` and `db.index.vector.queryNodes(index, vector, limit)`.
 - Queries search an index over a relationship type with `db.index.keyword.queryRelationships` and `db.index.vector.queryRelationships`, which take the same arguments.
