@@ -38,7 +38,8 @@ A replica starts from a copy of the database file and then follows the log from 
 - Install refuses a snapshot whose newest term is older than the term the replaced database has seen, unless the host forces it.
 - Install refuses, as corrupt data, to replace a database that holds data but whose history of terms cannot be read, or whose log after the last checkpoint is damaged anywhere recovery would refuse it, unless the host forces it, so a damaged file never lets an older snapshot pass and a forced install resyncs it.
 - A torn tail of the replaced database's last log segment counts as no record, as recovery drops it.
-- Install refuses a snapshot that names a file longer than every extent its header counts could reach, before it sizes the staging file.
+- Install refuses a snapshot that names a file ending past the extent of its last live block and past every open extent its header names, before it sizes the staging file.
+- No export names a longer file, since every checkpoint drops the sealed extents left with no live block, and the count of extents bounds no slot, since a compaction may write its first copy from a slot past every extent counted so far.
 - Install refuses to replace a database that holds the changes of another database than the snapshot's, unless the host forces it, and a database whose last checkpoint holds no change counts as none.
 - A snapshot's position names the term and writer that the pinned tree's history records for its LSN, and the chain hash its header records.
 - Acknowledging a position of a newer term fences a writer as a promotion elsewhere would.

@@ -17,6 +17,8 @@ use super::error::EngineError;
 use super::header::Header;
 use super::header::Replication;
 use super::layout::BLOCK;
+use super::layout::EXTENT_BLOCKS;
+use super::layout::HEADER_SLOTS;
 use super::layout::physical_block;
 use super::store::Engine;
 use super::store::EngineOptions;
@@ -456,9 +458,9 @@ fn read_manifest<R: Read>(frames: &mut Frames<R>) -> Result<Manifest, EngineErro
             "the snapshot's length differs from its blocks",
         ));
     }
-    if file_blocks > physical_block(header.next_extent.0, 0)? {
+    if file_blocks > extents_end(&ranges, &header)? {
         return Err(EngineError::corrupt(
-            "the snapshot's file reaches past every extent its header names",
+            "the snapshot's file reaches past the extent of its last live block and every open extent",
         ));
     }
     if !header.clean || header.staged_lsn != 0 || header.checkpoint_lsn != position {
@@ -471,6 +473,20 @@ fn read_manifest<R: Read>(frames: &mut Frames<R>) -> Result<Manifest, EngineErro
         ranges,
         header,
     })
+}
+
+// ast-grep-ignore
+// Where the extent that holds the last of `ranges` ends, or an open extent `header` names, whichever is later. No export names a longer file, since every checkpoint drops the sealed extents left with no live block, so the extent in the highest slot holds a live block or is open.
+fn extents_end(ranges: &[Range], header: &Header) -> Result<u64, EngineError> {
+    let mut end = HEADER_SLOTS;
+    if let Some(last) = ranges.last() {
+        let slot = (last.first + last.count - 1 - HEADER_SLOTS) / u64::from(EXTENT_BLOCKS);
+        end = physical_block(slot + 1, 0)?;
+    }
+    for open in header.open.iter().filter(|open| !open.id.is_none()) {
+        end = end.max(physical_block(open.slot, open.written)?);
+    }
+    Ok(end)
 }
 
 fn write_file<R: Read>(file: &impl BlockFile, input: R) -> Result<Manifest, EngineError> {
