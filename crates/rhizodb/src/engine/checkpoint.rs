@@ -721,7 +721,8 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
     }
 
     /// Writes the catalog for `roots` and this checkpoint's extent table, after freeing
-    /// `previous` and dropping every sealed extent left with no live block.
+    /// `previous`, and drops every sealed extent left with no live block, including an open one
+    /// that placing the catalog sealed.
     pub(crate) fn finish(
         mut self,
         roots: BTreeMap<TableId, Root>,
@@ -731,7 +732,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             self.extents.free(run.at, run.blocks)?;
         }
         self.extents.move_down();
-        let dropped = self.extents.drop_empty();
+        let mut dropped = self.extents.drop_empty();
         let mut length = Catalog {
             roots: roots.clone(),
             extents: self.extents.clone(),
@@ -747,6 +748,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
             }
             attempts += 1;
             let runs = Self::plan_runs(&mut planned, self.pages, length, self.lsn, Role::Catalog)?;
+            let sealed = planned.drop_empty();
             let payload = Catalog {
                 roots: roots.clone(),
                 extents: planned.clone(),
@@ -758,6 +760,7 @@ impl<'a, B: BlockFile> Checkpointer<'a, B> {
                 self.write_runs(&runs, Role::Catalog, TableId(0), &[], &payload)?;
                 self.extents.reusable.clear();
                 self.extents.holes.clear();
+                dropped.extend(sealed);
                 return Ok(Finished {
                     catalog: runs,
                     extents: self.extents,
