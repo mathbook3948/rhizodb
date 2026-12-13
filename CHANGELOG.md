@@ -4,16 +4,21 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+## 0.4.0
+
+Released on 2026-12-12.
+
+Indexes created inside a write transaction, lists of indexes and peers, limits on the memory a database holds outside its cache, vectors in half the space, faster traversals, sorts, groupings, and compaction, queries that stop sooner when interrupted, and fixes for multi-process sessions. The file format changes, so read Upgrading from 0.3.x before upgrading.
+
 ### Upgrading from 0.3.x
 
+- The file format changes, and the change cannot be undone. This release writes graph format 18, whose vector indexes store a vector in four bytes a number when single precision holds each number exactly. The upgrade rewrites each such vector in commits of bounded size when this release first opens the file as its writer, and a crash stops it where it is, to resume at the next open as writer or promotion.
 - The `-shm` side file's layout changes, so a process of this release fails with `ErrorKind::DatabaseAlreadyOpen` to join a multi-process session that a process of 0.3.0 holds, and the other way around. Upgrade every process that opens one file together.
 - On Linux a read-only open through an SMB mount now opens, as the entry under Fixed describes, and it sees a writer only by a lock that writers of this release take, so it opens beside a writer of 0.3.0 or earlier that holds the file. Upgrade every process that opens one file together.
 - An open with `OpenOptions::multi_process` in a directory that refuses this user a new file now fails with `ErrorKind::Storage` instead of `ErrorKind::DatabaseAlreadyOpen`. A host that retried it as a held file reports it instead.
 - A write transaction whose changes pass the 1 GiB the log holds in one record now fails with the new `ErrorKind::TransactionTooLarge` instead of `ErrorKind::Storage`. A host that matched on `Storage` for it matches on the new kind.
 - A forced install no longer carries over the newest term the replaced file had seen, as the entry under Fixed describes. A host that counted on a forced install to fence the writer the snapshot came from stops sending that writer's changes itself.
 - In a multi-process session, an open, a catch-up, or a snapshot, export, or backup that the checkpoints of other processes kept outrunning now fails with `ErrorKind::Storage` instead of `ErrorKind::CorruptData`, with the same message. A host that called again on `CorruptData` before treating the file as damaged no longer needs to.
-
-- The file format changes, and the change cannot be undone. This release writes graph format 18, whose vector indexes store a vector in four bytes a number when single precision holds each number exactly. The upgrade rewrites each such vector in commits of bounded size when this release first opens the file as its writer, and a crash stops it where it is, to resume at the next open as writer or promotion.
 
 ### Added
 
@@ -24,8 +29,8 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `ErrorKind::TransactionTooLarge`: a write transaction's changes pass the 1 GiB the log holds in one record. The commit writes nothing and the database keeps accepting writes, so the host splits the transaction rather than opening the file again, as it would after `ErrorKind::Storage`. The commit now checks the size before it encodes any change, so it no longer builds most of a record it then refuses.
 
 ### Changed
-- A vector index stores each vector whose numbers single precision holds exactly, as embeddings made as 32-bit floats are, in four bytes a number rather than eight, as its property already is. Such a vector takes half the space in the index, and scores stay exactly what they were, since no number is rounded. A database of 10,000 vectors of 768 such numbers takes about two thirds of the space it did, and a search of it runs about 2% fewer instructions, since a search widens four numbers at once as it scores them. An index that holds vectors of both widths scores each width in full batches of its own. A vector with a number that needs double precision stays in eight bytes a number.
 
+- A vector index stores each vector whose numbers single precision holds exactly, as embeddings made as 32-bit floats are, in four bytes a number rather than eight, as its property already is. Such a vector takes half the space in the index, and scores stay exactly what they were, since no number is rounded. A database of 10,000 vectors of 768 such numbers takes about two thirds of the space it did, and a search of it runs about 2% fewer instructions, since a search widens four numbers at once as it scores them. An index that holds vectors of both widths scores each width in full batches of its own. A vector with a number that needs double precision stays in eight bytes a number.
 - `Database::compact` writes the commits that no checkpoint holds yet together with its first copy of the file rather than checkpointing them first, so it writes each of them once. Compacting 400k nodes runs about a fifth fewer instructions than in 0.3, about an eighth fewer after setting one node in a thousand, and about a sixteenth fewer after deleting one in a thousand, though it now also folds every node's change records, as the entry under Fixed describes.
 - A query that stops at `OpenOptions::max_query_time` while it sorts, keeps `DISTINCT` rows, or groups returns its error within tens of milliseconds rather than hundreds, since it holds those rows in a few buffers rather than one allocation each and frees them as fast. The same queries run to their end are faster and hold less: a `RETURN DISTINCT` or a grouping over 4M nodes runs in about two fifths of the time it did and peaks at about half the memory.
 - A query shares a string longer than 8 KiB, and a byte string, rather than copying it each time it reads it, as it does for lists and maps. Passing a 16 KiB string through 100k rows runs about a twentieth of the instructions it did, and reading a 1 MiB string in each row no longer copies it, so such a query runs about a hundredth of the instructions it did. A property read copies a long string once, straight from storage. A query that reads a long string in many rows also allocates its bytes once rather than once per row, and counts it once against `OpenOptions::max_query_bytes`, so 1000 rows that share one 1 MiB string no longer fail a 10 MiB budget.
