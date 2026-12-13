@@ -112,6 +112,7 @@ impl<'a, F: FileSystem + 'static> Export<'a, F> {
         history: &[u8],
     ) -> Result<Self, EngineError> {
         let (ranges, file_blocks) = live_ranges(&pinned.extents)?;
+        debug_assert!(file_blocks <= extents_end(&ranges, &pinned.header)?);
         let mut starts = Vec::with_capacity(ranges.len());
         let mut blocks = 0;
         for range in &ranges {
