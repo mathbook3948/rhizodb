@@ -9,6 +9,10 @@ use super::*;
 use crate::engine::block_file::BlockSize;
 use crate::engine::block_file::FileSystem;
 use crate::engine::check::check;
+use crate::engine::extent::Blocks;
+use crate::engine::extent::ExtentEntry;
+use crate::engine::extent::ExtentState;
+use crate::engine::extent::Purpose;
 use crate::engine::header::Header;
 use crate::engine::layout::EXTENT_BLOCKS;
 use crate::engine::layout::ExtentId;
@@ -768,4 +772,49 @@ fn rebuild_claiming(lengths: impl Fn(u64) -> Vec<u64>) -> Result<Option<Root>, E
     );
     let mut compactor = Checkpointer::new(&store.pages, writer.extents.clone(), 2, 3);
     compactor.rebuild(TABLE, &tree, &[], None, &mut Vec::new())
+}
+
+// ast-grep-ignore
+// The catalog fits no open extent, so placing it seals them all and opens one in a free slot below an open extent that holds no live block, which then sits highest in the file.
+#[test]
+fn a_checkpoint_drops_an_empty_open_extent_that_placing_its_catalog_sealed() {
+    let store = Store::new();
+    let open = |slot, used| ExtentEntry {
+        slot,
+        written: EXTENT_BLOCKS,
+        used,
+        state: ExtentState::Open,
+        purpose: Purpose::Tree,
+        scheme: 0,
+        opened_term: 0,
+    };
+    let mut extents = ExtentTable::default();
+    extents
+        .entries
+        .insert(ExtentId(1), open(0, Blocks::range(0, EXTENT_BLOCKS)));
+    extents.entries.insert(
+        ExtentId(2),
+        ExtentEntry {
+            purpose: Purpose::Values,
+            ..open(2, Blocks::default())
+        },
+    );
+    extents.open[Purpose::Tree.index()] = Some(ExtentId(1));
+    extents.open[Purpose::Values.index()] = Some(ExtentId(2));
+    extents.next_extent = ExtentId(3);
+    extents.next_slot = 3;
+    extents.reusable.insert(1);
+    let finished = Checkpointer::new(&store.pages, extents, 1, 2)
+        .finish(BTreeMap::new(), &[])
+        .unwrap();
+    assert_eq!(finished.dropped, vec![2]);
+    assert!(
+        finished
+            .extents
+            .entries
+            .values()
+            .all(|entry| entry.state == ExtentState::Open || entry.live() > 0),
+        "{:?}",
+        finished.extents.entries
+    );
 }
