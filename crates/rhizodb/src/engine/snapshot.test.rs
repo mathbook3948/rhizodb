@@ -1096,3 +1096,42 @@ fn an_install_that_fails_at_any_step_leaves_no_staging_file_and_a_retry_installs
         assert_eq!(dump(&retried), expected, "retry after fail at {fail_at}");
     }
 }
+
+// ast-grep-ignore
+// A compaction alone in the file writes its first copy, with the commits no checkpoint holds, from a slot past every extent counted so far, so the snapshot of the checkpoint between its two copies names a file that ends there.
+#[test]
+fn a_snapshot_of_a_compaction_s_first_copy_installs() {
+    let fs = SimFs::new();
+    let source = open(&fs, SOURCE, by_hand()).unwrap();
+    for round in 0..4 {
+        write_round(&source, round, 60);
+    }
+    source.checkpoint().unwrap();
+    for round in 4..40 {
+        write_round(&source, round, 60);
+    }
+    let expected = dump(&source);
+    let crashed = Arc::new(std::sync::Mutex::new(None));
+    let dying = (fs.clone(), Arc::clone(&crashed));
+    crate::engine::crash_point::die_at(Some((
+        "compacted",
+        1,
+        Box::new(move || {
+            let (fs, crashed) = dying;
+            *crashed.lock().unwrap() = Some(fs.crash(Crash::DropUnsynced));
+            fs.fail_after(0, Failure::FromThenOn);
+        }),
+    )));
+    let compacted = source.compact();
+    crate::engine::crash_point::die_at(None);
+    let crashed = crashed.lock().unwrap().take();
+    let crashed = crashed
+        .unwrap_or_else(|| panic!("the compaction never wrote its first copy: {compacted:?}"));
+    drop(source);
+    let source = open(&crashed, SOURCE, by_hand()).unwrap();
+    assert_eq!(dump(&source), expected);
+    let bytes = read_all(&source.export(&[]).unwrap(), 1 << 16);
+    let installed = install_bytes(&SimFs::new(), &bytes).unwrap();
+    installed.check().unwrap();
+    assert_eq!(dump(&installed), expected);
+}
