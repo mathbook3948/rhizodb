@@ -70,6 +70,10 @@ impl Instance for FakeInstance {
 
 fn logging(ctx: &Context<'_>) -> Result<Measurement, EngineError> {
     LOG.lock().unwrap().push(ctx.engine.kind().name());
+    logging_result()
+}
+
+fn logging_result() -> Result<Measurement, EngineError> {
     Ok(Measurement {
         ops: 1,
         fingerprint: Fingerprint {
@@ -158,6 +162,52 @@ fn engines_alternate_after_an_unreported_warm_up_and_unsupported_work_is_recorde
         reports[0].agreements[1],
         Agreement::NotComparable(_)
     ));
+}
+
+static SHARED_LOG: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+
+fn logging_shared(ctx: &Context<'_>) -> Result<Measurement, EngineError> {
+    SHARED_LOG.lock().unwrap().push(ctx.engine.kind().name());
+    logging_result()
+}
+
+#[test]
+fn every_reported_run_on_the_shared_graph_follows_a_run_of_its_own_engine() {
+    let plan = Scale::Tiny.plan();
+    let data = Dataset::generate(1, plan);
+    let mut environment = Environment::new(&std::env::temp_dir(), &plan, &data).unwrap();
+    let rhizo = Fake(EngineKind::Rhizodb);
+    let ladybug = Fake(EngineKind::Ladybugdb);
+    let engines: [&dyn Engine; 2] = [&rhizo, &ladybug];
+    let settings = Settings {
+        reps: 2,
+        only: None,
+        skip: None,
+    };
+    let workloads = [Workload {
+        needs: Needs::Base,
+        ..workload("x/shared", logging_shared)
+    }];
+
+    let reports = run_all(&mut environment, &engines, &workloads, &settings, |_| {});
+
+    assert_eq!(
+        *SHARED_LOG.lock().unwrap(),
+        [
+            "rhizodb",
+            "ladybugdb",
+            "rhizodb",
+            "rhizodb",
+            "ladybugdb",
+            "ladybugdb",
+            "ladybugdb",
+            "ladybugdb",
+            "rhizodb",
+            "rhizodb"
+        ]
+    );
+    assert_eq!(reports[0].series[0].runs.len(), 2);
+    assert_eq!(reports[0].series[1].runs.len(), 2);
 }
 
 #[test]

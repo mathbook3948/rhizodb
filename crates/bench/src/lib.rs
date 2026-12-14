@@ -2,7 +2,8 @@
 //!
 //! A seeded generator builds one graph that every engine loads. Every workload runs on every
 //! engine from the same starting state, one warm-up run is dropped, and the repetitions alternate
-//! which engine goes first. Each run walks every row it gets back and fingerprints them, so the
+//! which engine goes first. On the shared graph each reported run follows an unreported run of
+//! its own engine. Each run walks every row it gets back and fingerprints them, so the
 //! report can show whether the engines returned the same result.
 
 #![forbid(unsafe_code)]
