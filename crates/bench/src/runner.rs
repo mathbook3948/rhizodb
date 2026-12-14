@@ -374,7 +374,9 @@ fn sync_copy(target: &Path) -> io::Result<()> {
 }
 
 /// Runs every selected workload: one warm-up run per engine that is not reported, then `reps`
-/// repetitions that alternate which engine goes first.
+/// repetitions that alternate which engine goes first. A workload on the shared graph runs once
+/// more unreported right before each reported run, so that every engine starts its run with its
+/// own work in the CPU caches, whether or not it went last in the repetition before.
 pub fn run_all(
     environment: &mut Environment<'_>,
     engines: &[&dyn Engine],
@@ -422,7 +424,12 @@ pub fn run_all(
                 let (Some(engine), Some(true)) = (engines.get(index), alive.get(index)) else {
                     continue;
                 };
-                match environment.run_once(*engine, workload) {
+                let primed = if matches!(workload.needs, Needs::Base | Needs::Indexed) {
+                    environment.run_once(*engine, workload).map(drop)
+                } else {
+                    Ok(())
+                };
+                match primed.and_then(|()| environment.run_once(*engine, workload)) {
                     Ok(measurement) => {
                         if let Some(series) = series.get_mut(index) {
                             series.runs.push(measurement);

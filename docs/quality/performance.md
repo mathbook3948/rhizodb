@@ -46,6 +46,7 @@ RhizoDB's speed is only known relative to something, and the numbers will decide
 - Each engine uses its own prepared and parameterised form of a query where it has one.
 - Every run walks all returned rows inside the timed region.
 - Each workload runs once unreported as a warm-up, then five repetitions by default that alternate which engine goes first.
+- A workload on the shared loaded graph runs once more unreported right before each reported run, so no engine's run starts with another engine's work in the CPU caches.
 - Fewer than five repetitions print a warning in the output and in the JSON.
 - A workload reports the median and the range, not the mean.
 - Every run counts its errors and the work it did, and a failed operation is not counted as work.
