@@ -16,22 +16,22 @@ Measured on 2026-12-14 on 4 CPUs (Intel(R) Xeon(R) Processor @ 2.30GHz), Linux 6
 
 | Workload | RhizoDB | LadybugDB | SQLite | DuckDB | CozoDB | Neo4j | Memgraph | FalkorDB | Fastest |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| Point lookup by id | 0.374 | 1.00 | 0.289 | 44.1 | 4.00 | 76.2 | 37.8 | 18.8 | similar |
-| Filtered scan | 0.449 | 0.625 | 3.57 | 0.941 | 22.7 | 6.19 | 5.57 | 2.12 | similar |
-| `ORDER BY ... LIMIT` | 0.642 | 1.20 | 3.73 | 1.19 | 33.4 | 9.29 | 24.6 | 5.96 | RhizoDB 1.9x |
-| 1-hop neighbours | 0.324 | 0.798 | 0.100 | 11.1 | 1.65 | 26.6 | 9.63 | 6.66 | similar |
-| 1-hop with a relationship property | 0.634 | 0.888 | 0.479 | 11.6 | 1.52 | 24.8 | 9.40 | 5.44 | similar |
-| Sum of a relationship property | 1.12 | 1.62 | 6.30 | 0.989 | 55.1 | 123 | 76.3 | 128 | similar |
-| 2-hop distinct | 0.650 | 14.2 | 0.846 | 33.9 | 3.92 | 24.8 | 9.45 | 7.13 | similar |
-| 3-hop distinct | 3.64 | 45.0 | 5.69 | 59.3 | 34.6 | 38.1 | 15.3 | 13.5 | RhizoDB 1.6x |
-| Variable length `*1..3` | 4.72 | 39.4 | 9.61 | 158 | 35.8 | 39.1 | 17.3 | 13.4 | RhizoDB 2.0x |
-| Group by city | 2.68 | 4.50 | 12.4 | 6.80 | 88.9 | 15.6 | 19.5 | 9.52 | RhizoDB 1.7x |
-| Substring scan of a text property | 18.6 | 49.5 | 142 | 71.3 | 525 | 278 | 120 | 74.1 | RhizoDB 2.7x |
-| Keyword search | 62.3 | 502 | 223 | 993 | 7224 | 218 | 174 | 101 | RhizoDB 1.6x |
-| Small commits | 50.5 | 218 | 67.6 | 693 | 40.0 | 764 | 222 | 178 | CozoDB 1.3x |
-| Bulk update | 8.65 | 9.73 | 29.5 | 7.26 | 60.5 | 68.7 | 11.6 | 9.34 | similar |
-| Detach delete | 268 | 395 | 137 | 96.1 | 654 | 741 | 96.1 | 88.0 | similar |
-| Bulk load | 740 | 972 | 392 | 726 | 4067 | 6507 | 4099 | 11672 | similar |
+| Point lookup by id | 0.244 | 0.826 | 0.203 | 43.0 | 3.47 | 65.9 | 34.4 | 17.5 | similar |
+| Filtered scan | 0.227 | 0.375 | 3.10 | 0.641 | 19.1 | 6.36 | 4.86 | 1.63 | RhizoDB 1.7x |
+| `ORDER BY ... LIMIT` | 0.394 | 0.909 | 3.49 | 0.987 | 32.7 | 8.62 | 20.6 | 5.78 | RhizoDB 2.3x |
+| 1-hop neighbours | 0.133 | 0.670 | 0.053 | 11.6 | 1.03 | 23.1 | 8.71 | 5.43 | SQLite 2.5x |
+| 1-hop with a relationship property | 0.248 | 0.772 | 0.345 | 13.4 | 1.03 | 29.4 | 9.69 | 5.61 | similar |
+| Sum of a relationship property | 0.888 | 1.73 | 6.28 | 0.858 | 56.0 | 143 | 64.7 | 124 | similar |
+| 2-hop distinct | 0.407 | 14.8 | 0.664 | 35.6 | 2.74 | 17.8 | 9.01 | 6.14 | RhizoDB 1.6x |
+| 3-hop distinct | 3.07 | 39.5 | 5.22 | 54.3 | 33.3 | 28.5 | 12.9 | 11.6 | RhizoDB 1.7x |
+| Variable length `*1..3` | 3.96 | 32.2 | 9.42 | 134 | 31.5 | 25.2 | 13.4 | 10.3 | RhizoDB 2.4x |
+| Group by city | 2.00 | 2.86 | 10.2 | 5.20 | 67.4 | 11.5 | 15.6 | 7.17 | RhizoDB 1.4x |
+| Substring scan of a text property | 13.9 | 33.6 | 86.6 | 63.2 | 459 | 286 | 126 | 75.0 | RhizoDB 2.4x |
+| Keyword search | 60.1 | 481 | 195 | 952 | 7031 | 208 | 192 | 110 | RhizoDB 1.8x |
+| Small commits | 47.4 | 187 | 67.6 | 655 | 39.5 | 721 | 222 | 154 | similar |
+| Bulk update | 9.38 | 10.2 | 31.2 | 7.37 | 62.2 | 66.7 | 10.8 | 9.68 | similar |
+| Detach delete | 219 | 390 | 123 | 89.2 | 606 | 668 | 113 | 78.9 | similar |
+| Bulk load | 604 | 1132 | 353 | 738 | 3698 | 7545 | 4113 | 11900 | SQLite 1.7x |
 | File size after bulk load | 12.9 MiB | 13.0 MiB | 16.4 MiB | 16.3 MiB | 25.5 MiB | n/a | n/a | n/a | similar |
 <!-- engines-table:end -->
 
