@@ -14,6 +14,7 @@ mod query;
 mod replication;
 mod result;
 mod snapshot;
+mod statement;
 mod storage;
 mod temporal;
 #[cfg(test)]
@@ -60,6 +61,8 @@ pub use result::Relationship;
 pub use result::Value;
 pub use snapshot::Snapshot;
 pub use snapshot::SnapshotReader;
+pub use statement::Rows;
+pub use statement::Statement;
 pub use temporal::Date;
 pub use temporal::DateTime;
 pub use temporal::Duration;

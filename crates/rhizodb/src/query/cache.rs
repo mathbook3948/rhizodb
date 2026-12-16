@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
@@ -17,23 +16,23 @@ pub(crate) struct PlanCache {
 
 #[derive(Debug, Default)]
 struct Entries {
-    plans: HashMap<String, (Arc<Plan>, u64)>,
+    plans: HashMap<String, (Plan, u64)>,
     clock: u64,
 }
 
 impl PlanCache {
     /// The plan bound for `query`, if it is kept.
-    pub(crate) fn get(&self, query: &str) -> Option<Arc<Plan>> {
+    pub(crate) fn get(&self, query: &str) -> Option<Plan> {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.clock += 1;
         let clock = entries.clock;
         let (plan, used) = entries.plans.get_mut(query)?;
         *used = clock;
-        Some(Arc::clone(plan))
+        Some(plan.clone())
     }
 
     /// Keeps `plan` as the plan bound for `query`.
-    pub(crate) fn insert(&self, query: &str, plan: Arc<Plan>) {
+    pub(crate) fn insert(&self, query: &str, plan: Plan) {
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         entries.clock += 1;
         let clock = entries.clock;

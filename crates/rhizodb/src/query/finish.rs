@@ -12,6 +12,7 @@ use super::eval::set;
 use super::exec::Found;
 use super::exec::Outputs;
 use super::matcher::EachMatch;
+use super::matcher::Matches;
 use super::matcher::Sink;
 use super::plan::Expr;
 use super::plan::Items;
@@ -21,7 +22,7 @@ use super::plan::Slot;
 use super::rows::Rows;
 use super::stop::stopped;
 
-type Finishing<'c> = (&'c MatchClause, &'c [(Expr, Slot)]);
+pub(crate) type Finishing<'c> = (&'c MatchClause, &'c [(Expr, Slot)]);
 
 enum Item<'p> {
     /// The value of a slot.
@@ -124,14 +125,17 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         });
         let ran = self.walk(&rows).try_for_each(|row| {
             let mut row = row?.clone();
-            let (mut matches, filtered) = match self.match_by_id(found, &mut row)? {
-                None => (self.matches(&found.patterns, row), found.filter.as_ref()),
-                Some(Found::Search { matches, filter }) => (matches, filter),
-                Some(Found::One(Some(row))) => return each.row(&row).map(drop),
-                Some(Found::One(None) | Found::Done) => return Ok(()),
-            };
-            filter.set(filtered);
-            matches.each(&mut each)
+            match self.search(found, &mut row)? {
+                Found::Search {
+                    mut matches,
+                    filter: filtered,
+                } => {
+                    filter.set(filtered);
+                    matches.each(self, &mut each)
+                }
+                Found::One(Some(row)) => each.row(&row).map(drop),
+                Found::One(None) | Found::Done => Ok(()),
+            }
         });
         match ran {
             Ok(()) => Ok(Ok(outputs)),
@@ -143,7 +147,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
     }
 
-    fn finished_by_match<'c>(
+    /// The match and the items of the plain projection that end `clauses`, when
+    /// [`Env::finish_match`] projects each match of them as it is found.
+    pub(crate) fn finished_by_match<'c>(
         &self,
         clauses: &'c [ReadClause],
     ) -> Result<Option<Finishing<'c>>, Error> {
@@ -175,6 +181,18 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         Ok(Some((found, items)))
     }
 
+    #[inline(always)]
+    fn search<'q>(&self, found: &'q MatchClause, row: &mut Row) -> Result<Found<'q>, Error> {
+        Ok(match self.match_by_id(found, row)? {
+            Some(found) => found,
+            None => Found::Search {
+                matches: self.matches(&found.patterns, std::mem::take(row)),
+                filter: found.filter.as_ref(),
+            },
+        })
+    }
+
+    #[inline(always)]
     fn project_match(
         &self,
         projection: &Projection<'_>,
@@ -238,5 +256,103 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             },
             Item::Evaluated(expr) => self.eval(expr, row),
         }
+    }
+}
+
+/// The values of the outputs of a plain projection in each match of a match clause from each of
+/// its input rows, which [`Finished::next`] gives one at a time. Each match is projected as it
+/// is found, without copying the matched row, and the search stops at each one, so nothing past
+/// the row it gives is projected or held. [`Env::finish_match`] passes matches straight to its
+/// outputs instead, since it takes every one.
+pub(crate) struct Finished<'q, I> {
+    found: &'q MatchClause,
+    projection: Projection<'q>,
+    rows: I,
+    matches: Option<(Matches<'q>, Option<&'q Expr>)>,
+    scratch: Row,
+    computed: Vec<Datum>,
+}
+
+impl<'q, I: Iterator<Item = Row>> Finished<'q, I> {
+    pub(crate) fn new(
+        found: &'q MatchClause,
+        items: &'q [(Expr, Slot)],
+        output: &[Slot],
+        rows: I,
+    ) -> Self {
+        Self {
+            found,
+            projection: Projection::new(items, output),
+            rows,
+            matches: None,
+            scratch: Row::new(),
+            computed: Vec::with_capacity(items.len()),
+        }
+    }
+
+    /// The output values of the next match, or `None` once every input row's matches are given.
+    pub(crate) fn next<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+    ) -> Result<Option<Row>, Error> {
+        let mut take = Take {
+            env,
+            projection: &self.projection,
+            scratch: &mut self.scratch,
+            computed: &mut self.computed,
+            filter: None,
+            taken: None,
+        };
+        loop {
+            if let Some((matches, filter)) = &mut self.matches {
+                take.filter = *filter;
+                if !matches.drive(env, &mut take)? {
+                    self.matches = None;
+                }
+                if let Some(values) = take.taken.take() {
+                    return Ok(Some(values));
+                }
+                continue;
+            }
+            let Some(mut row) = self.rows.next() else {
+                return Ok(None);
+            };
+            env.step()?;
+            match env.search(self.found, &mut row)? {
+                Found::Search { matches, filter } => self.matches = Some((matches, filter)),
+                Found::One(Some(row)) => {
+                    take.filter = None;
+                    take.row(&row)?;
+                    if let Some(values) = take.taken.take() {
+                        return Ok(Some(values));
+                    }
+                }
+                Found::One(None) | Found::Done => {}
+            }
+        }
+    }
+}
+
+struct Take<'a, 'q, 'e, T: ReadTransaction> {
+    env: &'a Env<'e, T>,
+    projection: &'a Projection<'q>,
+    scratch: &'a mut Row,
+    computed: &'a mut Vec<Datum>,
+    filter: Option<&'q Expr>,
+    taken: Option<Row>,
+}
+
+impl<T: ReadTransaction> Sink for Take<'_, '_, '_, T> {
+    fn row(&mut self, matched: &Row) -> Result<bool, Error> {
+        if let Some(filter) = self.filter
+            && !self.env.predicate(filter, matched)?
+        {
+            return Ok(true);
+        }
+        let values =
+            self.env
+                .project_match(self.projection, matched, self.scratch, self.computed)?;
+        self.taken = Some(values);
+        Ok(false)
     }
 }

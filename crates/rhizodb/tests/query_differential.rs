@@ -4,7 +4,8 @@
 //! indexes, on one thread and on four, before and after a compaction and a reopen, and inside the
 //! writing transaction and after its commit. Each answer is also checked against itself: a
 //! predicate splits the rows into true, false, and null, and a skipped and limited ordered query
-//! is a slice of the whole ordered query.
+//! is a slice of the whole ordered query, and reading the rows one at a time gives the same
+//! answer.
 
 mod support;
 
@@ -442,14 +443,13 @@ fn order_dependent(query: &str) -> bool {
 }
 
 // An unordered answer is a multiset of rows. An ordered one is a sequence, compared by the keys an ORDER BY sees, since an integer and a float that compare equal tie and may come in either order.
-fn outcome(result: Result<QueryResult, Error>, query: &str) -> Answer {
+fn outcome(result: Result<Vec<Vec<Value>>, Error>, query: &str) -> Answer {
     let ordered = query.contains(" ORDER BY ");
     let tolerant = order_dependent(query);
     match result {
         Ok(result) => {
             let cell = if ordered { sort_key } else { canonical };
             let mut rows: Vec<(String, Vec<f64>)> = result
-                .rows()
                 .iter()
                 .map(|row| {
                     let mut floats = Vec::new();
@@ -497,7 +497,11 @@ fn outcome(result: Result<QueryResult, Error>, query: &str) -> Answer {
 
 fn answer(db: &Database, query: &str) -> Answer {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        outcome(db.execute(query, &Parameters::new()), query)
+        outcome(
+            db.execute(query, &Parameters::new())
+                .map(QueryResult::into_rows),
+            query,
+        )
     }))
     .unwrap_or_else(|_| Answer {
         text: "panic".to_owned(),
@@ -585,9 +589,29 @@ fn reopened(directory: &std::path::Path, mut setups: Vec<Setup>) -> Vec<Setup> {
     setups
 }
 
+fn one_at_a_time(db: &Database, query: &str) -> Answer {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let tx = db.begin_read().unwrap();
+        let rows = tx
+            .prepare(query, &Parameters::new())
+            .and_then(|mut statement| statement.rows().collect());
+        outcome(rows, query)
+    }))
+    .unwrap_or_else(|_| Answer {
+        text: "panic".to_owned(),
+        floats: Vec::new(),
+    })
+}
+
 fn same_everywhere(setups: &[Setup], query: &str, context: &str) {
     let reference = answer(&setups[0].db, query);
     assert_ne!(reference.text, "panic", "{context}\n{query} panicked");
+    assert_eq!(
+        one_at_a_time(&setups[0].db, query),
+        reference,
+        "{context}\n{query}\nread one row at a time differs from {}",
+        setups[0].name
+    );
     for setup in &setups[1..] {
         let got = answer(&setup.db, query);
         assert_eq!(
@@ -674,7 +698,14 @@ fn writes_then_reads(setups: &[Setup], rng: &mut Rng, context: &str) {
             .map_err(|error| error.kind());
         let inside: Vec<Answer> = reads
             .iter()
-            .map(|query| outcome(transaction.execute(query, &Parameters::new()), query))
+            .map(|query| {
+                outcome(
+                    transaction
+                        .execute(query, &Parameters::new())
+                        .map(QueryResult::into_rows),
+                    query,
+                )
+            })
             .collect();
         let committed = match written {
             Ok(()) => transaction.commit().map_err(|error| error.kind()),

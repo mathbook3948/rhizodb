@@ -14,7 +14,12 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 - `Parameters` and `ProcedureOutput` are types of their own instead of aliases of standard types.
 - A procedure body fails with the standard `Box<dyn Error + Send + Sync>`, named `ProcedureError`, so any error converts with `?` and the query keeps it as the source of its error.
 - `QueryResult` holds every row in memory by contract, and its slice of rows stays.
-- Streaming results will come as a separate cursor type returned by new methods, whose rows can fail one by one, while `execute` keeps returning `QueryResult`.
+- A host reads rows one at a time by preparing a query with `ReadTransaction::prepare`, which gives a `Statement`, and iterating the `Rows` that `Statement::rows` gives, while `execute` keeps returning `QueryResult`.
+- The statement owns the bound plan, the parameters, and what one run reads with, and its `Rows` borrows it, since a cursor that owned them and the run reading from them would borrow itself, which safe Rust cannot express.
+- `Rows` is an `Iterator` of `Result<Vec<Value>, Error>`, so a row is a vector, as in `QueryResult::into_rows`, an error comes in place of the next row, and the iterator ends after an error.
+- Within the same limits, `Rows` gives exactly the rows `execute` returns, in the same order, and fails with the same error, after the rows it gave before the failure.
+- `Statement::rows` runs the query again from the start each time it is called.
+- A cursor reads only a query that does not update, so a write still applies whole before its result, as `execute` does.
 - New database settings go on `OpenOptions`, and `Database::open` stays the same as opening with the default options.
 - A query fails with `ErrorKind::QueryMemoryExceeded` instead of aborting the host once it would hold more bytes of rows at once than `OpenOptions::max_query_bytes` allows, so a hostile or mistaken query cannot take the host down by memory.
 - A host stops queries with `OpenOptions::max_query_time`, off by default, and `Database::interrupt`, which stops every query of that handle running when it is called, and each has an error kind of its own.
@@ -36,9 +41,9 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 - `Error` implements `std::error::Error` and is `Send`, `Sync`, and `'static`.
 - `Error` states each cause once: a cause the host can name, such as a procedure body's error or an I/O error, is its `source` and stays out of its message, and a failure inside the database has no `source` and its message holds the whole account.
 - `Error::byte_offset` returns the position of a syntax error in the query text and is `Some` exactly when the kind is `ErrorKind::Syntax`.
-- Every public type is `Send` and `Sync`, except that `WriteTransaction` is neither, and tests assert both.
+- Every public type is `Send` and `Sync`, except that `WriteTransaction` and `Rows` are neither and `Statement` is only `Send`, since a run holds state of one thread, and tests assert both.
 - No public signature names a type that hosts cannot name.
 
 ## Open
 
-- The shape of the streaming cursor and whether rows become a type of their own.
+- Reading the rows of a query one at a time inside a write transaction or straight from a `Database`.
