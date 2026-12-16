@@ -1,4 +1,8 @@
 use std::fmt;
+use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 
 use crate::engine::any_fs::AnyFs;
 use crate::engine::snapshot::Export;
@@ -63,6 +67,72 @@ impl<'db> Snapshot<'db> {
             .export
             .read_at(offset, buffer)
             .map_err(StorageError::from)?)
+    }
+
+    /// A reader of the stream from its start, to pass to [`std::io::copy`], to a network
+    /// writer, or straight to [`Database::install_snapshot`](crate::Database::install_snapshot).
+    /// It seeks, so a transfer cut off part way resumes from the offset it reached.
+    ///
+    /// A read fails with an [`io::Error`] whose source is the [`Error`] that
+    /// [`Snapshot::read_at`] returns, so
+    /// [`ErrorKind::SnapshotExpired`](crate::ErrorKind::SnapshotExpired) is found by downcasting
+    /// its inner error.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::Parameters;
+    ///
+    /// let folder = tempfile::tempdir()?;
+    /// let db = Database::open(folder.path().join("a.rhizodb"))?;
+    /// db.execute("INSERT (:City {name: 'Seoul'})", &Parameters::new())?;
+    /// db.compact()?;
+    /// let snapshot = db.snapshot()?;
+    /// let copy = Database::install_snapshot(folder.path().join("b.rhizodb"), snapshot.reader())?;
+    /// let found = copy.execute("MATCH (c:City) RETURN c.name", &Parameters::new())?;
+    /// assert_eq!(found.single().and_then(|name| name.as_str()), Some("Seoul"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn reader(&self) -> SnapshotReader<'_, 'db> {
+        SnapshotReader {
+            snapshot: self,
+            offset: 0,
+        }
+    }
+}
+
+/// Reads a [`Snapshot`]'s stream in order, from [`Snapshot::reader`].
+#[derive(Debug)]
+pub struct SnapshotReader<'snapshot, 'db> {
+    snapshot: &'snapshot Snapshot<'db>,
+    offset: u64,
+}
+
+impl Read for SnapshotReader<'_, '_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self
+            .snapshot
+            .read_at(self.offset, buffer)
+            .map_err(io::Error::other)?;
+        self.offset += read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for SnapshotReader<'_, '_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let offset = match to {
+            SeekFrom::Start(offset) => Some(offset),
+            SeekFrom::End(delta) => self.snapshot.len().checked_add_signed(delta),
+            SeekFrom::Current(delta) => self.offset.checked_add_signed(delta),
+        };
+        let offset = offset.ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "a seek before the start of a snapshot stream",
+            )
+        })?;
+        self.offset = offset;
+        Ok(offset)
     }
 }
 

@@ -1,5 +1,7 @@
 use std::io;
 use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 
 use rhizodb::Database;
 use rhizodb::ErrorKind;
@@ -39,6 +41,48 @@ fn load(db: &Database, from: i64, to: i64) {
         &parameters,
     )
     .unwrap();
+}
+
+#[test]
+fn a_snapshot_reader_reads_the_stream_read_at_returns_and_resumes_where_it_seeks() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = Database::open(directory.path().join("source.rhizodb")).unwrap();
+    load(&source, 1, 3000);
+    source.compact().unwrap();
+    let snapshot = source.snapshot().unwrap();
+    let whole = stream(&snapshot);
+    let mut read = Vec::new();
+    snapshot.reader().read_to_end(&mut read).unwrap();
+    assert_eq!(read, whole);
+
+    let mut reader = snapshot.reader();
+    let middle = snapshot.len() / 3;
+    assert_eq!(reader.seek(SeekFrom::Start(middle)).unwrap(), middle);
+    let mut rest = Vec::new();
+    reader.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, whole[usize::try_from(middle).unwrap()..]);
+    assert_eq!(reader.seek(SeekFrom::End(-4)).unwrap(), snapshot.len() - 4);
+    assert_eq!(
+        reader.seek(SeekFrom::Current(2)).unwrap(),
+        snapshot.len() - 2
+    );
+    assert_eq!(
+        reader
+            .seek(SeekFrom::Current(
+                -i64::try_from(snapshot.len()).unwrap() - 1
+            ))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    assert_eq!(reader.read(&mut [0; 8]).unwrap(), 2);
+
+    let copy = Database::install_snapshot(directory.path().join("copy.rhizodb"), snapshot.reader())
+        .unwrap();
+    assert_eq!(
+        count(&copy, "MATCH (n:Item) RETURN count(n)"),
+        Value::Integer(3000)
+    );
 }
 
 #[test]

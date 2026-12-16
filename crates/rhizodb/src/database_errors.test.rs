@@ -465,6 +465,11 @@ fn an_expired_snapshot_fails_every_read_as_expired() {
             Some(ErrorKind::SnapshotExpired)
         );
     }
+    let failure = std::io::Read::read(&mut snapshot.reader(), &mut buffer).unwrap_err();
+    let inner = failure
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Error>());
+    assert_eq!(inner.map(Error::kind), Some(ErrorKind::SnapshotExpired));
     assert!(matches!(
         db.execute("MATCH (s:S) RETURN count(s)", &none())
             .unwrap()

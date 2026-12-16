@@ -71,6 +71,7 @@ pub use index::IndexDetails;
 pub use index::IndexInfo;
 pub(crate) use index::IndexKind;
 pub use index::IndexTarget;
+pub(crate) use index::Ranked;
 pub(crate) use index::Target;
 pub use index::VectorMetric;
 pub(crate) use meta::LabelReader;
@@ -117,6 +118,8 @@ use meta::MetaBytes;
 use meta::MetaHead;
 use meta::Part;
 use meta::Slot;
+use meta::Stored;
+use meta::StoredMeta;
 use relationships::ChunkEdit;
 use relationships::ChunkRef;
 use relationships::Ends;
@@ -388,11 +391,16 @@ pub(crate) type SharedGroupStates = Mutex<GroupStates>;
 /// loaded in a snapshot also at or past that change. Catching up with another process, or
 /// anything else that changes the file outside, starts over from the position the store reads
 /// then.
+///
+/// For the writer it also keeps each group's node meta as the last commit of this process stored
+/// it. The writer takes that without looking at positions, since only this process's commits put
+/// it there and every change outside them starts the states over, which forgets it.
 #[derive(Debug)]
 pub(crate) struct GroupStates {
     floor: Option<u64>,
     groups: BTreeMap<u64, GroupState>,
     meta: Budgeted<u64, LoadedAt>,
+    newest_meta: Budgeted<u64, Stored>,
     parts: Budgeted<PartId, PartAt>,
     outside: usize,
 }
@@ -467,6 +475,7 @@ impl GroupStates {
             floor,
             groups: BTreeMap::new(),
             meta: Budgeted::new(SHARED_META_BUDGET),
+            newest_meta: Budgeted::new(SHARED_META_BUDGET),
             parts: Budgeted::new(SHARED_PARTS_BUDGET),
             outside: 0,
         }
@@ -479,6 +488,7 @@ impl GroupStates {
         self.floor = floor.filter(|_| self.outside == 0);
         self.groups.clear();
         self.meta = Budgeted::new(SHARED_META_BUDGET);
+        self.newest_meta = Budgeted::new(SHARED_META_BUDGET);
         self.parts = Budgeted::new(SHARED_PARTS_BUDGET);
     }
 
@@ -503,14 +513,21 @@ impl GroupStates {
         Some((state.deltas?, state.dead?))
     }
 
-    /// Records the groups whose columns or node meta a commit at position `at` wrote, and the
-    /// deltas each group holds after it, or, when the commit has no position, forgets what a
-    /// reader could trust. A commit that wrote a range spanning groups starts the states over
-    /// from its position.
+    /// The node meta of `group` as the newest state stores it, for the writer, when a commit of
+    /// this process left it.
+    pub(crate) fn newest_meta(&mut self, group: u64) -> Option<Stored> {
+        self.newest_meta.get(&group).cloned()
+    }
+
+    /// Records the groups whose columns or node meta a commit at position `at` wrote, the
+    /// deltas each group holds after it, and the node meta it stores of each group it edited, or,
+    /// when the commit has no position, forgets what a reader could trust. A commit that wrote a
+    /// range spanning groups starts the states over from its position.
     pub(crate) fn committed(
         &mut self,
         at: Option<u64>,
         counts: BTreeMap<u64, (usize, u16)>,
+        stored: BTreeMap<u64, Stored>,
         written: Written,
     ) {
         if written.spanning {
@@ -523,6 +540,10 @@ impl GroupStates {
         for group in written.meta {
             self.groups.entry(group).or_default().meta_changed = Change::of(at);
             self.meta.remove(&group);
+            self.newest_meta.remove(&group);
+        }
+        for (group, stored) in stored {
+            self.newest_meta.insert(group, stored);
         }
         for group in written.columns {
             let state = self.groups.entry(group).or_default();
@@ -1376,6 +1397,7 @@ pub(crate) struct GraphTx<T> {
     labels: LabelReader,
     committed: Option<Arc<SharedGroupStates>>,
     own_column_deltas: BTreeMap<u64, (usize, u16)>,
+    own_meta: BTreeMap<u64, Stored>,
     adjacency: SegmentEdits,
     relationship_chunks: BTreeMap<u64, ChunkEdit>,
     relationship_bytes: usize,
@@ -1424,6 +1446,7 @@ impl<T> GraphTx<T> {
             labels: LabelReader::default(),
             committed,
             own_column_deltas: BTreeMap::new(),
+            own_meta: BTreeMap::new(),
             adjacency: SegmentEdits::default(),
             relationship_chunks: BTreeMap::new(),
             relationship_bytes: 0,
@@ -2028,6 +2051,13 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(chunk.map(|chunk| (chunk, deltas)))
     }
 
+    fn stored_meta(&self, group: u64) -> Result<Stored, GraphError> {
+        match self.stored_group(group)? {
+            Some((chunk, deltas)) => StoredMeta::load(Some(chunk), deltas),
+            None => Ok(None),
+        }
+    }
+
     fn load_meta(&self, group: u64) -> Result<meta::Loaded, GraphError> {
         let committed = self.committed_groups();
         if let Some((at, states)) = committed
@@ -2585,6 +2615,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             std::mem::take(&mut self.relationship_chunks),
             std::mem::take(&mut self.new_label_sets),
             std::mem::take(&mut self.own_column_deltas),
+            std::mem::take(&mut self.own_meta),
             std::mem::take(&mut self.counters),
             std::mem::take(&mut self.record_buffer),
             std::mem::take(&mut self.postings),
@@ -2613,9 +2644,12 @@ impl<T: WriteTransaction> GraphTx<T> {
         let committed = self.transaction.commit_at();
         if let Some(states) = &mut states {
             match &committed {
-                Ok(at) => {
-                    states.committed(*at, std::mem::take(&mut self.own_column_deltas), written)
-                }
+                Ok(at) => states.committed(
+                    *at,
+                    std::mem::take(&mut self.own_column_deltas),
+                    std::mem::take(&mut self.own_meta),
+                    written,
+                ),
                 Err(_) => states.reset(None),
             }
         }
@@ -2653,11 +2687,12 @@ impl<T: WriteTransaction> GraphTx<T> {
             for set in &references.removed {
                 *changes.entry(*set).or_default() -= 1;
             }
-            match flush {
+            let stored = match flush {
                 Flush::Rewrite { view, stale } => {
                     let key = meta::meta_key(group);
-                    match view.encode(group, |set| self.label_set(set))? {
-                        Some(chunk) => self.transaction.put(Table::NodeChunks, &key, &chunk)?,
+                    let chunk = view.encode(group, |set| self.label_set(set))?;
+                    match &chunk {
+                        Some(chunk) => self.transaction.put(Table::NodeChunks, &key, chunk)?,
                         None => {
                             self.transaction.delete(Table::NodeChunks, &key)?;
                             self.drop_group_columns(group)?;
@@ -2667,8 +2702,13 @@ impl<T: WriteTransaction> GraphTx<T> {
                         self.transaction
                             .delete(Table::NodeChunks, &meta::delta_key(group, slot))?;
                     }
+                    StoredMeta::rewritten(chunk)?
                 }
-                Flush::Deltas { put, delete } => {
+                Flush::Deltas {
+                    put,
+                    delete,
+                    stored,
+                } => {
                     for delta in put {
                         self.transaction.put(
                             Table::NodeChunks,
@@ -2680,8 +2720,10 @@ impl<T: WriteTransaction> GraphTx<T> {
                         self.transaction
                             .delete(Table::NodeChunks, &meta::delta_key(group, slot))?;
                     }
+                    Some(stored)
                 }
-            }
+            };
+            self.own_meta.insert(group, stored);
         }
         self.flush_label_sets(changes)
     }
@@ -2983,11 +3025,26 @@ impl<T: WriteTransaction> GraphTx<T> {
 
     fn meta_edit(&mut self, group: u64) -> Result<&mut GroupEdit, GraphError> {
         if !self.meta.contains_key(&group) {
-            let edit = match self.stored_group(group)? {
-                Some((chunk, deltas)) => GroupEdit::load(Some(chunk), deltas)?,
-                None => GroupEdit::load(None, Vec::new())?,
+            let newest = self
+                .committed
+                .as_ref()
+                .and_then(|states| lock(states).newest_meta(group));
+            let stored = match newest {
+                Some(stored) => {
+                    debug_assert_eq!(
+                        stored,
+                        self.stored_meta(group)?,
+                        "the node meta the last commit left is the group as stored"
+                    );
+                    stored
+                }
+                None => {
+                    #[cfg(test)]
+                    tests::note(tests::Read::WriterMetaLoad);
+                    self.stored_meta(group)?
+                }
             };
-            self.meta.insert(group, edit);
+            self.meta.insert(group, GroupEdit::load(stored));
         }
         self.meta
             .get_mut(&group)
