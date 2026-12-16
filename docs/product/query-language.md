@@ -108,6 +108,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - Every stored relationship is directed, so `~` matches no relationship, and `<~` and `~>` match what `<-` and `->` match.
 - A variable-length `~` edge still matches a path of zero hops.
 - `<~>` and `<~[]~>` are syntax errors.
+- An edge, full or abbreviated, takes a GQL quantifier after it that reads as a variable length: `+` as `*1..`, `*` as `*0..`, `{n}` as `*n`, `{m,n}` as `*m..n`, `{m,}` as `*m..`, and `{,n}` as `*0..n`, so its variable binds the list of relationships and the path is a trail.
+- A quantifier on an edge that already has a length, an empty `{}`, and `{m,n}` with `n` below `m` are syntax errors.
 - A pattern that creates rejects the edge forms with `~` as missing a direction, and `INSERT` also rejects `-` and `<->`.
 - A label test on a relationship treats its type as its only label, so `r:T` is true when the type is `T`.
 - Label expressions take `|`, `&`, `!`, `%`, and parentheses, with `|` binding weakest and `!` tightest.

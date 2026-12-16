@@ -144,7 +144,57 @@ impl Parser {
                 return Err(SyntaxError::new(arrow, SyntaxErrorKind::UnexpectedToken));
             }
         };
+        let at = self.offset();
+        if let Some(length) = self.quantifier()? {
+            if relationship.length.is_some() {
+                return Err(SyntaxError::new(
+                    at,
+                    SyntaxErrorKind::InvalidRelationshipPattern,
+                ));
+            }
+            relationship.length = Some(length);
+        }
         Ok(relationship)
+    }
+
+    fn quantifier(&mut self) -> ParseResult<Option<Length>> {
+        if self.eat_punct(Punct::Plus) {
+            return Ok(Some(Length {
+                min: Some(1),
+                max: None,
+            }));
+        }
+        if self.eat_punct(Punct::Star) {
+            return Ok(Some(Length {
+                min: Some(0),
+                max: None,
+            }));
+        }
+        if !self.eat_punct(Punct::LBrace) {
+            return Ok(None);
+        }
+        let min = self.integer_bound()?;
+        let length = if self.eat_punct(Punct::Comma) {
+            let min = min.unwrap_or(0);
+            let at = self.offset();
+            let max = self.integer_bound()?;
+            if max.is_some_and(|max| max < min) {
+                return Err(SyntaxError::new(
+                    at,
+                    SyntaxErrorKind::InvalidRelationshipPattern,
+                ));
+            }
+            Length {
+                min: Some(min),
+                max,
+            }
+        } else if min.is_some() {
+            Length { min, max: min }
+        } else {
+            return Err(self.invalid_relationship_pattern());
+        };
+        self.expect_punct(Punct::RBrace)?;
+        Ok(Some(length))
     }
 
     fn relationship_detail(&mut self, relationship: &mut RelationshipPattern) -> ParseResult<()> {
