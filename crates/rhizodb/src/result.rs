@@ -146,8 +146,9 @@ impl<K: Into<String>, V: Into<Value>, const N: usize> From<[(K, V); N]> for Para
 ///
 /// The `as_` methods read a value of one variant and give `None` for every other, so an integer
 /// never reads as a float or the other way around. Values convert from Rust types with `From`:
-/// `Option` gives `Null` for `None`, a `Vec` or slice gives a `List`, a map gives a `Map`, the temporal types give a `Temporal`, and a [`NodeId`] or [`RelationshipId`]
-/// gives the `Integer` that `id()` returns for it.
+/// `Option` gives `Null` for `None`, a `Vec` or slice gives a `List`, a map gives a `Map`, the
+/// temporal types give a `Temporal`, and a [`NodeId`] or [`RelationshipId`] gives the `Integer`
+/// that `id()` returns for it.
 ///
 /// ```
 /// use std::collections::BTreeMap;
