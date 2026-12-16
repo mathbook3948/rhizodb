@@ -15,6 +15,7 @@ use rhizodb::Duration;
 use rhizodb::IndexTarget;
 use rhizodb::LocalDateTime;
 use rhizodb::LocalTime;
+use rhizodb::NodeId;
 use rhizodb::Parameters;
 use rhizodb::Temporal;
 use rhizodb::Time;
@@ -277,7 +278,14 @@ fn create_indexes(db: &Database, which: u64) {
     }
 }
 
-fn build(db: &Database, rng: &mut Rng) {
+/// How [`build`] creates nodes and relationships.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Creates {
+    ByQuery,
+    ByMethod,
+}
+
+fn build(db: &Database, rng: &mut Rng, creates: Creates) {
     let before = rng.below(64);
     create_indexes(db, before);
     let mut nodes: Vec<i64> = Vec::new();
@@ -297,37 +305,69 @@ fn build(db: &Database, rng: &mut Rng) {
                 .collect();
             match rng.below(10) {
                 0..=3 => {
-                    let labels: String = (0..rng.below(3))
-                        .map(|_| format!(":{}", quoted(rng.pick(&LABELS))))
-                        .collect();
-                    let (map, bound) = property_map(&properties(rng));
-                    let rows = tx
-                        .execute(
-                            &format!("INSERT (n{labels} {map}) RETURN id(n)"),
-                            &parameters(bound),
-                        )
-                        .unwrap()
-                        .rows()
-                        .to_vec();
-                    created_nodes.extend(ints(&rows));
+                    let labels: Vec<&str> = (0..rng.below(3)).map(|_| *rng.pick(&LABELS)).collect();
+                    let entries = properties(rng);
+                    let id = match creates {
+                        Creates::ByQuery => {
+                            let labels: String = labels
+                                .iter()
+                                .map(|label| format!(":{}", quoted(label)))
+                                .collect();
+                            let (map, bound) = property_map(&entries);
+                            let rows = tx
+                                .execute(
+                                    &format!("INSERT (n{labels} {map}) RETURN id(n)"),
+                                    &parameters(bound),
+                                )
+                                .unwrap()
+                                .rows()
+                                .to_vec();
+                            ints(&rows)[0]
+                        }
+                        Creates::ByMethod => {
+                            let entries = entries
+                                .iter()
+                                .map(|(key, value)| (key.as_str(), value.clone()));
+                            i64::try_from(tx.create_node(&labels, entries).unwrap().as_u64())
+                                .unwrap()
+                        }
+                    };
+                    created_nodes.push(id);
                 }
                 4..=6 if !live.is_empty() => {
-                    let (map, mut bound) = property_map(&properties(rng));
-                    bound.push(("a".to_owned(), Value::Integer(*rng.pick(&live))));
-                    bound.push(("b".to_owned(), Value::Integer(*rng.pick(&live))));
-                    let rel_type = quoted(rng.pick(&TYPES));
-                    let rows = tx
-                        .execute(
-                            &format!(
-                                "MATCH (a), (b) WHERE id(a) = $a AND id(b) = $b \
-                                 INSERT (a)-[r:{rel_type} {map}]->(b) RETURN id(r)"
-                            ),
-                            &parameters(bound),
-                        )
-                        .unwrap()
-                        .rows()
-                        .to_vec();
-                    created_relationships.extend(ints(&rows));
+                    let entries = properties(rng);
+                    let (source, target) = (*rng.pick(&live), *rng.pick(&live));
+                    let rel_type = *rng.pick(&TYPES);
+                    let id = match creates {
+                        Creates::ByQuery => {
+                            let (map, mut bound) = property_map(&entries);
+                            bound.push(("a".to_owned(), Value::Integer(source)));
+                            bound.push(("b".to_owned(), Value::Integer(target)));
+                            let rows = tx
+                                .execute(
+                                    &format!(
+                                        "MATCH (a), (b) WHERE id(a) = $a AND id(b) = $b \
+                                         INSERT (a)-[r:{} {map}]->(b) RETURN id(r)",
+                                        quoted(rel_type)
+                                    ),
+                                    &parameters(bound),
+                                )
+                                .unwrap()
+                                .rows()
+                                .to_vec();
+                            ints(&rows)[0]
+                        }
+                        Creates::ByMethod => {
+                            let entries = entries
+                                .iter()
+                                .map(|(key, value)| (key.as_str(), value.clone()));
+                            let source = NodeId::from_u64(u64::try_from(source).unwrap());
+                            let target = NodeId::from_u64(u64::try_from(target).unwrap());
+                            let created = tx.create_relationship(source, rel_type, target, entries);
+                            i64::try_from(created.unwrap().as_u64()).unwrap()
+                        }
+                    };
+                    created_relationships.push(id);
                 }
                 7 if !live.is_empty() => {
                     let key = *rng.pick(&KEYS);
@@ -532,7 +572,7 @@ fn check_seed(seed: u64, directory: &std::path::Path) {
     let mut rng = Rng::new(seed);
     let source_path = directory.join(format!("source-{seed}.rhizodb"));
     let source = options().open(&source_path).unwrap();
-    build(&source, &mut rng);
+    build(&source, &mut rng, Creates::ByQuery);
     let dump = exported(&source);
     let expected = answers(&source);
     let copy_path = directory.join(format!("copy-{seed}.rhizodb"));
@@ -582,6 +622,24 @@ fn a_random_graph_with_every_value_and_index_imports_as_it_was_exported() {
             .chain(fresh)
     {
         check_seed(seed, directory.path());
+    }
+}
+
+#[test]
+fn a_random_graph_created_by_transaction_methods_is_the_one_queries_create() {
+    let base = seed();
+    for seed in (0..cases(FAST_RUNS)).map(|offset| base.wrapping_add(offset)) {
+        let by_query = options().in_memory().unwrap();
+        build(&by_query, &mut Rng::new(seed), Creates::ByQuery);
+        let by_method = options().in_memory().unwrap();
+        build(&by_method, &mut Rng::new(seed), Creates::ByMethod);
+        let replay = format!("seed {seed} (replay with RHIZODB_TEST_SEED={seed})");
+        assert!(
+            exported(&by_method) == exported(&by_query),
+            "{replay}: other bytes exported"
+        );
+        assert_eq!(answers(&by_method), answers(&by_query), "{replay}");
+        by_method.check().unwrap();
     }
 }
 

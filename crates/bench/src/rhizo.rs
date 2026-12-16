@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use rhizodb::Database;
 use rhizodb::IndexTarget;
+use rhizodb::NodeId;
 use rhizodb::Parameters;
 use rhizodb::Value;
 use rhizodb::VectorMetric;
@@ -21,34 +22,21 @@ use crate::engine::Session;
 use crate::fingerprint::Fingerprint;
 use crate::fingerprint::RowHasher;
 
-const NODE_BATCH: usize = 5_000;
-const EDGE_BATCH: usize = 20_000;
 /// The name of the database file RhizoDB stores the benchmark graph in.
 pub const FILE_NAME: &str = "graph.rhizodb";
-
-const CREATE_PERSONS: &str = "UNWIND $rows AS r CREATE (p:Person {id: r.id, name: r.name, age: r.age, bio: r.bio, embedding: r.embedding}) RETURN id(p)";
-const CREATE_CITIES: &str =
-    "UNWIND $rows AS r CREATE (c:City {id: r.id, name: r.name}) RETURN id(c)";
-const CREATE_KNOWS: &str = "UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i] MATCH (b) WHERE id(b) = $to[i] CREATE (a)-[:KNOWS {since: $since[i]}]->(b)";
-const CREATE_LIVES_IN: &str = "UNWIND range(0, size($from) - 1) AS i MATCH (a) WHERE id(a) = $from[i] MATCH (b) WHERE id(b) = $to[i] CREATE (a)-[:LIVES_IN]->(b)";
 
 /// RhizoDB, opened as a file.
 #[derive(Clone, Copy, Debug)]
 pub struct RhizoEngine;
 
-#[derive(Debug)]
-struct Prepared {
-    persons: Vec<Parameters>,
-    cities: Vec<Parameters>,
-    knows: Vec<EdgeBatch>,
-    lives_in: Vec<EdgeBatch>,
-}
+type Row = Vec<(&'static str, Value)>;
 
 #[derive(Debug)]
-struct EdgeBatch {
-    from: Vec<usize>,
-    to: Vec<usize>,
-    since: Option<Value>,
+struct Prepared {
+    persons: Vec<Row>,
+    cities: Vec<Row>,
+    knows: Vec<(usize, usize, Row)>,
+    lives_in: Vec<(usize, usize, Row)>,
 }
 
 #[derive(Debug)]
@@ -110,36 +98,20 @@ impl Instance for RhizoInstance {
     fn prepare_bulk_load(&self, data: &Dataset, _scratch: &Path) -> Result<(), EngineError> {
         let index = |id: i64| usize::try_from(id - 1).unwrap_or(usize::MAX);
         let prepared = Prepared {
-            persons: person_rows(data)
-                .chunks(NODE_BATCH)
-                .map(|batch| rows_parameter(batch.to_vec()))
-                .collect(),
-            cities: city_rows(data)
-                .chunks(NODE_BATCH)
-                .map(|batch| rows_parameter(batch.to_vec()))
-                .collect(),
+            persons: person_rows(data),
+            cities: city_rows(data),
             knows: data
                 .knows
-                .chunks(EDGE_BATCH)
-                .map(|batch| EdgeBatch {
-                    from: batch.iter().map(|edge| index(edge.from)).collect(),
-                    to: batch.iter().map(|edge| index(edge.to)).collect(),
-                    since: Some(Value::List(
-                        batch
-                            .iter()
-                            .map(|edge| Value::Integer(edge.since))
-                            .collect(),
-                    )),
+                .iter()
+                .map(|edge| {
+                    let since = vec![("since", Value::Integer(edge.since))];
+                    (index(edge.from), index(edge.to), since)
                 })
                 .collect(),
             lives_in: data
                 .lives_in
-                .chunks(EDGE_BATCH)
-                .map(|batch| EdgeBatch {
-                    from: batch.iter().map(|edge| index(edge.person)).collect(),
-                    to: batch.iter().map(|edge| index(edge.city)).collect(),
-                    since: None,
-                })
+                .iter()
+                .map(|edge| (index(edge.person), index(edge.city), Vec::new()))
                 .collect(),
         };
         *self.prepared.lock().map_err(|_| poisoned())? = Some(prepared);
@@ -154,18 +126,18 @@ impl Instance for RhizoInstance {
             .take()
             .ok_or_else(|| EngineError::Failed("prepare_bulk_load was not called".to_owned()))?;
         let mut transaction = self.database.begin_write().map_err(failed)?;
-        let persons = create_nodes(&mut transaction, CREATE_PERSONS, &prepared.persons)?;
-        let cities = create_nodes(&mut transaction, CREATE_CITIES, &prepared.cities)?;
+        let persons = create_nodes(&mut transaction, "Person", prepared.persons)?;
+        let cities = create_nodes(&mut transaction, "City", prepared.cities)?;
         create_edges(
             &mut transaction,
-            CREATE_KNOWS,
+            "KNOWS",
             prepared.knows,
             &persons,
             &persons,
         )?;
         create_edges(
             &mut transaction,
-            CREATE_LIVES_IN,
+            "LIVES_IN",
             prepared.lives_in,
             &persons,
             &cities,
@@ -342,61 +314,33 @@ fn city_rows(data: &Dataset) -> Vec<Vec<(&'static str, Value)>> {
         .collect()
 }
 
-fn rows_parameter(rows: Vec<Vec<(&'static str, Value)>>) -> Parameters {
-    let rows = rows
-        .into_iter()
-        .map(|row| {
-            Value::Map(
-                row.into_iter()
-                    .map(|(name, value)| (name.to_owned(), value))
-                    .collect(),
-            )
-        })
-        .collect();
-    Parameters::from([("rows", Value::List(rows))])
-}
-
 fn create_nodes(
     transaction: &mut WriteTransaction<'_>,
-    statement: &str,
-    batches: &[Parameters],
-) -> Result<Vec<Value>, EngineError> {
-    let mut handles = Vec::new();
-    for batch in batches {
-        let result = transaction.execute(statement, batch).map_err(failed)?;
-        for row in result.rows() {
-            if let Some(id @ Value::Integer(_)) = row.first() {
-                handles.push(id.clone());
-            }
-        }
-    }
-    Ok(handles)
+    label: &str,
+    rows: Vec<Row>,
+) -> Result<Vec<NodeId>, EngineError> {
+    rows.into_iter()
+        .map(|row| transaction.create_node(&[label], row).map_err(failed))
+        .collect()
 }
 
 fn create_edges(
     transaction: &mut WriteTransaction<'_>,
-    statement: &str,
-    batches: Vec<EdgeBatch>,
-    sources: &[Value],
-    targets: &[Value],
+    rel_type: &str,
+    edges: Vec<(usize, usize, Row)>,
+    sources: &[NodeId],
+    targets: &[NodeId],
 ) -> Result<(), EngineError> {
-    let ends = |positions: &[usize], handles: &[Value]| {
-        Value::List(
-            positions
-                .iter()
-                .map(|at| handles.get(*at).cloned().unwrap_or(Value::Null))
-                .collect(),
-        )
+    let end = |at: usize, nodes: &[NodeId]| {
+        nodes
+            .get(at)
+            .copied()
+            .ok_or_else(|| EngineError::Failed(format!("no node at position {at}")))
     };
-    for batch in batches {
-        let mut parameters = Parameters::new()
-            .with("from", ends(&batch.from, sources))
-            .with("to", ends(&batch.to, targets));
-        if let Some(since) = batch.since {
-            parameters.insert("since", since);
-        }
+    for (from, to, properties) in edges {
+        let (source, target) = (end(from, sources)?, end(to, targets)?);
         transaction
-            .execute(statement, &parameters)
+            .create_relationship(source, rel_type, target, properties)
             .map_err(failed)?;
     }
     Ok(())

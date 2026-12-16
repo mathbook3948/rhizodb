@@ -24,6 +24,8 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 - A query fails with `ErrorKind::QueryMemoryExceeded` instead of aborting the host once it would hold more bytes of rows at once than `OpenOptions::max_query_bytes` allows, so a hostile or mistaken query cannot take the host down by memory.
 - A host stops queries with `OpenOptions::max_query_time`, off by default, and `Database::interrupt`, which stops every query of that handle running when it is called, and each has an error kind of its own.
 - Procedures register through a shared reference at any time, so a database inside an `Arc` can still gain them.
+- `WriteTransaction::create_node` and `WriteTransaction::create_relationship` create one element per call without a query, so a host loads a graph in a loop without a batch type of its own and without building one large parameter.
+- Those two methods take properties as pairs of a name and a `Value`, so a host passes an array, a vector, or an iterator, and a null leaves the property out as it does in a query.
 - `NodeId` and `RelationshipId` convert to and from `u64`, so a host can store an ID and compare it later.
 - `NodeId` and `RelationshipId` convert into the `Value::Integer` that `id()` returns, so a host passes an ID to `WHERE id(n) = $id` as it is.
 - `Value` has an `as_` method per variant that reads that variant alone, so an integer never reads as a float or the other way around.
