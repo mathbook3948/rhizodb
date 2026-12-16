@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::gql::parser::parse;
 use crate::procedure::Procedures;
 use crate::result::Parameters;
@@ -9,17 +7,15 @@ use super::super::plan::Plan;
 use super::CAPACITY;
 use super::PlanCache;
 
-fn plan() -> Arc<Plan> {
+fn plan() -> Plan {
     let query = "RETURN 1";
-    Arc::new(
-        bind(
-            &parse(query).unwrap(),
-            query,
-            &Parameters::new(),
-            &Procedures::new(),
-        )
-        .unwrap(),
+    bind(
+        &parse(query).unwrap(),
+        query,
+        &Parameters::new(),
+        &Procedures::new(),
     )
+    .unwrap()
 }
 
 #[test]

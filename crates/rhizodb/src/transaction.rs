@@ -10,8 +10,10 @@ use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
 use crate::query;
 use crate::query::Statements;
+use crate::query::WriteFailure;
 use crate::result::Parameters;
 use crate::result::QueryResult;
+use crate::statement::Statement;
 use crate::storage::Storage;
 use crate::temporal;
 use crate::temporal::DateTime;
@@ -66,6 +68,18 @@ impl<'db> ReadTransaction<'db> {
     /// stops it.
     pub fn execute(&self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         query::execute_read(&self.tx, &self.began, self.statements, query, parameters)
+    }
+
+    /// Parses and binds one GQL query with its parameters, to read its rows one at a time with
+    /// [`Statement::rows`] instead of all at once.
+    ///
+    /// Fails as [`ReadTransaction::execute`] fails before it reads data: with the kind that
+    /// names what is wrong with the query text or its parameters, and with
+    /// [`ErrorKind::ReadOnlyTransaction`](crate::ErrorKind::ReadOnlyTransaction) for a query that
+    /// updates the graph.
+    pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
+        query::prepare_read(&self.tx, &self.began, self.statements, query, parameters)
+            .map(Statement::new)
     }
 }
 
@@ -128,13 +142,33 @@ impl<'db> WriteTransaction<'db> {
         }
     }
 
-    /// Runs one GQL query in the transaction and returns its rows. A query that fails or panics
-    /// rolls back the whole transaction.
+    /// Runs one GQL query in the transaction and returns its rows. A query that fails while it
+    /// runs, or panics, rolls back the whole transaction. A query that fails before it runs,
+    /// with a syntax or binding error or a missing or invalid parameter, leaves the transaction
+    /// as it was, so the host fixes the query and carries on.
     ///
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with
     /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) on every call
-    /// after a query in the transaction has failed.
+    /// after a query rolled the transaction back.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::Parameters;
+    /// use rhizodb::Value;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("INSERT (:Person {name: 'Ada'})", &Parameters::new())?;
+    /// let typo = tx.execute("MATCH (p:Person RETURN p", &Parameters::new()).unwrap_err();
+    /// assert!(matches!(typo.kind(), ErrorKind::Syntax(_)));
+    /// tx.execute("INSERT (:Person {name: 'Grace'})", &Parameters::new())?;
+    /// tx.commit()?;
+    /// let count = db.execute("MATCH (p:Person) RETURN count(*)", &Parameters::new())?;
+    /// assert_eq!(count.rows(), [vec![Value::Integer(2)]]);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
     /// It fails with
     /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
@@ -143,11 +177,17 @@ impl<'db> WriteTransaction<'db> {
     /// stops it.
     pub fn execute(&mut self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         let mut tx = self.tx.take().ok_or_else(aborted)?;
-        let result = query::execute_write(&mut tx, &self.began, self.statements, query, parameters);
-        if result.is_ok() {
-            self.tx = Some(tx);
+        match query::execute_write(&mut tx, &self.began, self.statements, query, parameters) {
+            Ok(result) => {
+                self.tx = Some(tx);
+                Ok(result)
+            }
+            Err(WriteFailure::Untouched(error)) => {
+                self.tx = Some(tx);
+                Err(error)
+            }
+            Err(WriteFailure::Aborted(error)) => Err(error),
         }
-        result
     }
 
     /// Creates the keyword index `name` in the transaction, as

@@ -215,28 +215,30 @@ fn compare(
     )
 }
 
-struct Stream<'s, 'e, T: ReadTransaction> {
-    env: &'s Env<'e, T>,
+/// The stages of a streamed run and where it stands, which [`Stream::next`] moves on one row
+/// past the last stage at a time.
+pub(crate) struct Stream<'s, 'e> {
     stages: Vec<Stage<'s>>,
-    /// Whether an error the sink raises is the one applying the clauses in turn raises.
+    /// Whether an error a reader of the rows past the last stage raises is the one applying the
+    /// clauses in turn raises.
     pub(crate) exact: bool,
     /// The stage the first error came from.
     pub(crate) failed: Option<usize>,
-    sink: &'s mut dyn FnMut(Row) -> Result<bool, Error>,
     /// What gives the rows the stages read next, each with the stage that reads its rows, that
     /// stage rising from the bottom of the stack to the top. The top one gives the next row.
-    pub(crate) cursors: Vec<(usize, Cursor<'s, 'e, T>)>,
+    pub(crate) cursors: Vec<(usize, Cursor<'s, 'e>)>,
+    finished: usize,
 }
 
 /// What gives a stage its rows: the input of the run, the rows a holding stage held or a
 /// subquery gave, or the rows a stage that may give many for one row gives for it.
-pub(crate) enum Cursor<'s, 'e, T: ReadTransaction> {
+pub(crate) enum Cursor<'s, 'e> {
     Input(std::slice::Iter<'s, Row>),
     Held(super::rows::Taken),
-    Scan(ScanRows<'s, 'e, T>),
-    Match(RowMatches<'s, 'e, T>),
+    Scan(ScanRows<'s, 'e>),
+    Match(RowMatches<'s>),
     Unwind(Unwound),
-    Call(CallRows<'s, 'e, T>),
+    Call(CallRows<'s>),
 }
 
 /// The rows `UNWIND` gives for one row: the row with each item in `slot` in turn.
@@ -267,15 +269,18 @@ impl Iterator for Unwinding {
     }
 }
 
-impl<'s, T: ReadTransaction> Cursor<'s, '_, T> {
-    fn next(&mut self, env: &Env<'_, T>) -> Result<Option<Cow<'s, Row>>, Error> {
+impl<'s, 'e> Cursor<'s, 'e> {
+    fn next<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'e, T>,
+    ) -> Result<Option<Cow<'s, Row>>, Error> {
         Ok(match self {
             Self::Input(rows) => rows.next().map(Cow::Borrowed),
             Self::Held(rows) => rows.next().map(Cow::Owned),
-            Self::Scan(scanned) => scanned.next()?.map(Cow::Owned),
-            Self::Match(matched) => matched.next()?.map(Cow::Owned),
+            Self::Scan(scanned) => scanned.next(env)?.map(Cow::Owned),
+            Self::Match(matched) => matched.next(env)?.map(Cow::Owned),
             Self::Unwind(unwound) => unwound.next(env)?.map(Cow::Owned),
-            Self::Call(called) => called.next()?.map(Cow::Owned),
+            Self::Call(called) => called.next(env)?.map(Cow::Owned),
         })
     }
 }
@@ -294,17 +299,29 @@ impl Unwound {
     }
 }
 
-impl<T: ReadTransaction> Stream<'_, '_, T> {
+impl Stream<'_, '_> {
     /// What a streamed run that failed with `error` gives: the error when applying the clauses in
     /// turn raises it too or when the query was stopped, and otherwise a run that starts over in
     /// turn. Kept out of [`Env::each_row`], whose frame stays on the stack while a subquery runs.
     #[inline(never)]
     pub(crate) fn after_error(&self, error: Error) -> Result<Streamed, Error> {
-        match self.failed {
-            Some(at) if self.exact(at) => Err(error),
-            _ if stopped(&error) => Err(error),
-            _ => Ok(Streamed::Redo),
+        match self.redoes(&error) {
+            true => Ok(Streamed::Redo),
+            false => Err(error),
         }
+    }
+
+    /// Whether the run must start over with its clauses applied in turn after it failed with
+    /// `error`, which applying them in turn might raise differently, unless the query was
+    /// stopped.
+    pub(crate) fn redoes(&self, error: &Error) -> bool {
+        !self.failed.is_some_and(|at| self.exact(at)) && !stopped(error)
+    }
+
+    /// Whether some error of the run might differ from the one applying its clauses in turn
+    /// raises, so the run may start over.
+    pub(crate) fn may_redo(&self) -> bool {
+        !self.exact || self.stages.iter().any(|stage| !stage.exact)
     }
 }
 
@@ -412,17 +429,17 @@ impl<T: ReadTransaction> Env<'_, T> {
         let Some((stages, exact)) = self.stages(clauses, rows.len() == 1) else {
             return Ok(Streamed::Redo);
         };
-        let mut sink = |row| sink(row, exact);
-        let mut stream = Stream {
-            env: self,
-            stages,
-            exact,
-            failed: None,
-            sink: &mut sink,
-            cursors: Vec::new(),
-        };
+        let mut stream = Stream::new(stages, exact);
         let held = self.held.get();
-        let ran = stream.run(rows);
+        let ran = stream.start(self, rows).and_then(|()| {
+            while let Some(row) = stream.next(self)? {
+                let more = sink(row, exact).inspect_err(|_| stream.fail(stream.stages.len()))?;
+                if !more {
+                    stream.cursors.clear();
+                }
+            }
+            Ok(())
+        });
         self.held.set(held);
         match ran {
             Ok(()) => Ok(Streamed::Done),
@@ -504,24 +521,68 @@ pub(crate) fn breaks(clause: &ReadClause) -> bool {
         if !projection.order_by.is_empty() || matches!(projection.items, Items::Aggregate { .. }))
 }
 
-impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
-    fn run(&mut self, rows: &'s [Row]) -> Result<(), Error> {
-        let first = match self.scan_first(rows)? {
+impl<'s, 'e> Stream<'s, 'e> {
+    /// A run of `stages` that has yet to be given its input.
+    pub(crate) fn new(stages: Vec<Stage<'s>>, exact: bool) -> Self {
+        Self {
+            stages,
+            exact,
+            failed: None,
+            cursors: Vec::new(),
+            finished: 0,
+        }
+    }
+
+    /// Gives the run `rows` as its input, which its first stage reads as a column scan when
+    /// it can.
+    pub(crate) fn start<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'e, T>,
+        rows: &'s [Row],
+    ) -> Result<(), Error> {
+        let first = match self.scan_first(env, rows)? {
             Some(scanned) => (1, Cursor::Scan(scanned)),
             None => (0, Cursor::Input(rows.iter())),
         };
         self.cursors.push(first);
-        self.drain()?;
-        self.finish()
+        Ok(())
+    }
+
+    /// Gives the run `rows` as its input, which it then owns.
+    pub(crate) fn start_owned(&mut self, rows: Rows) {
+        self.cursors.push((0, Cursor::Held(rows.into_iter())));
+    }
+
+    /// The next row past the last stage, in the order applying the clauses in turn gives it,
+    /// or `None` once the run ends: the rows of the input first, and then, for each holding
+    /// stage in order, the rows it held once its input ended.
+    pub(crate) fn next<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'e, T>,
+    ) -> Result<Option<Row>, Error> {
+        loop {
+            if let Some(row) = self.drain(env)? {
+                return Ok(Some(row));
+            }
+            let at = self.finished;
+            if at == self.stages.len() {
+                return Ok(None);
+            }
+            self.finished += 1;
+            if let Some(rows) = self.held(env, at).inspect_err(|_| self.fail(at))? {
+                self.cursors.push((at + 1, Cursor::Held(rows.into_iter())));
+            }
+        }
     }
 
     /// The scan that gives the first stage, a match that reads its start nodes as a column
     /// scan, its rows for every input row at once.
     #[inline(never)]
-    pub(crate) fn scan_first(
+    pub(crate) fn scan_first<T: ReadTransaction>(
         &mut self,
+        env: &Env<'e, T>,
         rows: &'s [Row],
-    ) -> Result<Option<ScanRows<'s, 'e, T>>, Error> {
+    ) -> Result<Option<ScanRows<'s, 'e>>, Error> {
         let Some(Stage {
             clause: ReadClause::Match(found),
             state: State::Match { scans: true },
@@ -531,7 +592,6 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
             return Ok(None);
         };
         let found: &'s MatchClause = found;
-        let env = self.env;
         let Some(scan) = env.node_scan(found).inspect_err(|_| self.fail(0))? else {
             return Ok(None);
         };
@@ -545,14 +605,20 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
         Ok(Some(scanned))
     }
 
-    /// Reads the rows of the cursors until none is left, passing each through the stages after
-    /// the cursor's.
-    pub(crate) fn drain(&mut self) -> Result<(), Error> {
-        let env = self.env;
+    /// Reads the rows of the cursors, passing each through the stages after the cursor's, until
+    /// one passes the last stage or no cursor is left.
+    pub(crate) fn drain<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'e, T>,
+    ) -> Result<Option<Row>, Error> {
         while let Some((to, cursor)) = self.cursors.last_mut() {
             let to = *to;
             match cursor.next(env) {
-                Ok(Some(row)) => self.feed(to, row)?,
+                Ok(Some(row)) => {
+                    if let Some(out) = self.feed(env, to, row)? {
+                        return Ok(Some(out));
+                    }
+                }
                 Ok(None) => {
                     self.cursors.pop();
                 }
@@ -562,10 +628,12 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
                 }
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn fail(&mut self, at: usize) {
+    /// Records that stage `at`, or a reader of the rows past the last stage, raised an error,
+    /// unless an earlier error was recorded.
+    pub(crate) fn fail(&mut self, at: usize) {
         self.failed.get_or_insert(at);
     }
 
@@ -574,22 +642,13 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
         self.stages.get(at).map_or(self.exact, |stage| stage.exact)
     }
 
-    /// Passes the rows each holding stage held to the stages after it, in order.
-    pub(crate) fn finish(&mut self) -> Result<(), Error> {
-        for at in 0..self.stages.len() {
-            let Some(rows) = self.held(at).inspect_err(|_| self.fail(at))? else {
-                continue;
-            };
-            self.cursors.push((at + 1, Cursor::Held(rows.into_iter())));
-            self.drain()?;
-        }
-        Ok(())
-    }
-
     /// The rows stage `at` gives once its input ends, when it holds them until then.
     #[inline(never)]
-    pub(crate) fn held(&mut self, at: usize) -> Result<Option<Rows>, Error> {
-        let env = self.env;
+    pub(crate) fn held<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'e, T>,
+        at: usize,
+    ) -> Result<Option<Rows>, Error> {
         let stage = &mut self.stages[at];
         let ReadClause::Project(projection) = stage.clause else {
             return Ok(None);
@@ -614,51 +673,52 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
 
     /// Passes `row` through the stages from `at` on, as far as it goes, and counts a step for
     /// each stage it reaches. Each stage gives the row it passes on, or none when it holds or
-    /// drops the row or opens a cursor whose rows go on instead.
-    pub(crate) fn feed(&mut self, mut at: usize, mut row: Cow<'s, Row>) -> Result<(), Error> {
+    /// drops the row or opens a cursor whose rows go on instead. Gives the row that passed the
+    /// last stage, if it did.
+    pub(crate) fn feed<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'e, T>,
+        mut at: usize,
+        mut row: Cow<'s, Row>,
+    ) -> Result<Option<Row>, Error> {
         loop {
             let Some(stage) = self.stages.get(at) else {
-                let more = (self.sink)(row.into_owned()).inspect_err(|_| self.fail(at))?;
-                if !more {
-                    self.cursors.clear();
-                }
-                break;
+                return Ok(Some(row.into_owned()));
             };
-            if self.env.stops(1) {
-                return self.env.stopped();
+            if env.stops(1) {
+                return env.stopped();
             }
             let passed = match stage.clause {
-                ReadClause::Match(found) => self.found(at, found, row),
-                ReadClause::Unwind { expr, slot } => self.unwind(at, expr, *slot, row),
-                ReadClause::Filter(condition) => self.filter(condition, row),
-                ReadClause::Let(bindings) => self.bind(bindings, row),
-                ReadClause::Call(call) => self.call(at, call, row),
-                ReadClause::CallSubquery(call) => self.call_subquery(at, call, row),
-                ReadClause::Project(projection) => self.project(at, projection, row),
+                ReadClause::Match(found) => self.found(env, at, found, row),
+                ReadClause::Unwind { expr, slot } => self.unwind(env, at, expr, *slot, row),
+                ReadClause::Filter(condition) => Self::filter(env, condition, row),
+                ReadClause::Let(bindings) => Self::bind(env, bindings, row),
+                ReadClause::Call(call) => self.call(env, at, call, row),
+                ReadClause::CallSubquery(call) => self.call_subquery(env, at, call, row),
+                ReadClause::Project(projection) => self.project(env, at, projection, row),
             };
             let Some(next) = passed.inspect_err(|_| self.fail(at))? else {
-                break;
+                return Ok(None);
             };
             row = next;
             at += 1;
         }
-        Ok(())
     }
 
     /// Puts `cursor`, which stage `at` opened, on top of the cursors.
-    pub(crate) fn open(&mut self, at: usize, cursor: Cursor<'s, 'e, T>) -> Option<Cow<'s, Row>> {
+    pub(crate) fn open(&mut self, at: usize, cursor: Cursor<'s, 'e>) -> Option<Cow<'s, Row>> {
         self.cursors.push((at + 1, cursor));
         None
     }
 
     #[inline(never)]
-    fn found(
+    fn found<T: ReadTransaction>(
         &mut self,
+        env: &Env<'e, T>,
         at: usize,
         found: &'s MatchClause,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        let env = self.env;
         let row = row.into_owned();
         if matches!(self.stages[at].state, State::Match { scans: true }) {
             if let Some(scan) = env.node_scan(found)?
@@ -674,14 +734,15 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
     }
 
     #[inline(never)]
-    fn unwind(
+    fn unwind<T: ReadTransaction>(
         &mut self,
+        env: &Env<'e, T>,
         at: usize,
         expr: &Expr,
         slot: Slot,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        let Some(items) = self.env.unwinding(expr, &row)? else {
+        let Some(items) = env.unwinding(expr, &row)? else {
             return Ok(None);
         };
         let unwound = Unwound {
@@ -693,51 +754,53 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
     }
 
     #[inline(never)]
-    fn filter(
-        &mut self,
+    fn filter<T: ReadTransaction>(
+        env: &Env<'e, T>,
         condition: &Expr,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        if self.env.predicate(condition, &row)? {
+        if env.predicate(condition, &row)? {
             return Ok(Some(row));
         }
         Ok(None)
     }
 
     #[inline(never)]
-    fn bind(
-        &mut self,
+    fn bind<T: ReadTransaction>(
+        env: &Env<'e, T>,
         bindings: &[(Expr, Slot)],
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
         let mut row = row.into_owned();
         for (expr, slot) in bindings {
-            let value = self.env.eval(expr, &row)?;
+            let value = env.eval(expr, &row)?;
             set(&mut row, *slot, value);
         }
         Ok(Some(Cow::Owned(row)))
     }
 
     #[inline(never)]
-    fn call(
+    fn call<T: ReadTransaction>(
         &mut self,
+        env: &Env<'e, T>,
         at: usize,
         call: &'s CallClause,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        let called = self.env.call_rows(call, row.into_owned())?;
+        let called = env.call_rows(call, row.into_owned())?;
         Ok(self.open(at, Cursor::Call(called)))
     }
 
     #[inline(never)]
-    fn call_subquery(
+    fn call_subquery<T: ReadTransaction>(
         &mut self,
+        env: &Env<'e, T>,
         at: usize,
         call: &CallSubquery<ReadClause>,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
         let mut out = Rows::new();
-        self.env.subquery_row(call, row.into_owned(), &mut out)?;
+        env.subquery_row(call, row.into_owned(), &mut out)?;
         Ok(self.open(at, Cursor::Held(out.into_iter())))
     }
 
@@ -745,13 +808,13 @@ impl<'s, 'e, T: ReadTransaction> Stream<'s, 'e, T> {
     /// the stages before it drops every cursor, which all feed those stages. A cursor that a
     /// later stage opens for the last row still gives its rows.
     #[inline(never)]
-    pub(crate) fn project(
+    pub(crate) fn project<T: ReadTransaction>(
         &mut self,
+        env: &Env<'e, T>,
         at: usize,
         projection: &'s Projection,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
-        let env = self.env;
         let state = &mut self.stages[at].state;
         if let State::Grouped(groups) = state {
             groups.add(env, &row)?;

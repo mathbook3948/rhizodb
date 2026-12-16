@@ -5,6 +5,7 @@ mod build;
 mod builtin;
 mod cache;
 mod compare;
+mod cursor;
 mod datum;
 mod eval;
 mod exec;
@@ -57,6 +58,8 @@ use crate::temporal::DateTime;
 
 pub(crate) use self::builtin::is_reserved;
 use self::cache::PlanCache;
+pub(crate) use self::cursor::Query;
+pub(crate) use self::cursor::Run;
 use self::datum::Datum;
 pub(crate) use self::datum::Limits;
 use self::datum::from_parameter;
@@ -125,11 +128,7 @@ impl Statements {
         self.plans.clear();
     }
 
-    fn prepare(
-        &self,
-        query: &str,
-        parameters: &Parameters,
-    ) -> Result<(Arc<Plan>, Vec<Datum>), Error> {
+    fn prepare(&self, query: &str, parameters: &Parameters) -> Result<(Plan, Vec<Datum>), Error> {
         let procedures = self
             .procedures
             .read()
@@ -137,8 +136,8 @@ impl Statements {
         let plan = match self.plans.get(query) {
             Some(plan) => plan,
             None => {
-                let plan = Arc::new(bind::bind(&parse(query)?, query, parameters, &procedures)?);
-                self.plans.insert(query, Arc::clone(&plan));
+                let plan = bind::bind(&parse(query)?, query, parameters, &procedures)?;
+                self.plans.insert(query, plan.clone());
                 plan
             }
         };
@@ -170,7 +169,7 @@ where
 {
     let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
-    match &*plan {
+    match &plan {
         Plan::ReadOnly(program) => parallel::run_read(
             &graph.read()?,
             program,
@@ -213,7 +212,7 @@ where
 {
     let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
-    match &*plan {
+    match &plan {
         Plan::ReadOnly(program) => parallel::run_read(
             tx,
             program,
@@ -230,31 +229,62 @@ where
     }
 }
 
-/// Parses, binds, and runs one query in a write transaction, which the caller commits. A failed
-/// query may leave some of its writes in the transaction.
+/// Parses and binds one query to read in a read transaction one row at a time, refusing a
+/// query that updates.
+pub(crate) fn prepare_read<'t, T: ReadTransaction>(
+    tx: &'t GraphTx<T>,
+    began: &'t DateTime,
+    statements: &'t Statements,
+    query: &str,
+    parameters: &Parameters,
+) -> Result<Query<'t, T>, Error> {
+    let (plan, values) = statements.prepare(query, parameters)?;
+    match plan {
+        Plan::ReadOnly(program) => Ok(Query::new(tx, began, statements, program, values)),
+        Plan::Updating(_) => Err(Error::new(
+            ErrorKind::ReadOnlyTransaction,
+            "a read transaction cannot run a query that updates the graph",
+        )),
+    }
+}
+
+/// How a query run in a write transaction failed: before it could change the transaction, or
+/// after it may have written part of its changes.
+pub(crate) enum WriteFailure {
+    Untouched(Error),
+    Aborted(Error),
+}
+
+/// Parses, binds, and runs one query in a write transaction, which the caller commits. A query
+/// that fails to parse or bind, or misses a parameter, has run nothing and leaves the transaction
+/// as it was, and a query that fails while it runs may leave some of its writes in it.
 pub(crate) fn execute_write<W: WriteTransaction>(
     tx: &mut GraphTx<W>,
     began: &DateTime,
     statements: &Statements,
     query: &str,
     parameters: &Parameters,
-) -> Result<QueryResult, Error> {
+) -> Result<QueryResult, WriteFailure> {
     let _reaping = reap::Reaping::new();
-    let (plan, values) = statements.prepare(query, parameters)?;
-    match &*plan {
+    let (plan, values) = statements
+        .prepare(query, parameters)
+        .map_err(WriteFailure::Untouched)?;
+    match &plan {
         Plan::ReadOnly(program) => exec::run_read(
             tx,
             program,
             &values,
             &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
-        ),
+        )
+        .map_err(WriteFailure::Aborted),
         Plan::Updating(program) => exec::run_write(
             tx,
             program,
             &values,
             &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
-        ),
+        )
+        .map_err(WriteFailure::Aborted),
     }
 }
