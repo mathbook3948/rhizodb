@@ -133,11 +133,13 @@ fn comparison_prefix(value: &PropertyValue) -> Option<(u8, Vec<u8>)> {
     }
 }
 
+const KEY_ROOM: usize = 32;
+
 /// The key of a stored value, or `None` for a value that equals nothing: NaN, or a list that
 /// holds one. Two values have the same key exactly when `=` holds between them, and keys of
 /// values that `<` orders sort in that order.
 pub(crate) fn key(value: &PropertyValue) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(KEY_ROOM);
     encode(value, &mut out).then_some(out)
 }
 
