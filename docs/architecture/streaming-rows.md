@@ -9,6 +9,14 @@ The executor applied each clause to every row before the next clause began, so `
 ## Decisions
 
 - A run of read clauses that ends at the last projection with a `LIMIT` or an aggregate before a table-wise `CALL` streams, passing each row on to the next clause as it comes.
+- A streamed run is a state machine that gives the rows past its last stage one at a time when asked, and a run that passes its rows to a callback asks for them in a loop, so one engine serves both.
+- The cursors of a streamed run take the query's environment with each call rather than keep a reference to it, so a run can live beside its environment in a host's cursor.
+- A host's cursor applies the clauses of each part up to the last one that holds every row it reads, or the last table-wise `CALL`, as `execute` does, and streams the clauses after it into the rows it gives, so it holds only what those holding clauses hold.
+- A host's cursor whose streamed clauses are a match that seeks its start and the plain projection that ends the pipeline projects each match as it is found, as `execute` does, and its search stops at each match it gives, so a hub node's last hop projects and holds only the rows the host reads.
+- `execute` passes each match of that fused match and projection straight to its outputs and tests a last hop's matches together, since it takes every one.
+- A union other than `UNION ALL` runs whole before the cursor gives its first row, since it compares rows across its parts.
+- A cursor whose stream fails with an error that applying the clauses in turn might raise differently applies the part's clauses in turn and gives that run's error, or, when that run succeeds, the rows past those it already gave, so its errors are those of `execute`, and it then holds the rest of that run's rows, as `execute` holds every row.
+- A cursor counts the rows it holds toward the budget and not the rows it gave, which belong to the host.
 - A match that seeks its start and the plain projection without `DISTINCT`, `ORDER BY`, `SKIP`, `LIMIT`, or a filter that ends the pipeline after it project each match as it comes and keep only the output values, so a short traversal neither copies each matched row whole nor holds it until the projection reads it.
 - Such a projection reads an item that is a variable, or a property of a variable that no item sets, straight from the match with the property key looked up once, and copies the match into one reused row only when it has another kind of item.
 - A search gives the matches of the last single hop of its last pattern part together when the part binds no path, the hop's node pattern is not bound and names no properties, and its relationship pattern names no properties or only ones no row decides.

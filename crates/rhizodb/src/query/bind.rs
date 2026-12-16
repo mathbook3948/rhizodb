@@ -120,7 +120,7 @@ pub(crate) fn bind(
             .any(|clause| matches!(clause, Clause::Update(_)))
     });
     if updating {
-        return Ok(Plan::Updating(Program {
+        return Ok(Plan::Updating(Arc::new(Program {
             parts,
             combine,
             columns,
@@ -130,7 +130,7 @@ pub(crate) fn bind(
             calls_host,
             holds,
             tokens: Tokens::default(),
-        }));
+        })));
     }
     let parts = parts
         .into_iter()
@@ -146,7 +146,7 @@ pub(crate) fn bind(
             output: part.output,
         })
         .collect();
-    Ok(Plan::ReadOnly(Program {
+    Ok(Plan::ReadOnly(Arc::new(Program {
         parts,
         combine,
         columns,
@@ -156,7 +156,7 @@ pub(crate) fn bind(
         calls_host,
         holds,
         tokens: Tokens::default(),
-    }))
+    })))
 }
 
 fn query_updates(query: &ast::Query) -> bool {

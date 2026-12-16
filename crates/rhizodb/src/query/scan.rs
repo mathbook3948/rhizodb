@@ -1023,7 +1023,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         visit: &mut dyn FnMut(&At<'_, '_>, usize) -> Result<bool, Error>,
     ) -> Result<(), Error> {
         let mut scanned = self.scanned(scan, Input::Many(rows), Cow::Borrowed(tokens))?;
-        while let Some(chunk) = scanned.advance()? {
+        while let Some(chunk) = scanned.advance(self)? {
             for node in chunk.nodes {
                 let at = At {
                     group: chunk.group,
@@ -1043,15 +1043,14 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
     }
 
     fn scanned<'q>(
-        &'q self,
+        &self,
         scan: &NodeScan<'_>,
         rows: Input<'q>,
         tokens: Cow<'q, [Option<Token<PropertyKey>>]>,
-    ) -> Result<Scanned<'q, 'a, T>, Error> {
+    ) -> Result<Scanned<'q, 'a>, Error> {
         #[cfg(test)]
         tests::scanned();
         let mut scanned = Scanned {
-            env: self,
             tokens,
             rows,
             source: Source::Done,
@@ -1129,7 +1128,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         };
         let mut scanned = self.scan_rows(plan, Input::Many(rows))?;
         let mut out = Rows::new();
-        while let Some(row) = scanned.next()? {
+        while let Some(row) = scanned.next(self)? {
             out.push(row);
         }
         Ok(Some(out))
@@ -1155,10 +1154,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
 
     /// The rows of [`Env::scan_match`] from `rows` that `plan` scans for, read one at a time.
     pub(crate) fn scan_rows<'q>(
-        &'q self,
+        &self,
         plan: ScanPlan<'_>,
         rows: Input<'q>,
-    ) -> Result<ScanRows<'q, 'a, T>, Error> {
+    ) -> Result<ScanRows<'q, 'a>, Error> {
         let ScanPlan {
             scan,
             tokens,
@@ -1697,8 +1696,7 @@ impl Input<'_> {
 
 /// The nodes of a node scan for each of its rows in turn, which [`Scanned::advance`] reads a
 /// chunk at a time.
-pub(crate) struct Scanned<'q, 'a, T: ReadTransaction> {
-    env: &'q Env<'a, T>,
+pub(crate) struct Scanned<'q, 'a> {
     tokens: Cow<'q, [Option<Token<PropertyKey>>]>,
     rows: Input<'q>,
     source: Source<'a>,
@@ -1768,10 +1766,13 @@ pub(crate) struct Chunk<'s, 'g> {
     pub(crate) input: usize,
 }
 
-impl<'a, T: ReadTransaction> Scanned<'_, 'a, T> {
+impl<'a> Scanned<'_, 'a> {
     /// Moves to the next chunk, reading its row group when it begins one, and counts its steps.
-    pub(crate) fn advance(&mut self) -> Result<Option<Chunk<'_, 'a>>, Error> {
-        if !self.step()? {
+    pub(crate) fn advance<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'a, T>,
+    ) -> Result<Option<Chunk<'_, 'a>>, Error> {
+        if !self.step(env)? {
             return Ok(None);
         }
         Ok(self.current())
@@ -1805,8 +1806,7 @@ impl<'a, T: ReadTransaction> Scanned<'_, 'a, T> {
     }
 
     /// Moves to the next chunk, and says whether there was one.
-    pub(crate) fn step(&mut self) -> Result<bool, Error> {
-        let env = self.env;
+    pub(crate) fn step<T: ReadTransaction>(&mut self, env: &Env<'a, T>) -> Result<bool, Error> {
         let rows = self.rows.rows();
         let chunk = &mut self.chunk;
         let ids: &[NodeId] = match &mut self.source {
@@ -1894,17 +1894,20 @@ pub(crate) struct ScanPlan<'q> {
 }
 
 /// The rows of a match that a node scan answers, which [`ScanRows::next`] reads one at a time.
-pub(crate) struct ScanRows<'q, 'a, T: ReadTransaction> {
+pub(crate) struct ScanRows<'q, 'a> {
     slot: Slot,
     filter: Option<Pred>,
-    scanned: Scanned<'q, 'a, T>,
+    scanned: Scanned<'q, 'a>,
     /// The position in the current chunk of the next node to test.
     pub(crate) at: usize,
 }
 
-impl<T: ReadTransaction> ScanRows<'_, '_, T> {
+impl<'a> ScanRows<'_, 'a> {
     /// The next row of the match, or `None` once there are no more.
-    pub(crate) fn next(&mut self) -> Result<Option<Row>, Error> {
+    pub(crate) fn next<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'a, T>,
+    ) -> Result<Option<Row>, Error> {
         loop {
             if let Some(chunk) = self.scanned.current() {
                 let filter = self.filter.as_ref();
@@ -1924,7 +1927,7 @@ impl<T: ReadTransaction> ScanRows<'_, '_, T> {
                     }
                 }
             }
-            if !self.scanned.step()? {
+            if !self.scanned.step(env)? {
                 return Ok(None);
             }
             self.at = 0;
