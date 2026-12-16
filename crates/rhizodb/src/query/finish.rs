@@ -1,5 +1,4 @@
 use std::cell::Cell;
-use std::collections::VecDeque;
 
 use crate::error::Error;
 use crate::graph::PropertyKey;
@@ -13,10 +12,8 @@ use super::eval::set;
 use super::exec::Found;
 use super::exec::Outputs;
 use super::matcher::EachMatch;
-use super::matcher::LastHops;
 use super::matcher::Matches;
 use super::matcher::Sink;
-use super::matcher::WholeHops;
 use super::plan::Expr;
 use super::plan::Items;
 use super::plan::MatchClause;
@@ -264,17 +261,15 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
 /// The values of the outputs of a plain projection in each match of a match clause from each of
 /// its input rows, which [`Finished::next`] gives one at a time. Each match is projected as it
-/// is found, without copying the matched row, and the matches of a last hop are tested and
-/// projected together. [`Env::finish_match`] passes matches straight to its outputs instead,
-/// since it takes every one.
+/// is found, without copying the matched row, and the search stops at each one, so nothing past
+/// the row it gives is projected or held. [`Env::finish_match`] passes matches straight to its
+/// outputs instead, since it takes every one.
 pub(crate) struct Finished<'q, I> {
     found: &'q MatchClause,
     projection: Projection<'q>,
     rows: I,
     matches: Option<(Matches<'q>, Option<&'q Expr>)>,
-    ready: VecDeque<Row>,
     scratch: Row,
-    hop: Row,
     computed: Vec<Datum>,
 }
 
@@ -290,9 +285,7 @@ impl<'q, I: Iterator<Item = Row>> Finished<'q, I> {
             projection: Projection::new(items, output),
             rows,
             matches: None,
-            ready: VecDeque::new(),
             scratch: Row::new(),
-            hop: Row::new(),
             computed: Vec::with_capacity(items.len()),
         }
     }
@@ -302,24 +295,22 @@ impl<'q, I: Iterator<Item = Row>> Finished<'q, I> {
         &mut self,
         env: &Env<'_, T>,
     ) -> Result<Option<Row>, Error> {
+        let mut take = Take {
+            env,
+            projection: &self.projection,
+            scratch: &mut self.scratch,
+            computed: &mut self.computed,
+            filter: None,
+            taken: None,
+        };
         loop {
-            if let Some(values) = self.ready.pop_front() {
-                return Ok(Some(values));
-            }
-            let mut collect = Collect {
-                env,
-                projection: &self.projection,
-                ready: &mut self.ready,
-                scratch: &mut self.scratch,
-                computed: &mut self.computed,
-                filter: None,
-                hop: &mut self.hop,
-            };
             if let Some((matches, filter)) = &mut self.matches {
-                collect.filter = *filter;
-                let more = matches.drive(env, &mut collect)?;
-                if !more {
+                take.filter = *filter;
+                if !matches.drive(env, &mut take)? {
                     self.matches = None;
+                }
+                if let Some(values) = take.taken.take() {
+                    return Ok(Some(values));
                 }
                 continue;
             }
@@ -330,7 +321,11 @@ impl<'q, I: Iterator<Item = Row>> Finished<'q, I> {
             match env.search(self.found, &mut row)? {
                 Found::Search { matches, filter } => self.matches = Some((matches, filter)),
                 Found::One(Some(row)) => {
-                    collect.row(&row)?;
+                    take.filter = None;
+                    take.row(&row)?;
+                    if let Some(values) = take.taken.take() {
+                        return Ok(Some(values));
+                    }
                 }
                 Found::One(None) | Found::Done => {}
             }
@@ -338,48 +333,26 @@ impl<'q, I: Iterator<Item = Row>> Finished<'q, I> {
     }
 }
 
-struct Collect<'a, 'q, 'e, T: ReadTransaction> {
+struct Take<'a, 'q, 'e, T: ReadTransaction> {
     env: &'a Env<'e, T>,
     projection: &'a Projection<'q>,
-    ready: &'a mut VecDeque<Row>,
     scratch: &'a mut Row,
     computed: &'a mut Vec<Datum>,
     filter: Option<&'q Expr>,
-    hop: &'a mut Row,
+    taken: Option<Row>,
 }
 
-impl<T: ReadTransaction> Collect<'_, '_, '_, T> {
-    fn keep(&mut self, matched: &Row) -> Result<(), Error> {
+impl<T: ReadTransaction> Sink for Take<'_, '_, '_, T> {
+    fn row(&mut self, matched: &Row) -> Result<bool, Error> {
         if let Some(filter) = self.filter
             && !self.env.predicate(filter, matched)?
         {
-            return Ok(());
+            return Ok(true);
         }
         let values =
             self.env
                 .project_match(self.projection, matched, self.scratch, self.computed)?;
-        self.ready.push_back(values);
-        Ok(())
-    }
-}
-
-impl<T: ReadTransaction> Sink for Collect<'_, '_, '_, T> {
-    fn row(&mut self, row: &Row) -> Result<bool, Error> {
-        self.keep(row)?;
-        Ok(self.ready.is_empty())
-    }
-
-    fn whole(&mut self) -> Option<&mut dyn WholeHops> {
-        Some(self)
-    }
-}
-
-impl<T: ReadTransaction> WholeHops for Collect<'_, '_, '_, T> {
-    fn take(&mut self, hops: LastHops<'_>) -> Result<bool, Error> {
-        let mut hop = std::mem::take(self.hop);
-        let kept = hops.each(&mut hop, |matched| self.keep(matched));
-        *self.hop = hop;
-        kept?;
-        Ok(self.ready.is_empty())
+        self.taken = Some(values);
+        Ok(false)
     }
 }

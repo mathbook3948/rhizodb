@@ -360,6 +360,27 @@ fn a_statement_reads_only_the_matches_of_the_rows_it_gives() {
 }
 
 #[test]
+fn a_statement_projects_only_the_neighbours_of_a_hub_it_gives() {
+    let db = OpenOptions::new().threads(1).in_memory().unwrap();
+    db.execute(
+        "INSERT (h:Hub {id: 0}) WITH h UNWIND range(1, 500) AS n INSERT (h)-[:R]->(:N {k: n})",
+        &none(),
+    )
+    .unwrap();
+    db.create_property_index("hub", crate::IndexTarget::Label("Hub"), "id")
+        .unwrap();
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx
+        .prepare("MATCH (h:Hub {id: 0})-[:R]->(b) RETURN b.k", &none())
+        .unwrap();
+    let before = PROJECTED.with(Cell::get);
+    let rows = statement.rows().take(3).map(Result::unwrap).count();
+    let projected = PROJECTED.with(Cell::get) - before;
+    assert_eq!(rows, 3);
+    assert_eq!(projected, 3, "projected {projected} matches for 3 rows");
+}
+
+#[test]
 fn a_limit_stops_a_long_run_of_clauses_once_it_has_its_rows() {
     let db = chain(500);
     let withs = " WITH a, b WHERE b.k >= 0".repeat(200);

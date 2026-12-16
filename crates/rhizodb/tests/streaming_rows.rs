@@ -133,6 +133,37 @@ fn a_result_larger_than_the_query_may_hold_streams_whole() {
 }
 
 #[test]
+fn the_neighbours_of_a_hub_stream_one_at_a_time() {
+    let db = OpenOptions::new()
+        .threads(1)
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    db.execute("INSERT (:Hub {id: 0})", &Parameters::new())
+        .unwrap();
+    db.create_property_index("hub", rhizodb::IndexTarget::Label("Hub"), "id")
+        .unwrap();
+    for first in (0..2000).step_by(250) {
+        db.execute(
+            "MATCH (h:Hub {id: 0}) UNWIND range($first, $first + 249) AS n \
+             INSERT (h)-[:HAS]->(:Part {n: n, text: toString(n) || reduce(s = '', i IN range(1, 200) | s || 'ten bytes.')})",
+            &Parameters::new().with("first", first),
+        )
+        .unwrap();
+    }
+    let query = "MATCH (h:Hub {id: 0})-[:HAS]->(p) RETURN p.text";
+    assert_eq!(executed(&db, query), Err(ErrorKind::QueryMemoryExceeded));
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx.prepare(query, &Parameters::new()).unwrap();
+    let mut count = 0;
+    for row in statement.rows() {
+        row.unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 2000);
+}
+
+#[test]
 fn each_run_starts_from_the_first_row_and_sees_the_snapshot() {
     let db = Database::in_memory().unwrap();
     people(&db);
