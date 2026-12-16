@@ -11,6 +11,10 @@ use shuttle::sync::atomic::AtomicUsize;
 use shuttle::sync::atomic::Ordering;
 use shuttle::thread;
 
+/// How both asserts that catch an open of the session being turned away begin, which the
+/// `should_panic` of the test that expects it names.
+const TURNED_AWAY: &str = "an open of the session was turned away";
+
 #[derive(Clone, Copy)]
 enum Create {
     /// An open locks the database file, creates the side file, and unlocks, so an open that
@@ -51,7 +55,7 @@ fn find_or_create(files: &Files, create: Create) {
             Create::UnderTheDatabaseLock => {
                 assert!(
                     !refused,
-                    "an open of the session was turned away: it took a process creating the side file for an open outside any session"
+                    "{TURNED_AWAY}: it took a process creating the side file for an open outside any session"
                 );
                 if try_lock(&files.database) {
                     thread::yield_now();
@@ -138,7 +142,7 @@ fn opens(create: Create) {
     for process in processes {
         assert!(
             process.join().unwrap(),
-            "an open of the session was turned away: it found the database file held, with the side file beside it, and took the holder for an open outside any session"
+            "{TURNED_AWAY}: it found the database file held, with the side file beside it, and took the holder for an open outside any session"
         );
     }
     assert_eq!(files.members.load(Ordering::SeqCst), 3);
