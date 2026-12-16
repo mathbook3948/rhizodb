@@ -327,6 +327,14 @@ pub(super) fn check(
     for probe in probes(model) {
         let node = NodeId(probe);
         prop_assert!(read.node(node).unwrap().is_none(), "no node {}", probe);
+        if probe < model.next {
+            prop_assert_eq!(
+                read.node_properties(&mut labels, &mut columns, node)
+                    .unwrap(),
+                None
+            );
+            continue;
+        }
         for (_, token) in &tokens {
             let found = read
                 .node_property(&mut labels, &mut columns, node, *token, |cell| {
@@ -524,7 +532,7 @@ fn stored(read: &GraphTx<impl ReadTransaction>) -> Stored {
             columns::ColumnKey::Delta { group, .. } => {
                 *stored.deltas.entry(group).or_default() += 1;
             }
-            columns::ColumnKey::Chunk { .. } => {}
+            columns::ColumnKey::Chunk { .. } | columns::ColumnKey::Erase { .. } => {}
         }
     }
     stored

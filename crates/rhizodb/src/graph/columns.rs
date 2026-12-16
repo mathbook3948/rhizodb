@@ -345,7 +345,38 @@ pub(crate) fn delta_key(group: u64, slot: usize) -> [u8; DELTA_KEY] {
     key
 }
 
-/// The prefix of every delta of one group.
+/// The key of the mark of `group` that compaction erases values of deleted nodes from: the key
+/// of a delta of the slot past the group's last, so a scan of the group's deltas by slot leaves
+/// it out and a scan of every delta meets it.
+pub(crate) fn erase_key(group: u64) -> [u8; DELTA_KEY] {
+    delta_key(group, SLOTS)
+}
+
+/// The value of the erase mark of `group`: how many deleted nodes may keep values in the group,
+/// then a checksum of the key and that count, so a mark read under another key is reported as
+/// corruption.
+pub(crate) fn erase_mark(group: u64, dead: u16) -> [u8; ERASE_MARK] {
+    let count = dead.to_le_bytes();
+    let mut mark = [0u8; ERASE_MARK];
+    mark[..2].copy_from_slice(&count);
+    mark[2..].copy_from_slice(&crc(&[&erase_key(group), &count]).to_le_bytes());
+    mark
+}
+
+/// How many deleted nodes the erase mark `bytes` stored under `key` counts, or corruption when
+/// it is not such a mark.
+pub(crate) fn parse_erase_mark(key: &[u8], bytes: &[u8]) -> Result<u16, GraphError> {
+    let mark: [u8; ERASE_MARK] = bytes.try_into().map_err(|_| CHECKSUM_MISMATCH)?;
+    let (count, sum) = mark.split_at(2);
+    if u32::from_le_bytes([sum[0], sum[1], sum[2], sum[3]]) != crc(&[key, count]) {
+        return Err(CHECKSUM_MISMATCH);
+    }
+    Ok(u16::from_le_bytes([count[0], count[1]]))
+}
+
+const ERASE_MARK: usize = 6;
+
+/// The prefix of every delta of one group, and of its erase mark.
 pub(crate) fn deltas_prefix(group: u64) -> [u8; 9] {
     let mut prefix = [0u8; 9];
     prefix.copy_from_slice(&delta_key(group, 0)[..9]);
@@ -395,6 +426,9 @@ pub(crate) enum ColumnKey {
     },
     /// The delta of the node in `slot` of `group`.
     Delta { group: u64, slot: usize },
+    /// The mark of a group whose segments or deltas may hold values of deleted nodes, which
+    /// compaction erases. It sorts after the group's deltas.
+    Erase { group: u64 },
     /// Chunk `chunk`, from one, of a part of a segment stored in chunks, whose first chunk lies
     /// under the part's own key.
     Chunk {
@@ -464,13 +498,14 @@ pub(crate) fn parse_key(key: &[u8]) -> Result<ColumnKey, GraphError> {
         },
         (Some(&DELTA_KIND), DELTA_KEY) => {
             let slot = usize::from(u16::from_be_bytes([key[9], key[10]]));
-            if slot >= SLOTS {
-                return Err(UNKNOWN_KEY);
+            match slot.cmp(&SLOTS) {
+                std::cmp::Ordering::Less => Ok(ColumnKey::Delta {
+                    group: group(key),
+                    slot,
+                }),
+                std::cmp::Ordering::Equal => Ok(ColumnKey::Erase { group: group(key) }),
+                std::cmp::Ordering::Greater => Err(UNKNOWN_KEY),
             }
-            Ok(ColumnKey::Delta {
-                group: group(key),
-                slot,
-            })
         }
         _ => Err(UNKNOWN_KEY),
     }
@@ -1540,6 +1575,8 @@ pub(crate) fn put_change(
 pub(crate) struct SlotEdit {
     /// Whether the transaction created the node, so the slot stores no value.
     pub(crate) fresh: bool,
+    /// Whether the transaction deleted the node, so commit writes nothing for it.
+    pub(crate) dead: bool,
     created: Option<(usize, usize)>,
     /// The properties the transaction changed, with their values now, over those it created the
     /// node with.
@@ -1582,6 +1619,7 @@ pub(crate) struct ColumnsEdit {
     deltas: usize,
     slots: Vec<(usize, SlotEdit)>,
     heap: Vec<u8>,
+    deleted: u16,
 }
 
 impl ColumnsEdit {
@@ -1591,6 +1629,7 @@ impl ColumnsEdit {
             deltas,
             slots: Vec::new(),
             heap: Vec::new(),
+            deleted: 0,
         }
     }
 
@@ -1713,6 +1752,21 @@ impl ColumnsEdit {
         }
     }
 
+    /// Drops the node in `slot`, which the transaction then reads as holding no value. Commit
+    /// writes nothing for it, since node meta no longer lists it, and what the stored segments
+    /// and deltas hold for it stays until compaction erases it.
+    pub(crate) fn delete(&mut self, slot: usize) {
+        let index = self.index(slot);
+        if let Some((_, edit)) = self.slots.get_mut(index) {
+            self.deleted += u16::from(!edit.fresh);
+            *edit = SlotEdit {
+                fresh: true,
+                dead: true,
+                ..SlotEdit::default()
+            };
+        }
+    }
+
     /// The property keys the transaction changed or created the node in `slot` with.
     pub(crate) fn tokens(&self, slot: usize) -> Result<Vec<Token<PropertyKey>>, GraphError> {
         let Some(edit) = self.find(slot) else {
@@ -1730,10 +1784,13 @@ impl ColumnsEdit {
         Ok(tokens)
     }
 
-    /// How many deltas the group stores, the slots the transaction changed, ascending, with
-    /// their changes, and the heap that holds the properties of the nodes it created.
-    pub(crate) fn into_slots(self) -> (usize, Vec<(usize, SlotEdit)>, Vec<u8>) {
-        (self.deltas, self.slots, self.heap)
+    /// How many deltas the group stores, the slots of live nodes the transaction changed,
+    /// ascending, with their changes, the heap that holds the properties of the nodes it
+    /// created, and how many nodes it deleted that the segments or deltas may hold values of.
+    pub(crate) fn into_slots(self) -> (usize, Vec<(usize, SlotEdit)>, Vec<u8>, u16) {
+        let mut slots = self.slots;
+        slots.retain(|(_, edit)| !edit.dead);
+        (self.deltas, slots, self.heap, self.deleted)
     }
 }
 

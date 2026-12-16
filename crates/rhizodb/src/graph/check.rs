@@ -342,6 +342,7 @@ pub(super) fn check_columns(
     let mut segments: BTreeMap<(u64, Token<PropertyKey>, usize), StoredSegment> = BTreeMap::new();
     let mut deltas: BTreeMap<u64, Vec<StoredDelta>> = BTreeMap::new();
     let mut groups = BTreeSet::new();
+    let mut marked = BTreeSet::new();
     let mut chunks = columns::Chunks::default();
     let short = |chunks: &mut columns::Chunks,
                  segments: &mut BTreeMap<(u64, Token<PropertyKey>, usize), StoredSegment>,
@@ -427,6 +428,18 @@ pub(super) fn check_columns(
                 groups.insert(group);
                 deltas.entry(group).or_default().push((slot, key, value));
             }
+            Ok(columns::ColumnKey::Erase { group }) => {
+                short(&mut chunks, &mut segments, violations);
+                groups.insert(group);
+                if columns::parse_erase_mark(&key, &value).is_ok() {
+                    marked.insert(group);
+                } else {
+                    violations.push(IntegrityViolation::Undecodable {
+                        table: Table::NodeColumns,
+                        key,
+                    });
+                }
+            }
             Err(_) => violations.push(IntegrityViolation::Undecodable {
                 table: Table::NodeColumns,
                 key,
@@ -508,7 +521,7 @@ pub(super) fn check_columns(
             let node = meta::node_at(group, slot);
             if live.contains_key(&node) {
                 properties.entry(node).or_default().insert(token, value);
-            } else {
+            } else if !marked.contains(&group) {
                 violations.push(IntegrityViolation::PropertyOfMissingNode {
                     node,
                     key: token.id(),
@@ -1198,6 +1211,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             let held = match columns::parse_key(&key) {
                 Ok(
                     columns::ColumnKey::Delta { group, .. }
+                    | columns::ColumnKey::Erase { group }
                     | columns::ColumnKey::Segment { group, .. }
                     | columns::ColumnKey::Chunk { group, .. },
                 ) => group,
@@ -1452,6 +1466,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             let column_group = |key: &[u8]| match columns::parse_key(key) {
                 Ok(
                     columns::ColumnKey::Delta { group, .. }
+                    | columns::ColumnKey::Erase { group }
                     | columns::ColumnKey::Segment { group, .. }
                     | columns::ColumnKey::Chunk { group, .. },
                 ) => Some(group),

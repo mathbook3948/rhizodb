@@ -12,6 +12,7 @@ use super::GraphError;
 use super::Properties;
 use super::ids::NodeId;
 use super::ids::RelationshipId;
+use super::ids::RelationshipType;
 use super::ids::Token;
 use super::records::RelationshipRecord;
 
@@ -711,6 +712,19 @@ impl<'a> ChunkRef<'a> {
         }))
     }
 
+    /// The type and nodes of the relationship in `slot`, decoding none of its properties.
+    pub(crate) fn ends(&self, slot: usize) -> Result<Option<Ends>, GraphError> {
+        let Some(index) = self.index(slot) else {
+            return Ok(None);
+        };
+        let rel_type = u32::try_from(self.rel_type.unsigned(index)?).map_err(|_| BAD_COLUMNS)?;
+        Ok(Some(Ends {
+            rel_type: Token::new(rel_type),
+            source: NodeId(self.source.unsigned(index)?),
+            target: NodeId(self.target.unsigned(index)?),
+        }))
+    }
+
     /// The type of the relationship in `slot`, or `None` when the slot holds none.
     pub(crate) fn rel_type(&self, slot: usize) -> Result<Option<u32>, GraphError> {
         let Some(index) = self.index(slot) else {
@@ -1111,6 +1125,14 @@ struct Property<'a> {
     value: &'a [u8],
 }
 
+/// The type of a relationship and the nodes it leaves and enters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Ends {
+    pub(crate) rel_type: Token<RelationshipType>,
+    pub(crate) source: NodeId,
+    pub(crate) target: NodeId,
+}
+
 /// A chunk a write transaction changes: as stored with the slots it still keeps while it only
 /// loses relationships, and decoded, each record in the encoding of
 /// [`RelationshipRecord::encode`], once one is put into it.
@@ -1226,6 +1248,14 @@ impl ChunkEdit {
         })
     }
 
+    /// Whether `slot` holds a relationship.
+    pub(crate) fn holds(&self, slot: usize) -> bool {
+        match &self.held {
+            Held::Records(records) => records.present & (1 << slot) != 0,
+            Held::Stored { kept, .. } => kept & (1 << slot) != 0,
+        }
+    }
+
     /// The bytes it holds, about.
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
@@ -1241,6 +1271,29 @@ impl ChunkEdit {
             Held::Stored { chunk, kept } => match kept & (1 << slot) {
                 0 => Ok(None),
                 _ => ChunkRef::unsealed(chunk)?.record(slot),
+            },
+        }
+    }
+
+    /// The type and nodes of the relationship in `slot`, if it holds one.
+    pub(crate) fn ends(&self, slot: usize) -> Result<Option<Ends>, GraphError> {
+        match &self.held {
+            Held::Records(records) => records
+                .get(slot)
+                .map(|record| {
+                    let mut reader = Reader::new(record);
+                    let rel_type = u32::try_from(reader.varint_u64()?)
+                        .map_err(|_| DecodeError::LengthOverflow)?;
+                    Ok(Ends {
+                        rel_type: Token::new(rel_type),
+                        source: NodeId(reader.varint_u64()?),
+                        target: NodeId(reader.varint_u64()?),
+                    })
+                })
+                .transpose(),
+            Held::Stored { chunk, kept } => match kept & (1 << slot) {
+                0 => Ok(None),
+                _ => ChunkRef::unsealed(chunk)?.ends(slot),
             },
         }
     }

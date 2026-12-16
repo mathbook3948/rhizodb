@@ -1079,6 +1079,19 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(keys)
     }
 
+    /// Whether an index covers relationships of type `rel_type`.
+    pub(crate) fn relationship_type_indexed(
+        &self,
+        rel_type: Token<RelationshipType>,
+    ) -> Result<bool, GraphError> {
+        for bytes in self.index_definitions()?.iter() {
+            if Index::decode_target(bytes)?.1 == Target::RelationshipType(rel_type) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn index_definitions(&self) -> Result<Arc<[Vec<u8>]>, GraphError> {
         if let Some(definitions) = self.index_definitions.get() {
             return Ok(Arc::clone(definitions));

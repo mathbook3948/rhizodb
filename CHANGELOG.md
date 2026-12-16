@@ -4,6 +4,14 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Upgrading from 0.4.x
+
+- The file format changes, and the change cannot be undone. This release writes graph format 19, whose column tables may keep the values of deleted nodes until a compaction erases them, so an earlier release refuses a file this release has written. Opening a file of format 18 as writer only records the new format.
+
+### Changed
+
+- `DETACH DELETE` and `DELETE` take less than half the time on a graph with indexed and vector properties. Deleting a node no longer rewrites the property segments of its group: its values stay where they are, masked by the node's liveness, until `Database::compact` erases them. Deleting a relationship reads only its type and ends unless an index covers its type, and removing it from the adjacency of its nodes defers the check that they held it to where the commit decodes the slot anyway.
+
 ## 0.4.0
 
 Released on 2026-12-12.

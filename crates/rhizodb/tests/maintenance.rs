@@ -499,6 +499,43 @@ fn compacting_leaves_no_byte_of_a_removed_value_in_any_file() {
 }
 
 #[test]
+fn compacting_erases_the_values_of_many_nodes_deleted_at_once_after_later_writes_fold_their_group()
+{
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let db = Database::open(&path).unwrap();
+    erased(
+        &db,
+        "UNWIND range(1, 200) AS i CREATE (:Secret {i: i, s: $s})",
+    );
+    group_of_settled_nodes(&db);
+    db.compact().unwrap();
+    run(&db, "MATCH (n:Secret) DETACH DELETE n");
+    run(&db, "MATCH (n:Item) WHERE n.i <= 100 SET n.text = 'folded'");
+    db.check().unwrap();
+    assert_eq!(
+        single(&db, "MATCH (n:Secret) RETURN count(*)"),
+        Value::Integer(0)
+    );
+    db.compact().unwrap();
+    assert_eq!(
+        open_files_holding_erased(directory.path()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (n:Item) WHERE n.text = 'folded' RETURN count(*)"
+        ),
+        Value::Integer(100)
+    );
+    db.check().unwrap();
+    drop(db);
+    assert_eq!(files_holding_erased(directory.path()), Vec::<String>::new());
+    Database::open(&path).unwrap().check().unwrap();
+}
+
+#[test]
 fn compacting_keeps_a_removed_value_in_the_log_a_peer_holds_until_the_peer_is_forgotten() {
     let directory = tempfile::tempdir().unwrap();
     let db = Database::open(directory.path().join("graph.db")).unwrap();

@@ -1395,7 +1395,6 @@ pub(crate) struct SegmentEdit {
     changes: [Change; SEGMENT_SLOTS],
     stored_deltas: SlotSet,
     touched: SlotSet,
-    stored_slots: BTreeMap<usize, Vec<Edge>>,
 }
 
 /// A set of the slots of one segment.
@@ -1561,16 +1560,6 @@ impl SegmentEdit {
         }
     }
 
-    fn stored_cached(&mut self, position: usize, fetch: Fetch<'_>) -> Result<&[Edge], GraphError> {
-        if !self.stored_slots.contains_key(&position) {
-            let edges = self
-                .with_part(position, fetch, |part| part.slot(position))?
-                .unwrap_or_default();
-            self.stored_slots.insert(position, edges);
-        }
-        Ok(self.stored_slots.get(&position).map_or(&[], Vec::as_slice))
-    }
-
     /// Calls `emit` with each relationship of `position` as the transaction sees it, ascending
     /// by ID.
     pub(crate) fn visit(
@@ -1580,21 +1569,13 @@ impl SegmentEdit {
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
         let change = self.change(position);
-        let Some(edges) = self.stored_slots.get(&position) else {
-            let read = self.with_part(position, fetch, |part| {
-                found.stored(part.encoded(position), change)
-            })?;
-            if read.is_some() {
-                return Ok(());
-            }
-            return Amended::new(change).finish(&mut |edge| found.edge(edge));
-        };
-        let mut amended = Amended::new(change);
-        let emit = &mut |edge| found.edge(edge);
-        for edge in edges {
-            amended.stored(*edge, emit)?;
+        let read = self.with_part(position, fetch, |part| {
+            found.stored(part.encoded(position), change)
+        })?;
+        if read.is_some() {
+            return Ok(());
         }
-        amended.finish(emit)
+        Amended::new(change).finish(&mut |edge| found.edge(edge))
     }
 
     pub(crate) fn add(&mut self, position: usize, edge: Edge) {
@@ -1602,28 +1583,29 @@ impl SegmentEdit {
         self.changes[position].added.insert(edge.relationship, edge);
     }
 
-    /// Drops relationship `relationship` from `position`, which must hold it.
+    /// Drops relationship `relationship` from `position`, which must hold it. A relationship
+    /// that the stored slot does not hold fails as corruption once the slot is read or the
+    /// segment is flushed, which decode the slot anyway.
     pub(crate) fn remove(
         &mut self,
         position: usize,
         relationship: RelationshipId,
-        fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
         self.touched.insert(position);
-        if self.changes[position].added.remove(&relationship).is_some() {
-            return Ok(());
-        }
-        let stored = self
-            .stored_cached(position, fetch)?
-            .binary_search_by_key(&relationship, |edge| edge.relationship)
-            .is_ok();
-        let removed = &mut self.changes[position].removed;
-        if stored && removed.insert(relationship) {
+        let change = &mut self.changes[position];
+        if change.added.remove(&relationship).is_some() || change.removed.insert(relationship) {
             return Ok(());
         }
         Err(GraphError::Corrupt(
             "a relationship is missing from the adjacency of its node",
         ))
+    }
+
+    fn check_removed(&self, position: usize, fetch: Fetch<'_>) -> Result<(), GraphError> {
+        match self.change(position) {
+            Some(change) if !change.removed.is_empty() => self.visit(position, &mut |_| {}, fetch),
+            _ => Ok(()),
+        }
     }
 
     #[cfg(test)]
@@ -1672,6 +1654,9 @@ impl SegmentEdit {
             });
         if lay_out {
             let kept = self.kept_deltas();
+            for position in kept.and(self.touched).iter() {
+                self.check_removed(position, fetch)?;
+            }
             let layout = self.lay_out_again(id, kept, fetch)?;
             return Ok(self.replace(id, layout, kept));
         }
@@ -1683,6 +1668,7 @@ impl SegmentEdit {
         }
         let mut flush = Flush::default();
         for position in self.touched.iter() {
+            self.check_removed(position, fetch)?;
             let key = id.delta_key(position);
             match self.change(position) {
                 Some(change) => flush.put.push((key.to_vec(), change.encode(&key))),

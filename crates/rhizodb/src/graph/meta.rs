@@ -765,6 +765,11 @@ impl GroupEdit {
         Ok(edit)
     }
 
+    /// How many live nodes the group holds as the transaction sees it.
+    pub(crate) fn live(&self) -> u64 {
+        self.live
+    }
+
     fn chunk_state(&self, slot: usize) -> Result<Slot, GraphError> {
         match &self.chunk {
             Some(chunk) => MetaBytes::trusted(chunk)?.label_set(slot),

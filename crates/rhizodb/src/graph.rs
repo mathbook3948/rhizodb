@@ -119,6 +119,7 @@ use meta::Part;
 use meta::Slot;
 use relationships::ChunkEdit;
 use relationships::ChunkRef;
+use relationships::Ends;
 use relationships::SCANNED_KEYS;
 use upgrade::UPGRADE_BATCH_BYTES;
 use upgrade::UpgradeBudget;
@@ -126,7 +127,7 @@ use upgrade::UpgradeStep;
 use written::Recorded;
 use written::Written;
 
-pub(crate) const FORMAT_VERSION: u32 = 18;
+pub(crate) const FORMAT_VERSION: u32 = 19;
 
 /// The node and relationship counters never pass this, so every ID and next ID that a query
 /// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.
@@ -2847,7 +2848,8 @@ impl<T: WriteTransaction> GraphTx<T> {
                 let group = match columns::parse_key(key)? {
                     columns::ColumnKey::Segment { group, .. }
                     | columns::ColumnKey::Chunk { group, .. }
-                    | columns::ColumnKey::Delta { group, .. } => group,
+                    | columns::ColumnKey::Delta { group, .. }
+                    | columns::ColumnKey::Erase { group } => group,
                 };
                 let orphan = match seen {
                     Some((known, orphan)) if known == group => orphan,
@@ -3233,23 +3235,91 @@ impl<T: WriteTransaction> GraphTx<T> {
         &mut self,
         id: RelationshipId,
     ) -> Result<Option<RelationshipRecord>, GraphError> {
-        let Some(record) = self.relationship(id)? else {
+        let (chunk, slot) = relationships::locate(id);
+        let Some(edit) = self.chunk_holding(chunk, slot)? else {
             return Ok(None);
         };
-        self.store_relationship(id, None)?;
-        for (side, node) in [
-            (Side::Outgoing, record.source),
-            (Side::Incoming, record.target),
-        ] {
-            let (segment, position) = adjacency::locate(side, node, record.rel_type.id());
-            adjacency_edit(&mut self.adjacency, &self.transaction, segment)?.remove(
-                position,
-                id,
-                &|key| fetch_adjacency(&self.transaction, key),
-            )?;
-        }
-        self.reindex(id.0, Some(Element::Relationship(&record)), None)?;
+        let Some(record) = edit.record(slot)? else {
+            return Ok(None);
+        };
+        let ends = Ends {
+            rel_type: record.rel_type,
+            source: record.source,
+            target: record.target,
+        };
+        self.unlink_relationship(id, ends, Some(&record))?;
         Ok(Some(record))
+    }
+
+    /// Removes the relationship as [`delete_relationship`](Self::delete_relationship) does, and
+    /// returns whether it existed. It reads only the relationship's type and nodes, unless an
+    /// index covers its type.
+    pub(crate) fn remove_relationship(&mut self, id: RelationshipId) -> Result<bool, GraphError> {
+        let (chunk, slot) = relationships::locate(id);
+        let Some(edit) = self.chunk_holding(chunk, slot)? else {
+            return Ok(false);
+        };
+        let Some(ends) = edit.ends(slot)? else {
+            return Ok(false);
+        };
+        if !self.relationship_type_indexed(ends.rel_type)? {
+            self.unlink_relationship(id, ends, None)?;
+            return Ok(true);
+        }
+        let record = self.relationship(id)?.ok_or(GraphError::Corrupt(
+            "a relationship chunk lost a record it holds",
+        ))?;
+        self.unlink_relationship(id, ends, Some(&record))?;
+        Ok(true)
+    }
+
+    fn chunk_holding(&mut self, chunk: u64, slot: usize) -> Result<Option<&ChunkEdit>, GraphError> {
+        if self
+            .relationship_chunks
+            .last_key_value()
+            .map(|(last, _)| *last)
+            == Some(chunk)
+        {
+            return Ok(self
+                .relationship_chunks
+                .last_key_value()
+                .map(|(_, edit)| edit));
+        }
+        if !self.relationship_chunks.contains_key(&chunk) {
+            let key = relationships::chunk_key(chunk);
+            let Some(edit) =
+                self.transaction
+                    .get_with(Table::RelationshipChunks, &key, |bytes| {
+                        ChunkEdit::load(&key, bytes)
+                    })?
+            else {
+                return Ok(None);
+            };
+            if !edit.holds(slot) {
+                return Ok(None);
+            }
+            self.relationship_bytes += edit.bytes();
+            self.relationship_chunks.insert(chunk, edit);
+        }
+        Ok(self.relationship_chunks.get(&chunk))
+    }
+
+    fn unlink_relationship(
+        &mut self,
+        id: RelationshipId,
+        ends: Ends,
+        record: Option<&RelationshipRecord>,
+    ) -> Result<(), GraphError> {
+        self.store_relationship(id, None)?;
+        for (side, node) in [(Side::Outgoing, ends.source), (Side::Incoming, ends.target)] {
+            let (segment, position) = adjacency::locate(side, node, ends.rel_type.id());
+            adjacency_edit(&mut self.adjacency, &self.transaction, segment)?
+                .remove(position, id)?;
+        }
+        if let Some(record) = record {
+            self.reindex(id.0, Some(Element::Relationship(record)), None)?;
+        }
+        Ok(())
     }
 
     /// Removes the node with its label and property index entries and returns its record, or
@@ -3264,13 +3334,27 @@ impl<T: WriteTransaction> GraphTx<T> {
             labels: labels.iter().copied().collect(),
             properties,
         };
-        self.reindex(id.0, Some(Element::Node(&record)), None)?;
-        let (group, slot) = meta::locate(id);
-        for key in record.properties.keys() {
-            self.set_column_value((group, *key), slot, None)?;
-        }
-        self.set_node_label_set(group, slot, None)?;
+        self.unlink_node(id, &record)?;
         Ok(Some(record))
+    }
+
+    /// Removes the node as [`delete_node`](Self::delete_node) does, and returns whether it
+    /// existed. It reads only the properties that an index on one of its labels covers.
+    pub(crate) fn remove_node(&mut self, id: NodeId) -> Result<bool, GraphError> {
+        let Some(labels) = self.read_labels(id)? else {
+            return Ok(false);
+        };
+        let indexed = self.node_index_keys(|label, _| labels.contains(&label))?;
+        let record = self.partial_record(id, &labels, &indexed)?;
+        self.unlink_node(id, &record)?;
+        Ok(true)
+    }
+
+    fn unlink_node(&mut self, id: NodeId, record: &NodeRecord) -> Result<(), GraphError> {
+        self.reindex(id.0, Some(Element::Node(record)), None)?;
+        let (group, slot) = meta::locate(id);
+        self.delete_column_node(group, slot)?;
+        self.set_node_label_set(group, slot, None)
     }
 
     fn require_node(&mut self, id: NodeId) -> Result<(), GraphError> {
