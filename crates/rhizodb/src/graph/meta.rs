@@ -843,6 +843,11 @@ impl GroupEdit {
         }
     }
 
+    /// How many live nodes the group holds as the transaction sees it.
+    pub(crate) fn live(&self) -> u64 {
+        self.live
+    }
+
     fn stored_deltas(&self) -> &[Delta] {
         self.stored
             .as_ref()

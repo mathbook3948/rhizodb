@@ -89,6 +89,7 @@ impl<T: ReadTransaction> ReadTransaction for Recorded<T> {
         self.transaction.scan_prefix(table, prefix)
     }
 
+    #[cfg(test)]
     fn scan_range(
         &self,
         table: Table,

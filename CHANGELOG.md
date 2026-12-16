@@ -6,7 +6,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Upgrading from 0.4.x
 
-- The file format changes, and the change cannot be undone. This release writes graph format 19, which can hold a unique index, so an older release refuses the file instead of reading a unique index it does not know. The upgrade only records the new format when this release first opens the file as its writer.
+- The file format changes, and the change cannot be undone. This release writes graph format 20, which can hold a unique index and whose column tables may keep the values of deleted nodes until they are erased, so an older release refuses the file instead of reading a unique index it does not know or the values of a node it deleted. The upgrade only records the new format when this release first opens the file as its writer.
 - Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
 
 ### Added
@@ -26,6 +26,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
 - A query in a write transaction that fails before it runs, with a syntax or binding error or a missing or invalid parameter, no longer rolls the transaction back. It has changed nothing, so the transaction keeps its earlier writes and the host fixes the query and carries on, rather than beginning again. A query that fails while it runs still rolls the whole transaction back, and every later call fails with `ErrorKind::TransactionAborted`.
 - A keyword or vector search keeps only its best results so far as it scores, rather than every score until the end, and a scan reads a page of the file without checking each key against the end of its range. Searching 20,000 vectors of 16 numbers in a database on disk runs about a third fewer instructions and about a quarter less time, and a one-hop traversal from a node looked up by a property index about 4% fewer instructions.
+- `DETACH DELETE` and `DELETE` take less than half the time on a graph with indexed and vector properties. Deleting a node no longer rewrites the property segments of its group: its values stay where they are, masked by the node's liveness, until `Database::compact` erases them, or a commit does once a group's deleted nodes outnumber its live ones. Deleting a relationship reads only its type and ends unless an index covers its type, and removing it from the adjacency of its nodes defers the check that they held it to where the commit decodes the slot anyway.
 
 ### Fixed
 

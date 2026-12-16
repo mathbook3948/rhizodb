@@ -1191,16 +1191,33 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(keys)
     }
 
+    /// Whether an index covers relationships of type `rel_type`.
+    pub(crate) fn relationship_type_indexed(
+        &self,
+        rel_type: Token<RelationshipType>,
+    ) -> Result<bool, GraphError> {
+        for bytes in self.index_definitions()?.iter() {
+            if Index::decode_target(bytes)?.1 == Target::RelationshipType(rel_type) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn index_definitions(&self) -> Result<Arc<[Vec<u8>]>, GraphError> {
         if let Some(definitions) = self.index_definitions.get() {
             return Ok(Arc::clone(definitions));
         }
-        let definitions: Arc<[Vec<u8>]> = self
-            .transaction
-            .scan_prefix(Table::Indexes, &[])?
-            .into_iter()
-            .map(|(_, bytes)| bytes)
-            .collect();
+        let mut definitions = Vec::new();
+        self.transaction.visit_prefix(
+            Table::Indexes,
+            &[],
+            |_, bytes| -> Result<(), GraphError> {
+                definitions.push(bytes.to_vec());
+                Ok(())
+            },
+        )?;
+        let definitions: Arc<[Vec<u8>]> = definitions.into();
         Ok(Arc::clone(
             self.index_definitions.get_or_init(|| definitions),
         ))
@@ -1610,14 +1627,15 @@ impl<T: ReadTransaction> GraphTx<T> {
     ) -> Result<Vec<u64>, GraphError> {
         let mut elements = Vec::new();
         for range in ranges {
-            let entries = self.transaction.scan_range(
+            self.transaction.visit_range(
                 Table::PropertyEntries,
                 &keys::property_entry_bound(index, &range.start),
                 &keys::property_entry_bound(index, &range.end),
+                |key, _| -> Result<(), GraphError> {
+                    elements.push(keys::parse_property_entry_element(key)?);
+                    Ok(())
+                },
             )?;
-            for (key, _) in entries {
-                elements.push(keys::parse_property_entry_element(&key)?);
-            }
         }
         elements.sort_unstable();
         elements.dedup();

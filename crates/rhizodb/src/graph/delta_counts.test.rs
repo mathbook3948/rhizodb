@@ -217,7 +217,7 @@ fn outside_work_that_panics_leaves_the_counts_trusted_again() {
     let position = crate::storage::Storage::position(&db.graph.storage).unwrap();
     assert_eq!(
         super::lock(&db.graph.committed_groups).at(0, position),
-        Some(0)
+        Some((0, 0))
     );
     assert_eq!(value(read(&db, 7)), Some(Value::Integer(7)));
 }

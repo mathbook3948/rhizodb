@@ -574,14 +574,12 @@ fn a_delta_that_grows_past_its_bound_folds_into_the_parts() {
 fn undoing_a_change_in_a_later_commit_deletes_its_delta() {
     let mut stored = store(encode(&[(0, vec![edge(0, 0), edge(1, 0)])]));
     let mut edit = load(&stored);
-    edit.remove(0, RelationshipId(1), &fetch_from(&stored))
-        .unwrap();
+    edit.remove(0, RelationshipId(1)).unwrap();
     edit.add(0, edge(2, 5));
     assert!(!apply(&mut stored, edit));
     assert_eq!(stored.len(), 2);
     let mut edit = load(&stored);
-    edit.remove(0, RelationshipId(2), &fetch_from(&stored))
-        .unwrap();
+    edit.remove(0, RelationshipId(2)).unwrap();
     assert_eq!(seen(&edit, &stored, 0), vec![edge(0, 0)]);
     assert!(!apply(&mut stored, edit));
     assert_eq!(read_slot(&stored, 0).unwrap(), vec![edge(0, 0)]);
@@ -591,23 +589,20 @@ fn undoing_a_change_in_a_later_commit_deletes_its_delta() {
 #[test]
 fn removing_a_relationship_a_slot_does_not_hold_is_corruption() {
     let stored = store(encode(&[(0, vec![edge(0, 0)])]));
+    for (position, relationship) in [(0, 1), (5, 0)] {
+        let mut edit = load(&stored);
+        edit.remove(position, RelationshipId(relationship)).unwrap();
+        let mut seen = Vec::new();
+        let read = edit.visit(position, &mut |edge| seen.push(edge), &fetch_from(&stored));
+        assert!(is_corruption(&read.unwrap_err()));
+        assert!(is_corruption(
+            &edit.flush(&ID, &fetch_from(&stored)).unwrap_err()
+        ));
+    }
     let mut edit = load(&stored);
+    edit.remove(0, RelationshipId(0)).unwrap();
     assert!(is_corruption(
-        &edit
-            .remove(0, RelationshipId(1), &fetch_from(&stored))
-            .unwrap_err()
-    ));
-    assert!(is_corruption(
-        &edit
-            .remove(5, RelationshipId(0), &fetch_from(&stored))
-            .unwrap_err()
-    ));
-    edit.remove(0, RelationshipId(0), &fetch_from(&stored))
-        .unwrap();
-    assert!(is_corruption(
-        &edit
-            .remove(0, RelationshipId(0), &fetch_from(&stored))
-            .unwrap_err()
+        &edit.remove(0, RelationshipId(0)).unwrap_err()
     ));
 }
 
@@ -619,8 +614,7 @@ fn removing_every_relationship_of_a_segment_deletes_it_once_it_folds() {
     let mut stored = store(encode(&slots));
     let mut edit = load(&stored);
     for at in 0..SEGMENT_SLOTS {
-        edit.remove(at, RelationshipId(at as u64), &fetch_from(&stored))
-            .unwrap();
+        edit.remove(at, RelationshipId(at as u64)).unwrap();
     }
     assert!(apply(&mut stored, edit));
     assert!(stored.is_empty());
@@ -689,8 +683,7 @@ fn check_against_model(
                     continue;
                 };
                 let removed = edges.remove(pick % edges.len());
-                edit.remove(*at, removed.relationship, &fetch_from(&stored))
-                    .unwrap();
+                edit.remove(*at, removed.relationship).unwrap();
             }
             Op::Commit => {
                 apply(&mut stored, std::mem::take(&mut edit));
@@ -815,16 +808,13 @@ fn a_small_commit_that_removes_the_last_relationships_deletes_the_segment() {
         (9, vec![edge(1, 0), edge(2, 0)]),
     ]));
     let mut edit = load(&stored);
-    edit.remove(9, RelationshipId(2), &fetch_from(&stored))
-        .unwrap();
+    edit.remove(9, RelationshipId(2)).unwrap();
     assert!(!apply(&mut stored, edit));
     let mut edit = load(&stored);
-    edit.remove(0, RelationshipId(0), &fetch_from(&stored))
-        .unwrap();
+    edit.remove(0, RelationshipId(0)).unwrap();
     assert!(!apply(&mut stored, edit));
     let mut edit = load(&stored);
-    edit.remove(9, RelationshipId(1), &fetch_from(&stored))
-        .unwrap();
+    edit.remove(9, RelationshipId(1)).unwrap();
     assert!(apply(&mut stored, edit));
     assert!(stored.is_empty());
 }
@@ -868,7 +858,7 @@ fn is_part(key: &[u8]) -> bool {
 fn commit_reading(
     stored: &mut BTreeMap<Vec<u8>, Vec<u8>>,
     fetched: &RefCell<Vec<Vec<u8>>>,
-    change: impl FnOnce(&mut SegmentEdit, Fetch<'_>),
+    change: impl FnOnce(&mut SegmentEdit),
 ) -> bool {
     let flush = {
         let held = &*stored;
@@ -877,7 +867,7 @@ fn commit_reading(
             fetch_from(held)(key)
         };
         let mut edit = SegmentEdit::load(&ID, entries(held), &fetch).unwrap();
-        change(&mut edit, &fetch);
+        change(&mut edit);
         edit.flush(&ID, &fetch).unwrap()
     };
     let rewrote = flush.put.iter().any(|(key, _)| is_part(key));
@@ -907,10 +897,10 @@ fn commits_beside_a_hub_neither_read_nor_write_the_hub_part() {
         let added = edge(2_000_000 + commit as u64, 2);
         expected.entry(at).or_default().push(added);
         let delete = (commit % 7 == 6 && at != 0).then(|| expected.get_mut(&at).unwrap().remove(0));
-        folds += usize::from(commit_reading(&mut stored, &fetched, |edit, fetch| {
+        folds += usize::from(commit_reading(&mut stored, &fetched, |edit| {
             edit.add(at, added);
             if let Some(gone) = delete {
-                edit.remove(at, gone.relationship, fetch).unwrap();
+                edit.remove(at, gone.relationship).unwrap();
             }
         }));
         for (position, edges) in &expected {
@@ -938,7 +928,7 @@ fn a_hub_gaining_one_relationship_a_commit_lets_its_delta_grow_with_its_part() {
     for at in 0..commits {
         let added = edge(2_000_000 + at as u64, 7);
         expected.push(added);
-        if commit_reading(&mut stored, &fetched, |edit, _| edit.add(0, added)) {
+        if commit_reading(&mut stored, &fetched, |edit| edit.add(0, added)) {
             rewrites += 1;
         }
         let part = stored.get(&hub_key).unwrap().len();
@@ -1121,9 +1111,12 @@ fn added_edges_stay_ascending_whatever_order_they_come_and_go_in() {
     assert_eq!(added.remove(RelationshipId(8)), Some(edge(8)));
     assert_eq!(added.remove(RelationshipId(9)), None);
     assert!(matches!(added, AddedEdges::Ascending(_)));
-    let ascending = added.clone();
     assert_eq!(added.remove(RelationshipId(4)), None);
+    assert!(matches!(added, AddedEdges::Ascending(_)));
+    let ascending = added.clone();
+    assert_eq!(added.remove(RelationshipId(3)), Some(edge(3)));
     assert!(matches!(added, AddedEdges::Ordered(_)));
+    added.insert(edge(3));
     assert_eq!(added, ascending);
     added.insert(edge(1));
     added.insert(edge(9));

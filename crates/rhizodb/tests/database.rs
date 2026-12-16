@@ -125,7 +125,7 @@ fn results_carry_element_ids_labels_and_properties() {
 fn a_node_returned_earlier_can_be_passed_back_as_a_parameter() {
     let db = db();
     let node = single(&db, "CREATE (n {name: 'Ada'}) RETURN n");
-    let mut parameters = rhizodb::Parameters::new();
+    let mut parameters = Parameters::new();
     parameters.insert("n".to_owned(), node);
     let result = db
         .execute("MATCH (m) WHERE m = $n RETURN m.name", &parameters)
@@ -137,7 +137,7 @@ fn a_node_returned_earlier_can_be_passed_back_as_a_parameter() {
 fn a_deleted_node_passed_as_a_parameter_can_still_be_returned() {
     let db = db();
     let node = single(&db, "CREATE (n {name: 'Ada'}) RETURN n");
-    let mut parameters = rhizodb::Parameters::new();
+    let mut parameters = Parameters::new();
     parameters.insert("n".to_owned(), node.clone());
     let result = db
         .execute(
@@ -150,11 +150,43 @@ fn a_deleted_node_passed_as_a_parameter_can_still_be_returned() {
 }
 
 #[test]
+fn a_node_deleted_by_an_earlier_commit_and_passed_as_a_parameter_reads_no_property() {
+    let db = db();
+    let node = single(
+        &db,
+        "UNWIND range(0, 9) AS i CREATE (n:Doc {x: i, s: 'secret' + toString(i)}) WITH n WHERE n.x = 0 RETURN n",
+    );
+    db.execute(
+        "MATCH (n:Doc) WHERE n.x < 2 DETACH DELETE n",
+        &Parameters::new(),
+    )
+    .unwrap();
+    let mut parameters = Parameters::new();
+    parameters.insert("n".to_owned(), node);
+    for query in [
+        "RETURN $n.x",
+        "RETURN $n.s",
+        "WITH $n AS n RETURN n.x",
+        "UNWIND [1, 2] AS i RETURN i ORDER BY $n.x",
+        "RETURN max($n.x)",
+    ] {
+        let error = db.execute(query, &parameters).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::DeletedEntityAccess, "{query}");
+    }
+    let mut transaction = db.begin_write().unwrap();
+    transaction
+        .execute("MATCH (n:Doc {x: 5}) DELETE n", &Parameters::new())
+        .unwrap();
+    let error = transaction.execute("RETURN $n.x", &parameters).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::DeletedEntityAccess);
+}
+
+#[test]
 fn a_query_run_again_reads_the_parameters_of_each_run() {
     let db = db();
     let query = "UNWIND $xs AS x RETURN x + $y AS z, $y AS y";
     let run_with = |xs: Vec<i64>, y: i64| {
-        let mut parameters = rhizodb::Parameters::new();
+        let mut parameters = Parameters::new();
         parameters.insert("xs".to_owned(), list(xs.into_iter().map(int)));
         parameters.insert("y".to_owned(), int(y));
         db.execute(query, &parameters).unwrap().rows().to_vec()
@@ -165,7 +197,7 @@ fn a_query_run_again_reads_the_parameters_of_each_run() {
     );
     assert_eq!(run_with(vec![5], 1), [vec![int(6), int(1)]]);
     let transaction = db.begin_read().unwrap();
-    let mut parameters = rhizodb::Parameters::new();
+    let mut parameters = Parameters::new();
     parameters.insert("xs".to_owned(), list([int(0)]));
     parameters.insert("y".to_owned(), int(3));
     assert_eq!(
@@ -177,14 +209,14 @@ fn a_query_run_again_reads_the_parameters_of_each_run() {
 #[test]
 fn a_query_run_again_without_a_parameter_it_reads_fails() {
     let db = db();
-    let mut parameters = rhizodb::Parameters::new();
+    let mut parameters = Parameters::new();
     parameters.insert("y".to_owned(), int(1));
     let query = "RETURN $y AS y";
     assert_eq!(
         db.execute(query, &parameters).unwrap().rows(),
         [vec![int(1)]]
     );
-    let error = db.execute(query, &rhizodb::Parameters::new()).unwrap_err();
+    let error = db.execute(query, &Parameters::new()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MissingParameter);
 }
 
@@ -251,7 +283,7 @@ fn opening_without_create_refuses_an_empty_file_and_leaves_it_empty() {
         .create(false)
         .open(&path)
         .unwrap_err();
-    assert_eq!(refused.kind(), rhizodb::ErrorKind::DatabaseNotFound);
+    assert_eq!(refused.kind(), ErrorKind::DatabaseNotFound);
     assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
 }
 

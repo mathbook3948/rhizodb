@@ -1002,8 +1002,12 @@ fn keys_name_their_segment_or_delta_and_others_fail() {
     let at = past.len() - 1;
     past[at] = SEGMENT_SLOTS as u8;
     assert!(parse_key(&past).is_err_and(|error| is_corruption(&error)));
+    assert_eq!(
+        parse_key(&erase_key(GROUP)).unwrap(),
+        ColumnKey::Erase { group: GROUP }
+    );
     let mut outside = delta_key(GROUP, 0);
-    outside[9..].copy_from_slice(&(SLOTS as u16).to_be_bytes());
+    outside[9..].copy_from_slice(&(SLOTS as u16 + 1).to_be_bytes());
     assert!(parse_key(&outside).is_err_and(|error| is_corruption(&error)));
     let mut kind = delta_key(GROUP, 0);
     kind[0] = 2;
@@ -1043,7 +1047,7 @@ fn integer(value: i64) -> Option<PropertyValue> {
 
 #[test]
 fn an_edit_reads_its_own_values_and_leaves_the_rest_to_storage_unless_it_created_the_node() {
-    let mut edit = ColumnsEdit::load(2);
+    let mut edit = ColumnsEdit::load(2, 0);
     let current = |edit: &ColumnsEdit, slot: usize, key: Token<PropertyKey>| {
         edit.current_cell(slot, key)
             .unwrap()
@@ -1108,7 +1112,7 @@ fn an_edit_reads_its_own_values_and_leaves_the_rest_to_storage_unless_it_created
         edit.tokens(6).unwrap(),
         vec![Token::new(1), Token::new(2), Token::new(3)]
     );
-    let (deltas, slots, heap) = edit.into_slots();
+    let (deltas, slots, heap, _) = edit.into_slots();
     assert_eq!(deltas, 2);
     assert_eq!(
         slots.iter().map(|(slot, _)| *slot).collect::<Vec<_>>(),
@@ -1138,9 +1142,9 @@ fn a_node_created_in_a_transaction_stores_the_delta_its_values_encode_to() {
             PropertyValue::List(vec![PropertyValue::Float(1.5); 3]),
         ),
     ];
-    let mut edit = ColumnsEdit::load(0);
+    let mut edit = ColumnsEdit::load(0, 0);
     edit.create(9, values.clone()).unwrap();
-    let (_, slots, heap) = edit.into_slots();
+    let (_, slots, heap, _) = edit.into_slots();
     let created = slots[0].1.created(&heap).unwrap();
     let key = delta_key(GROUP, 9);
     let expected = encode_delta(
@@ -1254,4 +1258,23 @@ fn a_chunk_out_of_order_missing_or_after_a_whole_part_is_corruption() {
     );
     assert!(chunks_of(&[0x80, 1]).is_err(), "one chunk");
     assert!(chunks_of(&[0x80]).is_err(), "no count");
+}
+
+#[test]
+fn an_erase_mark_reads_back_its_count_only_under_its_own_key() {
+    let key = erase_key(GROUP);
+    for dead in [0, 1, 4096, u16::MAX] {
+        assert_eq!(
+            parse_erase_mark(&key, &erase_mark(GROUP, dead)).unwrap(),
+            dead
+        );
+    }
+    let mark = erase_mark(GROUP, 3);
+    assert!(
+        parse_erase_mark(&erase_key(GROUP + 1), &mark).is_err_and(|error| is_corruption(&error))
+    );
+    let mut changed = mark;
+    changed[0] = 4;
+    assert!(parse_erase_mark(&key, &changed).is_err_and(|error| is_corruption(&error)));
+    assert!(parse_erase_mark(&key, &mark[..5]).is_err_and(|error| is_corruption(&error)));
 }

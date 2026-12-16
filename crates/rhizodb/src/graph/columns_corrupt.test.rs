@@ -152,7 +152,7 @@ fn corrupt_and_check<S: Storage>(
     let (group, token) = match columns::parse_key(key).unwrap() {
         columns::ColumnKey::Segment { group, token, .. }
         | columns::ColumnKey::Chunk { group, token, .. } => (group, token),
-        columns::ColumnKey::Delta { group, .. } => {
+        columns::ColumnKey::Delta { group, .. } | columns::ColumnKey::Erase { group } => {
             let read = graph.read().unwrap();
             (
                 group,
@@ -207,6 +207,7 @@ fn the_healthy_graph_keeps_segments_and_deltas_in_both_groups() {
                 segments.insert((group, segment));
             }
             columns::ColumnKey::Delta { group, slot } => deltas.push((group, slot)),
+            columns::ColumnKey::Erase { .. } => {}
         }
     }
     assert_eq!(segments, [(0, 0), (0, 1), (0, 2), (1, 0), (1, 1)].into());
