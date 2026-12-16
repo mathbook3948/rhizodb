@@ -3757,6 +3757,10 @@ impl<F: FoundAdjacent, const SKIPS_SELF: bool> adjacency::Found for Typed<'_, F,
         }
     }
 
+    fn expect(&mut self, edges: usize) {
+        self.found.expect(edges);
+    }
+
     fn stored(
         &mut self,
         encoded: &[u8],

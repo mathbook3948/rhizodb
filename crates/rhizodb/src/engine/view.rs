@@ -146,6 +146,9 @@ pub(crate) fn merge_over<E>(
     visit: Visit<'_, E>,
 ) -> Result<(), E> {
     let mut upper = upper.peekable();
+    if upper.peek().is_none() {
+        return lower(visit);
+    }
     lower(&mut |key, value| {
         while let Some((upper_key, _)) = upper.peek() {
             let order = (**upper_key).cmp(key);

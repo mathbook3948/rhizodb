@@ -29,6 +29,8 @@ use crate::storage::StorageError;
 /// The deepest tree the engine reads, so a damaged pointer cycle cannot recurse forever.
 pub(crate) const MAX_LEVEL: u8 = 40;
 
+const KEY_ROOM: usize = 64;
+
 /// The tables as the database file holds them at one checkpoint.
 #[derive(Debug)]
 pub(crate) struct Tree {
@@ -387,7 +389,7 @@ impl Tree {
         let Some(root) = self.roots.get(&table) else {
             return Ok(());
         };
-        let mut key = Vec::new();
+        let mut key = Vec::with_capacity(KEY_ROOM);
         let mut read = 0;
         let Ok(mut held) = finger.0.try_lock() else {
             return self.descend(
@@ -545,6 +547,13 @@ impl Tree {
                 }
                 return Ok(Flow::Continue);
             }
+            let ends_inside = match node.cells().checked_sub(1) {
+                Some(last) if last >= first => !self
+                    .past_end(&node.key(last).map_err(lift)?, end)
+                    .map_err(lift)?,
+                _ => false,
+            };
+            let mut prefixed = false;
             for index in first..node.cells() {
                 let cell = node.key(index).map_err(lift)?;
                 if let Bound::Excluded(start) = start
@@ -552,16 +561,25 @@ impl Tree {
                 {
                     continue;
                 }
-                if self.past_end(&cell, end).map_err(lift)? {
+                if !ends_inside && self.past_end(&cell, end).map_err(lift)? {
                     return Ok(Flow::Done);
                 }
-                key.clear();
                 match cell {
                     CellKey::Inline { prefix, suffix } => {
-                        key.extend_from_slice(prefix);
+                        if prefixed {
+                            key.truncate(prefix.len());
+                        } else {
+                            key.clear();
+                            key.extend_from_slice(prefix);
+                            prefixed = true;
+                        }
                         key.extend_from_slice(suffix);
                     }
-                    CellKey::Long { .. } => key.extend(cell.full(&load).map_err(lift)?),
+                    CellKey::Long { .. } => {
+                        key.clear();
+                        key.extend(cell.full(&load).map_err(lift)?);
+                        prefixed = false;
+                    }
                 }
                 visit(key, node.value(index).map_err(lift)?)?;
             }

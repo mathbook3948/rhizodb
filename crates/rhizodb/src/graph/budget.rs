@@ -19,6 +19,8 @@ pub(crate) const SHARED_META_BUDGET: usize = 1 << 20;
 /// thousand of them.
 pub(crate) const SHARED_PARTS_BUDGET: usize = 4 << 20;
 
+const FIRST_ROOM: usize = 16;
+
 /// What a cached value costs to hold, in bytes, besides its entry.
 pub(crate) trait Weigh {
     fn weight(&self) -> usize;
@@ -83,6 +85,9 @@ impl<K: Copy + Eq + Hash, V: Weigh> Budgeted<K, V> {
     pub(crate) fn insert(&mut self, key: K, value: V) -> &mut V {
         if let Some(old) = self.entries.remove(&key) {
             self.bytes -= old.weight;
+        }
+        if self.entries.capacity() == 0 {
+            self.entries.reserve(FIRST_ROOM);
         }
         let weight = size_of::<(K, Entry<V>)>() + value.weight();
         if self.bytes + weight > self.budget {
