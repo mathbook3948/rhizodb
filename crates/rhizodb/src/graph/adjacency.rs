@@ -723,8 +723,129 @@ impl<'a> PartRef<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Change {
     pub(crate) removed: BTreeSet<RelationshipId>,
-    pub(crate) added: BTreeMap<RelationshipId, Edge>,
+    pub(crate) added: AddedEdges,
 }
+
+const FIRST_ADDED: usize = 16;
+
+/// The relationships a change adds to a slot, ascending by ID. They stay in a vector while
+/// each one comes after the last, as a transaction's new relationships do, since a
+/// transaction takes IDs in order, and move to an ordered map the first time one comes out of
+/// order or one other than the last is taken back, so that taking many back stays
+/// logarithmic each.
+#[derive(Clone, Debug)]
+pub(crate) enum AddedEdges {
+    Ascending(Vec<Edge>),
+    Ordered(BTreeMap<RelationshipId, Edge>),
+}
+
+impl Default for AddedEdges {
+    fn default() -> Self {
+        Self::Ascending(Vec::new())
+    }
+}
+
+impl PartialEq for AddedEdges {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len() && self.values().eq(other.values())
+    }
+}
+
+impl Eq for AddedEdges {}
+
+impl FromIterator<(RelationshipId, Edge)> for AddedEdges {
+    fn from_iter<I: IntoIterator<Item = (RelationshipId, Edge)>>(edges: I) -> Self {
+        Self::Ordered(edges.into_iter().collect())
+    }
+}
+
+impl AddedEdges {
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Ascending(edges) => edges.len(),
+            Self::Ordered(edges) => edges.len(),
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub(crate) fn values(&self) -> AddedIter<'_> {
+        match self {
+            Self::Ascending(edges) => AddedIter::Ascending(edges.iter()),
+            Self::Ordered(edges) => AddedIter::Ordered(edges.values()),
+        }
+    }
+
+    pub(crate) fn insert(&mut self, edge: Edge) {
+        if let Self::Ascending(edges) = self {
+            match edges.last() {
+                Some(last) if last.relationship >= edge.relationship => {}
+                Some(_) => return edges.push(edge),
+                None => {
+                    edges.reserve(FIRST_ADDED);
+                    return edges.push(edge);
+                }
+            }
+        }
+        self.ordered().insert(edge.relationship, edge);
+    }
+
+    pub(crate) fn remove(&mut self, relationship: RelationshipId) -> Option<Edge> {
+        if let Self::Ascending(edges) = self {
+            match edges.last() {
+                Some(last) if last.relationship == relationship => return edges.pop(),
+                Some(last) if last.relationship > relationship => {}
+                _ => return None,
+            }
+        }
+        self.ordered().remove(&relationship)
+    }
+
+    fn ordered(&mut self) -> &mut BTreeMap<RelationshipId, Edge> {
+        if let Self::Ascending(edges) = self {
+            let edges = std::mem::take(edges);
+            *self = Self::Ordered(
+                edges
+                    .into_iter()
+                    .map(|edge| (edge.relationship, edge))
+                    .collect(),
+            );
+        }
+        match self {
+            Self::Ordered(edges) => edges,
+            Self::Ascending(_) => unreachable!("the edges were just ordered"),
+        }
+    }
+}
+
+/// The edges of an [`AddedEdges`], ascending by ID.
+#[derive(Clone, Debug)]
+pub(crate) enum AddedIter<'c> {
+    Ascending(std::slice::Iter<'c, Edge>),
+    Ordered(std::collections::btree_map::Values<'c, RelationshipId, Edge>),
+}
+
+impl<'c> Iterator for AddedIter<'c> {
+    type Item = &'c Edge;
+
+    fn next(&mut self) -> Option<&'c Edge> {
+        match self {
+            Self::Ascending(edges) => edges.next(),
+            Self::Ordered(edges) => edges.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::Ascending(edges) => edges.size_hint(),
+            Self::Ordered(edges) => edges.size_hint(),
+        }
+    }
+}
+
+impl ExactSizeIterator for AddedIter<'_> {}
 
 impl Change {
     pub(crate) fn is_empty(&self) -> bool {
@@ -773,18 +894,15 @@ impl Change {
             removed.insert(ascending.next(&mut varints)?);
         }
         let count = varints.count()?;
-        let mut added = BTreeMap::new();
+        let mut added = Vec::with_capacity(count.min(bytes.len()));
         let mut ascending = Ascending::default();
         for _ in 0..count {
-            let relationship = ascending.next(&mut varints)?;
-            added.insert(
-                relationship,
-                Edge {
-                    relationship,
-                    other: NodeId(varints.next()?),
-                },
-            );
+            added.push(Edge {
+                relationship: ascending.next(&mut varints)?,
+                other: NodeId(varints.next()?),
+            });
         }
+        let added = AddedEdges::Ascending(added);
         varints.finish()?;
         let change = Self { removed, added };
         if change.is_empty() {
@@ -819,11 +937,11 @@ pub(crate) struct Amended<R, A: Iterator> {
 
 static UNCHANGED: Change = Change {
     removed: BTreeSet::new(),
-    added: BTreeMap::new(),
+    added: AddedEdges::Ascending(Vec::new()),
 };
 
 type Removed<'c> = std::collections::btree_set::Iter<'c, RelationshipId>;
-type Added<'c> = std::collections::btree_map::Values<'c, RelationshipId, Edge>;
+type Added<'c> = AddedIter<'c>;
 
 impl<'c> Amended<Removed<'c>, Added<'c>> {
     pub(crate) fn new(change: Option<&'c Change>) -> Self {
@@ -1616,7 +1734,7 @@ impl SegmentEdit {
 
     pub(crate) fn add(&mut self, position: usize, edge: Edge) {
         self.touched.insert(position);
-        self.changes[position].added.insert(edge.relationship, edge);
+        self.changes[position].added.insert(edge);
     }
 
     /// Drops relationship `relationship` from `position`, which must hold it.
@@ -1627,7 +1745,7 @@ impl SegmentEdit {
         fetch: Fetch<'_>,
     ) -> Result<(), GraphError> {
         self.touched.insert(position);
-        if self.changes[position].added.remove(&relationship).is_some() {
+        if self.changes[position].added.remove(relationship).is_some() {
             return Ok(());
         }
         let stored = self
