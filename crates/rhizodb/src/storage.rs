@@ -294,6 +294,7 @@ pub(crate) trait ReadTransaction {
     fn scan_prefix(&self, table: Table, prefix: &[u8]) -> Result<Vec<Entry>, StorageError>;
 
     /// Every entry whose key is at least `start` and below `end`, in ascending key order.
+    #[cfg(test)]
     fn scan_range(
         &self,
         table: Table,

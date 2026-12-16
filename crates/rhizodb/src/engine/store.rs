@@ -4403,6 +4403,7 @@ macro_rules! read_transaction {
                 collect(self, table, (start, end_bound(&end)))
             }
 
+            #[cfg(test)]
             fn scan_range(
                 &self,
                 table: Table,
