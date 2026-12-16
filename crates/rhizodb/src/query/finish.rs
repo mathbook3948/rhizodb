@@ -12,6 +12,7 @@ use super::eval::Row;
 use super::eval::set;
 use super::exec::Found;
 use super::exec::Outputs;
+use super::matcher::EachMatch;
 use super::matcher::LastHops;
 use super::matcher::Matches;
 use super::matcher::Sink;
@@ -109,16 +110,36 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             return Ok(Err(rows));
         };
         let held = self.held.get();
-        let mut finished = Finished::new(found, items, output, rows.iter().cloned());
+        let projection = Projection::new(items, output);
+        let mut scratch = Row::new();
+        let mut computed = Vec::with_capacity(items.len());
         let mut outputs = Rows::new();
-        let ran = (|| {
-            while let Some(values) = finished.next(self)? {
-                self.hold(&values)?;
-                outputs.push(values);
+        let filter = Cell::new(None);
+        let mut each = EachMatch::new(|matched: &Row| {
+            if let Some(filter) = filter.get()
+                && !self.predicate(filter, matched)?
+            {
+                return Ok(());
             }
+            let values = self.project_match(&projection, matched, &mut scratch, &mut computed)?;
+            self.hold(&values)?;
+            outputs.push(values);
             Ok(())
-        })();
-        drop(finished);
+        });
+        let ran = self.walk(&rows).try_for_each(|row| {
+            let mut row = row?.clone();
+            match self.search(found, &mut row)? {
+                Found::Search {
+                    mut matches,
+                    filter: filtered,
+                } => {
+                    filter.set(filtered);
+                    matches.each(self, &mut each)
+                }
+                Found::One(Some(row)) => each.row(&row).map(drop),
+                Found::One(None) | Found::Done => Ok(()),
+            }
+        });
         match ran {
             Ok(()) => Ok(Ok(outputs)),
             Err(error) if stopped(&error) => Err(error),
@@ -163,6 +184,18 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         Ok(Some((found, items)))
     }
 
+    #[inline(always)]
+    fn search<'q>(&self, found: &'q MatchClause, row: &mut Row) -> Result<Found<'q>, Error> {
+        Ok(match self.match_by_id(found, row)? {
+            Some(found) => found,
+            None => Found::Search {
+                matches: self.matches(&found.patterns, std::mem::take(row)),
+                filter: found.filter.as_ref(),
+            },
+        })
+    }
+
+    #[inline(always)]
     fn project_match(
         &self,
         projection: &Projection<'_>,
@@ -232,7 +265,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 /// The values of the outputs of a plain projection in each match of a match clause from each of
 /// its input rows, which [`Finished::next`] gives one at a time. Each match is projected as it
 /// is found, without copying the matched row, and the matches of a last hop are tested and
-/// projected together.
+/// projected together. [`Env::finish_match`] passes matches straight to its outputs instead,
+/// since it takes every one.
 pub(crate) struct Finished<'q, I> {
     found: &'q MatchClause,
     projection: Projection<'q>,
@@ -293,16 +327,12 @@ impl<'q, I: Iterator<Item = Row>> Finished<'q, I> {
                 return Ok(None);
             };
             env.step()?;
-            match env.match_by_id(self.found, &mut row)? {
-                None => {
-                    let matches = env.matches(&self.found.patterns, row);
-                    self.matches = Some((matches, self.found.filter.as_ref()));
-                }
-                Some(Found::Search { matches, filter }) => self.matches = Some((matches, filter)),
-                Some(Found::One(Some(row))) => {
+            match env.search(self.found, &mut row)? {
+                Found::Search { matches, filter } => self.matches = Some((matches, filter)),
+                Found::One(Some(row)) => {
                     collect.row(&row)?;
                 }
-                Some(Found::One(None) | Found::Done) => {}
+                Found::One(None) | Found::Done => {}
             }
         }
     }
