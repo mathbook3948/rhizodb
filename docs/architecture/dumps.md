@@ -12,7 +12,8 @@ A backup file only opens in a build that reads its storage format, and a host th
 - The first line is a header with `"type":"header"`, `"format":"rhizodb-dump"`, the format `version`, and the `next_node_id` and `next_relationship_id` of the exported database.
 - Index lines follow the header in name order, then node lines in ascending ID order, then relationship lines in ascending ID order.
 - The last line is `{"type":"end","nodes":<count>,"relationships":<count>}`, so a dump cut anywhere fails to import instead of importing in part unnoticed.
-- An index line holds the `name`, the `index` kind `keyword`, `vector`, or `property`, exactly one of `label` and `relationship_type`, and the kind's fields: `properties` in name order, or `property`, plus `dimension` and `metric` for a vector index.
+- An index line holds the `name`, the `index` kind `keyword`, `vector`, `property`, or `unique`, exactly one of `label` and `relationship_type`, and the kind's fields: `properties` in name order, or `property`, plus `dimension` and `metric` for a vector index.
+- Version 2 adds the index kind `unique`, so a build that knows only version 1 refuses a dump that holds one instead of importing it without its rule.
 - A vector metric is written `cosine`, `euclidean`, or `dot_product`.
 - A node line holds its `id`, its `labels` in name order, and its `properties` as an object with keys in name order.
 - A relationship line holds its `id`, `relationship_type`, `start` and `end` node IDs, and `properties`.
@@ -36,6 +37,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - An import goes only into a database that holds no index and has never held a node or relationship, so every dumped ID is still free.
 - A header's next IDs and every dumped ID are JSON integers in the signed 64-bit range, which the ID counters never pass, so a dump that names a larger one fails as invalid.
 - An import creates the indexes first and fills them as elements arrive.
+- An import checks its unique indexes at the commit of each batch, so a dump whose elements share a value fails with `UniqueViolation`.
 - An import commits a batch of lines at a time, so its memory is bounded by the batch and the longest line.
 - A host can cap the bytes of one dump line, and a longer line fails as an invalid dump before it is read whole.
 - No line cap is set by default, so every export imports.
@@ -59,7 +61,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - The version is a positive integer that counts up from one whenever the format changes.
 - A build reads every dump version up to its own and refuses a newer one.
 - A new version only adds, such as a value tag or a line type, so every older dump keeps its meaning.
-- A build writes only its own version.
+- A build writes the oldest version that holds the dump: version 2 when the database holds a unique index, and version 1 otherwise, so a dump that needs nothing newer still imports into an older build.
 
 ## Open
 

@@ -57,6 +57,9 @@ fn random_graph(rng: &mut Rng, nodes: u64) -> Graph<TestStorage> {
         .create_property_index("rel_k", IndexTarget::RelationshipType("R"), "k")
         .unwrap();
     write
+        .create_unique_index("by_n", IndexTarget::Label("A"), "n")
+        .unwrap();
+    write
         .create_keyword_index("words", IndexTarget::Label("B"), &["text"])
         .unwrap();
     write
@@ -449,6 +452,37 @@ fn a_database_check_fails_on_a_stale_index_entry_its_pages_hide() {
         error.to_string().contains("UnexpectedIndexEntry"),
         "{error}"
     );
+}
+
+#[test]
+fn both_checks_report_two_stored_entries_of_one_value_in_a_unique_index() {
+    let db = crate::Database::in_memory().unwrap();
+    db.create_unique_index("by_k", crate::IndexTarget::Label("A"), "k")
+        .unwrap();
+    db.execute(
+        "CREATE (:A {k: 1}), (:A {k: 2})",
+        &crate::result::Parameters::new(),
+    )
+    .unwrap();
+    db.check().unwrap();
+    let mut write = db.graph.storage().begin_write().unwrap();
+    let entries = write.scan_prefix(Table::PropertyEntries, &[]).unwrap();
+    let (first, _) = &entries[0];
+    let mut copied = first.clone();
+    let element = copied.len() - 1;
+    copied[element] = 1;
+    write.put(Table::PropertyEntries, &copied, &[]).unwrap();
+    write.commit().unwrap();
+    let read = db.graph.read().unwrap();
+    let reference = listed(&read.check_integrity().unwrap());
+    assert!(
+        reference.contains(&"SharedUniqueValue { index: 0, elements: (0, 1) }".to_owned()),
+        "{reference:?}"
+    );
+    assert_eq!(listed(&read.check_bounded().unwrap().0), reference);
+    drop(read);
+    let error = db.check().unwrap_err();
+    assert_eq!(error.kind(), crate::ErrorKind::CorruptData, "{error}");
 }
 
 fn take_the_id_of(graph: &Graph<TestStorage>, name: &[u8], owner: &[u8]) {
