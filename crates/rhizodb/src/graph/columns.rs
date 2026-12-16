@@ -1843,8 +1843,14 @@ pub(crate) enum Cached<P, L> {
 /// The deltas of one group a reader loaded, ascending by slot.
 pub(crate) type Deltas = Vec<(usize, Delta)>;
 
-/// The delta of one slot a reader read in place, or none, or every delta of the group, loaded.
-pub(crate) type CachedDeltas = Cached<(usize, Option<Delta>), Deltas>;
+/// The delta of one slot a reader read in place, or none, or every delta of the group, loaded,
+/// and whether the group has an erase mark, so its slots may hold values of deleted nodes, when
+/// the reader knows.
+#[derive(Debug)]
+pub(crate) struct CachedDeltas {
+    pub(crate) deltas: Cached<(usize, Option<Delta>), Deltas>,
+    pub(crate) marked: Option<bool>,
+}
 
 /// How many values of one column of a group a query reads in place before it loads the column
 /// whole. Loading a full column costs about as much as this many reads in place, so a query that
@@ -1873,11 +1879,6 @@ pub(crate) struct ColumnReader {
     pub(crate) probes: Budgeted<ColumnId, Probes>,
     pub(crate) deltas: Budgeted<u64, CachedDeltas>,
     pub(crate) keys: Budgeted<u64, Vec<Token<PropertyKey>>>,
-    /// Whether each group read has an erase mark, so its slots may hold values of deleted
-    /// nodes.
-    pub(crate) marked: BTreeMap<u64, bool>,
-    /// The group whose mark the last read looked at, and whether it has one.
-    pub(crate) last_marked: Option<(u64, bool)>,
     #[cfg(test)]
     pub(crate) loads: usize,
 }
@@ -1891,8 +1892,6 @@ impl ColumnReader {
             probes: Budgeted::default(),
             deltas: Budgeted::new(bytes),
             keys: Budgeted::new(bytes),
-            marked: BTreeMap::new(),
-            last_marked: None,
             loads: 0,
         }
     }
@@ -1920,7 +1919,7 @@ impl Weigh for Probes {
 
 impl Weigh for CachedDeltas {
     fn weight(&self) -> usize {
-        match self {
+        match &self.deltas {
             Cached::Probed((_, delta)) => delta.as_ref().map_or(0, Delta::weight),
             Cached::Loaded(deltas) => {
                 deltas.capacity() * size_of::<(usize, Delta)>()

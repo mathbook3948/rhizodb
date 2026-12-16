@@ -550,15 +550,16 @@ impl GroupStates {
             .map_or(Change::Unrecorded, |state| state.meta_changed)
     }
 
-    /// The deltas of `group` in the snapshot at position `at`, when nothing this process does not
-    /// know of changed them between the floor and `at`.
-    pub(crate) fn at(&self, group: u64, at: u64) -> Option<usize> {
+    /// The deltas of `group` in the snapshot at position `at`, with the count its erase mark
+    /// holds, or 0 when it has none, when nothing this process does not know of changed them
+    /// between the floor and `at`.
+    pub(crate) fn at(&self, group: u64, at: u64) -> Option<(usize, u16)> {
         if self.floor.is_none_or(|floor| floor > at) {
             return None;
         }
         let state = self.groups.get(&group)?;
         match state.columns_changed {
-            Change::At(changed) if changed <= at => state.deltas,
+            Change::At(changed) if changed <= at => Some((state.deltas?, state.dead?)),
             _ => None,
         }
     }
@@ -570,19 +571,6 @@ impl GroupStates {
         if let Some(state) = self.newest_columns(group, at) {
             state.deltas = Some(deltas);
             state.dead = Some(dead);
-        }
-    }
-
-    /// Whether `group` has an erase mark in the snapshot at position `at`, when nothing this
-    /// process does not know of changed its columns between the floor and `at`.
-    pub(crate) fn marked_at(&self, group: u64, at: u64) -> Option<bool> {
-        if self.floor.is_none_or(|floor| floor > at) {
-            return None;
-        }
-        let state = self.groups.get(&group)?;
-        match state.columns_changed {
-            Change::At(changed) if changed <= at => state.dead.map(|dead| dead > 0),
-            _ => None,
         }
     }
 
