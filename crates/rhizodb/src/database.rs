@@ -16,13 +16,16 @@ use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
 use crate::procedure::Procedure;
 use crate::query;
+use crate::query::Fresh;
 use crate::query::Limits;
 use crate::query::Parallelism;
 use crate::query::Statements;
+use crate::query::View;
 use crate::replication::Position;
 use crate::result::Parameters;
 use crate::result::QueryResult;
 use crate::snapshot::Snapshot;
+use crate::statement::Statement;
 use crate::storage::Maintenance;
 use crate::storage::StorageError;
 use crate::transaction::ReadTransaction;
@@ -881,6 +884,34 @@ impl Database {
     /// ```
     pub fn execute(&self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         query::execute(&self.graph, &self.statements, query, parameters)
+    }
+
+    /// Parses and binds one GQL query with its parameters, to read its rows one at a time with
+    /// [`Statement::rows`] instead of all at once. Each run reads the graph as it is committed
+    /// when the run starts, as a read transaction begun then would, and holds that snapshot
+    /// until the run ends or drops, so a statement prepared once reads the latest graph each
+    /// time it runs.
+    ///
+    /// Fails as [`Database::execute`] fails before it reads data: with the kind that names what
+    /// is wrong with the query text or its parameters, and with
+    /// [`ErrorKind::UpdatingStatement`](crate::ErrorKind::UpdatingStatement) for a query that
+    /// updates the graph. A run fails in place of its first row as
+    /// [`Database::begin_read`] fails.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut statement = db.prepare("MATCH (t:Task) RETURN t.title", &Parameters::new())?;
+    /// assert_eq!(statement.rows().count(), 0);
+    /// db.execute("INSERT (:Task {title: 'write'})", &Parameters::new())?;
+    /// assert_eq!(statement.rows().count(), 1);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
+        let view = View::Own(Box::new(Fresh::new(&self.graph)));
+        query::prepare(view, &self.statements, query, parameters).map(Statement::read)
     }
 
     /// Stops every query running on this handle when it is called, in any thread and

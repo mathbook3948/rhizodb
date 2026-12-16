@@ -10,6 +10,7 @@ use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
 use crate::query;
 use crate::query::Statements;
+use crate::query::View;
 use crate::query::WriteFailure;
 use crate::result::Parameters;
 use crate::result::QueryResult;
@@ -75,11 +76,14 @@ impl<'db> ReadTransaction<'db> {
     ///
     /// Fails as [`ReadTransaction::execute`] fails before it reads data: with the kind that
     /// names what is wrong with the query text or its parameters, and with
-    /// [`ErrorKind::ReadOnlyTransaction`](crate::ErrorKind::ReadOnlyTransaction) for a query that
+    /// [`ErrorKind::UpdatingStatement`](crate::ErrorKind::UpdatingStatement) for a query that
     /// updates the graph.
     pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
-        query::prepare_read(&self.tx, &self.began, self.statements, query, parameters)
-            .map(Statement::new)
+        let view = View::Within {
+            tx: &self.tx,
+            began: &self.began,
+        };
+        query::prepare(view, self.statements, query, parameters).map(Statement::read)
     }
 }
 
@@ -188,6 +192,41 @@ impl<'db> WriteTransaction<'db> {
             }
             Err(WriteFailure::Aborted(error)) => Err(error),
         }
+    }
+
+    /// Parses and binds one GQL query with its parameters, to read its rows one at a time with
+    /// [`Statement::rows`] instead of all at once. Each run reads the graph as the transaction
+    /// sees it then, with its own writes, and the transaction takes no other query until the
+    /// statement is dropped. A run that fails leaves the transaction as it was, since it only
+    /// reads.
+    ///
+    /// Fails as [`WriteTransaction::execute`] fails before it reads data: with the kind that
+    /// names what is wrong with the query text or its parameters, with
+    /// [`ErrorKind::UpdatingStatement`](crate::ErrorKind::UpdatingStatement) for a query that
+    /// updates the graph, and with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) after a query in
+    /// the transaction has failed. A failure to prepare leaves the transaction as it was.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("UNWIND range(1, 3) AS n INSERT (:Draft {n: n})", &Parameters::new())?;
+    /// let mut statement = tx.prepare("MATCH (d:Draft) RETURN d.n", &Parameters::new())?;
+    /// assert_eq!(statement.rows().count(), 3);
+    /// drop(statement);
+    /// tx.rollback()?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
+        let tx = self.tx.as_ref().ok_or_else(aborted)?;
+        let view = View::Within {
+            tx,
+            began: &self.began,
+        };
+        query::prepare(view, self.statements, query, parameters).map(Statement::write)
     }
 
     /// Creates the keyword index `name` in the transaction, as

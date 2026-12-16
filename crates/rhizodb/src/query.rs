@@ -58,8 +58,10 @@ use crate::temporal::DateTime;
 
 pub(crate) use self::builtin::is_reserved;
 use self::cache::PlanCache;
+pub(crate) use self::cursor::Fresh;
 pub(crate) use self::cursor::Query;
 pub(crate) use self::cursor::Run;
+pub(crate) use self::cursor::View;
 use self::datum::Datum;
 pub(crate) use self::datum::Limits;
 use self::datum::from_parameter;
@@ -229,21 +231,20 @@ where
     }
 }
 
-/// Parses and binds one query to read in a read transaction one row at a time, refusing a
-/// query that updates.
-pub(crate) fn prepare_read<'t, T: ReadTransaction>(
-    tx: &'t GraphTx<T>,
-    began: &'t DateTime,
+/// Parses and binds one query to read one row at a time from `view`, refusing a query that
+/// updates.
+pub(crate) fn prepare<'t, T: ReadTransaction>(
+    view: View<'t, T>,
     statements: &'t Statements,
     query: &str,
     parameters: &Parameters,
 ) -> Result<Query<'t, T>, Error> {
     let (plan, values) = statements.prepare(query, parameters)?;
     match plan {
-        Plan::ReadOnly(program) => Ok(Query::new(tx, began, statements, program, values)),
+        Plan::ReadOnly(program) => Ok(Query::new(view, statements, program, values)),
         Plan::Updating(_) => Err(Error::new(
-            ErrorKind::ReadOnlyTransaction,
-            "a read transaction cannot run a query that updates the graph",
+            ErrorKind::UpdatingStatement,
+            "a statement cannot run a query that updates the graph",
         )),
     }
 }

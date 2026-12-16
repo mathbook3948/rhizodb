@@ -5,7 +5,7 @@
 //! writing transaction and after its commit. Each answer is also checked against itself: a
 //! predicate splits the rows into true, false, and null, and a skipped and limited ordered query
 //! is a slice of the whole ordered query, and reading the rows one at a time gives the same
-//! answer.
+//! answer, inside the writing transaction too.
 
 mod support;
 
@@ -595,7 +595,16 @@ fn one_at_a_time(db: &Database, query: &str) -> Answer {
         let rows = tx
             .prepare(query, &Parameters::new())
             .and_then(|mut statement| statement.rows().collect());
-        outcome(rows, query)
+        let from_database = db
+            .prepare(query, &Parameters::new())
+            .and_then(|mut statement| statement.rows().collect());
+        let answer = outcome(rows, query);
+        assert_eq!(
+            outcome(from_database, query),
+            answer,
+            "{query}\nread one row at a time from the database differs from a read transaction"
+        );
+        answer
     }))
     .unwrap_or_else(|_| Answer {
         text: "panic".to_owned(),
@@ -699,12 +708,25 @@ fn writes_then_reads(setups: &[Setup], rng: &mut Rng, context: &str) {
         let inside: Vec<Answer> = reads
             .iter()
             .map(|query| {
-                outcome(
+                let streamed = outcome(
+                    transaction
+                        .prepare(query, &Parameters::new())
+                        .and_then(|mut statement| statement.rows().collect()),
+                    query,
+                );
+                let executed = outcome(
                     transaction
                         .execute(query, &Parameters::new())
                         .map(QueryResult::into_rows),
                     query,
-                )
+                );
+                assert_eq!(
+                    streamed, executed,
+                    "{context}\n{write}\n{query}\n{} read one row at a time inside the writing \
+                     transaction differs from execute",
+                    setup.name
+                );
+                executed
             })
             .collect();
         let committed = match written {

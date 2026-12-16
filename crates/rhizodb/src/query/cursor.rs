@@ -2,9 +2,11 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::gql::ast::UnionKind;
+use crate::graph::Graph;
 use crate::graph::GraphTx;
 use crate::result::Value;
 use crate::storage::ReadTransaction;
+use crate::storage::Storage;
 use crate::temporal::Clocks;
 use crate::temporal::DateTime;
 
@@ -27,11 +29,46 @@ use super::stream::breaks;
 use super::string::Ledger;
 use super::update::Graveyard;
 
-/// A read-only query bound with its parameters against a transaction, which
-/// [`Query::run`] runs as often as asked, each run giving its rows one at a time.
+/// What a [`Query`] reads.
+pub(crate) enum View<'t, T: ReadTransaction> {
+    /// A transaction the query runs in, which began at `began`.
+    Within {
+        tx: &'t GraphTx<T>,
+        began: &'t DateTime,
+    },
+    /// A snapshot of the graph as it is committed when each run starts.
+    Own(Box<dyn Snapshots<T> + Send + 't>),
+}
+
+/// Takes snapshots of a graph, one for each run of a [`Query`].
+pub(crate) trait Snapshots<T: ReadTransaction> {
+    /// Ends the last snapshot taken, and takes a new one.
+    fn take(&mut self) -> Result<&GraphTx<T>, Error>;
+}
+
+/// The snapshots of `graph`, keeping the last one taken.
+pub(crate) struct Fresh<'g, S: Storage> {
+    graph: &'g Graph<S>,
+    last: Option<GraphTx<S::Read<'g>>>,
+}
+
+impl<'g, S: Storage> Fresh<'g, S> {
+    pub(crate) fn new(graph: &'g Graph<S>) -> Self {
+        Self { graph, last: None }
+    }
+}
+
+impl<'g, S: Storage> Snapshots<S::Read<'g>> for Fresh<'g, S> {
+    fn take(&mut self) -> Result<&GraphTx<S::Read<'g>>, Error> {
+        self.last = None;
+        Ok(self.last.insert(self.graph.read()?))
+    }
+}
+
+/// A read-only query bound with its parameters against what it reads, which [`Query::run`]
+/// runs as often as asked, each run giving its rows one at a time.
 pub(crate) struct Query<'t, T: ReadTransaction> {
-    tx: &'t GraphTx<T>,
-    began: &'t DateTime,
+    view: View<'t, T>,
     statements: &'t Statements,
     program: Arc<Program<ReadClause>>,
     parameters: Vec<Datum>,
@@ -42,19 +79,17 @@ pub(crate) struct Query<'t, T: ReadTransaction> {
 
 impl<'t, T: ReadTransaction> Query<'t, T> {
     pub(crate) fn new(
-        tx: &'t GraphTx<T>,
-        began: &'t DateTime,
+        view: View<'t, T>,
         statements: &'t Statements,
         program: Arc<Program<ReadClause>>,
         parameters: Vec<Datum>,
     ) -> Self {
         Self {
-            tx,
-            began,
+            view,
             statements,
             program,
             parameters,
-            now: Clocks::within(began),
+            now: Clocks::for_own_transaction(),
             graveyard: Graveyard::default(),
             patterns: Patterns::default(),
         }
@@ -65,30 +100,52 @@ impl<'t, T: ReadTransaction> Query<'t, T> {
         &self.program.columns
     }
 
-    /// Starts a run of the query, whose statement time and limits start now.
-    pub(crate) fn run(&mut self) -> Run<'_, T> {
-        self.now = Clocks::within(self.began).stopping(self.statements.stop());
-        let query: &Self = self;
+    /// Starts a run of the query, whose statement time and limits start now, after taking a
+    /// fresh snapshot when the query owns its own. Fails with the error of taking it, beside the
+    /// names of the columns.
+    pub(crate) fn run(&mut self) -> Result<Run<'_, T>, (Error, &[String])> {
+        let Self {
+            view,
+            statements,
+            program,
+            parameters,
+            now,
+            graveyard,
+            patterns,
+        } = self;
+        let tx = match view {
+            View::Within { tx, began } => {
+                *now = Clocks::within(began).stopping(statements.stop());
+                &**tx
+            }
+            View::Own(snapshots) => {
+                let tx = snapshots
+                    .take()
+                    .map_err(|error| (error, &program.columns[..]))?;
+                *now = Clocks::for_own_transaction().stopping(statements.stop());
+                tx
+            }
+        };
         {
-            let _ledger = query.now.ledger.enter();
-            Ledger::exempt(&query.parameters);
+            let _ledger = now.ledger.enter();
+            Ledger::exempt(parameters);
         }
         let env = Env::new(
-            query.tx,
-            query.program.slot_count,
-            &query.parameters,
-            &query.now,
-            &query.graveyard,
-            &query.patterns,
-            &query.program.tokens,
-            query.statements.limits,
+            tx,
+            program.slot_count,
+            parameters,
+            now,
+            graveyard,
+            patterns,
+            &program.tokens,
+            statements.limits,
         )
-        .with_holds(&query.program.holds);
-        Run {
+        .with_holds(&program.holds);
+        Ok(Run {
             env,
-            program: &query.program,
+            program,
             state: State::Start,
-        }
+        })
     }
 }
 

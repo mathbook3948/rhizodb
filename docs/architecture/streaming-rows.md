@@ -10,6 +10,7 @@ The executor applied each clause to every row before the next clause began, so `
 
 - A run of read clauses that ends at the last projection with a `LIMIT` or an aggregate before a table-wise `CALL` streams, passing each row on to the next clause as it comes.
 - A streamed run is a state machine that gives the rows past its last stage one at a time when asked, and a run that passes its rows to a callback asks for them in a loop, so one engine serves both.
+- A host's cursor reads through the transaction it was prepared in, or, prepared on a database, ends the snapshot of its last run and takes a fresh one as each run starts, so one handle serves every place a query is prepared.
 - The cursors of a streamed run take the query's environment with each call rather than keep a reference to it, so a run can live beside its environment in a host's cursor.
 - A host's cursor applies the clauses of each part up to the last one that holds every row it reads, or the last table-wise `CALL`, as `execute` does, and streams the clauses after it into the rows it gives, so it holds only what those holding clauses hold.
 - A host's cursor whose streamed clauses are a match that seeks its start and the plain projection that ends the pipeline projects each match as it is found, as `execute` does, and its search stops at each match it gives, so a hub node's last hop projects and holds only the rows the host reads.
