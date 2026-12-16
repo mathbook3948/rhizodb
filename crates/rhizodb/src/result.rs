@@ -146,8 +146,7 @@ impl<K: Into<String>, V: Into<Value>, const N: usize> From<[(K, V); N]> for Para
 ///
 /// The `as_` methods read a value of one variant and give `None` for every other, so an integer
 /// never reads as a float or the other way around. Values convert from Rust types with `From`:
-/// `Option` gives `Null` for `None`, a `Vec` or slice gives a `List` (of `u8`, a `Bytes`), a map
-/// gives a `Map`, the temporal types give a `Temporal`, and a [`NodeId`] or [`RelationshipId`]
+/// `Option` gives `Null` for `None`, a `Vec` or slice gives a `List`, a map gives a `Map`, the temporal types give a `Temporal`, and a [`NodeId`] or [`RelationshipId`]
 /// gives the `Integer` that `id()` returns for it.
 ///
 /// ```
@@ -265,18 +264,6 @@ impl From<&str> for Value {
 impl From<f32> for Value {
     fn from(value: f32) -> Self {
         Self::Float(f64::from(value))
-    }
-}
-
-impl From<Vec<u8>> for Value {
-    fn from(bytes: Vec<u8>) -> Self {
-        Self::Bytes(bytes)
-    }
-}
-
-impl From<&[u8]> for Value {
-    fn from(bytes: &[u8]) -> Self {
-        Self::Bytes(bytes.to_vec())
     }
 }
 
@@ -805,7 +792,6 @@ impl QueryResult {
     }
 
     /// The position of the column `name` in each row, or `None` when no column has that name.
-    /// When two columns share the name, the first.
     pub fn column_index(&self, name: &str) -> Option<usize> {
         self.columns.iter().position(|column| column == name)
     }
