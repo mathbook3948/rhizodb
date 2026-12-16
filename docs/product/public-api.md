@@ -20,6 +20,12 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 - A host stops queries with `OpenOptions::max_query_time`, off by default, and `Database::interrupt`, which stops every query of that handle running when it is called, and each has an error kind of its own.
 - Procedures register through a shared reference at any time, so a database inside an `Arc` can still gain them.
 - `NodeId` and `RelationshipId` convert to and from `u64`, so a host can store an ID and compare it later.
+- `NodeId` and `RelationshipId` convert into the `Value::Integer` that `id()` returns, so a host passes an ID to `WHERE id(n) = $id` as it is.
+- `Value` has an `as_` method per variant that reads that variant alone, so an integer never reads as a float or the other way around.
+- `Value` converts from `Option`, `Vec` and slices, maps with string keys, `f32`, and the temporal types with `From`.
+- `Value` converts from no integer type but `i64`, and not from `Vec<u8>` or `&[u8]`, so an integer literal in a parameter, alone or in a list, infers `i64` rather than falling back to `i32`, and a byte string is always `Value::Bytes` spelled out, never a list by accident.
+- `QueryResult` reads a value by row and column name and the one value of a one-row, one-column result, and gives up its rows by value.
+- `Snapshot::reader` returns a `SnapshotReader` that implements `Read` and `Seek`, so a stream goes to `std::io::copy` or `Database::install_snapshot` without an offset loop.
 - Functions that only the fuzz targets call exist only under `cfg(fuzzing)`, which cargo-fuzz sets, so no cargo feature exposes them and they are not part of the API.
 - A storage failure that a host handles differently from the rest, such as a file already open elsewhere, a backup target that exists, or a write transaction too large for one log record, has an error kind of its own, and every other storage failure stays `ErrorKind::Storage`.
 - `Value`, `Node`, `Relationship`, and `Path` implement `Display` as GQL text without element IDs, so a host prints a result without writing a formatter and reads typed accessors when it needs data.
