@@ -14,12 +14,14 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 - `Parameters` and `ProcedureOutput` are types of their own instead of aliases of standard types.
 - A procedure body fails with the standard `Box<dyn Error + Send + Sync>`, named `ProcedureError`, so any error converts with `?` and the query keeps it as the source of its error.
 - `QueryResult` holds every row in memory by contract, and its slice of rows stays.
-- A host reads rows one at a time by preparing a query with `ReadTransaction::prepare`, which gives a `Statement`, and iterating the `Rows` that `Statement::rows` gives, while `execute` keeps returning `QueryResult`.
+- A host reads rows one at a time by preparing a query with `prepare` on a `ReadTransaction`, a `WriteTransaction`, or a `Database`, which gives a `Statement`, and iterating the `Rows` that `Statement::rows` gives, while `execute` keeps returning `QueryResult`.
+- A statement prepared in a transaction reads what that transaction sees, its own writes included, and one prepared on a `Database` takes a fresh snapshot for each run, which that run's `Rows` owns and lets go of as the run ends or drops, so a statement prepared once reads the latest committed graph each time it runs and holds nothing while idle.
+- A write transaction prepares with a shared borrow, so it takes no other query until its statements are dropped, and a run that fails there leaves the transaction as it was, since it wrote nothing.
 - The statement owns the bound plan, the parameters, and what one run reads with, and its `Rows` borrows it, since a cursor that owned them and the run reading from them would borrow itself, which safe Rust cannot express.
 - `Rows` is an `Iterator` of `Result<Vec<Value>, Error>`, so a row is a vector, as in `QueryResult::into_rows`, an error comes in place of the next row, and the iterator ends after an error.
 - Within the same limits, `Rows` gives exactly the rows `execute` returns, in the same order, and fails with the same error, after the rows it gave before the failure.
 - `Statement::rows` runs the query again from the start each time it is called.
-- A cursor reads only a query that does not update, so a write still applies whole before its result, as `execute` does.
+- A cursor reads only a query that does not update, so a write still applies whole before its result, as `execute` does, and `prepare` refuses a query that updates with `ErrorKind::UpdatingStatement` wherever it runs.
 - New database settings go on `OpenOptions`, and `Database::open` stays the same as opening with the default options.
 - A query fails with `ErrorKind::QueryMemoryExceeded` instead of aborting the host once it would hold more bytes of rows at once than `OpenOptions::max_query_bytes` allows, so a hostile or mistaken query cannot take the host down by memory.
 - A host stops queries with `OpenOptions::max_query_time`, off by default, and `Database::interrupt`, which stops every query of that handle running when it is called, and each has an error kind of its own.
@@ -46,4 +48,4 @@ Hosts embed `rhizodb` as a library, so every public type, field, and signature i
 
 ## Open
 
-- Reading the rows of a query one at a time inside a write transaction or straight from a `Database`.
+None

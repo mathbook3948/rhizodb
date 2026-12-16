@@ -68,9 +68,10 @@ a `Vec` or slice, a map, or a temporal value, and a result's values read back wi
 [`Value::as_str`], [`Value::as_i64`], and the other `as_` methods, by row and column name with
 [`QueryResult::get`], or as one value with [`QueryResult::single`].
 
-To read a large result without holding it whole, prepare the query in a [`ReadTransaction`] with
-[`ReadTransaction::prepare`] and read its rows one at a time from [`Statement::rows`], which
-stops reading whenever the host stops asking.
+To read a large result without holding it whole, prepare the query with
+[`ReadTransaction::prepare`], [`WriteTransaction::prepare`], or [`Database::prepare`] and read
+its rows one at a time from [`Statement::rows`], which stops reading whenever the host stops
+asking.
 
 ```
 use rhizodb::Database;

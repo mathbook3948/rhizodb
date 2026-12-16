@@ -2,9 +2,11 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::gql::ast::UnionKind;
+use crate::graph::Graph;
 use crate::graph::GraphTx;
 use crate::result::Value;
 use crate::storage::ReadTransaction;
+use crate::storage::Storage;
 use crate::temporal::Clocks;
 use crate::temporal::DateTime;
 
@@ -27,11 +29,16 @@ use super::stream::breaks;
 use super::string::Ledger;
 use super::update::Graveyard;
 
-/// A read-only query bound with its parameters against a transaction, which
-/// [`Query::run`] runs as often as asked, each run giving its rows one at a time.
+/// What a [`Query`] reads: a transaction it runs in, which began at `began`.
+pub(crate) struct View<'t, T: ReadTransaction> {
+    pub(crate) tx: &'t GraphTx<T>,
+    pub(crate) began: &'t DateTime,
+}
+
+/// A read-only query bound with its parameters against a transaction, which [`Query::run`]
+/// runs as often as asked, each run giving its rows one at a time.
 pub(crate) struct Query<'t, T: ReadTransaction> {
-    tx: &'t GraphTx<T>,
-    began: &'t DateTime,
+    view: View<'t, T>,
     statements: &'t Statements,
     program: Arc<Program<ReadClause>>,
     parameters: Vec<Datum>,
@@ -42,19 +49,17 @@ pub(crate) struct Query<'t, T: ReadTransaction> {
 
 impl<'t, T: ReadTransaction> Query<'t, T> {
     pub(crate) fn new(
-        tx: &'t GraphTx<T>,
-        began: &'t DateTime,
+        view: View<'t, T>,
         statements: &'t Statements,
         program: Arc<Program<ReadClause>>,
         parameters: Vec<Datum>,
     ) -> Self {
         Self {
-            tx,
-            began,
+            view,
             statements,
             program,
             parameters,
-            now: Clocks::within(began),
+            now: Clocks::for_own_transaction(),
             graveyard: Graveyard::default(),
             patterns: Patterns::default(),
         }
@@ -67,28 +72,123 @@ impl<'t, T: ReadTransaction> Query<'t, T> {
 
     /// Starts a run of the query, whose statement time and limits start now.
     pub(crate) fn run(&mut self) -> Run<'_, T> {
-        self.now = Clocks::within(self.began).stopping(self.statements.stop());
-        let query: &Self = self;
-        {
-            let _ledger = query.now.ledger.enter();
-            Ledger::exempt(&query.parameters);
-        }
-        let env = Env::new(
-            query.tx,
-            query.program.slot_count,
-            &query.parameters,
-            &query.now,
-            &query.graveyard,
-            &query.patterns,
-            &query.program.tokens,
-            query.statements.limits,
+        self.now = Clocks::within(self.view.began).stopping(self.statements.stop());
+        start(
+            self.view.tx,
+            self.statements,
+            &self.program,
+            &self.parameters,
+            &self.now,
+            &self.graveyard,
+            &self.patterns,
         )
-        .with_holds(&query.program.holds);
-        Run {
-            env,
-            program: &query.program,
-            state: State::Start,
+    }
+}
+
+/// A read-only query bound with its parameters against a graph, each run of which reads a
+/// snapshot of its own, taken as the run starts.
+pub(crate) struct Fresh<'g, S: Storage> {
+    graph: &'g Graph<S>,
+    statements: &'g Statements,
+    program: Arc<Program<ReadClause>>,
+    parameters: Arc<[Datum]>,
+}
+
+impl<'g, S: Storage> Fresh<'g, S> {
+    pub(crate) fn new(
+        graph: &'g Graph<S>,
+        statements: &'g Statements,
+        program: Arc<Program<ReadClause>>,
+        parameters: Vec<Datum>,
+    ) -> Self {
+        Self {
+            graph,
+            statements,
+            program,
+            parameters: parameters.into(),
         }
+    }
+
+    /// The names of the columns of each row.
+    pub(crate) fn columns(&self) -> &[String] {
+        &self.program.columns
+    }
+
+    /// What one run reads and keeps: a snapshot of the graph as it is committed now, with the
+    /// statement time and limits starting now.
+    pub(crate) fn take(&self) -> Result<Own<'g, S::Read<'g>>, Error> {
+        Ok(Own {
+            tx: self.graph.read()?,
+            statements: self.statements,
+            program: Arc::clone(&self.program),
+            parameters: Arc::clone(&self.parameters),
+            now: Clocks::for_own_transaction().stopping(self.statements.stop()),
+            graveyard: Graveyard::default(),
+            patterns: Patterns::default(),
+        })
+    }
+}
+
+/// What one run of a [`Fresh`] query reads and keeps, which [`Own::run`] borrows, so the
+/// snapshot ends when the run's owner drops it.
+pub(crate) struct Own<'g, T: ReadTransaction> {
+    tx: GraphTx<T>,
+    statements: &'g Statements,
+    program: Arc<Program<ReadClause>>,
+    parameters: Arc<[Datum]>,
+    now: Clocks,
+    graveyard: Graveyard,
+    patterns: Patterns,
+}
+
+impl<T: ReadTransaction> Own<'_, T> {
+    /// The snapshot the run reads.
+    pub(crate) fn tx(&self) -> &GraphTx<T> {
+        &self.tx
+    }
+
+    /// Starts the run on `tx`, which is [`Own::tx`] as the run's own type names it.
+    pub(crate) fn run<'q, U: ReadTransaction>(&'q self, tx: &'q GraphTx<U>) -> Run<'q, U> {
+        start(
+            tx,
+            self.statements,
+            &self.program,
+            &self.parameters,
+            &self.now,
+            &self.graveyard,
+            &self.patterns,
+        )
+    }
+}
+
+fn start<'q, T: ReadTransaction>(
+    tx: &'q GraphTx<T>,
+    statements: &Statements,
+    program: &'q Program<ReadClause>,
+    parameters: &'q [Datum],
+    now: &'q Clocks,
+    graveyard: &'q Graveyard,
+    patterns: &'q Patterns,
+) -> Run<'q, T> {
+    {
+        let _ledger = now.ledger.enter();
+        Ledger::exempt(parameters);
+    }
+    let env = Env::new(
+        tx,
+        program.slot_count,
+        parameters,
+        now,
+        graveyard,
+        patterns,
+        &program.tokens,
+        statements.limits,
+    )
+    .with_holds(&program.holds);
+    Run {
+        env,
+        program,
+        state: State::Start,
     }
 }
 

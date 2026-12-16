@@ -58,8 +58,11 @@ use crate::temporal::DateTime;
 
 pub(crate) use self::builtin::is_reserved;
 use self::cache::PlanCache;
+pub(crate) use self::cursor::Fresh;
+pub(crate) use self::cursor::Own;
 pub(crate) use self::cursor::Query;
 pub(crate) use self::cursor::Run;
+pub(crate) use self::cursor::View;
 use self::datum::Datum;
 pub(crate) use self::datum::Limits;
 use self::datum::from_parameter;
@@ -67,6 +70,8 @@ pub(crate) use self::eval::float_text;
 pub(crate) use self::parallel::Parallelism;
 use self::parallel::Workers;
 use self::plan::Plan;
+use self::plan::Program;
+use self::plan::ReadClause;
 use self::stop::Interrupts;
 
 /// The procedures that `CALL` reaches, the plans of the queries bound against them, and how many
@@ -229,21 +234,18 @@ where
     }
 }
 
-/// Parses and binds one query to read in a read transaction one row at a time, refusing a
-/// query that updates.
-pub(crate) fn prepare_read<'t, T: ReadTransaction>(
-    tx: &'t GraphTx<T>,
-    began: &'t DateTime,
-    statements: &'t Statements,
+/// Parses and binds one query to read one row at a time, refusing a query that updates.
+pub(crate) fn prepare(
+    statements: &Statements,
     query: &str,
     parameters: &Parameters,
-) -> Result<Query<'t, T>, Error> {
+) -> Result<(Arc<Program<ReadClause>>, Vec<Datum>), Error> {
     let (plan, values) = statements.prepare(query, parameters)?;
     match plan {
-        Plan::ReadOnly(program) => Ok(Query::new(tx, began, statements, program, values)),
+        Plan::ReadOnly(program) => Ok((program, values)),
         Plan::Updating(_) => Err(Error::new(
-            ErrorKind::ReadOnlyTransaction,
-            "a read transaction cannot run a query that updates the graph",
+            ErrorKind::UpdatingStatement,
+            "a statement cannot run a query that updates the graph",
         )),
     }
 }

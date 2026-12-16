@@ -162,6 +162,9 @@ pub enum ErrorKind {
     DeletedEntityAccess,
     /// A query that updates the graph ran in a read transaction.
     ReadOnlyTransaction,
+    /// A query that updates the graph was prepared as a [`Statement`](crate::Statement), which
+    /// only reads.
+    UpdatingStatement,
     /// A write transaction was used after a query that failed in it rolled it back.
     TransactionAborted,
     /// A call that begins a write, or that runs upkeep such as [`Database::compact`], ran on a

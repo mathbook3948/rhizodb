@@ -210,7 +210,7 @@ fn a_query_that_cannot_run_fails_when_it_is_prepared() {
         |query: &str, parameters: &Parameters| tx.prepare(query, parameters).unwrap_err().kind();
     assert_eq!(
         kind("INSERT (:Node)", &Parameters::new()),
-        ErrorKind::ReadOnlyTransaction
+        ErrorKind::UpdatingStatement
     );
     assert!(matches!(
         kind("MATCH (n RETURN n", &Parameters::new()),
@@ -238,4 +238,166 @@ fn an_interrupt_stops_a_run_that_is_being_read() {
     drop(rows);
     let mut again = statement.rows();
     assert_eq!(again.next().unwrap().unwrap(), [Value::Integer(1)]);
+}
+
+#[test]
+fn a_query_that_updates_is_refused_wherever_it_is_prepared() {
+    let db = Database::in_memory().unwrap();
+    let query = "MATCH (n) SET n.seen = true";
+    let none = Parameters::new();
+    let kind = |prepared: Result<rhizodb::Statement<'_>, rhizodb::Error>| {
+        prepared.map(drop).map_err(|error| error.kind())
+    };
+    assert_eq!(
+        kind(db.prepare(query, &none)),
+        Err(ErrorKind::UpdatingStatement)
+    );
+    let tx = db.begin_write().unwrap();
+    assert_eq!(
+        kind(tx.prepare(query, &none)),
+        Err(ErrorKind::UpdatingStatement)
+    );
+    tx.rollback().unwrap();
+}
+
+#[test]
+fn a_write_transaction_reads_its_own_writes_one_at_a_time() {
+    let db = Database::in_memory().unwrap();
+    people(&db);
+    let mut tx = db.begin_write().unwrap();
+    tx.execute(
+        "MATCH (a:Person {name: 'Ada'}) SET a.age = 37 INSERT (:Person {name: 'Ed', age: 37})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    let query = "MATCH (p:Person) WHERE p.age > 30 RETURN p.name ORDER BY p.name";
+    let mut statement = tx.prepare(query, &Parameters::new()).unwrap();
+    let streamed: Vec<Vec<Value>> = statement.rows().map(Result::unwrap).collect();
+    drop(statement);
+    let executed = tx.execute(query, &Parameters::new()).unwrap().into_rows();
+    assert_eq!(streamed, executed);
+    assert_eq!(
+        streamed,
+        [
+            vec![Value::from("Ada")],
+            vec![Value::from("Cy")],
+            vec![Value::from("Ed")]
+        ]
+    );
+    tx.commit().unwrap();
+}
+
+#[test]
+fn a_failed_run_leaves_the_write_transaction_as_it_was() {
+    let db = Database::in_memory().unwrap();
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("INSERT (:Item {n: 0})", &Parameters::new())
+        .unwrap();
+    let mut statement = tx
+        .prepare("MATCH (i:Item) RETURN 1 / i.n", &Parameters::new())
+        .unwrap();
+    let failed = statement.rows().next().unwrap().unwrap_err();
+    assert_eq!(failed.kind(), ErrorKind::DivisionByZero);
+    drop(statement);
+    tx.execute("INSERT (:Item {n: 1})", &Parameters::new())
+        .unwrap();
+    tx.commit().unwrap();
+    assert_eq!(
+        executed(&db, "MATCH (i:Item) RETURN count(i)"),
+        Ok(vec![vec![Value::Integer(2)]])
+    );
+}
+
+#[test]
+fn a_rolled_back_write_transaction_prepares_nothing() {
+    let db = Database::in_memory().unwrap();
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("RETURN 1 / 0", &Parameters::new()).unwrap_err();
+    let error = tx.prepare("RETURN 1", &Parameters::new()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TransactionAborted);
+}
+
+#[test]
+fn a_statement_of_the_database_reads_the_graph_as_each_run_starts() {
+    let db = Database::in_memory().unwrap();
+    let mut statement = db
+        .prepare("MATCH (i:Item) RETURN i.n ORDER BY i.n", &Parameters::new())
+        .unwrap();
+    assert_eq!(statement.rows().count(), 0);
+    db.execute(
+        "UNWIND [1, 2] AS n INSERT (:Item {n: n})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    let mut rows = statement.rows();
+    assert_eq!(
+        rows.next().transpose().unwrap(),
+        Some(vec![Value::Integer(1)])
+    );
+    db.execute("INSERT (:Item {n: 3})", &Parameters::new())
+        .unwrap();
+    assert_eq!(
+        rows.map(Result::unwrap).collect::<Vec<_>>(),
+        [vec![Value::Integer(2)]]
+    );
+    assert_eq!(statement.rows().count(), 3);
+}
+
+fn files_after_compact(hold: impl FnOnce(&Database, &mut dyn FnMut(&Database))) -> u64 {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph");
+    let db = Database::open(&path).unwrap();
+    db.execute(
+        "UNWIND range(1, 2000) AS n INSERT (:Item {n: n, text: 'some words about an item'})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    hold(&db, &mut |db| {
+        for round in 0..30 {
+            db.execute(
+                "MATCH (i:Item) SET i.text = 'round ' || toString($round)",
+                &Parameters::new().with("round", round),
+            )
+            .unwrap();
+        }
+        db.compact().unwrap();
+    });
+    let size = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum();
+    drop(db);
+    size
+}
+
+#[test]
+fn a_statement_of_the_database_lets_go_of_its_snapshot_when_a_run_ends() {
+    let query = "MATCH (i:Item) RETURN i.text";
+    let none = Parameters::new();
+    let held_by_nothing = files_after_compact(|db, write| write(db));
+    let after_a_whole_run = files_after_compact(|db, write| {
+        let mut statement = db.prepare(query, &none).unwrap();
+        assert_eq!(statement.rows().count(), 2000);
+        write(db);
+        assert_eq!(statement.rows().count(), 2000);
+    });
+    let after_a_dropped_run = files_after_compact(|db, write| {
+        let mut statement = db.prepare(query, &none).unwrap();
+        assert!(statement.rows().next().is_some());
+        write(db);
+        assert_eq!(statement.rows().count(), 2000);
+    });
+    let during_a_run = files_after_compact(|db, write| {
+        let mut statement = db.prepare(query, &none).unwrap();
+        let mut rows = statement.rows();
+        assert!(rows.next().is_some());
+        write(db);
+        assert_eq!(rows.count(), 1999);
+    });
+    assert_eq!(after_a_whole_run, held_by_nothing);
+    assert_eq!(after_a_dropped_run, held_by_nothing);
+    assert!(
+        during_a_run > held_by_nothing * 4,
+        "a run in progress keeps its snapshot: {during_a_run} against {held_by_nothing} bytes"
+    );
 }

@@ -7,10 +7,26 @@ use crate::query;
 use crate::result::Value;
 use crate::storage::Storage;
 
+use self_cell::self_cell;
+
 type Read<'tx> = <Backend as Storage>::Read<'tx>;
 
-/// A read query bound to its parameters in a [`ReadTransaction`](crate::ReadTransaction), made by
-/// [`ReadTransaction::prepare`](crate::ReadTransaction::prepare). [`Statement::rows`] runs it and
+type Write<'tx> = <Backend as Storage>::Write<'tx>;
+
+type OwnRun<'q> = query::Run<'q, Read<'q>>;
+
+self_cell!(
+    struct Running<'db> {
+        owner: query::Own<'db, Read<'db>>,
+        #[not_covariant]
+        dependent: OwnRun,
+    }
+);
+
+/// A read query bound to its parameters, made by
+/// [`ReadTransaction::prepare`](crate::ReadTransaction::prepare),
+/// [`WriteTransaction::prepare`](crate::WriteTransaction::prepare), or
+/// [`Database::prepare`](crate::Database::prepare). [`Statement::rows`] runs it and
 /// gives its rows one at a time, so a host reads a result of any size without holding it whole,
 /// and stops reading whenever it likes.
 ///
@@ -45,22 +61,47 @@ type Read<'tx> = <Backend as Storage>::Read<'tx>;
 /// # Ok::<(), rhizodb::Error>(())
 /// ```
 pub struct Statement<'tx> {
-    query: query::Query<'tx, Read<'tx>>,
+    query: Prepared<'tx>,
+}
+
+enum Prepared<'tx> {
+    Read(query::Query<'tx, Read<'tx>>),
+    Write(query::Query<'tx, Write<'tx>>),
+    Database(query::Fresh<'tx, Backend>),
 }
 
 impl<'tx> Statement<'tx> {
-    pub(crate) fn new(query: query::Query<'tx, Read<'tx>>) -> Self {
-        Self { query }
+    pub(crate) fn read(query: query::Query<'tx, Read<'tx>>) -> Self {
+        Self {
+            query: Prepared::Read(query),
+        }
+    }
+
+    pub(crate) fn write(query: query::Query<'tx, Write<'tx>>) -> Self {
+        Self {
+            query: Prepared::Write(query),
+        }
+    }
+
+    pub(crate) fn database(query: query::Fresh<'tx, Backend>) -> Self {
+        Self {
+            query: Prepared::Database(query),
+        }
     }
 
     /// Column names in projection order.
     pub fn columns(&self) -> &[String] {
-        self.query.columns()
+        match &self.query {
+            Prepared::Read(query) => query.columns(),
+            Prepared::Write(query) => query.columns(),
+            Prepared::Database(query) => query.columns(),
+        }
     }
 
-    /// Runs the statement and gives its rows one at a time, in the order
-    /// [`ReadTransaction::execute`](crate::ReadTransaction::execute) returns them. Each call runs
-    /// it again from the start, with a statement time of its own.
+    /// Runs the statement and gives its rows one at a time, in the order `execute` returns
+    /// them where it was prepared. Each call runs it again from the start, with a statement time
+    /// of its own, and a statement of a [`Database`](crate::Database) reads the graph as it is
+    /// committed when the call is made.
     ///
     /// The run holds only what its clauses need to hold, such as the rows a sort or an aggregate
     /// collects, and not the rows it has yet to give, so the result counts toward
@@ -73,9 +114,24 @@ impl<'tx> Statement<'tx> {
     /// host spends between rows, and [`Database::interrupt`](crate::Database::interrupt) stops
     /// it.
     pub fn rows(&mut self) -> Rows<'_> {
-        Rows {
-            run: self.query.run(),
-        }
+        let run = match &mut self.query {
+            Prepared::Read(query) => Run::Read(query.run()),
+            Prepared::Write(query) => Run::Write(query.run()),
+            Prepared::Database(query) => {
+                let query = &*query;
+                match query.take() {
+                    Ok(own) => Run::Own {
+                        columns: query.columns(),
+                        run: Some(Running::new(own, |own| own.run(own.tx()))),
+                    },
+                    Err(error) => Run::Failed {
+                        columns: query.columns(),
+                        error: Some(error),
+                    },
+                }
+            }
+        };
+        Rows { run }
     }
 }
 
@@ -90,9 +146,8 @@ impl fmt::Debug for Statement<'_> {
 
 /// The rows of one run of a [`Statement`], given one at a time as an [`Iterator`].
 ///
-/// Within the same limits, a run gives exactly the rows that
-/// [`ReadTransaction::execute`](crate::ReadTransaction::execute) returns for the query, in the
-/// same order, and fails with the error `execute` fails with. A failing run can give rows before
+/// Within the same limits, a run gives exactly the rows that `execute` returns for the query where
+/// it was prepared, in the same order, and fails with the error `execute` fails with. A failing run can give rows before
 /// its error, since it reads only as far as the rows asked for, and the error comes in place of
 /// the next row. After an error or the last row it gives `None`.
 ///
@@ -125,13 +180,30 @@ impl fmt::Debug for Statement<'_> {
 /// ```
 #[must_use = "a run reads nothing until its rows are read"]
 pub struct Rows<'s> {
-    run: query::Run<'s, Read<'s>>,
+    run: Run<'s>,
+}
+
+enum Run<'s> {
+    Read(query::Run<'s, Read<'s>>),
+    Write(query::Run<'s, Write<'s>>),
+    Own {
+        columns: &'s [String],
+        run: Option<Running<'s>>,
+    },
+    Failed {
+        columns: &'s [String],
+        error: Option<Error>,
+    },
 }
 
 impl Rows<'_> {
     /// Column names in projection order.
     pub fn columns(&self) -> &[String] {
-        self.run.columns()
+        match &self.run {
+            Run::Read(run) => run.columns(),
+            Run::Write(run) => run.columns(),
+            Run::Own { columns, .. } | Run::Failed { columns, .. } => columns,
+        }
     }
 
     /// The position of the column `name` in each row, or `None` when no column has that name.
@@ -145,7 +217,18 @@ impl Iterator for Rows<'_> {
     type Item = Result<Vec<Value>, Error>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        self.run.next().transpose()
+        match &mut self.run {
+            Run::Read(run) => run.next().transpose(),
+            Run::Write(run) => run.next().transpose(),
+            Run::Own { run, .. } => {
+                let next = run.as_mut()?.with_dependent_mut(|_, run| run.next());
+                if !matches!(next, Ok(Some(_))) {
+                    *run = None;
+                }
+                next.transpose()
+            }
+            Run::Failed { error, .. } => error.take().map(Err),
+        }
     }
 }
 
