@@ -49,6 +49,22 @@ pub(crate) struct LastHops<'a> {
     adjacents: &'a [Adjacent],
 }
 
+impl LastHops<'_> {
+    /// Passes each match in turn to `each`, built in `row`, which it reuses.
+    pub(crate) fn each(
+        &self,
+        row: &mut Row,
+        mut each: impl FnMut(&Row) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        row.clone_from(self.row);
+        for adjacent in self.adjacents {
+            complete(row, (self.relationship, self.node), adjacent);
+            each(row)?;
+        }
+        Ok(())
+    }
+}
+
 fn complete(row: &mut Row, (relationship, node): (Slot, Slot), adjacent: &Adjacent) {
     set(
         row,
@@ -87,13 +103,9 @@ impl<F: FnMut(&Row) -> Result<(), Error>> Sink for EachMatch<F> {
 }
 
 impl<F: FnMut(&Row) -> Result<(), Error>> WholeHops for EachMatch<F> {
-    fn take(&mut self, hops: LastHops<'_>) -> Result<(), Error> {
-        self.row.clone_from(hops.row);
-        for adjacent in hops.adjacents {
-            complete(&mut self.row, (hops.relationship, hops.node), adjacent);
-            (self.each)(&self.row)?;
-        }
-        Ok(())
+    fn take(&mut self, hops: LastHops<'_>) -> Result<bool, Error> {
+        hops.each(&mut self.row, &mut self.each)?;
+        Ok(true)
     }
 }
 
@@ -112,8 +124,8 @@ pub(crate) trait Sink {
 
 /// Takes every match of a last hop at once.
 pub(crate) trait WholeHops {
-    /// Takes the matches of `hops`.
-    fn take(&mut self, hops: LastHops<'_>) -> Result<(), Error>;
+    /// Takes the matches of `hops`, and says whether the search goes on.
+    fn take(&mut self, hops: LastHops<'_>) -> Result<bool, Error>;
 }
 
 impl<F: FnMut(&Row) -> Result<bool, Error> + ?Sized> Sink for F {
@@ -763,7 +775,7 @@ impl Matches<'_> {
     }
 
     /// Searches on, passing each match to `sink` until it says to stop, and says whether it
-    /// stopped at a match rather than at the end of the search.
+    /// stopped before the end of the search: at a match, or after the matches of a last hop.
     pub(crate) fn drive<T: ReadTransaction>(
         &mut self,
         env: &Env<'_, T>,
@@ -840,7 +852,7 @@ impl Matches<'_> {
                                 search.keep_arrivals(env, step, adjacents, label, row);
                             #[cfg(test)]
                             arrived.iter().for_each(|_| super::stream::produced());
-                            whole.take(LastHops {
+                            let more = whole.take(LastHops {
                                 row,
                                 relationship: slots.0,
                                 node: slots.1,
@@ -849,6 +861,9 @@ impl Matches<'_> {
                             search.recycle(frames.pop());
                             if let Some(failure) = failure {
                                 return Err(failure);
+                            }
+                            if !more {
+                                return Ok(true);
                             }
                             false
                         }

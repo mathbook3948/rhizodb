@@ -14,12 +14,14 @@ use super::datum::Datum;
 use super::eval::Env;
 use super::eval::Row;
 use super::exec::Output;
+use super::finish::Finished;
 use super::plan::Program;
 use super::plan::ReadClause;
 use super::reap::Reaping;
 use super::regex::Patterns;
 use super::rows::Rows;
 use super::rows::Taken;
+use super::stop::stopped;
 use super::stream::Stream;
 use super::stream::breaks;
 use super::string::Ledger;
@@ -113,12 +115,43 @@ enum State<'q> {
 
 struct Streaming<'q> {
     part: usize,
-    stream: Stream<'q, 'q>,
+    source: Source<'q>,
     tail: Vec<&'q ReadClause>,
     output: Output<'q>,
     input: Option<Rows>,
     given: usize,
     base: usize,
+}
+
+enum Source<'q> {
+    Stream(Stream<'q, 'q>),
+    Finished(Box<Finished<'q, Taken>>),
+}
+
+impl<'q> Streaming<'q> {
+    fn next<T: ReadTransaction>(&mut self, env: &Env<'q, T>) -> Result<Option<Row>, Error> {
+        #[cfg(test)]
+        if self.input.is_some() && tests::fails_after(self.given) {
+            return Err(Error::new(
+                crate::error::ErrorKind::DivisionByZero,
+                "a failure the test put in",
+            ));
+        }
+        let row = match &mut self.source {
+            Source::Stream(stream) => stream.next(env)?.map(|row| self.output.take(row)),
+            Source::Finished(finished) => finished.next(env)?,
+        };
+        self.given += usize::from(row.is_some());
+        Ok(row)
+    }
+
+    fn redoes(&self, error: &Error) -> bool {
+        self.input.is_some()
+            && match &self.source {
+                Source::Stream(stream) => stream.redoes(error),
+                Source::Finished(_) => !stopped(error),
+            }
+    }
 }
 
 impl<T: ReadTransaction> Run<'_, T> {
@@ -151,10 +184,8 @@ impl<T: ReadTransaction> Run<'_, T> {
                     begin(env, program, 0)?
                 }
                 State::Part(part) => begin(env, program, part)?,
-                State::Streaming(mut streaming) => match streaming.stream.next(env) {
+                State::Streaming(mut streaming) => match streaming.next(env) {
                     Ok(Some(row)) => {
-                        streaming.given += 1;
-                        let row = streaming.output.take(row);
                         self.state = State::Streaming(streaming);
                         return values(env, row).map(Some);
                     }
@@ -229,17 +260,28 @@ fn begin<'q, T: ReadTransaction>(
     if tail.is_empty() {
         return held(env, at, rows, Some(output), base);
     }
-    let Some((stages, exact)) = env.stages(&tail, rows.len() == 1) else {
-        let rows = env.in_turn(&tail, rows)?;
-        return held(env, at, rows, Some(output), base);
+    let (source, input) = match env.finished_by_match(&part.clauses[split..])? {
+        Some((found, items)) => {
+            let input = rows.clone();
+            env.enter(&rows);
+            let finished = Finished::new(found, items, &part.output, rows.into_iter());
+            (Source::Finished(Box::new(finished)), Some(input))
+        }
+        None => {
+            let Some((stages, exact)) = env.stages(&tail, rows.len() == 1) else {
+                let rows = env.in_turn(&tail, rows)?;
+                return held(env, at, rows, Some(output), base);
+            };
+            let mut stream = Stream::new(stages, exact);
+            let input = stream.may_redo().then(|| rows.clone());
+            env.enter(&rows);
+            stream.start_owned(rows);
+            (Source::Stream(stream), input)
+        }
     };
-    let mut stream = Stream::new(stages, exact);
-    let input = stream.may_redo().then(|| rows.clone());
-    env.enter(&rows);
-    stream.start_owned(rows);
     Ok(State::Streaming(Streaming {
         part: at,
-        stream,
+        source,
         tail,
         output,
         input,
@@ -253,13 +295,13 @@ fn redo<'q, T: ReadTransaction>(
     mut streaming: Streaming<'q>,
     error: Error,
 ) -> Result<State<'q>, Error> {
+    if !streaming.redoes(&error) {
+        return Err(error);
+    }
     let Some(input) = streaming.input.take() else {
         return Err(error);
     };
-    if !streaming.stream.redoes(&error) {
-        return Err(error);
-    }
-    drop(streaming.stream);
+    drop(streaming.source);
     env.held.set(streaming.base);
     let rows = env.in_turn(&streaming.tail, input)?;
     let mut state = held(
@@ -301,3 +343,7 @@ fn values<T: ReadTransaction>(env: &Env<'_, T>, row: Row) -> Result<Vec<Value>, 
         .map(|value| env.value(value, env.graveyard))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "cursor.test.rs"]
+mod tests;
