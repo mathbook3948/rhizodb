@@ -236,3 +236,74 @@ fn a_procedure_registered_through_a_shared_database_is_callable_from_every_threa
         .unwrap();
     assert_eq!(rows.rows(), [vec![int(42)]]);
 }
+
+fn names(db: &Database, query: &str) -> Vec<String> {
+    db.execute(query, &Parameters::new())
+        .unwrap()
+        .into_rows()
+        .into_iter()
+        .map(|row| match row.as_slice() {
+            [Value::String(name)] => name.clone(),
+            other => panic!("{query} gave {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn the_name_procedures_list_labels_and_types_in_use_and_every_property_key() {
+    let db = db();
+    let labels = "CALL db.labels()";
+    let types = "CALL db.relationshipTypes()";
+    let keys = "CALL db.propertyKeys()";
+    assert!(names(&db, labels).is_empty());
+    assert!(names(&db, types).is_empty());
+    assert!(names(&db, keys).is_empty());
+    db.execute(
+        "CREATE (:Person:Admin {name: 'a'})-[:KNOWS {since: 1}]->(:Person {age: 2}), (:City)<-[:LIVES_IN]-(:Robot)",
+        &Parameters::new(),
+    )
+    .unwrap();
+    assert_eq!(names(&db, labels), ["Admin", "City", "Person", "Robot"]);
+    assert_eq!(names(&db, types), ["KNOWS", "LIVES_IN"]);
+    assert_eq!(names(&db, keys), ["age", "name", "since"]);
+
+    db.execute("MATCH (r:Robot) DETACH DELETE r", &Parameters::new())
+        .unwrap();
+    db.execute("MATCH (a:Admin) REMOVE a:Admin, a.name", &Parameters::new())
+        .unwrap();
+    assert_eq!(names(&db, labels), ["City", "Person"]);
+    assert_eq!(names(&db, types), ["KNOWS"]);
+    assert_eq!(names(&db, keys), ["age", "name", "since"]);
+
+    let mut tx = db.begin_write().unwrap();
+    tx.execute(
+        "CREATE (:Ship {mass: 3})-[:DOCKS_AT]->(:City)",
+        &Parameters::new(),
+    )
+    .unwrap();
+    tx.execute("MATCH ()-[k:KNOWS]->() DELETE k", &Parameters::new())
+        .unwrap();
+    let mut own = |query: &str| -> Vec<String> {
+        tx.execute(query, &Parameters::new())
+            .unwrap()
+            .into_rows()
+            .into_iter()
+            .map(|row| row[0].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(own(labels), ["City", "Person", "Ship"]);
+    assert_eq!(own(types), ["DOCKS_AT"]);
+    assert_eq!(own(keys), ["age", "mass", "name", "since"]);
+    tx.rollback().unwrap();
+    assert_eq!(names(&db, labels), ["City", "Person"]);
+    assert_eq!(names(&db, types), ["KNOWS"]);
+
+    assert_eq!(
+        names(
+            &db,
+            "CALL db.labels() YIELD label WHERE label STARTS WITH 'P' RETURN label"
+        ),
+        ["Person"]
+    );
+    db.check().unwrap();
+}
