@@ -127,7 +127,7 @@ use upgrade::UpgradeStep;
 use written::Recorded;
 use written::Written;
 
-pub(crate) const FORMAT_VERSION: u32 = 18;
+pub(crate) const FORMAT_VERSION: u32 = 19;
 
 /// The node and relationship counters never pass this, so every ID and next ID that a query
 /// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.
@@ -221,6 +221,12 @@ pub(crate) enum GraphError {
     IndexNotFound(String, &'static str),
     IndexExists(String),
     InvalidIndex(&'static str),
+    UniqueViolation {
+        index: String,
+        property: String,
+        element: ElementKind,
+        elements: (u64, u64),
+    },
     InvalidQueryVector(String),
     NotWriter(&'static str),
     ReadOnly(&'static str),
@@ -282,6 +288,22 @@ impl fmt::Display for GraphError {
                 "an index named `{name}` already exists with another definition"
             ),
             Self::InvalidIndex(reason) => write!(formatter, "invalid index: {reason}"),
+            Self::UniqueViolation {
+                index,
+                property,
+                element,
+                elements: (first, second),
+            } => {
+                let (first_word, second_word) = match element {
+                    ElementKind::Node => ("nodes", "node"),
+                    ElementKind::Relationship => ("relationships", "relationship"),
+                };
+                write!(
+                    formatter,
+                    "{first_word} {first} and {second} hold the same `{property}`, which the \
+                     unique index `{index}` allows only one {second_word} to hold"
+                )
+            }
             Self::InvalidQueryVector(reason) => write!(formatter, "invalid query vector: {reason}"),
             Self::NotWriter(what) => {
                 write!(formatter, "a database that is not the writer cannot {what}")
@@ -1352,6 +1374,7 @@ pub(crate) struct GraphTx<T> {
     committing: bool,
     postings: postings::Held,
     counters: Vec<(Vec<u8>, u64)>,
+    unique_values: BTreeSet<(u32, Vec<u8>)>,
 }
 
 #[derive(Debug, Default)]
@@ -1399,6 +1422,7 @@ impl<T> GraphTx<T> {
             committing: false,
             postings: postings::Held::default(),
             counters: Vec::new(),
+            unique_values: BTreeSet::new(),
         }
     }
 
@@ -2553,10 +2577,12 @@ impl<T: WriteTransaction> GraphTx<T> {
             std::mem::take(&mut self.counters),
             std::mem::take(&mut self.record_buffer),
             std::mem::take(&mut self.postings),
+            std::mem::take(&mut self.unique_values),
         )
     }
 
     pub(crate) fn commit(mut self) -> Result<(), GraphError> {
+        self.check_unique()?;
         self.committing = true;
         self.flush()?;
         let definitions = match &self.catalog {

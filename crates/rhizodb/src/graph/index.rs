@@ -60,6 +60,7 @@ const TARGET_RELATIONSHIP_TYPE: u8 = 1;
 const KIND_KEYWORD: u8 = 0;
 const KIND_VECTOR: u8 = 1;
 const KIND_PROPERTY: u8 = 2;
+const KIND_UNIQUE: u8 = 3;
 
 const METRIC_COSINE: u8 = 0;
 const METRIC_EUCLIDEAN: u8 = 1;
@@ -432,6 +433,13 @@ pub enum IndexDetails {
         /// The property whose values the index holds.
         property: String,
     },
+    /// A unique index, from [`Database::create_unique_index`](crate::Database::create_unique_index):
+    /// a property index that holds each value for at most one element.
+    #[non_exhaustive]
+    Unique {
+        /// The property whose values the index holds.
+        property: String,
+    },
 }
 
 /// The fields a search reads from the definition of the index it searches, which also fix
@@ -545,7 +553,8 @@ pub(crate) enum Element<'a> {
 }
 
 /// What an index reads from each element it covers. Keyword properties are sorted and
-/// distinct, so two definitions over the same properties are equal.
+/// distinct, so two definitions over the same properties are equal. A unique property index
+/// holds its entries as any property index does, and also refuses two elements with one key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum IndexKind {
     Keyword {
@@ -558,6 +567,7 @@ pub(crate) enum IndexKind {
     },
     Property {
         property: Token<PropertyKey>,
+        unique: bool,
     },
 }
 
@@ -715,8 +725,8 @@ impl Index {
                 out.extend_from_slice(&dimension.to_be_bytes());
                 out.push(metric.tag());
             }
-            IndexKind::Property { property } => {
-                out.push(KIND_PROPERTY);
+            IndexKind::Property { property, unique } => {
+                out.push(if *unique { KIND_UNIQUE } else { KIND_PROPERTY });
                 out.extend_from_slice(&property.id().to_be_bytes());
             }
         }
@@ -740,7 +750,8 @@ impl Index {
     }
 
     fn decode_kind(id: u32, target: Target, mut reader: Reader<'_>) -> Result<Self, DecodeError> {
-        let kind = match reader.u8()? {
+        let tag = reader.u8()?;
+        let kind = match tag {
             KIND_KEYWORD => {
                 let count = reader.varint()?;
                 let mut properties = Vec::new();
@@ -754,8 +765,9 @@ impl Index {
                 dimension: reader.u32()?,
                 metric: VectorMetric::from_tag(reader.u8()?)?,
             },
-            KIND_PROPERTY => IndexKind::Property {
+            KIND_PROPERTY | KIND_UNIQUE => IndexKind::Property {
                 property: Token::new(reader.u32()?),
+                unique: tag == KIND_UNIQUE,
             },
             other => return Err(DecodeError::UnknownTag(other)),
         };
@@ -802,7 +814,7 @@ impl IndexKind {
     pub(crate) fn properties(&self) -> &[Token<PropertyKey>] {
         match self {
             IndexKind::Keyword { properties } => properties,
-            IndexKind::Vector { property, .. } | IndexKind::Property { property } => {
+            IndexKind::Vector { property, .. } | IndexKind::Property { property, .. } => {
                 std::slice::from_ref(property)
             }
         }
@@ -861,7 +873,7 @@ impl IndexKind {
                     .collect::<Option<Vec<f64>>>()?;
                 metric.admits(&vector).then_some(Entry::Vector(vector))
             }
-            IndexKind::Property { property } => {
+            IndexKind::Property { property, .. } => {
                 value_key::key(values.get(property)?).map(Entry::Property)
             }
         }
@@ -1086,7 +1098,16 @@ impl<T: ReadTransaction> GraphTx<T> {
                         dimension: dimension as usize,
                         metric,
                     },
-                    IndexKind::Property { property: key } => IndexDetails::Property {
+                    IndexKind::Property {
+                        property: key,
+                        unique: false,
+                    } => IndexDetails::Property {
+                        property: property(key)?,
+                    },
+                    IndexKind::Property {
+                        property: key,
+                        unique: true,
+                    } => IndexDetails::Unique {
                         property: property(key)?,
                     },
                 };
@@ -1437,24 +1458,83 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(scored)
     }
 
-    /// The ID of a property index over `property` of the elements `target` covers, if there is
-    /// one.
+    /// The ID of a property index, unique or not, over `property` of the elements `target`
+    /// covers, if there is one.
     pub(crate) fn property_index(
         &self,
         target: Target,
         property: Token<PropertyKey>,
     ) -> Result<Option<u32>, GraphError> {
-        let wanted = IndexDefinition {
-            target,
-            kind: IndexKind::Property { property },
-        };
         for bytes in self.index_definitions()?.iter() {
             let index = Index::decode(bytes)?;
-            if index.definition == wanted {
+            if index.definition.target == target
+                && matches!(index.definition.kind, IndexKind::Property { property: held, .. } if held == property)
+            {
                 return Ok(Some(index.id));
             }
         }
         Ok(None)
+    }
+
+    fn first_two_holders(&self, index: u32, value: &[u8]) -> Result<Vec<u64>, GraphError> {
+        let mut holders = Vec::with_capacity(2);
+        let visited = self.transaction.visit_prefix(
+            Table::PropertyEntries,
+            &keys::property_entry_bound(index, value),
+            |key, _| {
+                if holders.len() == 2 {
+                    return Err(Visit::Over);
+                }
+                holders.push(keys::parse_property_entry_element(key)?);
+                Ok(())
+            },
+        );
+        match visited {
+            Ok(()) | Err(Visit::Over) => Ok(holders),
+            Err(Visit::Failed(error)) => Err(error),
+        }
+    }
+
+    /// The first value that two elements of the unique index `index` share, in key order, read
+    /// in one pass over its entries, as the two elements that hold it.
+    pub(crate) fn first_shared_value(&self, index: u32) -> Result<Option<(u64, u64)>, GraphError> {
+        let mut last: Option<(Vec<u8>, u64)> = None;
+        let mut shared = None;
+        let visited = self.transaction.visit_prefix(
+            Table::PropertyEntries,
+            &keys::index_prefix(index),
+            |key, _| {
+                let element = keys::parse_property_entry_element(key)?;
+                let value = &key[..key.len() - 8];
+                if let Some((held, first)) = &last
+                    && held.as_slice() == value
+                {
+                    shared = Some((*first, element));
+                    return Err(Visit::Over);
+                }
+                last = Some((value.to_vec(), element));
+                Ok(())
+            },
+        );
+        match visited {
+            Ok(()) | Err(Visit::Over) => Ok(shared),
+            Err(Visit::Failed(error)) => Err(error),
+        }
+    }
+
+    fn unique_violation(&self, index: u32, elements: (u64, u64)) -> Result<GraphError, GraphError> {
+        let (name, index) = self
+            .indexes()?
+            .into_iter()
+            .find(|(_, held)| held.id == index)
+            .ok_or(GraphError::Corrupt("a unique index went missing"))?;
+        let property = self.token_name(index.definition.kind.properties()[0])?;
+        Ok(GraphError::UniqueViolation {
+            index: name,
+            property: property.to_string(),
+            element: index.definition.target.element_kind(),
+            elements,
+        })
     }
 
     /// The IDs, ascending and each once, of the elements in the property index `index` whose
@@ -1642,15 +1722,50 @@ impl<T: WriteTransaction> GraphTx<T> {
         target: IndexTarget<'_>,
         property: &str,
     ) -> Result<(), GraphError> {
+        self.create_value_index(name, target, property, false)
+    }
+
+    /// Creates a unique property index over the property `property` of the elements `target`
+    /// covers, filled from the elements already there. Fails with `UniqueViolation` when two of
+    /// those elements hold one value.
+    pub(crate) fn create_unique_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+    ) -> Result<(), GraphError> {
+        self.create_value_index(name, target, property, true)
+    }
+
+    fn create_value_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+        unique: bool,
+    ) -> Result<(), GraphError> {
         let target = self.intern_target(target)?;
         let property = self.intern_token(property)?;
         self.create_index(
             name,
             IndexDefinition {
                 target,
-                kind: IndexKind::Property { property },
+                kind: IndexKind::Property { property, unique },
             },
         )
+    }
+
+    /// Fails with `UniqueViolation` when a value that this transaction indexed since the last
+    /// check is held by more than one element of its unique index. Each statement and each
+    /// commit ends with it, so a statement may pass through a shared value, as a swap of two
+    /// values does, as long as it leaves none.
+    pub(crate) fn check_unique(&mut self) -> Result<(), GraphError> {
+        for (index, value) in std::mem::take(&mut self.unique_values) {
+            if let [first, second] = self.first_two_holders(index, &value)?[..] {
+                return Err(self.unique_violation(index, (first, second))?);
+            }
+        }
+        Ok(())
     }
 
     fn create_index(&mut self, name: &str, definition: IndexDefinition) -> Result<(), GraphError> {
@@ -1666,7 +1781,15 @@ impl<T: WriteTransaction> GraphTx<T> {
             .map_err(|_| GraphError::IdSpaceExhausted)?;
         let index = Index { id, definition };
         self.put_index_definition(name.as_bytes(), &index)?;
-        self.fill(&index)
+        self.fill(&index)?;
+        if matches!(
+            index.definition.kind,
+            IndexKind::Property { unique: true, .. }
+        ) && let Some(elements) = self.first_shared_value(index.id)?
+        {
+            return Err(self.unique_violation(index.id, elements)?);
+        }
+        Ok(())
     }
 
     fn forget_index_definitions(&mut self) {
@@ -1695,7 +1818,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             let entry = self
                 .with_reader(|tx, reader| tx.covered_entry(reader, &index.definition, element))?;
             if let Some(entry) = entry {
-                self.insert_entry(index, element, &entry)?;
+                self.put_entry(index, element, &entry)?;
             }
         }
         Ok(())
@@ -2104,6 +2227,20 @@ impl<T: WriteTransaction> GraphTx<T> {
     }
 
     fn insert_entry(
+        &mut self,
+        index: &Index,
+        element: u64,
+        entry: &Entry,
+    ) -> Result<usize, GraphError> {
+        if let (IndexKind::Property { unique: true, .. }, Entry::Property(value)) =
+            (&index.definition.kind, entry)
+        {
+            self.unique_values.insert((index.id, value.clone()));
+        }
+        self.put_entry(index, element, entry)
+    }
+
+    fn put_entry(
         &mut self,
         index: &Index,
         element: u64,

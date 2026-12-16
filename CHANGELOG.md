@@ -4,8 +4,14 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Upgrading from 0.4.x
+
+- The file format changes, and the change cannot be undone. This release writes graph format 19, which can hold a unique index, so an older release refuses the file instead of reading a unique index it does not know. The upgrade only records the new format when this release first opens the file as its writer.
+- Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
+
 ### Added
 
+- `Database::create_unique_index` and `WriteTransaction::create_unique_index`: a property index that holds each value for at most one element. A statement that leaves two elements of the label or relationship type with equal values of the property, by `=`, fails with the new `ErrorKind::UniqueViolation` and rolls back the transaction, and creating the index over elements that already share a value fails the same way. A host that kept an ID or an email unique by reading before each insert drops that read, and a mistake in one write path can no longer leave a duplicate. Queries look values up through it as through a property index, `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
 - `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10) SCORE AS score`: Neo4j's `SEARCH` subclause finds the best ten documents that pass the filter, where `CALL db.index.vector.queryNodes` followed by a `WHERE` takes the best ten first and then filters them, often down to none. The filter may be any predicate over the searched element and the outer row, since vector search is exact, and a filter that most elements pass costs about what the procedure costs. Without a filter, `SEARCH` gives what the procedure gives.
 
 ### Changed
