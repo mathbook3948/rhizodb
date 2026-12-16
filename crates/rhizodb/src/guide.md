@@ -63,11 +63,14 @@ reads the damage, since every page of the file carries a checksum.
 holds every row. Pass values as parameters, written `$name` in the query, rather than building
 query text, so a value is never read as syntax and a query text is bound once and reused for
 other values. A [`Value::Node`] or [`Value::Relationship`] passed as a parameter refers to the
-stored element by its ID.
+stored element by its ID. Rust values convert into parameters with `From`, such as an `Option`,
+a `Vec` or slice, a map, or a temporal value, and a result's values read back with
+[`Value::as_str`], [`Value::as_i64`], and the other `as_` methods, by row and column name with
+[`QueryResult::get`], or as one value with [`QueryResult::single`].
 
 Node and relationship IDs, [`NodeId`] and [`RelationshipId`], only grow and are never reused
 after a delete, so a host may keep them as references. `id(n)` reads an ID in a query, and
-`MATCH (n) WHERE id(n) = $id` reads one node by ID without a scan.
+`MATCH (n) WHERE id(n) = $id` reads one node by ID without a scan, with the ID passed as is.
 
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
 values of [`Temporal`], and lists of those. Setting a property to null removes it, and maps,
@@ -370,7 +373,7 @@ them and decides which node writes.
   LSNs, or database ids behind each of these errors.
 - A new replica, or one that fails with [`ErrorKind::TooFarBehind`] or
   [`ErrorKind::Diverged`], installs a copy of another node. [`Database::snapshot`] pins one, the
-  host streams its bytes with [`Snapshot::read_at`], and [`Database::install_snapshot`] writes
+  host streams its bytes with [`Snapshot::reader`] or [`Snapshot::read_at`], and [`Database::install_snapshot`] writes
   them to a file and opens it as a replica, which then follows the log from
   [`Snapshot::position`]. Before the source drops the snapshot, the host passes that position
   to [`Database::acknowledge`] for the receiver, or a checkpoint can remove the log after it
