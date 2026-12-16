@@ -13,6 +13,11 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 - `Database::create_unique_index` and `WriteTransaction::create_unique_index`: a property index that holds each value for at most one element. A statement that leaves two elements of the label or relationship type with equal values of the property, by `=`, fails with the new `ErrorKind::UniqueViolation` and rolls back the transaction, and creating the index over elements that already share a value fails the same way. A host that kept an ID or an email unique by reading before each insert drops that read, and a mistake in one write path can no longer leave a duplicate. Queries look values up through it as through a property index, `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
 
+### Fixed
+
+- Processes that open one existing database file at once with `OpenOptions::multi_process` all join its session. Before, an open that looked for the `-shm` file while another open held the database file just before it created that `-shm` file took the holder for an exclusive open and failed with `ErrorKind::DatabaseAlreadyOpen`, which Windows hit most. An open now creates the `-shm` file without holding the database file, so only opens outside any session hold the file with no `-shm` file beside it.
+- A database that an install returned, after it replaced an existing file, now keeps other opens of this process from opening the new file, and no longer holds the replaced file's identity. Before, an open of an unrelated file that the file system gave that freed identity, as Linux reuses inode numbers, failed with `ErrorKind::DatabaseAlreadyOpen` while the installed database stayed open.
+
 ## 0.4.0
 
 Released on 2026-12-12.

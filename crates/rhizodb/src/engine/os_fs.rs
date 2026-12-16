@@ -34,8 +34,25 @@ use rhizodb_shm::Mapping;
 #[derive(Debug)]
 pub(crate) struct OsFs {
     directory: PathBuf,
-    _claim: Option<Claim>,
+    claim: Option<Claimed>,
     read_only: bool,
+}
+
+// ast-grep-ignore
+// The database file name an OsFs opens for the one open of it that this process may hold, and the claim on the file that name holds now, which a rename of another file over that name moves to the renamed file.
+#[derive(Debug)]
+struct Claimed {
+    name: String,
+    file: Mutex<Option<Claim>>,
+}
+
+impl Claimed {
+    fn new(name: &str, claim: Option<Claim>) -> Option<Self> {
+        Some(Self {
+            name: name.to_owned(),
+            file: Mutex::new(claim),
+        })
+    }
 }
 
 static OPEN_FILES: Mutex<BTreeSet<FileId>> = Mutex::new(BTreeSet::new());
@@ -81,6 +98,15 @@ fn path_id(path: &Path) -> io::Result<FileId> {
     rhizodb_shm::file_id(&File::open(path)?)
 }
 
+#[cfg(test)]
+/// Whether an open of this process claims the file of identity `id`.
+pub(crate) fn is_claimed(id: &FileId) -> bool {
+    OPEN_FILES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(id)
+}
+
 impl Drop for Claim {
     fn drop(&mut self) {
         OPEN_FILES
@@ -94,7 +120,7 @@ impl OsFs {
     pub(crate) fn new(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
-            _claim: None,
+            claim: None,
             read_only: false,
         }
     }
@@ -107,7 +133,7 @@ impl OsFs {
         let claim = Claim::take(directory.join(name))?;
         Ok(Self {
             directory,
-            _claim: Some(claim),
+            claim: Claimed::new(name, Some(claim)),
             read_only: true,
         })
     }
@@ -115,7 +141,7 @@ impl OsFs {
     /// The files of `directory`, for the one open of the database file `name` that this process
     /// may hold at a time, which holds the file alone, so an open refused because another open of
     /// this process holds the file never opens, and so never closes, a descriptor of it. A file
-    /// that is not there yet is claimed by no one.
+    /// that is not there yet is claimed once a rename gives it the name.
     pub(crate) fn exclusive(directory: impl Into<PathBuf>, name: &str) -> io::Result<Self> {
         let directory = directory.into();
         let claim = match Claim::take(directory.join(name)) {
@@ -125,7 +151,7 @@ impl OsFs {
         };
         Ok(Self {
             directory,
-            _claim: claim,
+            claim: Claimed::new(name, claim),
             read_only: false,
         })
     }
@@ -137,7 +163,7 @@ impl OsFs {
         let claim = Claim::take(directory.join(name))?;
         Ok(Self {
             directory,
-            _claim: Some(claim),
+            claim: Claimed::new(name, Some(claim)),
             read_only: false,
         })
     }
@@ -437,9 +463,17 @@ impl FileSystem for OsFs {
         })
     }
 
+    // ast-grep-ignore
+    // A file renamed over the database name becomes the file this open holds, so the claim moves to it, taken before the rename so that it never names a file another open of this process holds, while the replaced file, whose identity the file system may give the next file it creates, is no longer claimed.
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
         self.writable()?;
-        fs::rename(self.directory.join(from), self.directory.join(to))
+        let Some(claimed) = self.claim.as_ref().filter(|claimed| claimed.name == to) else {
+            return fs::rename(self.directory.join(from), self.directory.join(to));
+        };
+        let claim = Claim::take(self.directory.join(from))?;
+        fs::rename(self.directory.join(from), self.directory.join(to))?;
+        *claimed.file.lock().unwrap_or_else(PoisonError::into_inner) = Some(claim);
+        Ok(())
     }
 
     fn remove(&self, name: &str) -> io::Result<()> {
