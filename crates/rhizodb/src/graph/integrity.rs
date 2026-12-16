@@ -353,7 +353,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                         entries.remove(meta::delta_key(*group, slot).as_slice());
                     }
                 }
-                Flush::Deltas { put, delete } => {
+                Flush::Deltas { put, delete, .. } => {
                     for delta in put {
                         entries.insert(
                             meta::delta_key(*group, delta.slot).to_vec(),
@@ -654,6 +654,38 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Some(bytes) => actual.insert(at, bytes.to_vec()),
                 None => actual.remove(&at),
             };
+        }
+        for index in indexes {
+            if !matches!(
+                index.definition.kind,
+                IndexKind::Property { unique: true, .. }
+            ) {
+                continue;
+            }
+            let prefix = keys::index_prefix(index.id);
+            let mut last: Option<(&[u8], u64)> = None;
+            for (_, key) in actual
+                .range((Table::PropertyEntries, prefix.to_vec())..)
+                .map(|(at, _)| at)
+                .take_while(|(table, key)| {
+                    *table == Table::PropertyEntries && key.starts_with(&prefix)
+                })
+            {
+                let Ok(element) = keys::parse_property_entry_element(key) else {
+                    continue;
+                };
+                let value = &key[..key.len() - 8];
+                if let Some((held, first)) = last
+                    && held == value
+                {
+                    violations.push(IntegrityViolation::SharedUniqueValue {
+                        index: index.id,
+                        elements: (first, element),
+                    });
+                    break;
+                }
+                last = Some((value, element));
+            }
         }
         let shared = super::check::shared_ids(indexes);
         for ((table, key), value) in &expected {

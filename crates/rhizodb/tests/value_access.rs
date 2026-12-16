@@ -21,7 +21,7 @@ fn each_accessor_reads_its_own_variant_and_no_other() {
         &db,
         "MATCH p = (a:A)-[r:R]->() \
          RETURN null, true, 1, 1.0, 's', $bytes, [1], {k: 1}, a, r, p, date('2024-02-29')",
-        &Parameters::new().with("bytes", vec![0_u8, 255]),
+        &Parameters::new().with("bytes", Value::Bytes(vec![0, 255])),
     );
     let row = &result.rows()[0];
     let reads = |value: &Value| {
@@ -78,15 +78,15 @@ fn rust_values_become_the_query_values_they_name() {
         .with("floats", floats.as_slice())
         .with("names", names.as_slice())
         .with("nested", vec![vec![1_i64], vec![]])
-        .with("bytes", vec![1_u8, 2])
-        .with("byte_slice", [3_u8].as_slice())
+        .with("bytes", Value::Bytes(vec![1, 2]))
+        .with("integers", vec![1, 3_000_000_000])
         .with("ordered", BTreeMap::from([("k", 1_i64)]))
         .with("hashed", HashMap::from([("k".to_owned(), "v")]))
         .with("date", Date::from_ymd(2024, 2, 29).unwrap())
         .with("single", 1.5_f32);
     let result = run(
         &db,
-        "RETURN $none IS NULL, $some, $floats, $names, $nested, $bytes, $byte_slice, $ordered.k, \
+        "RETURN $none IS NULL, $some, $floats, $names, $nested, $bytes, $integers, $ordered.k, \
          $hashed.k, $date = date('2024-02-29'), $single",
         &parameters,
     );
@@ -102,7 +102,7 @@ fn rust_values_become_the_query_values_they_name() {
                 Value::List(vec![])
             ]),
             Value::Bytes(vec![1, 2]),
-            Value::Bytes(vec![3]),
+            Value::List(vec![Value::Integer(1), Value::Integer(3_000_000_000)]),
             Value::Integer(1),
             Value::from("v"),
             Value::Boolean(true),

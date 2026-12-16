@@ -9,6 +9,7 @@ use crate::graph::IndexDetails;
 use crate::graph::IndexInfo;
 use crate::graph::IndexTarget;
 use crate::graph::NodeId;
+use crate::graph::Ranked;
 use crate::graph::RelationshipId;
 use crate::procedure::Signature;
 use crate::procedure::ValueType;
@@ -155,6 +156,12 @@ fn index_row(index: &IndexInfo) -> Vec<Datum> {
             Datum::Null,
             Datum::Null,
         ),
+        IndexDetails::Unique { property } => (
+            "unique",
+            std::slice::from_ref(property),
+            Datum::Null,
+            Datum::Null,
+        ),
     };
     vec![
         text(index.name()),
@@ -168,7 +175,7 @@ fn index_row(index: &IndexInfo) -> Vec<Datum> {
 }
 
 impl Search {
-    fn signature(self) -> &'static Signature {
+    pub(crate) fn signature(self) -> &'static Signature {
         Builtin::Search(self).signature()
     }
 
@@ -180,14 +187,58 @@ impl Search {
     }
 
     fn call<T: ReadTransaction>(self, tx: &GraphTx<T>, args: &[Datum]) -> Result<Rows, Error> {
-        if args.iter().any(Datum::is_null) {
-            return Ok(Rows::new());
-        }
-        let [index, query, Datum::Integer(limit)] = args else {
+        let Some((index, query, limit)) = self.arguments(args)? else {
             return Ok(Rows::new());
         };
-        let Some(index) = index.text() else {
+        let element = self.element();
+        let found = match query {
+            Query::Text(text) => tx.keyword_search(index, element, text, limit)?,
+            Query::Vector(vector) => tx.vector_search(index, element, &vector, limit)?,
+        };
+        found
+            .into_iter()
+            .map(|(id, score)| Ok(vec![found_element(tx, element, id)?, Datum::Float(score)]))
+            .collect()
+    }
+
+    /// The rows of a vector search that keeps only the elements `keep` holds for, best first,
+    /// until it has as many as its limit. Each element `keep` passes over leaves room for the
+    /// next best one, so the search gives fewer rows only when fewer elements pass.
+    pub(crate) fn filtered<T: ReadTransaction>(
+        self,
+        tx: &GraphTx<T>,
+        args: &[Datum],
+        mut keep: impl FnMut(&Datum) -> Result<bool, Error>,
+    ) -> Result<Rows, Error> {
+        let Some((index, Query::Vector(vector), limit)) = self.arguments(args)? else {
             return Ok(Rows::new());
+        };
+        let element = self.element();
+        let mut rows = Rows::new();
+        if limit == 0 {
+            return Ok(rows);
+        }
+        for (id, score) in Ranked::new(tx.vector_scores(index, element, &vector)?) {
+            let found = found_element(tx, element, id)?;
+            if keep(&found)? {
+                rows.push(vec![found, Datum::Float(score)]);
+                if rows.len() == limit {
+                    break;
+                }
+            }
+        }
+        Ok(rows)
+    }
+
+    fn arguments(self, args: &[Datum]) -> Result<Option<(&str, Query<'_>, usize)>, Error> {
+        if args.iter().any(Datum::is_null) {
+            return Ok(None);
+        }
+        let [index, query, Datum::Integer(limit)] = args else {
+            return Ok(None);
+        };
+        let Some(index) = index.text() else {
+            return Ok(None);
         };
         let name = &self.signature().name;
         let limit = usize::try_from(*limit).map_err(|_| {
@@ -196,12 +247,11 @@ impl Search {
                 format!("the limit of `{name}` cannot be negative"),
             )
         })?;
-        let element = self.element();
-        let found = match (self, query) {
+        let query = match (self, query) {
             (Self::KeywordNodes | Self::KeywordRelationships, text)
                 if let Some(text) = text.text() =>
             {
-                tx.keyword_search(index, element, text, limit)?
+                Query::Text(text)
             }
             (Self::VectorNodes | Self::VectorRelationships, Datum::List(items)) => {
                 let vector = items
@@ -218,31 +268,38 @@ impl Search {
                             format!("the vector of `{name}` must hold only numbers"),
                         )
                     })?;
-                tx.vector_search(index, element, &vector, limit)?
+                Query::Vector(vector)
             }
-            _ => return Ok(Rows::new()),
+            _ => return Ok(None),
         };
-        found
-            .into_iter()
-            .map(|(id, score)| {
-                let (found, exists) = match element {
-                    ElementKind::Node => (
-                        Datum::Node(NodeId(id)),
-                        tx.node_label_set(NodeId(id))?.is_some(),
-                    ),
-                    ElementKind::Relationship => (
-                        Datum::Relationship(RelationshipId(id)),
-                        tx.relationship(RelationshipId(id))?.is_some(),
-                    ),
-                };
-                if !exists {
-                    return Err(GraphError::Corrupt(
-                        "an index entry names an element that does not exist",
-                    )
-                    .into());
-                }
-                Ok(vec![found, Datum::Float(score)])
-            })
-            .collect()
+        Ok(Some((index, query, limit)))
     }
+}
+
+enum Query<'a> {
+    Text(&'a str),
+    Vector(Vec<f64>),
+}
+
+fn found_element<T: ReadTransaction>(
+    tx: &GraphTx<T>,
+    element: ElementKind,
+    id: u64,
+) -> Result<Datum, Error> {
+    let (found, exists) = match element {
+        ElementKind::Node => (
+            Datum::Node(NodeId(id)),
+            tx.node_label_set(NodeId(id))?.is_some(),
+        ),
+        ElementKind::Relationship => (
+            Datum::Relationship(RelationshipId(id)),
+            tx.relationship(RelationshipId(id))?.is_some(),
+        ),
+    };
+    if !exists {
+        return Err(
+            GraphError::Corrupt("an index entry names an element that does not exist").into(),
+        );
+    }
+    Ok(found)
 }

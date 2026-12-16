@@ -599,7 +599,7 @@ fn database_lies_at<F: FileSystem>(fs: &F, name: &str) -> Result<bool, EngineErr
 }
 
 // ast-grep-ignore
-// Whether a database now lies at `name`, either one this call created or one it found, without locking or opening a database it found. Once the new file carries the name, its staging descriptor is a descriptor of the database, so the call keeps every other open of the file in this process out until it has closed it.
+// Whether a database now lies at `name`, either one this call created or one it found, without locking or opening a database it found. Once the new file carries the name, its staging descriptor is a descriptor of the database, so the call keeps every other open of the file in this process out until it has closed it. Its `fs` claims no database name, since a file system that claims `name` claims the staging file when the rename gives it that name, which the claim this call holds would refuse.
 fn try_create<F: FileSystem>(fs: &F, name: &str, staging: &str) -> Result<bool, EngineError> {
     if database_lies_at(fs, name)? {
         return Ok(true);

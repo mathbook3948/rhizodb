@@ -351,3 +351,31 @@ fn a_last_hop_that_needs_only_some_matches_tests_as_many_relationships_however_m
         assert_eq!(few, many, "{query}");
     }
 }
+
+#[test]
+fn a_pattern_begins_at_a_relationship_an_earlier_clause_binds() {
+    for query in [
+        "MATCH ()-[r]->() WHERE id(r) = $id WITH r MATCH (a)-[r]->(b) RETURN count(*)",
+        "MATCH ()-[r]->() WHERE id(r) = $id WITH r MATCH (b)<-[r]-(a:A) RETURN count(*)",
+        "MATCH ()-[r]->() WHERE id(r) = $id WITH r MATCH (a)-[r]-(b) RETURN count(*)",
+        "MATCH ()-[r]->() WHERE id(r) = $id WITH r MATCH (x)-->(a)-[r]->(b) RETURN count(*)",
+    ] {
+        let tested = |edges: i64| {
+            let db = graph_of(edges);
+            let id = match db
+                .execute("MATCH ()-[r]->() RETURN id(r) LIMIT 1", &Parameters::new())
+                .unwrap()
+                .rows()
+            {
+                [row] => row[0].clone(),
+                other => panic!("expected one relationship, got {other:?}"),
+            };
+            let parameters = Parameters::from([("id", id)]);
+            let mut found = 0;
+            let arrived = arrivals(|| found = count(&db, query, &parameters));
+            (found, arrived)
+        };
+        let (few, many) = (tested(10), tested(EDGES));
+        assert_eq!(few, many, "{query}");
+    }
+}

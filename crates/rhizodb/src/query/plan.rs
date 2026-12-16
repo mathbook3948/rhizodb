@@ -15,6 +15,7 @@ use crate::procedure::Procedure;
 use crate::procedure::Signature;
 
 use super::builtin::Builtin;
+use super::builtin::Search;
 use super::datum::Datum;
 use super::eval::Tokens;
 use super::functions::Function;
@@ -186,6 +187,9 @@ pub(crate) struct CallClause {
 pub(crate) enum Callee {
     Host(Arc<Procedure>),
     Builtin(Builtin),
+    /// The vector search of a `SEARCH` with a `WHERE`, which takes the arguments and gives the
+    /// outputs of `search`.
+    Filtered(Box<FilteredSearch>),
 }
 
 impl Callee {
@@ -193,8 +197,18 @@ impl Callee {
         match self {
             Self::Host(procedure) => &procedure.signature,
             Self::Builtin(builtin) => builtin.signature(),
+            Self::Filtered(filtered) => filtered.search.signature(),
         }
     }
+}
+
+/// A vector search that keeps the elements for which `filter` is true, read with the element in
+/// `slot`, and gives the best of them up to its limit.
+#[derive(Clone, Debug)]
+pub(crate) struct FilteredSearch {
+    pub(crate) search: Search,
+    pub(crate) slot: Slot,
+    pub(crate) filter: Expr,
 }
 
 #[derive(Clone, Debug)]

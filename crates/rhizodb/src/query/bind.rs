@@ -13,6 +13,7 @@ use crate::result::Parameters;
 use crate::temporal::build::Kind as TemporalKind;
 
 use super::builtin::Builtin;
+use super::builtin::Search;
 use super::datum::Datum;
 use super::eval::Tokens;
 use super::functions::Function;
@@ -25,6 +26,7 @@ use super::plan::Callee;
 use super::plan::Case;
 use super::plan::Clause;
 use super::plan::Expr;
+use super::plan::FilteredSearch;
 use super::plan::Hops;
 use super::plan::IdStart;
 use super::plan::Items;
@@ -521,7 +523,121 @@ impl Binder<'_> {
 
     #[inline(never)]
     fn read_match(&mut self, found: &ast::Match, scope: &mut Scope) -> Result<Clause, Error> {
-        Ok(Clause::Read(self.match_clause(found, scope)?))
+        match &found.search {
+            Some(search) => self.searched_match(found, search, scope),
+            None => Ok(Clause::Read(self.match_clause(found, scope)?)),
+        }
+    }
+
+    #[inline(never)]
+    fn searched_match(
+        &mut self,
+        found: &ast::Match,
+        search: &ast::Search,
+        scope: &mut Scope,
+    ) -> Result<Clause, Error> {
+        let name = &search.variable.0;
+        if scope.get(name).is_some() {
+            return Err(error(
+                ErrorKind::VariableAlreadyBound,
+                format!("variable `{name}` that SEARCH binds is already bound"),
+            ));
+        }
+        let (searched, kind) = match searched_element(&found.patterns, name) {
+            Some(Searched::Node) => (Search::VectorNodes, Kind::Node),
+            Some(Searched::Relationship) => (Search::VectorRelationships, Kind::Relationship),
+            Some(Searched::Other) => {
+                return Err(error(
+                    ErrorKind::VariableTypeConflict,
+                    format!(
+                        "SEARCH binds a node or a single relationship, and `{name}` is neither"
+                    ),
+                ));
+            }
+            None => {
+                return Err(error(
+                    ErrorKind::UndefinedVariable,
+                    format!("variable `{name}` that SEARCH binds is not in its pattern"),
+                ));
+            }
+        };
+        let later = found
+            .patterns
+            .iter()
+            .flat_map(|part| pattern_variables(&part.element).chain(&part.path_variable))
+            .map(|variable| variable.0.as_str())
+            .chain(search.score.iter().map(|score| score.0.as_str()))
+            .filter(|variable| variable != name && scope.get(variable).is_none())
+            .collect::<Vec<_>>();
+        if let Some(read) = [&search.query, &search.limit]
+            .into_iter()
+            .chain(&search.filter)
+            .flat_map(free_variables)
+            .find(|read| later.contains(read))
+        {
+            return Err(error(
+                ErrorKind::UndefinedVariable,
+                format!(
+                    "SEARCH runs before its MATCH binds `{read}`, so it reads only the variables bound before it and the one it binds"
+                ),
+            ));
+        }
+        let signature = searched.signature();
+        let mut args = vec![Expr::Constant(Datum::string(search.index.0.clone()))];
+        for (arg, (_, accepts)) in [&search.query, &search.limit]
+            .into_iter()
+            .zip(&signature.parameters[1..])
+        {
+            args.push(self.expr(arg, scope, &mut Mode::Plain)?);
+            self.expect_shape(arg, scope, procedure_parameter(*accepts));
+        }
+        let slot = self.slot();
+        let mut searching = scope.clone();
+        searching.insert(name, slot, kind);
+        let callee = match &search.filter {
+            Some(filter) => Callee::Filtered(Box::new(FilteredSearch {
+                search: searched,
+                slot,
+                filter: self.filter(filter, &searching, &mut Mode::Plain)?,
+            })),
+            None => Callee::Builtin(Builtin::Search(searched)),
+        };
+        *scope = searching;
+        let bound = self.match_patterns(&found.patterns, scope)?;
+        let mut outputs = bound.introduced.clone();
+        outputs.push(slot);
+        let mut yields = vec![(0, slot)];
+        if let Some(score) = &search.score {
+            if scope.get(&score.0).is_some() {
+                return Err(error(
+                    ErrorKind::VariableAlreadyBound,
+                    format!("variable `{}` is already bound", score.0),
+                ));
+            }
+            let score_slot = self.slot();
+            scope.insert(&score.0, score_slot, Kind::Value);
+            outputs.push(score_slot);
+            yields.push((1, score_slot));
+        }
+        let matched = self.matched(false, bound, found.filter.as_ref(), scope)?;
+        let call = CallClause {
+            callee,
+            args,
+            yields,
+            filter: None,
+        };
+        Ok(Clause::Read(ReadClause::CallSubquery(Box::new(
+            CallSubquery {
+                optional: found.optional,
+                table: false,
+                combine: ast::UnionKind::All,
+                branches: vec![Pipeline {
+                    clauses: vec![ReadClause::Call(Box::new(call)), matched],
+                    output: outputs.clone(),
+                }],
+                outputs,
+            },
+        ))))
     }
 
     #[inline(never)]
@@ -1069,16 +1185,37 @@ impl Binder<'_> {
 
     #[inline(never)]
     fn match_clause(&mut self, found: &ast::Match, scope: &mut Scope) -> Result<ReadClause, Error> {
-        let mut introduced = Vec::new();
-        let mut patterns = Vec::new();
-        let mut firsts = Vec::new();
-        for part in &found.patterns {
-            firsts.push(introduced.len());
-            patterns.push(self.pattern_part(part, scope, PatternUse::Match, &mut introduced)?);
+        let bound = self.match_patterns(&found.patterns, scope)?;
+        self.matched(found.optional, bound, found.filter.as_ref(), scope)
+    }
+
+    fn match_patterns(
+        &mut self,
+        parts: &[ast::PatternPart],
+        scope: &mut Scope,
+    ) -> Result<MatchPatterns, Error> {
+        let mut bound = MatchPatterns::default();
+        for part in parts {
+            bound.firsts.push(bound.introduced.len());
+            let part = self.pattern_part(part, scope, PatternUse::Match, &mut bound.introduced)?;
+            bound.parts.push(part);
         }
-        let filter = found
-            .filter
-            .as_ref()
+        Ok(bound)
+    }
+
+    fn matched(
+        &mut self,
+        optional: bool,
+        bound: MatchPatterns,
+        filter: Option<&ast::Expr>,
+        scope: &Scope,
+    ) -> Result<ReadClause, Error> {
+        let MatchPatterns {
+            parts: mut patterns,
+            firsts,
+            introduced,
+        } = bound;
+        let filter = filter
             .map(|filter| self.filter(filter, scope, &mut Mode::Plain))
             .transpose()?;
         for (part, first) in patterns.iter_mut().zip(firsts) {
@@ -1096,7 +1233,7 @@ impl Binder<'_> {
                     Box::new(IdStart {
                         value,
                         clause: MatchClause {
-                            optional: found.optional,
+                            optional,
                             patterns: vec![bound],
                             filter,
                             introduced: introduced.clone(),
@@ -1108,7 +1245,7 @@ impl Binder<'_> {
             _ => None,
         };
         Ok(ReadClause::Match(MatchClause {
-            optional: found.optional,
+            optional,
             patterns,
             filter,
             introduced,
@@ -2703,6 +2840,46 @@ fn aggregate_not_allowed(mode: &Mode<'_>) -> Error {
     }
 }
 
+#[derive(Default)]
+struct MatchPatterns {
+    parts: Vec<PatternPart>,
+    firsts: Vec<usize>,
+    introduced: Vec<Slot>,
+}
+
+enum Searched {
+    Node,
+    Relationship,
+    Other,
+}
+
+fn searched_element(parts: &[ast::PatternPart], name: &str) -> Option<Searched> {
+    parts.iter().find_map(|part| {
+        if part
+            .path_variable
+            .as_ref()
+            .is_some_and(|path| path.0 == name)
+        {
+            return Some(Searched::Other);
+        }
+        let element = &part.element;
+        let named = |variable: &Option<ast::Name>| variable.as_ref().is_some_and(|v| v.0 == name);
+        if named(&element.start.variable)
+            || element.steps.iter().any(|step| named(&step.node.variable))
+        {
+            return Some(Searched::Node);
+        }
+        element
+            .steps
+            .iter()
+            .find(|step| named(&step.relationship.variable))
+            .map(|step| match step.relationship.length {
+                None => Searched::Relationship,
+                Some(_) => Searched::Other,
+            })
+    })
+}
+
 fn pattern_variables(element: &ast::PatternElement) -> impl Iterator<Item = &ast::Name> {
     element.start.variable.iter().chain(
         element
@@ -3160,7 +3337,17 @@ fn collect_clauses_free<'a>(
     for clause in clauses {
         match clause {
             ast::Clause::Match(clause) => {
+                if let Some(search) = &clause.search {
+                    collect_free(&search.query, bound, free);
+                    collect_free(&search.limit, bound, free);
+                }
                 collect_patterns_free(&clause.patterns, bound, free);
+                if let Some(search) = &clause.search {
+                    if let Some(filter) = &search.filter {
+                        collect_free(filter, bound, free);
+                    }
+                    bound.extend(names_of(search.score.iter()));
+                }
                 if let Some(filter) = &clause.filter {
                     collect_free(filter, bound, free);
                 }

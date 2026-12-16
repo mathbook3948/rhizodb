@@ -89,10 +89,28 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - Vector search is exact: each query reads and scores every vector in its index.
 - RhizoDB offers no approximate vector index, such as HNSW.
 - A host with more vectors than one query can scan keeps an approximate index of its own outside the database and reads the elements it returns by ID.
+- A `MATCH` followed by `SEARCH v IN (VECTOR INDEX index FOR vector WHERE filter LIMIT k) SCORE AS score` binds `v`, a node or a single relationship of its pattern, to the best `k` elements of the index for which the filter is true, best first, with the procedure's score.
+- The filter inside `SEARCH` may be any predicate over `v`, the outer variables, and parameters, since an exact search scores every vector and tests the filter on elements in score order until `k` pass.
+- A search without a filter gives what the procedure gives with the same arguments, and its arguments follow the procedure's rules.
+- `SEARCH` keeps the scored vectors in a heap and takes them best first only as far as its filter reads, so a filter that most elements pass costs about what the procedure costs.
+- The pattern of the `MATCH` is matched from each element the search finds, in score order, and its labels, property maps, and the `WHERE` after `SEARCH` filter those matches, so they can give fewer than `k` rows.
+- The variable `SEARCH` binds must be one the pattern introduces, and the score variable must be new.
+- `SEARCH` runs before its pattern is matched, so its vector, filter, and limit read only the variables bound before the `MATCH` and the one it binds, and reading another variable of the `MATCH` fails with its own message.
+- The labels of the pattern filter the elements the search finds, as a node may carry labels besides the one the index covers, so a label that no indexed element carries leaves no rows rather than failing.
+- An `OPTIONAL MATCH` with `SEARCH` keeps the row, with nulls, when the search or the pattern finds nothing.
 - The score is higher for closer vectors: the cosine similarity, the dot product, or the negative euclidean distance.
 - The integrity check derives every index entry from the nodes and relationships and compares it with the stored entries byte for byte.
 - An entry under an ID that more than one index holds, which the check reports as a duplicate, is judged only by whether it is there, since each of those indexes builds its own value for it.
 - A property index covers one property, and the host creates it with `Database::create_property_index`.
+- A unique index is a property index that holds each value for at most one element, and the host creates it with `Database::create_unique_index`.
+- A unique index is its own kind of index: `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
+- Two elements hold the same value in a unique index exactly when their property index keys are equal, so `=` decides it, an integer and a float of one number collide, and an element without the property or with NaN holds no value.
+- Each write transaction keeps the values it stored in its unique indexes, and the end of each statement and each commit reads every one of them back from the index and fails with `UniqueViolation` when two elements hold it.
+- So a statement may pass through a shared value, as a swap of two values does, and a value freed earlier in the statement may go to a new element.
+- A unique index violation rolls back the whole transaction, as any failed query does, so a host learns of it at the statement that caused it.
+- Creating a unique index over elements that already share a value fails with `UniqueViolation` after one ordered scan of its entries, holding no values in memory.
+- Queries look values up through a unique index as through any property index, and a pattern part uses either when both cover its property.
+- The integrity check reports two stored entries of one value in a unique index, read from the entries in key order.
 - A write transaction creates indexes of every kind too, so they commit with its other writes or roll back with them, and a failed creation rolls back the whole transaction as a failed query does.
 - A property index entry is keyed by the index ID, the key of the property value, and the element ID.
 - Two property values have the same key exactly when `=` holds between them.

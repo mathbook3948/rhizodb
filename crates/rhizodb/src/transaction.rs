@@ -10,6 +10,7 @@ use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
 use crate::query;
 use crate::query::Statements;
+use crate::query::WriteFailure;
 use crate::result::Parameters;
 use crate::result::QueryResult;
 use crate::statement::Statement;
@@ -141,13 +142,33 @@ impl<'db> WriteTransaction<'db> {
         }
     }
 
-    /// Runs one GQL query in the transaction and returns its rows. A query that fails or panics
-    /// rolls back the whole transaction.
+    /// Runs one GQL query in the transaction and returns its rows. A query that fails while it
+    /// runs, or panics, rolls back the whole transaction. A query that fails before it runs,
+    /// with a syntax or binding error or a missing or invalid parameter, leaves the transaction
+    /// as it was, so the host fixes the query and carries on.
     ///
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with
     /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) on every call
-    /// after a query in the transaction has failed.
+    /// after a query rolled the transaction back.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::Parameters;
+    /// use rhizodb::Value;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("INSERT (:Person {name: 'Ada'})", &Parameters::new())?;
+    /// let typo = tx.execute("MATCH (p:Person RETURN p", &Parameters::new()).unwrap_err();
+    /// assert!(matches!(typo.kind(), ErrorKind::Syntax(_)));
+    /// tx.execute("INSERT (:Person {name: 'Grace'})", &Parameters::new())?;
+    /// tx.commit()?;
+    /// let count = db.execute("MATCH (p:Person) RETURN count(*)", &Parameters::new())?;
+    /// assert_eq!(count.rows(), [vec![Value::Integer(2)]]);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
     /// It fails with
     /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
@@ -156,11 +177,17 @@ impl<'db> WriteTransaction<'db> {
     /// stops it.
     pub fn execute(&mut self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         let mut tx = self.tx.take().ok_or_else(aborted)?;
-        let result = query::execute_write(&mut tx, &self.began, self.statements, query, parameters);
-        if result.is_ok() {
-            self.tx = Some(tx);
+        match query::execute_write(&mut tx, &self.began, self.statements, query, parameters) {
+            Ok(result) => {
+                self.tx = Some(tx);
+                Ok(result)
+            }
+            Err(WriteFailure::Untouched(error)) => {
+                self.tx = Some(tx);
+                Err(error)
+            }
+            Err(WriteFailure::Aborted(error)) => Err(error),
         }
-        result
     }
 
     /// Creates the keyword index `name` in the transaction, as
@@ -228,6 +255,39 @@ impl<'db> WriteTransaction<'db> {
         property: &str,
     ) -> Result<(), Error> {
         self.define(|tx| tx.create_property_index(name, target, property))
+    }
+
+    /// Creates the unique index `name` in the transaction, as
+    /// [`Database::create_unique_index`](crate::Database::create_unique_index) does, so it
+    /// becomes durable with the transaction's other writes in one commit. Queries later in the
+    /// transaction look values up through it and may not give two elements one value, and a
+    /// rollback leaves no trace of it.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::IndexTarget;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("INSERT (:Tag {name: 'rust'}), (:Tag {name: 'rust'})", &Parameters::new())?;
+    /// let error = tx.create_unique_index("tag_name", IndexTarget::Label("Tag"), "name").unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::UniqueViolation);
+    /// tx.rollback()?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    ///
+    /// Fails as that method does, except that it holds the thread's write transaction itself.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_unique_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+    ) -> Result<(), Error> {
+        self.define(|tx| tx.create_unique_index(name, target, property))
     }
 
     fn define(

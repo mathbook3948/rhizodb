@@ -113,9 +113,10 @@ alongside the writer, and a query that fails in one leaves it usable.
 
 [`Database::begin_write`] begins a [`WriteTransaction`], whose queries take effect together when
 it commits. Its queries see its own writes, and other transactions see them only after
-[`WriteTransaction::commit`]. Dropping it without a commit rolls it back. A query that fails in
-it rolls the whole transaction back, and every later call on it fails with
-[`ErrorKind::TransactionAborted`].
+[`WriteTransaction::commit`]. Dropping it without a commit rolls it back. A query that fails
+while it runs rolls the whole transaction back, and every later call on it fails with
+[`ErrorKind::TransactionAborted`]. A query that fails before it runs, with a syntax or binding
+error or a missing parameter, leaves the transaction as it was.
 
 ```
 use rhizodb::Database;
@@ -194,9 +195,9 @@ The kinds a host may retry are these.
   hard link, permissions that refuse the file or its directory, log segments the message says to
   move or remove by hand, and a file system that lacks what the call needs, as [`ErrorKind`]
   describes.
-- [`ErrorKind::TransactionAborted`]: a query failed earlier in the same write transaction. Begin a
-  new transaction and run all of its queries again, after fixing what made the first query fail. The
-  first query's error decides whether that can succeed: retry only when the query was at fault or
+- [`ErrorKind::TransactionAborted`]: a query failed while it ran earlier in the same write
+  transaction. Begin a new transaction and run all of its queries again, after fixing what made the
+  first query fail. The first query's error decides whether that can succeed: retry only when the query was at fault or
   its kind is itself one to retry, and open the file again first after [`ErrorKind::Storage`].
 - [`ErrorKind::Io`]: the reader or writer of an export, an import, or a snapshot install failed. An
   import that failed leaves its file holding part of the dump, so import into a new file again, as
@@ -241,11 +242,17 @@ its schema commits the indexes and its first data in one commit.
 
 - [`Database::create_property_index`] indexes one property for lookups by value. Queries never
   name it: `MATCH (p:Person {id: $id})` and `WHERE p.age >= 18` use it whenever they can.
+- [`Database::create_unique_index`] is a property index that also holds each value for at most
+  one element, so a statement that would leave two elements with one value fails with
+  [`ErrorKind::UniqueViolation`] and rolls back its transaction.
 - [`Database::create_keyword_index`] indexes the words of string properties, searched with
   `CALL db.index.keyword.queryNodes(name, text, limit)` or `queryRelationships`, ranked by BM25.
 - [`Database::create_vector_index`] indexes a list of numbers of a fixed dimension, searched with
   `CALL db.index.vector.queryNodes(name, vector, limit)` or `queryRelationships`. Vector search
-  is exact and reads every vector of the index on each query.
+  is exact and reads every vector of the index on each query. To keep only some elements, filter
+  inside the search, so it still finds as many as its limit:
+  `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10)
+  SCORE AS score`. A `WHERE` after the procedure filters only the results it already chose.
 
 [`Database::indexes`] lists every index with its kind, target, properties, and settings, so a
 host that sets up its schema on startup sees what already exists. Queries list them with
@@ -387,11 +394,11 @@ them and decides which node writes.
   LSNs, or database ids behind each of these errors.
 - A new replica, or one that fails with [`ErrorKind::TooFarBehind`] or
   [`ErrorKind::Diverged`], installs a copy of another node. [`Database::snapshot`] pins one, the
-  host streams its bytes with [`Snapshot::reader`] or [`Snapshot::read_at`], and [`Database::install_snapshot`] writes
-  them to a file and opens it as a replica, which then follows the log from
-  [`Snapshot::position`]. Before the source drops the snapshot, the host passes that position
-  to [`Database::acknowledge`] for the receiver, or a checkpoint can remove the log after it
-  and the new replica fails with [`ErrorKind::TooFarBehind`].
+  host streams its bytes with [`Snapshot::reader`] or [`Snapshot::read_at`], and
+  [`Database::install_snapshot`] writes them to a file and opens it as a replica, which then
+  follows the log from [`Snapshot::position`]. Before the source drops the snapshot, the host
+  passes that position to [`Database::acknowledge`] for the receiver, or a checkpoint can remove
+  the log after it and the new replica fails with [`ErrorKind::TooFarBehind`].
 - A node that installs over its own path drops its `Database` first, or the install fails with
   [`ErrorKind::DatabaseAlreadyOpen`]. Unless [`OpenOptions::force_install`] is set, an install
   refuses to replace a file that has seen a newer term than the snapshot holds, with

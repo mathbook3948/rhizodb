@@ -4,13 +4,37 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Upgrading from 0.4.x
+
+- The file format changes, and the change cannot be undone. This release writes graph format 19, which can hold a unique index, so an older release refuses the file instead of reading a unique index it does not know. The upgrade only records the new format when this release first opens the file as its writer.
+- Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
+
 ### Added
 
+- `Database::create_unique_index` and `WriteTransaction::create_unique_index`: a property index that holds each value for at most one element. A statement that leaves two elements of the label or relationship type with equal values of the property, by `=`, fails with the new `ErrorKind::UniqueViolation` and rolls back the transaction, and creating the index over elements that already share a value fails the same way. A host that kept an ID or an email unique by reading before each insert drops that read, and a mistake in one write path can no longer leave a duplicate. Queries look values up through it as through a property index, `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
 - `Value::as_bool`, `as_i64`, `as_f64`, `as_str`, `as_bytes`, `as_list`, `as_map`, `as_node`, `as_relationship`, `as_path`, `as_temporal`, and `is_null` read a value of one variant, so a host reads a result without writing a `match` per column or helpers of its own. Each reads its own variant alone: `as_f64` of an `Integer` is `None`.
-- `Value` converts with `From` from `Option` (`None` is `Null`), from `Vec` and slices (a `List`, or `Bytes` for `u8`), from `BTreeMap` and `HashMap` with string keys, from `f32`, from `Temporal` and each temporal type, and from `NodeId` and `RelationshipId`, as the `Integer` that `id()` returns. Passing an embedding of 32-bit floats, an optional property, or a list of names no longer needs a loop that builds `Value`s.
+- `Value` converts with `From` from `Option` (`None` is `Null`), from `Vec` and slices (a `List`, with integer literals in it read as `i64`), from `BTreeMap` and `HashMap` with string keys, from `f32`, from `Temporal` and each temporal type, and from `NodeId` and `RelationshipId`, as the `Integer` that `id()` returns. Passing an embedding of 32-bit floats, an optional property, or a list of names no longer needs a loop that builds `Value`s.
 - `QueryResult::column_index`, `get`, `single`, and `into_rows`, and `IntoIterator` for `QueryResult` and `&QueryResult`, read a value by column name rather than position, the one value of a result such as a `count(*)`, and the rows without copying them.
 - `ReadTransaction::prepare` binds a query and its parameters into a `Statement`, and `Statement::rows` runs it and gives its rows one at a time as `Rows`, an `Iterator` of `Result<Vec<Value>, Error>`. A host reads a result of any size without holding it whole, since the rows it gave no longer count toward `OpenOptions::max_query_bytes`, and stops reading whenever it likes. The rows and the error are those `execute` gives.
 - `Snapshot::reader` returns a `SnapshotReader`, which implements `Read` and `Seek`, so a host copies a snapshot with `std::io::copy` or installs it with `Database::install_snapshot(path, snapshot.reader())` instead of looping over `Snapshot::read_at`.
+- `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10) SCORE AS score`: Neo4j's `SEARCH` subclause finds the best ten documents that pass the filter, where `CALL db.index.vector.queryNodes` followed by a `WHERE` takes the best ten first and then filters them, often down to none. The filter may be any predicate over the searched element and the outer row, since vector search is exact, and a filter that most elements pass costs about what the procedure costs. Without a filter, `SEARCH` gives what the procedure gives.
+
+### Changed
+
+- A pattern through a relationship that an earlier clause binds, such as `MATCH (a)-[r]->(b)` after a clause that binds `r`, begins at the relationship's ends instead of reading every node of its first label.
+
+### Changed
+
+- A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
+
+### Changed
+
+- A query in a write transaction that fails before it runs, with a syntax or binding error or a missing or invalid parameter, no longer rolls the transaction back. It has changed nothing, so the transaction keeps its earlier writes and the host fixes the query and carries on, rather than beginning again. A query that fails while it runs still rolls the whole transaction back, and every later call fails with `ErrorKind::TransactionAborted`.
+
+### Fixed
+
+- Processes that open one existing database file at once with `OpenOptions::multi_process` all join its session. Before, an open that looked for the `-shm` file while another open held the database file just before it created that `-shm` file took the holder for an exclusive open and failed with `ErrorKind::DatabaseAlreadyOpen`, which Windows hit most. An open now creates the `-shm` file without holding the database file, so only opens outside any session hold the file with no `-shm` file beside it.
+- A database that an install returned, after it replaced an existing file, now keeps other opens of this process from opening the new file, and no longer holds the replaced file's identity. Before, an open of an unrelated file that the file system gave that freed identity, as Linux reuses inode numbers, failed with `ErrorKind::DatabaseAlreadyOpen` while the installed database stayed open.
 
 ## 0.4.0
 

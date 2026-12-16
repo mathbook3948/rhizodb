@@ -13,6 +13,7 @@ pub(crate) enum Read {
     TokenLookup,
     RelationshipDecode,
     MetaLoad,
+    WriterMetaLoad,
     PartLoad,
     AdjacencyDecode,
 }
@@ -26,6 +27,8 @@ pub(crate) struct Reads {
     pub(crate) relationship_decodes: usize,
     /// Node meta chunks loaded from storage.
     pub(crate) meta_loads: usize,
+    /// Groups whose node meta a write read from storage to edit it.
+    pub(crate) writer_meta_loads: usize,
     /// Property column segment parts read from storage and checked.
     pub(crate) part_loads: usize,
     /// Relationships decoded from stored adjacency parts.
@@ -37,6 +40,7 @@ impl Reads {
         token_lookups: 0,
         relationship_decodes: 0,
         meta_loads: 0,
+        writer_meta_loads: 0,
         part_loads: 0,
         adjacency_decodes: 0,
     };
@@ -49,6 +53,7 @@ pub(crate) fn note(read: Read) {
             Read::TokenLookup => counts.token_lookups += 1,
             Read::RelationshipDecode => counts.relationship_decodes += 1,
             Read::MetaLoad => counts.meta_loads += 1,
+            Read::WriterMetaLoad => counts.writer_meta_loads += 1,
             Read::PartLoad => counts.part_loads += 1,
             Read::AdjacencyDecode => counts.adjacency_decodes += 1,
         }
@@ -65,6 +70,7 @@ pub(crate) fn counted<R>(run: impl FnOnce() -> R) -> (R, Reads) {
         token_lookups: after.token_lookups - before.token_lookups,
         relationship_decodes: after.relationship_decodes - before.relationship_decodes,
         meta_loads: after.meta_loads - before.meta_loads,
+        writer_meta_loads: after.writer_meta_loads - before.writer_meta_loads,
         part_loads: after.part_loads - before.part_loads,
         adjacency_decodes: after.adjacency_decodes - before.adjacency_decodes,
     };
