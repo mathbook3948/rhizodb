@@ -456,8 +456,7 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     /// One property of the node with ID `id`, or `None` when there is no such node. A `key` of
-    /// `None` names a property no node holds. A node deleted before this transaction may still
-    /// read its old values, so the caller holds a node it knows is live.
+    /// `None` names a property no node holds.
     pub(crate) fn node_property(
         &self,
         id: NodeId,

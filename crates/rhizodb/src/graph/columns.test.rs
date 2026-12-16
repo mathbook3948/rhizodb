@@ -1047,7 +1047,7 @@ fn integer(value: i64) -> Option<PropertyValue> {
 
 #[test]
 fn an_edit_reads_its_own_values_and_leaves_the_rest_to_storage_unless_it_created_the_node() {
-    let mut edit = ColumnsEdit::load(2);
+    let mut edit = ColumnsEdit::load(2, 0);
     let current = |edit: &ColumnsEdit, slot: usize, key: Token<PropertyKey>| {
         edit.current_cell(slot, key)
             .unwrap()
@@ -1142,7 +1142,7 @@ fn a_node_created_in_a_transaction_stores_the_delta_its_values_encode_to() {
             PropertyValue::List(vec![PropertyValue::Float(1.5); 3]),
         ),
     ];
-    let mut edit = ColumnsEdit::load(0);
+    let mut edit = ColumnsEdit::load(0, 0);
     edit.create(9, values.clone()).unwrap();
     let (_, slots, heap, _) = edit.into_slots();
     let created = slots[0].1.created(&heap).unwrap();

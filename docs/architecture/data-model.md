@@ -122,9 +122,12 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A part whose values all have one type stores them in that type's encoding: booleans as bits, integers and floats as eight bytes each, strings as end offsets and one byte heap.
 - A part whose values differ in type, or are of another type, stores each value in its tagged value encoding.
 - A value of one of the four column types in a mixed segment reads back as that type, so a segment re-encoded from its values is the same bytes.
-- Deleting a node writes no column change: its values stay in the group's segments and deltas, and every read of a node's properties checks that the node is live first, so the values of a dead slot are never read.
+- Deleting a node writes no column change: its values stay in the group's segments and deltas until they are erased.
+- A read of one node property that finds a value in a group with an erase mark returns it only once node meta says the node is live, so a node that an earlier commit deleted reads no property however the query came to hold it, and a group without a mark costs that read no node meta.
+- Whether a group has an erase mark is kept per group for a query, and shared between snapshots like the group's delta count, so a query reads each mark at most once.
 - A commit that leaves values of a deleted node in a group stores an erase mark for the group, a delta key at the slot past the group's last, whose value is the CRC-32 of the key, so the mark sorts after the group's deltas and a damaged mark is corruption.
-- A fold keeps the mark, and only `Database::compact` removes the values of the group's dead slots from its segments and deltas, then deletes the mark, so a large delete rewrites no segment, and compaction still leaves no byte of a deleted value.
+- A fold keeps the mark, and `Database::compact` removes the values of the group's dead slots from its segments and deltas, then deletes the mark, so a large delete rewrites no segment, and compaction still leaves no byte of a deleted value.
+- The mark counts the deleted nodes that may keep values, and a commit that leaves that count above the group's live nodes erases them at once and deletes the mark, so erasing rewrites at most about twice the values it removes, and a file that lost most of its nodes still shrinks by the time it closes.
 - A node created in a transaction and deleted in it leaves nothing to erase, so its commit writes no mark.
 - A segment with no value is not stored.
 - A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.

@@ -1619,16 +1619,19 @@ pub(crate) struct ColumnsEdit {
     deltas: usize,
     slots: Vec<(usize, SlotEdit)>,
     heap: Vec<u8>,
+    dead: u16,
     deleted: u16,
 }
 
 impl ColumnsEdit {
-    /// The group as stored, with `deltas` deltas.
-    pub(crate) fn load(deltas: usize) -> Self {
+    /// The group as stored, with `deltas` deltas and an erase mark that counts `dead` nodes, or
+    /// none when `dead` is 0.
+    pub(crate) fn load(deltas: usize, dead: u16) -> Self {
         Self {
             deltas,
             slots: Vec::new(),
             heap: Vec::new(),
+            dead,
             deleted: 0,
         }
     }
@@ -1784,6 +1787,11 @@ impl ColumnsEdit {
         Ok(tokens)
     }
 
+    /// How many deleted nodes the group's stored erase mark counts, or 0 when it has none.
+    pub(crate) fn stored_dead(&self) -> u16 {
+        self.dead
+    }
+
     /// How many deltas the group stores, the slots of live nodes the transaction changed,
     /// ascending, with their changes, the heap that holds the properties of the nodes it
     /// created, and how many nodes it deleted that the segments or deltas may hold values of.
@@ -1865,6 +1873,11 @@ pub(crate) struct ColumnReader {
     pub(crate) probes: Budgeted<ColumnId, Probes>,
     pub(crate) deltas: Budgeted<u64, CachedDeltas>,
     pub(crate) keys: Budgeted<u64, Vec<Token<PropertyKey>>>,
+    /// Whether each group read has an erase mark, so its slots may hold values of deleted
+    /// nodes.
+    pub(crate) marked: BTreeMap<u64, bool>,
+    /// The group whose mark the last read looked at, and whether it has one.
+    pub(crate) last_marked: Option<(u64, bool)>,
     #[cfg(test)]
     pub(crate) loads: usize,
 }
@@ -1878,6 +1891,8 @@ impl ColumnReader {
             probes: Budgeted::default(),
             deltas: Budgeted::new(bytes),
             keys: Budgeted::new(bytes),
+            marked: BTreeMap::new(),
+            last_marked: None,
             loads: 0,
         }
     }

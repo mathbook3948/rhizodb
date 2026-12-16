@@ -409,6 +409,7 @@ impl Weigh for LoadedAt {
 struct GroupState {
     columns_changed: Change,
     deltas: Option<usize>,
+    dead: Option<u16>,
     meta_changed: Change,
 }
 
@@ -474,8 +475,10 @@ impl GroupStates {
     }
 
     /// The deltas of `group` as the newest state holds them, for the writer, which reads it.
-    pub(crate) fn newest(&self, group: u64) -> Option<usize> {
-        self.groups.get(&group).and_then(|state| state.deltas)
+    /// With the count its erase mark holds, or 0 when it has none.
+    pub(crate) fn newest(&self, group: u64) -> Option<(usize, u16)> {
+        let state = self.groups.get(&group)?;
+        Some((state.deltas?, state.dead?))
     }
 
     /// Records the groups whose columns or node meta a commit at position `at` wrote, and the
@@ -485,7 +488,7 @@ impl GroupStates {
     pub(crate) fn committed(
         &mut self,
         at: Option<u64>,
-        counts: BTreeMap<u64, usize>,
+        counts: BTreeMap<u64, (usize, u16)>,
         written: Written,
     ) {
         if written.spanning {
@@ -503,11 +506,13 @@ impl GroupStates {
             let state = self.groups.entry(group).or_default();
             state.columns_changed = Change::of(at);
             state.deltas = None;
+            state.dead = None;
         }
-        for (group, deltas) in counts {
+        for (group, (deltas, dead)) in counts {
             let state = self.groups.entry(group).or_default();
             state.columns_changed = Change::of(at);
             state.deltas = Some(deltas);
+            state.dead = Some(dead);
         }
     }
 
@@ -536,20 +541,38 @@ impl GroupStates {
         }
     }
 
-    /// Keeps `deltas` as the count of `group`, read in the snapshot at position `at`, when that
-    /// snapshot holds the group's newest deltas.
-    pub(crate) fn learn(&mut self, group: u64, at: u64, deltas: usize) {
-        let Some(floor) = self.floor.filter(|floor| *floor <= at) else {
-            return;
-        };
+    /// Keeps `deltas` as the count of `group`, and `dead` as the count its erase mark holds, or
+    /// 0 when it has none, read in the snapshot at position `at`, when that snapshot holds the
+    /// group's newest deltas.
+    pub(crate) fn learn(&mut self, group: u64, at: u64, deltas: usize, dead: u16) {
+        if let Some(state) = self.newest_columns(group, at) {
+            state.deltas = Some(deltas);
+            state.dead = Some(dead);
+        }
+    }
+
+    /// Whether `group` has an erase mark in the snapshot at position `at`, when nothing this
+    /// process does not know of changed its columns between the floor and `at`.
+    pub(crate) fn marked_at(&self, group: u64, at: u64) -> Option<bool> {
+        if self.floor.is_none_or(|floor| floor > at) {
+            return None;
+        }
+        let state = self.groups.get(&group)?;
+        match state.columns_changed {
+            Change::At(changed) if changed <= at => state.dead.map(|dead| dead > 0),
+            _ => None,
+        }
+    }
+
+    fn newest_columns(&mut self, group: u64, at: u64) -> Option<&mut GroupState> {
+        let floor = self.floor.filter(|floor| *floor <= at)?;
         let state = self.groups.entry(group).or_default();
         if let Change::Unrecorded = state.columns_changed {
             state.columns_changed = Change::At(floor);
         }
-        if let Change::At(changed) = state.columns_changed
-            && changed <= at
-        {
-            state.deltas = Some(deltas);
+        match state.columns_changed {
+            Change::At(changed) if changed <= at => Some(state),
+            _ => None,
         }
     }
 
@@ -1342,7 +1365,7 @@ pub(crate) struct GraphTx<T> {
     reader: ColumnReader,
     labels: LabelReader,
     committed: Option<Arc<SharedGroupStates>>,
-    own_column_deltas: BTreeMap<u64, usize>,
+    own_column_deltas: BTreeMap<u64, (usize, u16)>,
     adjacency: SegmentEdits,
     relationship_chunks: BTreeMap<u64, ChunkEdit>,
     relationship_bytes: usize,

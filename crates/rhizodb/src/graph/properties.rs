@@ -248,8 +248,26 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(column)
     }
 
-    fn load_deltas(&self, group: u64) -> Result<Deltas, GraphError> {
-        self.load_slot_deltas(group, 0, meta::SLOTS)
+    fn load_deltas(&self, group: u64) -> Result<(Deltas, u16), GraphError> {
+        let mut deltas = Deltas::new();
+        let mut dead = 0;
+        self.transaction.visit_prefix(
+            Table::NodeColumns,
+            &columns::deltas_prefix(group),
+            |key, value| {
+                match columns::parse_key(key)? {
+                    ColumnKey::Delta { slot, .. } => deltas.push((slot, Delta::load(key, value)?)),
+                    ColumnKey::Erase { .. } => dead = columns::parse_erase_mark(key, value)?,
+                    _ => {
+                        return Err(GraphError::Corrupt(
+                            "a property column segment lies among deltas",
+                        ));
+                    }
+                }
+                Ok::<(), GraphError>(())
+            },
+        )?;
+        Ok((deltas, dead))
     }
 
     fn load_slot_deltas(&self, group: u64, from: usize, to: usize) -> Result<Deltas, GraphError> {
@@ -285,11 +303,11 @@ impl<T: ReadTransaction> GraphTx<T> {
     }
 
     fn learned_deltas(&self, group: u64) -> Result<Deltas, GraphError> {
-        let deltas = self.load_deltas(group)?;
+        let (deltas, dead) = self.load_deltas(group)?;
         if let Some((at, states)) = self.committed_groups()
             && let Ok(mut states) = states.try_lock()
         {
-            states.learn(group, at, deltas.len());
+            states.learn(group, at, deltas.len(), dead);
         }
         Ok(deltas)
     }
@@ -706,8 +724,9 @@ impl<T: ReadTransaction> GraphTx<T> {
     /// One property of the node with ID `id`. The outer `None` means there is no such node. A
     /// `key` of `None` names a property no node holds.
     /// The value is handed to `read` in place.
-    /// A node deleted before this transaction keeps its values in storage until a compaction
-    /// erases them, and this read finds them, so a caller first learns that the node is live.
+    /// A node deleted before this transaction may keep its values in storage only in a group
+    /// with an erase mark, so a value found there is returned only once node meta says the node
+    /// is live.
     pub(crate) fn node_property<R>(
         &self,
         labels: &mut LabelReader,
@@ -719,10 +738,40 @@ impl<T: ReadTransaction> GraphTx<T> {
         if let Some(key) = key {
             let (group, slot) = meta::locate(id);
             if let Some(value) = self.column_read(columns, group, slot, key, read)? {
-                return Ok(Some(Some(value)));
+                if !self.erase_marked(columns, group)? {
+                    return Ok(Some(Some(value)));
+                }
+                return Ok(self.with_labels(labels, id, |_| ())?.map(|()| Some(value)));
             }
         }
         Ok(self.with_labels(labels, id, |_| ())?.map(|()| None))
+    }
+
+    fn erase_marked(&self, reader: &mut ColumnReader, group: u64) -> Result<bool, GraphError> {
+        if let Some((last, marked)) = reader.last_marked
+            && last == group
+        {
+            return Ok(marked);
+        }
+        if let Some(marked) = reader.marked.get(&group) {
+            reader.last_marked = Some((group, *marked));
+            return Ok(*marked);
+        }
+        let known = self
+            .committed_groups()
+            .and_then(|(at, states)| states.try_lock().ok()?.marked_at(group, at));
+        let marked = match known {
+            Some(marked) => marked,
+            None => self
+                .transaction
+                .get_with(Table::NodeColumns, &columns::erase_key(group), |_| {
+                    Ok::<_, GraphError>(())
+                })?
+                .is_some(),
+        };
+        reader.marked.insert(group, marked);
+        reader.last_marked = Some((group, marked));
+        Ok(marked)
     }
 
     /// Every property of the node with ID `id`, or `None` when there is no such node.
@@ -802,12 +851,14 @@ impl<T: ReadTransaction> GraphTx<T> {
         &self,
         group: u64,
         edit: ColumnsEdit,
-    ) -> Result<(Vec<ColumnWrite>, usize), GraphError> {
+    ) -> Result<(Vec<ColumnWrite>, (usize, u16)), GraphError> {
+        let stored_dead = edit.stored_dead();
         let (stored, slots, heap, deleted) = edit.into_slots();
         let mark = match deleted {
-            0 => None,
-            _ => self.erase_mark_after(group, deleted)?,
+            0 => Some(Some(stored_dead)),
+            _ => self.erase_mark_after(group, stored_dead, deleted)?,
         };
+        let dead = mark.flatten().unwrap_or(0);
         let erases = mark == Some(None);
         let folds = erases || stored + slots.len() > columns::MAX_DELTAS;
         let mut merged: Merged<'_> = Vec::with_capacity(slots.len());
@@ -866,7 +917,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             merged.push((slot, (changes, before)));
         }
         let mut writes = Vec::new();
-        if let Some(Some(dead)) = mark {
+        if deleted > 0 && dead > 0 {
             writes.push(ColumnWrite::Put(
                 columns::erase_key(group).to_vec(),
                 columns::erase_mark(group, dead).to_vec(),
@@ -878,7 +929,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 false => Erasing::Kept,
             };
             writes.extend(self.fold(group, merged, erasing)?);
-            return Ok((writes, 0));
+            return Ok((writes, (0, dead)));
         }
         for (slot, (changes, before)) in merged {
             let key = columns::delta_key(group, slot);
@@ -902,12 +953,13 @@ impl<T: ReadTransaction> GraphTx<T> {
             }
         }
         self.write_direct(group, direct, &mut writes)?;
-        Ok((writes, kept))
+        Ok((writes, (kept, dead)))
     }
 
     fn erase_mark_after(
         &self,
         group: u64,
+        stored_dead: u16,
         deleted: u16,
     ) -> Result<Option<Option<u16>>, GraphError> {
         let live = match self.meta.get(&group) {
@@ -921,12 +973,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         if live == 0 {
             return Ok(None);
         }
-        let key = columns::erase_key(group);
-        let marked = match self.transaction.get(Table::NodeColumns, &key)? {
-            Some(bytes) => columns::parse_erase_mark(&key, &bytes)?,
-            None => 0,
-        };
-        let dead = marked.saturating_add(deleted);
+        let dead = stored_dead.saturating_add(deleted);
         Ok(Some((u64::from(dead) <= live).then_some(dead)))
     }
 
@@ -1454,7 +1501,7 @@ impl<T: WriteTransaction> GraphTx<T> {
                 }
             }
         }
-        self.own_column_deltas.insert(group, 0);
+        self.own_column_deltas.insert(group, (0, 0));
         Ok(())
     }
 
@@ -1464,26 +1511,27 @@ impl<T: WriteTransaction> GraphTx<T> {
                 .committed
                 .as_ref()
                 .and_then(|states| lock(states).newest(group));
-            let deltas = match cached {
-                Some(deltas) => deltas,
+            let (deltas, dead) = match cached {
+                Some(state) => state,
                 None => self.count_deltas(group)?,
             };
-            self.columns.insert(group, ColumnsEdit::load(deltas));
+            self.columns.insert(group, ColumnsEdit::load(deltas, dead));
         }
         self.columns
             .get_mut(&group)
             .ok_or(GraphError::Corrupt("a property column edit vanished"))
     }
 
-    fn count_deltas(&self, group: u64) -> Result<usize, GraphError> {
+    fn count_deltas(&self, group: u64) -> Result<(usize, u16), GraphError> {
         let mut deltas = 0;
+        let mut dead = 0;
         self.transaction.visit_prefix(
             Table::NodeColumns,
             &columns::deltas_prefix(group),
-            |key, _| {
+            |key, value| {
                 match columns::parse_key(key)? {
                     ColumnKey::Delta { .. } => deltas += 1,
-                    ColumnKey::Erase { .. } => {}
+                    ColumnKey::Erase { .. } => dead = columns::parse_erase_mark(key, value)?,
                     _ => {
                         return Err(GraphError::Corrupt(
                             "a property column segment lies among deltas",
@@ -1493,7 +1541,7 @@ impl<T: WriteTransaction> GraphTx<T> {
                 Ok::<(), GraphError>(())
             },
         )?;
-        Ok(deltas)
+        Ok((deltas, dead))
     }
 
     /// Sets the value of the property `token` of the node in `slot` of `group`, or removes it
@@ -1552,7 +1600,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             .delete_range(Table::NodeColumns, &start, &end)?;
         self.transaction
             .delete(Table::NodeColumns, &columns::erase_key(group))?;
-        self.own_column_deltas.insert(group, 0);
+        self.own_column_deltas.insert(group, (0, 0));
         Ok(())
     }
 
