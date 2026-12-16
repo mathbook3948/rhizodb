@@ -4,6 +4,14 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Added
+
+- `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10) SCORE AS score`: Neo4j's `SEARCH` subclause finds the best ten documents that pass the filter, where `CALL db.index.vector.queryNodes` followed by a `WHERE` takes the best ten first and then filters them, often down to none. The filter may be any predicate over the searched element and the outer row, since vector search is exact, and a filter that most elements pass costs about what the procedure costs. Without a filter, `SEARCH` gives what the procedure gives.
+
+### Changed
+
+- A pattern through a relationship that an earlier clause binds, such as `MATCH (a)-[r]->(b)` after a clause that binds `r`, begins at the relationship's ends instead of reading every node of its first label.
+
 ## 0.4.0
 
 Released on 2026-12-12.

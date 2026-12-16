@@ -89,6 +89,13 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - Vector search is exact: each query reads and scores every vector in its index.
 - RhizoDB offers no approximate vector index, such as HNSW.
 - A host with more vectors than one query can scan keeps an approximate index of its own outside the database and reads the elements it returns by ID.
+- A `MATCH` followed by `SEARCH v IN (VECTOR INDEX index FOR vector WHERE filter LIMIT k) SCORE AS score` binds `v`, a node or a single relationship of its pattern, to the best `k` elements of the index for which the filter is true, best first, with the procedure's score.
+- The filter inside `SEARCH` may be any predicate over `v`, the outer variables, and parameters, since an exact search scores every vector and tests the filter on elements in score order until `k` pass.
+- A search without a filter gives what the procedure gives with the same arguments, and its arguments follow the procedure's rules.
+- `SEARCH` keeps the scored vectors in a heap and takes them best first only as far as its filter reads, so a filter that most elements pass costs about what the procedure costs.
+- The pattern of the `MATCH` is matched from each element the search finds, in score order, and its labels, property maps, and the `WHERE` after `SEARCH` filter those matches, so they can give fewer than `k` rows.
+- The variable `SEARCH` binds must be one the pattern introduces, and the score variable must be new.
+- An `OPTIONAL MATCH` with `SEARCH` keeps the row, with nulls, when the search or the pattern finds nothing.
 - The score is higher for closer vectors: the cosine similarity, the dot product, or the negative euclidean distance.
 - The integrity check derives every index entry from the nodes and relationships and compares it with the stored entries byte for byte.
 - An entry under an ID that more than one index holds, which the check reports as a duplicate, is judged only by whether it is there, since each of those indexes builds its own value for it.

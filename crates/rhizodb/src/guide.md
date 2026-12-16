@@ -225,7 +225,10 @@ its schema commits the indexes and its first data in one commit.
   `CALL db.index.keyword.queryNodes(name, text, limit)` or `queryRelationships`, ranked by BM25.
 - [`Database::create_vector_index`] indexes a list of numbers of a fixed dimension, searched with
   `CALL db.index.vector.queryNodes(name, vector, limit)` or `queryRelationships`. Vector search
-  is exact and reads every vector of the index on each query.
+  is exact and reads every vector of the index on each query. To keep only some elements, filter
+  inside the search, so it still finds as many as its limit:
+  `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10)
+  SCORE AS score`. A `WHERE` after the procedure filters only the results it already chose.
 
 [`Database::indexes`] lists every index with its kind, target, properties, and settings, so a
 host that sets up its schema on startup sees what already exists. Queries list them with

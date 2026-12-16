@@ -875,6 +875,13 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let results = match &call.callee {
             Callee::Host(procedure) => self.call_host(procedure, args)?,
             Callee::Builtin(builtin) => builtin.call(self.tx, &args)?,
+            Callee::Filtered(filtered) => {
+                let mut candidate = row.clone();
+                filtered.search.filtered(self.tx, &args, |element| {
+                    set(&mut candidate, filtered.slot, element.clone());
+                    self.predicate(&filtered.filter, &candidate)
+                })?
+            }
         };
         Ok(CallRows {
             env: self,
