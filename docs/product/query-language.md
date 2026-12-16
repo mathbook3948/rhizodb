@@ -46,6 +46,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - A host cannot register a procedure in the `db` namespace.
 - No procedure writes the graph.
 - `CALL` is a reading clause.
+- `db.labels()`, `db.relationshipTypes()`, and `db.propertyKeys()` follow Neo4j: they yield `label`, `relationshipType`, and `propertyKey`, list the labels that at least one node carries and the types that at least one relationship has, from the counts the graph keeps, and every property key the graph has stored, since keys are never deleted, each sorted by name.
 - Procedure names are case-sensitive.
 - Each procedure parameter declares the types it accepts.
 - Procedure arguments fall under the same checks as function arguments.

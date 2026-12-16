@@ -2295,6 +2295,93 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(count)
     }
 
+    /// The labels that at least one node carries, from the label counts each group keeps,
+    /// ascending by token.
+    pub(crate) fn labels_in_use(&self) -> Result<Vec<Token<Label>>, GraphError> {
+        let mut counts: BTreeMap<Token<Label>, i64> = BTreeMap::new();
+        let mut add = |labels: &[Token<Label>], change: i64| {
+            for label in labels {
+                *counts.entry(*label).or_default() += change;
+            }
+        };
+        self.visit_meta(false, |entry| {
+            match entry {
+                Meta::Chunk { group, bytes } => {
+                    let head = MetaHead::parse(group, bytes)?;
+                    let mut labels = BTreeSet::new();
+                    for set in head.dictionary() {
+                        labels.extend(self.label_set(set)?.iter().copied());
+                    }
+                    for label in labels {
+                        let count = i64::try_from(head.label_count(label)).unwrap_or(i64::MAX);
+                        add(&[label], count);
+                    }
+                }
+                Meta::Delta { delta, .. } => {
+                    for (state, change) in [(delta.after, 1), (delta.before, -1)] {
+                        if let Some(set) = state {
+                            add(&self.label_set(set)?, change);
+                        }
+                    }
+                }
+                Meta::Edited { edit, .. } => {
+                    for (set, uses) in edit.uses() {
+                        add(&self.label_set(set)?, i64::from(uses));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(counts
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(label, _)| label)
+            .collect())
+    }
+
+    /// The relationship types that at least one relationship has, from the counts that commits
+    /// keep with this transaction's own changes, ascending by token.
+    pub(crate) fn relationship_types_in_use(
+        &self,
+    ) -> Result<Vec<Token<RelationshipType>>, GraphError> {
+        let mut counts: BTreeMap<u32, i64> = BTreeMap::new();
+        self.transaction.visit_prefix(
+            Table::Metadata,
+            keys::RELATIONSHIP_COUNT_PREFIX,
+            |key, value| {
+                let rel_type = keys::parse_relationship_count_key(key)
+                    .ok_or(GraphError::Corrupt("a relationship count names no type"))?;
+                let count = i64::try_from(decode_u64(value)?).unwrap_or(i64::MAX);
+                counts.insert(rel_type, count);
+                Ok::<(), GraphError>(())
+            },
+        )?;
+        for (rel_type, change) in &self.relationship_counts {
+            *counts.entry(*rel_type).or_default() += change;
+        }
+        Ok(counts
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(rel_type, _)| Token::new(rel_type))
+            .collect())
+    }
+
+    /// Every token of kind `K` the graph has named, ascending, whether or not any element still
+    /// uses it, since tokens are never deleted.
+    pub(crate) fn tokens<K: TokenKind>(&self) -> Result<Vec<Token<K>>, GraphError> {
+        let mut tokens = Vec::new();
+        self.transaction
+            .visit_prefix(Table::TokenById, &[K::TAG], |key, _| {
+                let id = key
+                    .get(1..)
+                    .and_then(|id| <[u8; 4]>::try_from(id).ok())
+                    .ok_or(GraphError::Corrupt("a token key holds no ID"))?;
+                tokens.push(Token::new(u32::from_be_bytes(id)));
+                Ok::<(), GraphError>(())
+            })?;
+        Ok(tokens)
+    }
+
     /// How many relationships there are of `rel_type`, or of every type, from the count of each
     /// type that commits keep, with this transaction's own changes.
     pub(crate) fn count_relationships(

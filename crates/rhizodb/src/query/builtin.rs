@@ -9,8 +9,11 @@ use crate::graph::IndexDetails;
 use crate::graph::IndexInfo;
 use crate::graph::IndexTarget;
 use crate::graph::NodeId;
+use crate::graph::PropertyKey;
 use crate::graph::Ranked;
 use crate::graph::RelationshipId;
+use crate::graph::Token;
+use crate::graph::TokenKind;
 use crate::procedure::Signature;
 use crate::procedure::ValueType;
 use crate::storage::ReadTransaction;
@@ -26,6 +29,9 @@ pub(crate) const RESERVED_NAMESPACE: &str = "db";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Builtin {
     Indexes,
+    Labels,
+    RelationshipTypes,
+    PropertyKeys,
     Search(Search),
 }
 
@@ -69,6 +75,22 @@ static INDEXES: LazyLock<Signature> = LazyLock::new(|| Signature {
     .to_vec(),
 });
 
+fn names(name: &str, output: &str) -> Signature {
+    Signature {
+        name: name.to_owned(),
+        parameters: Vec::new(),
+        outputs: vec![output.to_owned()],
+    }
+}
+
+static LABELS: LazyLock<Signature> = LazyLock::new(|| names("db.labels", "label"));
+
+static RELATIONSHIP_TYPES: LazyLock<Signature> =
+    LazyLock::new(|| names("db.relationshipTypes", "relationshipType"));
+
+static PROPERTY_KEYS: LazyLock<Signature> =
+    LazyLock::new(|| names("db.propertyKeys", "propertyKey"));
+
 static KEYWORD_NODES: LazyLock<Signature> =
     LazyLock::new(|| signature("db.index.keyword.queryNodes", KEYWORD, "node"));
 
@@ -92,8 +114,11 @@ pub(crate) fn is_reserved(name: &str) -> bool {
 }
 
 impl Builtin {
-    const ALL: [Builtin; 5] = [
+    const ALL: [Builtin; 8] = [
         Builtin::Indexes,
+        Builtin::Labels,
+        Builtin::RelationshipTypes,
+        Builtin::PropertyKeys,
         Builtin::Search(Search::KeywordNodes),
         Builtin::Search(Search::KeywordRelationships),
         Builtin::Search(Search::VectorNodes),
@@ -109,6 +134,9 @@ impl Builtin {
     pub(crate) fn signature(self) -> &'static Signature {
         match self {
             Self::Indexes => &INDEXES,
+            Self::Labels => &LABELS,
+            Self::RelationshipTypes => &RELATIONSHIP_TYPES,
+            Self::PropertyKeys => &PROPERTY_KEYS,
             Self::Search(Search::KeywordNodes) => &KEYWORD_NODES,
             Self::Search(Search::KeywordRelationships) => &KEYWORD_RELATIONSHIPS,
             Self::Search(Search::VectorNodes) => &VECTOR_NODES,
@@ -125,9 +153,27 @@ impl Builtin {
     ) -> Result<Rows, Error> {
         match self {
             Self::Indexes => Ok(tx.index_infos()?.iter().map(index_row).collect()),
+            Self::Labels => name_rows(tx, tx.labels_in_use()?),
+            Self::RelationshipTypes => name_rows(tx, tx.relationship_types_in_use()?),
+            Self::PropertyKeys => name_rows(tx, tx.tokens::<PropertyKey>()?),
             Self::Search(search) => search.call(tx, args),
         }
     }
+}
+
+fn name_rows<T: ReadTransaction, K: TokenKind>(
+    tx: &GraphTx<T>,
+    tokens: Vec<Token<K>>,
+) -> Result<Rows, Error> {
+    let mut names = tokens
+        .into_iter()
+        .map(|token| tx.token_name(token))
+        .collect::<Result<Vec<_>, _>>()?;
+    names.sort_unstable();
+    Ok(names
+        .into_iter()
+        .map(|name| vec![Datum::string(name.to_string())])
+        .collect())
 }
 
 fn index_row(index: &IndexInfo) -> Vec<Datum> {

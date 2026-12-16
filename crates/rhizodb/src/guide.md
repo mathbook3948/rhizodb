@@ -283,7 +283,10 @@ its schema commits the indexes and its first data in one commit.
 
 [`Database::indexes`] lists every index with its kind, target, properties, and settings, so a
 host that sets up its schema on startup sees what already exists. Queries list them with
-`CALL db.indexes()`.
+`CALL db.indexes()`. The graph has no schema to declare, and `CALL db.labels()`,
+`CALL db.relationshipTypes()`, and `CALL db.propertyKeys()` list the names it holds: the labels
+some node carries, the types some relationship has, and every property key ever stored, each in
+order of its name.
 
 ```
 use rhizodb::Database;
