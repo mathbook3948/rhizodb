@@ -366,8 +366,6 @@ fn copy_of_release_fixture(fixture: &str, directory: &Path) -> PathBuf {
     directory.join(file_name)
 }
 
-/// The dump that the release wrote for `fixture`, as this build writes it: the same lines
-/// under the dump version of this build, since every later version only adds to version 1.
 fn release_dump(fixture: &str) -> String {
     std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -375,7 +373,6 @@ fn release_dump(fixture: &str) -> String {
             .join(format!("{fixture}.dump")),
     )
     .unwrap()
-    .replacen("\"version\":1,", "\"version\":2,", 1)
 }
 
 fn exported(db: &Database) -> String {
@@ -446,8 +443,7 @@ fn keeps_every_element_and_index_answer_after_the_upgrade(fixtures: &[&str], que
 }
 
 #[test]
-fn a_database_of_release_zero_one_takes_writes_after_the_upgrade_and_exports_the_current_dump_version()
- {
+fn a_database_of_release_zero_one_takes_writes_after_the_upgrade_and_exports_dump_version_one() {
     for fixture in RELEASE_ZERO_ONE {
         let directory = tempfile::tempdir().unwrap();
         let path = copy_of_release_fixture(fixture, directory.path());
@@ -528,7 +524,7 @@ fn a_database_of_release_zero_one_takes_writes_after_the_upgrade_and_exports_the
         let dump = exported(&db);
         let header = dump.lines().next().unwrap();
         assert!(
-            header.starts_with("{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":2,"),
+            header.starts_with("{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":1,"),
             "{header}"
         );
     }

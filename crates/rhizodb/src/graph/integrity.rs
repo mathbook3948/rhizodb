@@ -614,7 +614,6 @@ impl<T: ReadTransaction> GraphTx<T> {
                 let Some(entry) = index.definition.entry(record) else {
                     continue;
                 };
-
                 if let Entry::Keyword(document) = &entry {
                     documents += 1;
                     let terms = document_length(document);
@@ -666,8 +665,11 @@ impl<T: ReadTransaction> GraphTx<T> {
             let prefix = keys::index_prefix(index.id);
             let mut last: Option<(&[u8], u64)> = None;
             for (_, key) in actual
-                .keys()
-                .filter(|(table, key)| *table == Table::PropertyEntries && key.starts_with(&prefix))
+                .range((Table::PropertyEntries, prefix.to_vec())..)
+                .map(|(at, _)| at)
+                .take_while(|(table, key)| {
+                    *table == Table::PropertyEntries && key.starts_with(&prefix)
+                })
             {
                 let Ok(element) = keys::parse_property_entry_element(key) else {
                     continue;

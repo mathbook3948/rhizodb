@@ -300,7 +300,7 @@ lines in ID order, relationship lines in ID order, and an end line that counts t
 dump fails to import.
 
 ```text
-{"type":"header","format":"rhizodb-dump","version":2,"next_node_id":2,"next_relationship_id":1}
+{"type":"header","format":"rhizodb-dump","version":1,"next_node_id":2,"next_relationship_id":1}
 {"type":"index","name":"by_name","index":"property","label":"Person","property":"name"}
 {"type":"node","id":0,"labels":["Person"],"properties":{"born":1815,"height":1.65,"name":"Ada"}}
 {"type":"node","id":1,"labels":["Person"],"properties":{"name":"Grace"}}

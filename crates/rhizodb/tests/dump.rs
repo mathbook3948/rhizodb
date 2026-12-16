@@ -234,17 +234,20 @@ fn the_fixture_keeps_its_indexes_and_next_ids() {
 }
 
 #[test]
-fn a_dump_of_version_one_imports_and_exports_as_the_current_version() {
-    let current: String = FIXTURE
+fn a_dump_without_a_unique_index_is_written_as_version_one() {
+    let without: String = FIXTURE
         .lines()
         .filter(|line| !line.contains("\"index\":\"unique\""))
         .map(|line| format!("{line}\n"))
         .collect();
     assert_eq!(
-        current,
-        VERSION_ONE.replacen("\"version\":1,", "\"version\":2,", 1)
+        without.replacen("\"version\":2,", "\"version\":1,", 1),
+        VERSION_ONE
     );
-    assert_eq!(exported(&imported(VERSION_ONE)), current);
+    assert_eq!(exported(&imported(VERSION_ONE)), VERSION_ONE);
+    let db = imported(FIXTURE);
+    assert!(db.drop_index("by_age").unwrap());
+    assert_eq!(exported(&db), VERSION_ONE);
 }
 
 #[test]
@@ -1173,7 +1176,7 @@ fn an_import_where_no_write_is_taken_fails_as_a_write_does() {
 
 fn header_only(next_node: &str, next_relationship: &str) -> String {
     format!(
-        "{{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":2,\
+        "{{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":1,\
          \"next_node_id\":{next_node},\"next_relationship_id\":{next_relationship}}}\n\
          {{\"type\":\"end\",\"nodes\":0,\"relationships\":0}}\n"
     )

@@ -7,7 +7,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Upgrading from 0.4.x
 
 - The file format changes, and the change cannot be undone. This release writes graph format 19, which can hold a unique index, so an older release refuses the file instead of reading a unique index it does not know. The upgrade only records the new format when this release first opens the file as its writer.
-- Export writes dump version 2, which can hold a unique index, so 0.4.0 and earlier refuse a dump of this release. A dump of version 1 still imports.
+- Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
 
 ### Added
 
