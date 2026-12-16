@@ -482,3 +482,21 @@ fn lexical_errors_surface_through_the_parser() {
         (1, SyntaxErrorKind::InvalidUnicodeEscape)
     );
 }
+
+#[test]
+fn a_map_projection_reads_selectors_and_entries_after_a_variable() {
+    assert_shapes(&[
+        ("n {}", "(project n )"),
+        (
+            "n {.a, .*, v, k: 1 + 2}",
+            "(project n a:(. n a) * v:v k:(+ 1 2))",
+        ),
+        ("n {.a}.a", "(. (project n a:(. n a)) a)"),
+        (
+            "n {inner: m {.b}}",
+            "(project n inner:(project m b:(. m b)))",
+        ),
+    ]);
+    assert_eq!(expr_error("n {.}").1, SyntaxErrorKind::UnexpectedToken);
+    assert_eq!(expr_error("n {a: }").1, SyntaxErrorKind::UnexpectedToken);
+}

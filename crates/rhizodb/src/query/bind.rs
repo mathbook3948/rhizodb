@@ -31,6 +31,7 @@ use super::plan::Hops;
 use super::plan::IdStart;
 use super::plan::Items;
 use super::plan::ListComprehension;
+use super::plan::MapProjection;
 use super::plan::MatchClause;
 use super::plan::MergeClause;
 use super::plan::NodePattern;
@@ -1571,7 +1572,7 @@ impl Binder<'_> {
             | ast::Expr::PatternComprehension(_)
             | ast::Expr::Collect(_) => Some(Shape::List),
             ast::Expr::Count(_) => Some(Shape::Integer),
-            ast::Expr::Map(_) => Some(Shape::Map),
+            ast::Expr::Map(_) | ast::Expr::MapProjection(_) => Some(Shape::Map),
             ast::Expr::Comparison { .. }
             | ast::Expr::IsNull { .. }
             | ast::Expr::Is(_)
@@ -1788,6 +1789,21 @@ impl Binder<'_> {
                 grouping.keys.push((expr.clone(), slot));
             }
         }
+        let mut projected = Vec::new();
+        for (expr, _) in items {
+            projected_variables(expr, &mut projected);
+        }
+        for base in projected {
+            if !grouping
+                .keys
+                .iter()
+                .any(|(key, _)| same_meaning(key, scope, base, scope))
+            {
+                let slot = self.slot();
+                keys.push((self.expr(base, scope, &mut Mode::Plain)?, slot));
+                grouping.keys.push((base.clone(), slot));
+            }
+        }
         let mut finals = Vec::new();
         let mut key_index = 0;
         for (expr, name) in items {
@@ -1939,6 +1955,7 @@ impl Binder<'_> {
         match expr {
             ast::Expr::Variable(name) => self.variable(name, scope, mode),
             ast::Expr::Map(entries) => self.map(entries, scope, mode),
+            ast::Expr::MapProjection(projection) => self.map_projection(projection, scope, mode),
             ast::Expr::Property { base, key } => self.property(base, key, scope, mode),
             ast::Expr::Index { base, index } => self.index(base, index, scope, mode),
             ast::Expr::Slice { base, from, to } => {
@@ -2137,6 +2154,27 @@ impl Binder<'_> {
             bound.push((key.0.clone(), self.expr(value, scope, mode)?));
         }
         Ok(Expr::Map(bound))
+    }
+
+    fn map_projection(
+        &mut self,
+        projection: &ast::MapProjection,
+        scope: &Scope,
+        mode: &mut Mode<'_>,
+    ) -> Result<Expr, Error> {
+        let base = self.expr(&projection.base, scope, mode)?;
+        let mut items = Vec::new();
+        for item in &projection.items {
+            items.push(match item {
+                ast::MapProjectionItem::Entry(key, value) => {
+                    (Some(key.0.clone()), self.expr(value, scope, mode)?)
+                }
+                ast::MapProjectionItem::All => {
+                    (None, Expr::Call(Function::Properties, vec![base.clone()]))
+                }
+            });
+        }
+        Ok(Expr::MapProjection(Box::new(MapProjection { base, items })))
     }
 
     fn property(
@@ -2927,6 +2965,11 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
     Some(match expr {
         Expr::List(items) | Expr::Call(_, items) => Parts::always(items.iter().collect()),
         Expr::Map(entries) => Parts::always(entries.iter().map(|(_, value)| value).collect()),
+        Expr::MapProjection(projection) => Parts {
+            always: vec![&projection.base],
+            sometimes: projection.values().collect(),
+            ..Parts::default()
+        },
         Expr::Admit(_, operand)
         | Expr::Property(operand, _)
         | Expr::HasLabels(operand, _)
@@ -3182,6 +3225,20 @@ fn ordered_input(
         input.insert(name, source.slot, source.kind);
     }
     Ok(input)
+}
+
+fn projected_variables<'a>(expr: &'a ast::Expr, out: &mut Vec<&'a ast::Expr>) {
+    if aggregate_call(expr).is_some() {
+        return;
+    }
+    if let ast::Expr::MapProjection(projection) = expr
+        && contains_aggregate(expr)
+    {
+        out.push(&projection.base);
+    }
+    for child in children_outside_bodies(expr) {
+        projected_variables(child, out);
+    }
 }
 
 fn aggregate_call(expr: &ast::Expr) -> Option<(AggregateFunction, bool, &[ast::Expr])> {
@@ -3580,6 +3637,7 @@ fn children_outside_bodies(expr: &ast::Expr) -> Vec<&ast::Expr> {
         | ast::Expr::Value(_) => Vec::new(),
         ast::Expr::List(items) => items.iter().collect(),
         ast::Expr::Map(entries) => entries.iter().map(|(_, value)| value).collect(),
+        ast::Expr::MapProjection(projection) => projection.exprs().collect(),
         ast::Expr::Property { base, .. } => vec![base],
         ast::Expr::Index { base, index } => vec![base, index],
         ast::Expr::Slice { base, from, to } => std::iter::once(base.as_ref())

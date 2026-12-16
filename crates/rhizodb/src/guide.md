@@ -90,6 +90,10 @@ Node and relationship IDs, [`NodeId`] and [`RelationshipId`], only grow and are 
 after a delete, so a host may keep them as references. `id(n)` reads an ID in a query, and
 `MATCH (n) WHERE id(n) = $id` reads one node by ID without a scan, with the ID passed as is.
 
+A map projection returns some properties of an element as a map:
+`MATCH (p:Person)-[:KNOWS]->(f) RETURN p {.name, .age, friends: collect(f.name)}` gives one map
+per person, with `.*` for every property.
+
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
 values of [`Temporal`], and lists of those. Setting a property to null removes it, and maps,
 nodes, relationships, and paths cannot be stored.

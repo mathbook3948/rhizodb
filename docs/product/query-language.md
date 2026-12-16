@@ -59,6 +59,11 @@ GQL is the reference language, but the only public conformance suite is the open
 - `VALUE { query }` takes the bodies of `COLLECT` under the same scope rules, and gives the value of the one column in the one row its query returns, or null when the query returns no row.
 - A `VALUE` query that returns more than one row fails with `ErrorKind::CardinalityViolation`, which depends on data and never on the query text alone.
 - A query inside `VALUE` cannot update the graph, and `VALUE` is a keyword only before `{`, so it still works as a name.
+- `variable {.key, .*, name, key: value}` builds a map from the node, relationship, or map a variable holds: `.key` reads one property or entry, `.*` every one, `name` a variable under its own name, and `key: value` any value.
+- The entries of a map projection go in from left to right, so a later entry with the same key wins.
+- A map projection of null is null, and of any other value that is not a node, relationship, or map a type error.
+- A `RETURN` or `WITH` item whose map projection aggregates groups by the projected variable, as Neo4j does, so `RETURN p {.name, friends: collect(f.name)}` gives one row per `p`.
+- `EXISTS`, `COUNT`, `COLLECT`, and `VALUE` before `{` stay subqueries, so a variable with one of those names cannot be projected.
 - `reduce(accumulator = init, variable IN list | body)` folds the list from the left, gives `init` for an empty list and null for a null list, and its body cannot aggregate.
 - `[OPTIONAL] CALL { query }` runs its query once per incoming row and extends the row with each row the query returns, and `OPTIONAL CALL` keeps a row whose query returns none, with nulls.
 - A `CALL` query sees the outer variables its scope clause names, `(a, b)`, `()`, or `(*)`, and without a scope clause those that the plain variable items of a leading `WITH` name, so any other name inside is a new variable.
