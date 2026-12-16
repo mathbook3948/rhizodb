@@ -1831,25 +1831,39 @@ pub(crate) fn merged<'a>(
     Ok(cells)
 }
 
-/// A group's stored deltas a reader read in place so far, or loaded whole.
-#[derive(Debug)]
-pub(crate) enum Cached<P, L> {
-    /// The delta of one slot, read in place.
-    Probed(P),
-    /// Every delta of the group, loaded.
-    Loaded(L),
-}
-
 /// The deltas of one group a reader loaded, ascending by slot.
 pub(crate) type Deltas = Vec<(usize, Delta)>;
 
-/// The delta of one slot a reader read in place, or none, or every delta of the group, loaded,
-/// and whether the group has an erase mark, so its slots may hold values of deleted nodes, when
-/// the reader knows.
+/// Whether a group has an erase mark, so its slots may hold values of deleted nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mark {
+    Unmarked,
+    Marked,
+    /// The reader has not read the mark yet.
+    Unknown,
+}
+
+impl Mark {
+    /// The mark of a group whose erase mark counts `dead` nodes, or that has none when it is 0.
+    pub(crate) fn of(dead: u16) -> Self {
+        match dead {
+            0 => Self::Unmarked,
+            _ => Self::Marked,
+        }
+    }
+}
+
+/// A group's stored deltas a reader read in place so far, or loaded whole, with its mark.
 #[derive(Debug)]
-pub(crate) struct CachedDeltas {
-    pub(crate) deltas: Cached<(usize, Option<Delta>), Deltas>,
-    pub(crate) marked: Option<bool>,
+pub(crate) enum CachedDeltas {
+    /// The delta of one slot, or none, read in place.
+    Probed {
+        slot: u16,
+        mark: Mark,
+        delta: Option<Delta>,
+    },
+    /// Every delta of the group, loaded.
+    Loaded { deltas: Deltas, mark: Mark },
 }
 
 /// How many values of one column of a group a query reads in place before it loads the column
@@ -1919,9 +1933,9 @@ impl Weigh for Probes {
 
 impl Weigh for CachedDeltas {
     fn weight(&self) -> usize {
-        match &self.deltas {
-            Cached::Probed((_, delta)) => delta.as_ref().map_or(0, Delta::weight),
-            Cached::Loaded(deltas) => {
+        match self {
+            CachedDeltas::Probed { delta, .. } => delta.as_ref().map_or(0, Delta::weight),
+            CachedDeltas::Loaded { deltas, .. } => {
                 deltas.capacity() * size_of::<(usize, Delta)>()
                     + deltas
                         .iter()

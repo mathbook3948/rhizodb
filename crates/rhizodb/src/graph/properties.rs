@@ -17,7 +17,6 @@ use super::NodeId;
 use super::PartId;
 use super::Properties;
 use super::columns;
-use super::columns::Cached;
 use super::columns::CachedDeltas;
 use super::columns::Cell;
 use super::columns::Changes;
@@ -31,6 +30,7 @@ use super::columns::Delta;
 use super::columns::DeltaRef;
 use super::columns::Deltas;
 use super::columns::IndexedColumn;
+use super::columns::Mark;
 use super::columns::PART_BYTES;
 use super::columns::Probes;
 use super::columns::Quick;
@@ -310,9 +310,9 @@ impl<T: ReadTransaction> GraphTx<T> {
         {
             states.learn(group, at, deltas.len(), dead);
         }
-        Ok(CachedDeltas {
-            deltas: Cached::Loaded(deltas),
-            marked: Some(dead > 0),
+        Ok(CachedDeltas::Loaded {
+            deltas,
+            mark: Mark::of(dead),
         })
     }
 
@@ -330,12 +330,11 @@ impl<T: ReadTransaction> GraphTx<T> {
         reader: &'r mut ColumnReader,
         group: u64,
         slot: usize,
-    ) -> Result<(Option<&'r Delta>, Option<bool>), GraphError> {
+    ) -> Result<(Option<&'r Delta>, bool), GraphError> {
         let read = match reader.deltas.get(&group) {
-            Some(CachedDeltas {
-                deltas: Cached::Probed((probed, _)),
-                ..
-            }) if *probed != slot => Some(self.learned_deltas(group)?),
+            Some(CachedDeltas::Probed { slot: probed, .. }) if usize::from(*probed) != slot => {
+                Some(self.learned_deltas(group)?)
+            }
             Some(_) => None,
             None => match self.committed_groups() {
                 Some((at, states)) => {
@@ -344,21 +343,15 @@ impl<T: ReadTransaction> GraphTx<T> {
                         .ok()
                         .and_then(|states| states.at(group, at));
                     match known {
-                        Some((0, dead)) => Some(CachedDeltas {
-                            deltas: Cached::Loaded(Deltas::new()),
-                            marked: Some(dead > 0),
+                        Some((0, dead)) => Some(CachedDeltas::Loaded {
+                            deltas: Deltas::new(),
+                            mark: Mark::of(dead),
                         }),
-                        Some((_, dead)) => Some(CachedDeltas {
-                            deltas: Cached::Probed((slot, self.probe_delta(group, slot)?)),
-                            marked: Some(dead > 0),
-                        }),
+                        Some((_, dead)) => Some(self.probed(group, slot, Mark::of(dead))?),
                         None => Some(self.learned_deltas(group)?),
                     }
                 }
-                None => Some(CachedDeltas {
-                    deltas: Cached::Probed((slot, self.probe_delta(group, slot)?)),
-                    marked: None,
-                }),
+                None => Some(self.probed(group, slot, Mark::Unknown)?),
             },
         };
         let cached = match read {
@@ -366,33 +359,49 @@ impl<T: ReadTransaction> GraphTx<T> {
             None => reader.deltas.get(&group),
         };
         Ok(match cached {
-            Some(CachedDeltas {
-                deltas: Cached::Probed((_, delta)),
-                marked,
-            }) => (delta.as_ref(), *marked),
-            Some(CachedDeltas {
-                deltas: Cached::Loaded(deltas),
-                marked,
-            }) => (columns::find_delta(deltas, slot), *marked),
-            None => (None, None),
+            Some(CachedDeltas::Probed { delta, mark, .. }) => {
+                (delta.as_ref(), *mark != Mark::Unmarked)
+            }
+            Some(CachedDeltas::Loaded { deltas, mark }) => {
+                (columns::find_delta(deltas, slot), *mark != Mark::Unmarked)
+            }
+            None => (None, true),
+        })
+    }
+
+    fn probed(&self, group: u64, slot: usize, mark: Mark) -> Result<CachedDeltas, GraphError> {
+        Ok(CachedDeltas::Probed {
+            slot: u16::try_from(slot).map_err(|_| GraphError::Corrupt("a slot past its group"))?,
+            mark,
+            delta: self.probe_delta(group, slot)?,
         })
     }
 
     #[cold]
-    fn erase_mark_of(&self, reader: &mut ColumnReader, group: u64) -> Result<bool, GraphError> {
-        let marked = match self.columns.get(&group) {
-            Some(edit) => edit.stored_dead() > 0,
-            None => self
-                .transaction
-                .get_with(Table::NodeColumns, &columns::erase_key(group), |_| {
-                    Ok::<_, GraphError>(())
-                })?
-                .is_some(),
+    fn erase_marked(&self, reader: &mut ColumnReader, group: u64) -> Result<bool, GraphError> {
+        let held = match reader.deltas.get(&group) {
+            Some(CachedDeltas::Probed { mark, .. } | CachedDeltas::Loaded { mark, .. }) => *mark,
+            None => Mark::Unknown,
         };
-        if let Some(cached) = reader.deltas.get(&group) {
-            cached.marked = Some(marked);
+        if held != Mark::Unknown {
+            return Ok(held == Mark::Marked);
         }
-        Ok(marked)
+        let dead = match self.columns.get(&group) {
+            Some(edit) => edit.stored_dead(),
+            None => {
+                let key = columns::erase_key(group);
+                match self.transaction.get(Table::NodeColumns, &key)? {
+                    Some(bytes) => columns::parse_erase_mark(&key, &bytes)?,
+                    None => 0,
+                }
+            }
+        };
+        if let Some(CachedDeltas::Probed { mark, .. } | CachedDeltas::Loaded { mark, .. }) =
+            reader.deltas.get(&group)
+        {
+            *mark = Mark::of(dead);
+        }
+        Ok(dead > 0)
     }
 
     fn segment_cell<R>(
@@ -790,7 +799,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     return Ok(Some(Some(read(cell)?)));
                 }
             } else {
-                let (delta, known) = self.marked_delta(columns, group, slot)?;
+                let (delta, checks) = self.marked_delta(columns, group, slot)?;
                 let value = if let Some(delta) = delta
                     && let Some(value) = state(delta, key, &read)?
                 {
@@ -799,11 +808,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     self.segment_value(columns, (group, key), slot, read)?
                 };
                 if let Some(value) = value {
-                    let marked = match known {
-                        Some(marked) => marked,
-                        None => self.erase_mark_of(columns, group)?,
-                    };
-                    if !marked {
+                    if !checks || !self.erase_marked(columns, group)? {
                         return Ok(Some(Some(value)));
                     }
                     return Ok(self.with_labels(labels, id, |_| ())?.map(|()| Some(value)));
