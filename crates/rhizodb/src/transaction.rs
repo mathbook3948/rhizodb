@@ -7,14 +7,27 @@ use crate::error::ErrorKind;
 use crate::graph::GraphError;
 use crate::graph::GraphTx;
 use crate::graph::IndexTarget;
+use crate::graph::Label;
+use crate::graph::NodeId;
+use crate::graph::NodeRecord;
+use crate::graph::Properties;
+use crate::graph::PropertyKey;
+use crate::graph::RelationshipId;
+use crate::graph::RelationshipRecord;
+use crate::graph::RelationshipType;
+use crate::graph::Token;
+use crate::graph::TokenKind;
 use crate::graph::VectorMetric;
 use crate::query;
 use crate::query::Statements;
 use crate::result::Parameters;
 use crate::result::QueryResult;
+use crate::result::Value;
 use crate::storage::Storage;
 use crate::temporal;
 use crate::temporal::DateTime;
+use crate::value::MAX_DEPTH;
+use crate::value::PropertyValue;
 
 /// A snapshot of the graph that several queries read, begun with
 /// [`Database::begin_read`](crate::Database::begin_read). Commits made after it began stay out of
@@ -112,6 +125,7 @@ pub struct WriteTransaction<'db> {
     tx: Option<GraphTx<<Backend as Storage>::Write<'db>>>,
     began: DateTime,
     statements: &'db Statements,
+    recent: RecentTokens,
     on_its_thread: PhantomData<*const ()>,
 }
 
@@ -124,6 +138,7 @@ impl<'db> WriteTransaction<'db> {
             tx: Some(tx),
             began: temporal::now(),
             statements,
+            recent: RecentTokens::default(),
             on_its_thread: PhantomData,
         }
     }
@@ -250,14 +265,112 @@ impl<'db> WriteTransaction<'db> {
         self.define(|tx| tx.create_unique_index(name, target, property))
     }
 
+    /// Creates a node with `labels` and `properties` in the transaction and returns its ID, as
+    /// `INSERT (:Label {key: $value})` does without a query to parse and plan, so a host that
+    /// loads many nodes calls it once for each.
+    ///
+    /// A property whose value is [`Value::Null`] is left out, and a later entry for a key
+    /// replaces an earlier one.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::Parameters;
+    /// use rhizodb::Value;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// let ann = tx.create_node(&["Person"], [("name", Value::from("Ann")), ("age", Value::from(41))])?;
+    /// let bob = tx.create_node(&["Person"], [("name", Value::from("Bob"))])?;
+    /// tx.create_relationship(ann, "KNOWS", bob, [("since", Value::from(2019))])?;
+    /// tx.commit()?;
+    ///
+    /// let knows = "MATCH (:Person {name: 'Ann'})-[k:KNOWS]->(b) RETURN b.name, k.since";
+    /// let result = db.execute(knows, &Parameters::new())?;
+    /// assert_eq!(result.rows(), [[Value::from("Bob"), Value::from(2019)]]);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    ///
+    /// Fails with [`ErrorKind::InvalidPropertyType`](crate::ErrorKind::InvalidPropertyType) when
+    /// a value cannot be stored as a property, such as a map, a graph element, a null inside a
+    /// list, or a list nested deeper than 64 levels, and with
+    /// [`ErrorKind::UniqueViolation`](crate::ErrorKind::UniqueViolation) when a unique index
+    /// already holds one of its values for another element.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_node<'p>(
+        &mut self,
+        labels: &[&str],
+        properties: impl IntoIterator<Item = (&'p str, Value)>,
+    ) -> Result<NodeId, Error> {
+        self.write(|tx, recent| {
+            let mut record = NodeRecord {
+                properties: recent.properties(tx, properties)?,
+                ..NodeRecord::default()
+            };
+            for label in labels {
+                record.labels.insert(recent.token::<Label, _>(tx, label)?);
+            }
+            let node = tx.create_node(record)?;
+            tx.check_unique()?;
+            Ok(node)
+        })
+    }
+
+    /// Creates a relationship of type `rel_type` from `source` to `target` with `properties` in
+    /// the transaction and returns its ID, as `CREATE (a)-[:TYPE {key: $value}]->(b)` does for
+    /// two nodes it found by ID, without a query to parse and plan.
+    ///
+    /// Takes `properties` as [`WriteTransaction::create_node`] does.
+    ///
+    /// Fails with [`ErrorKind::DeletedEntityAccess`](crate::ErrorKind::DeletedEntityAccess) when
+    /// `source` or `target` is not a node of the graph, and with
+    /// [`ErrorKind::InvalidPropertyType`](crate::ErrorKind::InvalidPropertyType) and
+    /// [`ErrorKind::UniqueViolation`](crate::ErrorKind::UniqueViolation) as
+    /// [`WriteTransaction::create_node`] does.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_relationship<'p>(
+        &mut self,
+        source: NodeId,
+        rel_type: &str,
+        target: NodeId,
+        properties: impl IntoIterator<Item = (&'p str, Value)>,
+    ) -> Result<RelationshipId, Error> {
+        self.write(|tx, recent| {
+            let record = RelationshipRecord {
+                rel_type: recent.token::<RelationshipType, _>(tx, rel_type)?,
+                source,
+                target,
+                properties: recent.properties(tx, properties)?,
+            };
+            let relationship = tx.create_relationship(&record)?;
+            tx.check_unique()?;
+            Ok(relationship)
+        })
+    }
+
     fn define(
         &mut self,
         create: impl FnOnce(&mut GraphTx<<Backend as Storage>::Write<'db>>) -> Result<(), GraphError>,
     ) -> Result<(), Error> {
-        let mut tx = self.tx.take().ok_or_else(aborted)?;
-        create(&mut tx)?;
-        self.tx = Some(tx);
-        Ok(())
+        self.write(|tx, _| Ok(create(tx)?))
+    }
+
+    fn write<T>(
+        &mut self,
+        change: impl FnOnce(
+            &mut GraphTx<<Backend as Storage>::Write<'db>>,
+            &mut RecentTokens,
+        ) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut held = Held {
+            tx: &mut self.tx,
+            kept: false,
+        };
+        let tx = held.tx.as_mut().ok_or_else(aborted)?;
+        let changed = change(tx, &mut self.recent);
+        held.kept = changed.is_ok();
+        changed
     }
 
     /// Makes the transaction's writes durable and visible to transactions that begin after it.
@@ -296,5 +409,113 @@ fn aborted() -> Error {
     Error::new(
         ErrorKind::TransactionAborted,
         "the transaction was rolled back after a query in it failed",
+    )
+}
+
+struct Held<'a, T> {
+    tx: &'a mut Option<T>,
+    kept: bool,
+}
+
+impl<T> Drop for Held<'_, T> {
+    fn drop(&mut self) {
+        if !self.kept {
+            *self.tx = None;
+        }
+    }
+}
+
+const RECENT_TOKENS: usize = 16;
+
+#[derive(Default)]
+struct RecentTokens {
+    names: Vec<(u8, Box<str>, u32)>,
+    oldest: usize,
+}
+
+impl RecentTokens {
+    fn token<K: TokenKind, W: crate::storage::WriteTransaction>(
+        &mut self,
+        tx: &mut GraphTx<W>,
+        name: &str,
+    ) -> Result<Token<K>, GraphError> {
+        let held = self
+            .names
+            .iter()
+            .find(|(tag, held, _)| *tag == K::TAG && **held == *name);
+        if let Some((_, _, id)) = held {
+            return Ok(Token::new(*id));
+        }
+        let token = tx.intern_token::<K>(name)?;
+        let entry = (K::TAG, name.into(), token.id());
+        if self.names.len() < RECENT_TOKENS {
+            self.names.push(entry);
+        } else {
+            self.names[self.oldest] = entry;
+            self.oldest = (self.oldest + 1) % RECENT_TOKENS;
+        }
+        Ok(token)
+    }
+
+    fn properties<'p, W: crate::storage::WriteTransaction>(
+        &mut self,
+        tx: &mut GraphTx<W>,
+        entries: impl IntoIterator<Item = (&'p str, Value)>,
+    ) -> Result<Properties, Error> {
+        let mut properties = Properties::new();
+        for (name, value) in entries {
+            match value {
+                Value::Null => {
+                    if let Some(key) = tx.lookup_token::<PropertyKey>(name)? {
+                        properties.remove(&key);
+                    }
+                }
+                value => {
+                    let stored = stored(value, 0)?;
+                    properties.insert(self.token::<PropertyKey, _>(tx, name)?, stored);
+                }
+            }
+        }
+        Ok(properties)
+    }
+}
+
+fn stored(value: Value, depth: usize) -> Result<PropertyValue, Error> {
+    Ok(match value {
+        Value::Boolean(value) => PropertyValue::Boolean(value),
+        Value::Integer(value) => PropertyValue::Integer(value),
+        Value::Float(value) => PropertyValue::Float(value),
+        Value::String(value) => PropertyValue::String(value),
+        Value::Bytes(value) => PropertyValue::Bytes(value),
+        Value::Temporal(value) => PropertyValue::Temporal(value),
+        Value::List(items) => {
+            if depth >= MAX_DEPTH {
+                return Err(Error::new(
+                    ErrorKind::InvalidPropertyType,
+                    format!("a property list cannot nest deeper than {MAX_DEPTH} levels"),
+                ));
+            }
+            let mut stored_items = Vec::with_capacity(items.len());
+            for item in items {
+                stored_items.push(match item {
+                    Value::Integer(value) => PropertyValue::Integer(value),
+                    Value::Float(value) => PropertyValue::Float(value),
+                    other => stored(other, depth + 1)?,
+                });
+            }
+            PropertyValue::List(stored_items)
+        }
+        Value::Null => return Err(unstorable("a null")),
+        Value::Map(_) => return Err(unstorable("a map")),
+        Value::Node(_) => return Err(unstorable("a node")),
+        Value::Relationship(_) => return Err(unstorable("a relationship")),
+        Value::Path(_) => return Err(unstorable("a path")),
+    })
+}
+
+fn unstorable(phrase: &str) -> Error {
+    Error::new(
+        ErrorKind::InvalidPropertyType,
+        format!("{phrase} cannot be stored as a property"),
     )
 }

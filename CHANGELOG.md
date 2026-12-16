@@ -16,6 +16,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `Value` converts with `From` from `Option` (`None` is `Null`), from `Vec` and slices (a `List`, with integer literals in it read as `i64`), from `BTreeMap` and `HashMap` with string keys, from `f32`, from `Temporal` and each temporal type, and from `NodeId` and `RelationshipId`, as the `Integer` that `id()` returns. Passing an embedding of 32-bit floats, an optional property, or a list of names no longer needs a loop that builds `Value`s.
 - `QueryResult::column_index`, `get`, `single`, and `into_rows`, and `IntoIterator` for `QueryResult` and `&QueryResult`, read a value by column name rather than position, the one value of a result such as a `count(*)`, and the rows without copying them.
 - `Snapshot::reader` returns a `SnapshotReader`, which implements `Read` and `Seek`, so a host copies a snapshot with `std::io::copy` or installs it with `Database::install_snapshot(path, snapshot.reader())` instead of looping over `Snapshot::read_at`.
+- `WriteTransaction::create_node` and `WriteTransaction::create_relationship` create a node or a relationship without a query to parse and plan, which loads a graph in about half the time of batched `UNWIND` queries.
 
 ### Changed
 

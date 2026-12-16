@@ -125,6 +125,32 @@ assert_eq!(result.rows(), [vec![Value::Integer(1)]]);
 # Ok::<(), rhizodb::Error>(())
 ```
 
+To load many elements, [`WriteTransaction::create_node`] and
+[`WriteTransaction::create_relationship`] create one element each without a query to parse and
+plan, which is the fastest way to fill a graph. They return the new element's ID for the
+relationships that follow.
+
+```
+use rhizodb::Database;
+use rhizodb::Parameters;
+use rhizodb::Value;
+
+let db = Database::in_memory()?;
+let mut tx = db.begin_write()?;
+let people: Vec<_> = ["Ada", "Alan", "Grace"]
+    .into_iter()
+    .map(|name| tx.create_node(&["Person"], [("name", Value::from(name))]))
+    .collect::<Result<_, _>>()?;
+for pair in people.windows(2) {
+    tx.create_relationship(pair[0], "KNOWS", pair[1], [])?;
+}
+tx.commit()?;
+
+let result = db.execute("MATCH (:Person)-[k:KNOWS]->() RETURN count(k)", &Parameters::new())?;
+assert_eq!(result.rows(), [vec![Value::Integer(2)]]);
+# Ok::<(), rhizodb::Error>(())
+```
+
 One write transaction is open at a time, and a writing `execute` holds it for its query. Beginning
 another waits until the open one ends. On the thread that holds the open write transaction, a
 second write fails with [`ErrorKind::WriteTransactionOnThisThread`] instead of waiting for
