@@ -38,6 +38,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A write transaction looks for the chunk of a relationship among its held chunks at the last one first, since it gives new relationships ascending IDs.
 - A read of a whole relationship record decodes it from the chunk's columns, as a read of one property does, without first encoding it as a record.
 - `DETACH DELETE` collects the relationships of all its nodes through one adjacency reader, so nodes whose adjacency shares a segment read it once.
+- A `DELETE` whose result no later clause reads decodes only the type and ends of each relationship it deletes, and the whole record only for a type an index covers, since only the index entries need its properties.
+- Deleting a node so reads only its labels and the properties its labels' indexes cover.
 - Opening a database written before relationship chunks moves every relationship record into its chunk as a step of the upgrade, in commits of bounded size like its other steps.
 - Opening a database written before relationship chunk checksums rewrites each chunk in the current layout with its checksum as a step of the upgrade, after checking the checksum of a chunk that already carries one, and leaves a chunk already in the current layout as it is.
 - That upgrade fails on a chunk whose records do not decode instead of sealing damage under a valid checksum.
@@ -75,6 +77,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A write transaction loads a segment, with its deltas, the first time it changes it, and keeps each changed slot as its change against the stored parts until commit.
 - A write transaction keeps the changes of a segment in an array of its 16 slots, and the slots it touched and the slots with a stored delta as bit sets, rather than in ordered maps.
 - A transaction keeps the relationships a changed slot removes and adds in ordered collections rather than sorted lists, so each relationship of a node it adds or deletes costs logarithmic time, and deleting the many relationships of one node that it made is not quadratic.
+- Removing a relationship from a slot reads nothing, and the commit checks that the slot held it where it decodes the slot anyway, or reads the slot to check it only when it writes the slot's delta, so a damaged adjacency still fails as corruption.
 - A write transaction reads a part larger than a part may be only to read, remove from, or fold its slot, so a commit beside a hub, or one that adds to the hub's delta, never reads the hub's part.
 - A commit writes the segments it changed in key order.
 - Each adjacency part and delta carries a CRC-32 that covers its key, so a damaged entry or one read under another key is reported as corruption.
@@ -121,10 +124,16 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A part whose values all have one type stores them in that type's encoding: booleans as bits, integers and floats as eight bytes each, strings as end offsets and one byte heap.
 - A part whose values differ in type, or are of another type, stores each value in its tagged value encoding.
 - A value of one of the four column types in a mixed segment reads back as that type, so a segment re-encoded from its values is the same bytes.
-- Only a live node's slot holds a property value, so deleting a node removes its value from every column of its group.
+- Deleting a node writes no column change: its values stay in the group's segments and deltas until they are erased.
+- A read of one node property that finds a value in a group with an erase mark returns it only once node meta says the node is live, so a node that an earlier commit deleted reads no property however the query came to hold it, and a group without a mark costs that read no node meta.
+- Whether a group has an erase mark travels with the group's delta count: a commit records the count its mark holds after it, a load of the group's deltas learns it, and a query keeps it with the deltas it holds of the group, so a read that finds a value takes no lock and no storage access to learn it, and a write transaction, which does not share counts, reads a group's mark only when such a read needs it.
+- A commit that leaves values of a deleted node in a group stores an erase mark for the group, a delta key at the slot past the group's last, whose value is the CRC-32 of the key, so the mark sorts after the group's deltas and a damaged mark is corruption.
+- A fold keeps the mark, and `Database::compact` removes the values of the group's dead slots from its segments and deltas, then deletes the mark, so a large delete rewrites no segment, and compaction still leaves no byte of a deleted value.
+- The mark counts the deleted nodes that may keep values, and a commit that leaves that count above the group's live nodes erases them at once and deletes the mark, so erasing rewrites at most about twice the values it removes, and a file that lost most of its nodes still shrinks by the time it closes.
+- A node created in a transaction and deleted in it leaves nothing to erase, so its commit writes no mark.
 - A segment with no value is not stored.
 - A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.
-- The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen.
+- The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen, and a value of a dead slot in a group without an erase mark.
 - The upgrade to graph format 17 deletes the column entries that earlier versions left for groups that hold no node, so an upgraded file passes that check.
 - Every step of the upgrade to graph format 17 runs on every older file, a file of format 16 included, since builds between releases wrote format 16 without them, and the steps that delete the column entries of groups without nodes and count the uses of label sets touch disjoint tables, so their order does not matter.
 - Each node with properties that differ from its group's segments keeps one delta, keyed by the group and the slot, that holds each such property's value now or that it holds none.
@@ -135,7 +144,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - The upgrade to graph format 17 folds each group whose deltas hold a value too large to share a part, so a file that earlier versions wrote keeps no such delta.
 - That step runs last of the graph format's steps, before only a keyword index rebuild, after the column entries of groups without nodes are gone, so it folds only groups that hold nodes, and a file that an earlier build left in the middle of its upgrade runs it too.
 - That step reads a delta stored apart from its key only when it is longer than a part, and folds a group only when one of its deltas holds a value too large to share a part.
-- `Database::compact` folds every group that keeps a delta, in commits of bounded size, before it takes the maintenance lock, so no segment keeps a value that a delta replaced or removed, as a deleted node's values, and no delta holds a value too large to share a part.
+- `Database::compact` folds every group that keeps a delta or an erase mark, in commits of bounded size, before it takes the maintenance lock, so no segment keeps a value that a delta replaced or removed, or a deleted node's value, and no delta holds a value too large to share a part.
 - A compaction of a file that keeps no delta commits nothing, and a graph that refuses writes, as a replica or a fenced writer does, leaves its deltas to its writer.
 - A segment rewrite that keeps a value too large to share a part, in a segment whose positions already each have a part of their own, writes only the parts of the positions it changes and reads no other part.
 - A segment rewrite whose positions each have a part of their own, and that keeps no value too large to share a part, reads no stored part whose only position it replaces, except the segment's first part, which it reads to find the segment's layout.

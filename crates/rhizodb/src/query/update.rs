@@ -701,19 +701,21 @@ impl<W: WriteTransaction> Writer<'_, W> {
             .sort_by(&self.caches.ticks.0, &mut relationships, Ord::cmp)?;
         relationships.dedup();
         self.each(relationships, |writer, relationship| {
-            if let Some(record) = writer.tx.delete_relationship(relationship)?
-                && retain
-            {
+            if !retain {
+                writer.tx.remove_relationship(relationship)?;
+            } else if let Some(record) = writer.tx.delete_relationship(relationship)? {
                 writer.graveyard.relationships.insert(relationship, record);
             }
             Ok(())
         })?;
         self.each(nodes, |writer, node| {
-            if let Some(record) = writer.tx.delete_node(node)? {
-                writer.graveyard.deleted_nodes.insert(node);
-                if retain {
-                    writer.graveyard.nodes.insert(node, record);
+            if !retain {
+                if writer.tx.remove_node(node)? {
+                    writer.graveyard.deleted_nodes.insert(node);
                 }
+            } else if let Some(record) = writer.tx.delete_node(node)? {
+                writer.graveyard.deleted_nodes.insert(node);
+                writer.graveyard.nodes.insert(node, record);
             }
             Ok(())
         })

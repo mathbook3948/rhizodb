@@ -463,6 +463,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             if let Flush::Rewrite { view, .. } = edit.clone().flush()?.0
                 && view.encode(*group, |set| self.label_set(set))?.is_none()
             {
+                entries.remove(columns::erase_key(*group).as_slice());
                 let (start, end) = columns::deltas_range(*group);
                 let segments = (
                     columns::segments_start(*group).to_vec(),
