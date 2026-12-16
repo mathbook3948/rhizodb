@@ -7,9 +7,21 @@ use crate::query;
 use crate::result::Value;
 use crate::storage::Storage;
 
+use self_cell::self_cell;
+
 type Read<'tx> = <Backend as Storage>::Read<'tx>;
 
 type Write<'tx> = <Backend as Storage>::Write<'tx>;
+
+type OwnRun<'q> = query::Run<'q, Read<'q>>;
+
+self_cell!(
+    struct Running<'db> {
+        owner: query::Own<'db, Read<'db>>,
+        #[not_covariant]
+        dependent: OwnRun,
+    }
+);
 
 /// A read query bound to its parameters, made by
 /// [`ReadTransaction::prepare`](crate::ReadTransaction::prepare),
@@ -55,6 +67,7 @@ pub struct Statement<'tx> {
 enum Prepared<'tx> {
     Read(query::Query<'tx, Read<'tx>>),
     Write(query::Query<'tx, Write<'tx>>),
+    Database(query::Fresh<'tx, Backend>),
 }
 
 impl<'tx> Statement<'tx> {
@@ -70,11 +83,18 @@ impl<'tx> Statement<'tx> {
         }
     }
 
+    pub(crate) fn database(query: query::Fresh<'tx, Backend>) -> Self {
+        Self {
+            query: Prepared::Database(query),
+        }
+    }
+
     /// Column names in projection order.
     pub fn columns(&self) -> &[String] {
         match &self.query {
             Prepared::Read(query) => query.columns(),
             Prepared::Write(query) => query.columns(),
+            Prepared::Database(query) => query.columns(),
         }
     }
 
@@ -95,15 +115,23 @@ impl<'tx> Statement<'tx> {
     /// it.
     pub fn rows(&mut self) -> Rows<'_> {
         let run = match &mut self.query {
-            Prepared::Read(query) => query.run().map(Run::Read),
-            Prepared::Write(query) => query.run().map(Run::Write),
+            Prepared::Read(query) => Run::Read(query.run()),
+            Prepared::Write(query) => Run::Write(query.run()),
+            Prepared::Database(query) => {
+                let query = &*query;
+                match query.take() {
+                    Ok(own) => Run::Own {
+                        columns: query.columns(),
+                        run: Some(Running::new(own, |own| own.run(own.tx()))),
+                    },
+                    Err(error) => Run::Failed {
+                        columns: query.columns(),
+                        error: Some(error),
+                    },
+                }
+            }
         };
-        Rows {
-            run: run.unwrap_or_else(|(error, columns)| Run::Failed {
-                columns,
-                error: Some(error),
-            }),
-        }
+        Rows { run }
     }
 }
 
@@ -158,6 +186,10 @@ pub struct Rows<'s> {
 enum Run<'s> {
     Read(query::Run<'s, Read<'s>>),
     Write(query::Run<'s, Write<'s>>),
+    Own {
+        columns: &'s [String],
+        run: Option<Running<'s>>,
+    },
     Failed {
         columns: &'s [String],
         error: Option<Error>,
@@ -170,7 +202,7 @@ impl Rows<'_> {
         match &self.run {
             Run::Read(run) => run.columns(),
             Run::Write(run) => run.columns(),
-            Run::Failed { columns, .. } => columns,
+            Run::Own { columns, .. } | Run::Failed { columns, .. } => columns,
         }
     }
 
@@ -188,6 +220,13 @@ impl Iterator for Rows<'_> {
         match &mut self.run {
             Run::Read(run) => run.next().transpose(),
             Run::Write(run) => run.next().transpose(),
+            Run::Own { run, .. } => {
+                let next = run.as_mut()?.with_dependent_mut(|_, run| run.next());
+                if !matches!(next, Ok(Some(_))) {
+                    *run = None;
+                }
+                next.transpose()
+            }
             Run::Failed { error, .. } => error.take().map(Err),
         }
     }

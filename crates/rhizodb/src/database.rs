@@ -20,7 +20,6 @@ use crate::query::Fresh;
 use crate::query::Limits;
 use crate::query::Parallelism;
 use crate::query::Statements;
-use crate::query::View;
 use crate::replication::Position;
 use crate::result::Parameters;
 use crate::result::QueryResult;
@@ -889,8 +888,8 @@ impl Database {
     /// Parses and binds one GQL query with its parameters, to read its rows one at a time with
     /// [`Statement::rows`] instead of all at once. Each run reads the graph as it is committed
     /// when the run starts, as a read transaction begun then would, and holds that snapshot
-    /// until the run ends or drops, so a statement prepared once reads the latest graph each
-    /// time it runs.
+    /// until the run ends or its [`Rows`](crate::Rows) drop, so a statement prepared once reads
+    /// the latest graph each time it runs and holds nothing between runs.
     ///
     /// Fails as [`Database::execute`] fails before it reads data: with the kind that names what
     /// is wrong with the query text or its parameters, and with
@@ -910,8 +909,13 @@ impl Database {
     /// # Ok::<(), rhizodb::Error>(())
     /// ```
     pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
-        let view = View::Own(Box::new(Fresh::new(&self.graph)));
-        query::prepare(view, &self.statements, query, parameters).map(Statement::read)
+        let (program, values) = query::prepare(&self.statements, query, parameters)?;
+        Ok(Statement::database(Fresh::new(
+            &self.graph,
+            &self.statements,
+            program,
+            values,
+        )))
     }
 
     /// Stops every query running on this handle when it is called, in any thread and

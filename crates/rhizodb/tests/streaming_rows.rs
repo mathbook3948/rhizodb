@@ -342,3 +342,62 @@ fn a_statement_of_the_database_reads_the_graph_as_each_run_starts() {
     );
     assert_eq!(statement.rows().count(), 3);
 }
+
+fn files_after_compact(hold: impl FnOnce(&Database, &mut dyn FnMut(&Database))) -> u64 {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph");
+    let db = Database::open(&path).unwrap();
+    db.execute(
+        "UNWIND range(1, 2000) AS n INSERT (:Item {n: n, text: 'some words about an item'})",
+        &Parameters::new(),
+    )
+    .unwrap();
+    hold(&db, &mut |db| {
+        for round in 0..30 {
+            db.execute(
+                "MATCH (i:Item) SET i.text = 'round ' || toString($round)",
+                &Parameters::new().with("round", round),
+            )
+            .unwrap();
+        }
+        db.compact().unwrap();
+    });
+    let size = std::fs::read_dir(directory.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().metadata().unwrap().len())
+        .sum();
+    drop(db);
+    size
+}
+
+#[test]
+fn a_statement_of_the_database_lets_go_of_its_snapshot_when_a_run_ends() {
+    let query = "MATCH (i:Item) RETURN i.text";
+    let none = Parameters::new();
+    let held_by_nothing = files_after_compact(|db, write| write(db));
+    let after_a_whole_run = files_after_compact(|db, write| {
+        let mut statement = db.prepare(query, &none).unwrap();
+        assert_eq!(statement.rows().count(), 2000);
+        write(db);
+        assert_eq!(statement.rows().count(), 2000);
+    });
+    let after_a_dropped_run = files_after_compact(|db, write| {
+        let mut statement = db.prepare(query, &none).unwrap();
+        assert!(statement.rows().next().is_some());
+        write(db);
+        assert_eq!(statement.rows().count(), 2000);
+    });
+    let during_a_run = files_after_compact(|db, write| {
+        let mut statement = db.prepare(query, &none).unwrap();
+        let mut rows = statement.rows();
+        assert!(rows.next().is_some());
+        write(db);
+        assert_eq!(rows.count(), 1999);
+    });
+    assert_eq!(after_a_whole_run, held_by_nothing);
+    assert_eq!(after_a_dropped_run, held_by_nothing);
+    assert!(
+        during_a_run > held_by_nothing * 4,
+        "a run in progress keeps its snapshot: {during_a_run} against {held_by_nothing} bytes"
+    );
+}

@@ -9,6 +9,7 @@ use crate::graph::GraphTx;
 use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
 use crate::query;
+use crate::query::Query;
 use crate::query::Statements;
 use crate::query::View;
 use crate::query::WriteFailure;
@@ -79,11 +80,17 @@ impl<'db> ReadTransaction<'db> {
     /// [`ErrorKind::UpdatingStatement`](crate::ErrorKind::UpdatingStatement) for a query that
     /// updates the graph.
     pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
-        let view = View::Within {
+        let (program, values) = query::prepare(self.statements, query, parameters)?;
+        let view = View {
             tx: &self.tx,
             began: &self.began,
         };
-        query::prepare(view, self.statements, query, parameters).map(Statement::read)
+        Ok(Statement::read(Query::new(
+            view,
+            self.statements,
+            program,
+            values,
+        )))
     }
 }
 
@@ -198,7 +205,8 @@ impl<'db> WriteTransaction<'db> {
     /// [`Statement::rows`] instead of all at once. Each run reads the graph as the transaction
     /// sees it then, with its own writes, and the transaction takes no other query until the
     /// statement is dropped. A run that fails leaves the transaction as it was, since it only
-    /// reads.
+    /// reads. Like any statement it is [`Send`], so a scoped thread may read it while the
+    /// transaction's own thread waits for it.
     ///
     /// Fails as [`WriteTransaction::execute`] fails before it reads data: with the kind that
     /// names what is wrong with the query text or its parameters, with
@@ -222,11 +230,17 @@ impl<'db> WriteTransaction<'db> {
     /// ```
     pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
         let tx = self.tx.as_ref().ok_or_else(aborted)?;
-        let view = View::Within {
+        let (program, values) = query::prepare(self.statements, query, parameters)?;
+        let view = View {
             tx,
             began: &self.began,
         };
-        query::prepare(view, self.statements, query, parameters).map(Statement::write)
+        Ok(Statement::write(Query::new(
+            view,
+            self.statements,
+            program,
+            values,
+        )))
     }
 
     /// Creates the keyword index `name` in the transaction, as
