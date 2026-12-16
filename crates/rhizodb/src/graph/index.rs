@@ -254,7 +254,7 @@ impl<T: Copy + Default + Into<f64>> Batch<T> {
         numbers: &[[u8; WIDTH]],
         read: impl Fn([u8; WIDTH]) -> T,
     ) -> bool {
-        let lane = self.len % LANES;
+        let lane = self.len;
         self.ids[lane] = id;
         for (row, bytes) in self.rows.iter_mut().zip(numbers) {
             row[lane] = read(*bytes);
