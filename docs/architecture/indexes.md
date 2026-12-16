@@ -95,6 +95,8 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - `SEARCH` keeps the scored vectors in a heap and takes them best first only as far as its filter reads, so a filter that most elements pass costs about what the procedure costs.
 - The pattern of the `MATCH` is matched from each element the search finds, in score order, and its labels, property maps, and the `WHERE` after `SEARCH` filter those matches, so they can give fewer than `k` rows.
 - The variable `SEARCH` binds must be one the pattern introduces, and the score variable must be new.
+- `SEARCH` runs before its pattern is matched, so its vector, filter, and limit read only the variables bound before the `MATCH` and the one it binds, and reading another variable of the `MATCH` fails with its own message.
+- A label in the pattern that the index does not cover filters out every element the search finds, so the `MATCH` gives no rows.
 - An `OPTIONAL MATCH` with `SEARCH` keeps the row, with nulls, when the search or the pattern finds nothing.
 - The score is higher for closer vectors: the cosine similarity, the dot product, or the negative euclidean distance.
 - The integrity check derives every index entry from the nodes and relationships and compares it with the stored entries byte for byte.

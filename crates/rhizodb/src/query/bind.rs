@@ -561,6 +561,27 @@ impl Binder<'_> {
                 ));
             }
         };
+        let later = found
+            .patterns
+            .iter()
+            .flat_map(|part| pattern_variables(&part.element).chain(&part.path_variable))
+            .map(|variable| variable.0.as_str())
+            .chain(search.score.iter().map(|score| score.0.as_str()))
+            .filter(|variable| variable != name && scope.get(variable).is_none())
+            .collect::<Vec<_>>();
+        if let Some(read) = [&search.query, &search.limit]
+            .into_iter()
+            .chain(&search.filter)
+            .flat_map(free_variables)
+            .find(|read| later.contains(read))
+        {
+            return Err(error(
+                ErrorKind::UndefinedVariable,
+                format!(
+                    "SEARCH runs before its MATCH binds `{read}`, so it reads only the variables bound before it and the one it binds"
+                ),
+            ));
+        }
         let signature = searched.signature();
         let mut args = vec![Expr::Constant(Datum::string(search.index.0.clone()))];
         for (arg, (_, accepts)) in [&search.query, &search.limit]

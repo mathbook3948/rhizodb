@@ -262,12 +262,35 @@ fn the_searched_variable_must_be_a_new_node_or_relationship_of_the_pattern() {
             ErrorKind::UndefinedVariable,
         ),
         (
+            "MATCH (e:Doc {name: 'a1'}), (d) SEARCH d IN (VECTOR INDEX docs FOR e.at LIMIT 1) \
+             RETURN d",
+            ErrorKind::UndefinedVariable,
+        ),
+        (
             "MATCH (d) SEARCH d IN (VECTOR INDEX docs FOR [1.0, 0.0] LIMIT 1) SCORE AS d RETURN d",
             ErrorKind::VariableAlreadyBound,
         ),
     ] {
         assert_eq!(error_kind(&db, query), kind, "{query}");
     }
+}
+
+#[test]
+fn reading_a_variable_of_its_own_match_says_search_runs_first() {
+    let db = docs_db();
+    let error = db
+        .execute(
+            "MATCH (e:Doc {name: 'a1'}), (d) SEARCH d IN (VECTOR INDEX docs FOR e.at LIMIT 1) \
+             RETURN d",
+            &Parameters::new(),
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("SEARCH runs before its MATCH binds `e`"),
+        "{error}"
+    );
 }
 
 #[test]
