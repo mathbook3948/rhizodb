@@ -217,6 +217,39 @@ impl<'db> WriteTransaction<'db> {
         self.define(|tx| tx.create_property_index(name, target, property))
     }
 
+    /// Creates the unique index `name` in the transaction, as
+    /// [`Database::create_unique_index`](crate::Database::create_unique_index) does, so it
+    /// becomes durable with the transaction's other writes in one commit. Queries later in the
+    /// transaction look values up through it and may not give two elements one value, and a
+    /// rollback leaves no trace of it.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::IndexTarget;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("INSERT (:Tag {name: 'rust'}), (:Tag {name: 'rust'})", &Parameters::new())?;
+    /// let error = tx.create_unique_index("tag_name", IndexTarget::Label("Tag"), "name").unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::UniqueViolation);
+    /// tx.rollback()?;
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    ///
+    /// Fails as that method does, except that it holds the thread's write transaction itself.
+    /// A failure rolls back the whole transaction, and every call after it fails with
+    /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted).
+    pub fn create_unique_index(
+        &mut self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+    ) -> Result<(), Error> {
+        self.define(|tx| tx.create_unique_index(name, target, property))
+    }
+
     fn define(
         &mut self,
         create: impl FnOnce(&mut GraphTx<<Backend as Storage>::Write<'db>>) -> Result<(), GraphError>,

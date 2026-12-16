@@ -41,7 +41,8 @@ use self::json::Json;
 
 pub(crate) mod json;
 
-pub(crate) const VERSION: i64 = 1;
+pub(crate) const VERSION: i64 = 2;
+const FIRST_VERSION: i64 = 1;
 const FORMAT: &str = "rhizodb-dump";
 const BATCH_LINES: usize = 10_000;
 const BATCH_BYTES: usize = 16 << 20;
@@ -66,13 +67,24 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     let mut out = BufWriter::new(out);
     let mut line = String::new();
     let (next_node, next_relationship) = tx.next_ids()?;
+    let indexes = tx.indexes()?;
+    let version = if indexes.iter().any(|(_, index)| {
+        matches!(
+            index.definition.kind,
+            IndexKind::Property { unique: true, .. }
+        )
+    }) {
+        VERSION
+    } else {
+        FIRST_VERSION
+    };
     let _ = write!(
         line,
-        "{{\"type\":\"header\",\"format\":\"{FORMAT}\",\"version\":{VERSION},\
+        "{{\"type\":\"header\",\"format\":\"{FORMAT}\",\"version\":{version},\
          \"next_node_id\":{next_node},\"next_relationship_id\":{next_relationship}}}"
     );
     emit(&mut out, &mut line).map_err(io_error)?;
-    for (name, index) in tx.indexes()? {
+    for (name, index) in indexes {
         write_index(&mut line, tx, &name, &index.definition)?;
         emit(&mut out, &mut line).map_err(io_error)?;
     }
@@ -157,7 +169,8 @@ fn write_index<T: ReadTransaction>(
     line.push_str(match definition.kind {
         IndexKind::Keyword { .. } => "\"keyword\"",
         IndexKind::Vector { .. } => "\"vector\"",
-        IndexKind::Property { .. } => "\"property\"",
+        IndexKind::Property { unique: false, .. } => "\"property\"",
+        IndexKind::Property { unique: true, .. } => "\"unique\"",
     });
     match definition.target {
         Target::Label(label) => {
@@ -198,7 +211,7 @@ fn write_index<T: ReadTransaction>(
                 metric.name()
             );
         }
-        IndexKind::Property { property } => {
+        IndexKind::Property { property, .. } => {
             line.push_str(",\"property\":");
             json::write_string(line, &tx.token_name(*property)?);
         }
@@ -726,6 +739,11 @@ impl Import {
                 let property = fields.string("property").map_err(fail)?;
                 fields.finish().map_err(fail)?;
                 tx.create_property_index(&name, target, &property)
+            }
+            "unique" => {
+                let property = fields.string("property").map_err(fail)?;
+                fields.finish().map_err(fail)?;
+                tx.create_unique_index(&name, target, &property)
             }
             other => {
                 return Err(invalid(

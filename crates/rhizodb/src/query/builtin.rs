@@ -155,6 +155,12 @@ fn index_row(index: &IndexInfo) -> Vec<Datum> {
             Datum::Null,
             Datum::Null,
         ),
+        IndexDetails::Unique { property } => (
+            "unique",
+            std::slice::from_ref(property),
+            Datum::Null,
+            Datum::Null,
+        ),
     };
     vec![
         text(index.name()),

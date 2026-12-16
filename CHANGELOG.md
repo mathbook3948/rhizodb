@@ -4,6 +4,15 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Upgrading from 0.4.x
+
+- The file format changes, and the change cannot be undone. This release writes graph format 19, which can hold a unique index, so an older release refuses the file instead of reading a unique index it does not know. The upgrade only records the new format when this release first opens the file as its writer.
+- Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
+
+### Added
+
+- `Database::create_unique_index` and `WriteTransaction::create_unique_index`: a property index that holds each value for at most one element. A statement that leaves two elements of the label or relationship type with equal values of the property, by `=`, fails with the new `ErrorKind::UniqueViolation` and rolls back the transaction, and creating the index over elements that already share a value fails the same way. A host that kept an ID or an email unique by reading before each insert drops that read, and a mistake in one write path can no longer leave a duplicate. Queries look values up through it as through a property index, `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
+
 ### Changed
 
 - A keyword or vector search keeps only its best results so far as it scores, rather than every score until the end, and a scan reads a page of the file without checking each key against the end of its range. Searching 20,000 vectors of 16 numbers in a database on disk runs about a third fewer instructions and about a quarter less time, and a one-hop traversal from a node looked up by a property index about 4% fewer instructions.

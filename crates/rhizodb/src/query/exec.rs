@@ -222,6 +222,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
     for node in now.stop.walk(&left, &graveyard.deleted_nodes) {
         tx.ensure_detached(*node?)?;
     }
+    tx.check_unique()?;
     now.stop.check()?;
     let env = Env::new(
         &*tx,
