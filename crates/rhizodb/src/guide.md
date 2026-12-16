@@ -96,9 +96,10 @@ alongside the writer, and a query that fails in one leaves it usable.
 
 [`Database::begin_write`] begins a [`WriteTransaction`], whose queries take effect together when
 it commits. Its queries see its own writes, and other transactions see them only after
-[`WriteTransaction::commit`]. Dropping it without a commit rolls it back. A query that fails in
-it rolls the whole transaction back, and every later call on it fails with
-[`ErrorKind::TransactionAborted`].
+[`WriteTransaction::commit`]. Dropping it without a commit rolls it back. A query that fails while it
+runs rolls the whole transaction back, and every later call on it fails with
+[`ErrorKind::TransactionAborted`]. A query that fails before it runs, with a syntax or binding
+error or a missing parameter, leaves the transaction as it was.
 
 ```
 use rhizodb::Database;
@@ -177,7 +178,7 @@ The kinds a host may retry are these.
   hard link, permissions that refuse the file or its directory, log segments the message says to
   move or remove by hand, and a file system that lacks what the call needs, as [`ErrorKind`]
   describes.
-- [`ErrorKind::TransactionAborted`]: a query failed earlier in the same write transaction. Begin a
+- [`ErrorKind::TransactionAborted`]: a query failed while it ran earlier in the same write transaction. Begin a
   new transaction and run all of its queries again, after fixing what made the first query fail. The
   first query's error decides whether that can succeed: retry only when the query was at fault or
   its kind is itself one to retry, and open the file again first after [`ErrorKind::Storage`].
