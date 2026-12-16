@@ -125,6 +125,10 @@ fn query(shape: &Shape, form: usize) -> String {
         "shortestPath" | "allShortestPaths" => format!("{selector}((a){rel}({end}))"),
         _ => format!("{selector} (a){rel}({end})"),
     };
+    let form = match form {
+        1 | 5 if shape.longer_than_one => form - 1,
+        form => form,
+    };
     let (prefix, part) = match form {
         0 => ("", pattern("ALL SHORTEST")),
         1 => ("", pattern("allShortestPaths")),
@@ -313,6 +317,8 @@ fn a_selector_needs_one_variable_length_relationship_that_may_start_at_one() {
         "MATCH p = shortestPath((a)-[*2]->(b)) RETURN p",
         "MATCH p = SHORTEST 2 (a)-[*]->(b) RETURN p",
         "MATCH p = ALL SHORTEST TRAIL (a)-[*]->(b) RETURN p",
+        "MATCH p = ANY SHORTEST (a)-[*]->(a) RETURN p",
+        "MATCH p = shortestPath((a)-[*1..]-(a)) RETURN p",
     ] {
         assert!(
             matches!(error_kind(&db, query), ErrorKind::Syntax(_)),
@@ -328,6 +334,74 @@ fn a_selector_needs_one_variable_length_relationship_that_may_start_at_one() {
             "{query}"
         );
     }
+}
+
+#[test]
+fn a_where_that_reads_the_walk_of_a_cypher_selector_is_unsupported() {
+    let db = db();
+    run(
+        &db,
+        "CREATE (a:N {id: 1})-[:T {w: 0}]->(c:N {id: 3}), \
+         (a)-[:T {w: 1}]->(:N)-[:T {w: 1}]->(:N)-[:T {w: 1}]->(c)",
+    );
+    for query in [
+        "MATCH p = shortestPath((a {id: 1})-[:T*]->(c {id: 3})) \
+         WHERE all(r IN relationships(p) WHERE r.w > 0) RETURN p",
+        "MATCH p = allShortestPaths((a {id: 1})-[r:T*]->(c {id: 3})) \
+         WHERE size(r) > 1 RETURN p",
+        "MATCH (a {id: 1}) WHERE EXISTS { p = shortestPath((a)-[:T*]->(c {id: 3})) \
+         WHERE length(p) > 1 } RETURN a",
+    ] {
+        assert!(
+            matches!(error_kind(&db, query), ErrorKind::Syntax(_)),
+            "{query}"
+        );
+    }
+    let lengths = |query: &str| {
+        let mut found: Vec<Value> = run(&db, query)
+            .into_iter()
+            .map(|row| row[0].clone())
+            .collect();
+        found.sort_by_key(|value| format!("{value:?}"));
+        found
+    };
+    assert_eq!(
+        lengths(
+            "MATCH p = shortestPath((a {id: 1})-[:T* {w: 1}]->(c {id: 3})) \
+             WHERE a.id = 1 AND c.id = 3 RETURN length(p)"
+        ),
+        [Value::Integer(3)]
+    );
+    assert_eq!(
+        lengths(
+            "MATCH p = ANY SHORTEST (a {id: 1})-[:T*]->(c {id: 3}) \
+             WHERE all(r IN relationships(p) WHERE r.w > 0) RETURN length(p)"
+        ),
+        Vec::<Value>::new()
+    );
+}
+
+#[test]
+fn every_shortest_walk_into_a_hub_is_found_once() {
+    let db = db();
+    run(&db, "CREATE (:S), (:H)");
+    run(
+        &db,
+        "MATCH (s:S), (h:H) UNWIND range(1, 3000) AS k CREATE (s)-[:T]->(:M {k: k})-[:T]->(h)",
+    );
+    let count = |selector: &str| {
+        run(
+            &db,
+            &format!("MATCH (s:S), (h:H) MATCH p = {selector} (s)-[:T*]->(h) RETURN count(p)"),
+        )
+    };
+    assert_eq!(count("ALL SHORTEST"), [[Value::Integer(3000)]]);
+    assert_eq!(count("ANY SHORTEST"), [[Value::Integer(1)]]);
+    let ends = run(
+        &db,
+        "MATCH (s:S) MATCH p = ANY SHORTEST (s)-[:T*]->(e) RETURN count(p)",
+    );
+    assert_eq!(ends, [[Value::Integer(3001)]]);
 }
 
 #[test]

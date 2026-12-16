@@ -24,9 +24,9 @@ struct Link {
 }
 
 /// A breadth-first search from one start node for the shortest walks of a variable-length
-/// relationship, one layer of nodes at a time. Every node keeps each relationship that reaches
-/// it from a node of the layer before, so the shortest walks to a node are all the ways back
-/// from it to the start, and each is a trail. A reached node keeps its depth and the first of
+/// relationship, one layer of nodes at a time. For `ALL SHORTEST` every node keeps each
+/// relationship that reaches it from a node of the layer before, so the shortest walks to a
+/// node are all the ways back from it to the start, and each is a trail. A reached node keeps its depth and the first of
 /// its links, each a relationship from a node of the layer before that names the next link to
 /// the same node, and the walk given last is the links chosen from its end back to the start.
 ///
@@ -113,42 +113,35 @@ impl Shortest {
     }
 
     /// Notes that `relationship` leads from `from`, a node of the current layer, to `to`, and
-    /// says whether `to` was reached for the first time.
+    /// says whether the search holds more than before.
+    ///
+    /// Each call adds at most one link and costs the same however many links the node holds. A
+    /// layer expands each of its nodes once, and a node's relationships come once each, so no
+    /// link can arrive twice. `ANY SHORTEST` keeps only the first link to a node, since it
+    /// walks back to the start along one way only.
     pub(crate) fn reach(&mut self, from: NodeId, relationship: RelationshipId, to: NodeId) -> bool {
         let depth = self.depth + 1;
         let at = u32::try_from(self.links.len()).unwrap_or(NONE);
-        match self.reached.entry(to) {
+        let next = match self.reached.entry(to) {
             Entry::Vacant(vacant) => {
                 vacant.insert(Reach { depth, head: at });
-                self.links.push(Link {
-                    relationship,
-                    from,
-                    next: NONE,
-                });
                 self.following.push(to);
-                true
+                NONE
             }
             Entry::Occupied(mut occupied) => {
                 let reach = occupied.get_mut();
-                if reach.depth != depth {
+                if reach.depth != depth || self.selector == Selector::AnyShortest {
                     return false;
                 }
-                let mut link = reach.head;
-                while let Some(held) = self.links.get(link as usize) {
-                    if held.relationship == relationship && held.from == from {
-                        return false;
-                    }
-                    link = held.next;
-                }
-                self.links.push(Link {
-                    relationship,
-                    from,
-                    next: reach.head,
-                });
-                reach.head = at;
-                false
+                std::mem::replace(&mut reach.head, at)
             }
-        }
+        };
+        self.links.push(Link {
+            relationship,
+            from,
+            next,
+        });
+        true
     }
 
     /// Moves on to the nodes reached from the current layer, and says whether there are any.

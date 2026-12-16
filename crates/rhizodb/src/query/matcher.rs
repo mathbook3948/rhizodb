@@ -1260,6 +1260,7 @@ impl<'s> Search<'s> {
         }
     }
 
+    #[inline]
     fn recycle_hop(&mut self, adjacents: Hop) {
         match adjacents {
             Hop::Decoded { mut list, .. } => {

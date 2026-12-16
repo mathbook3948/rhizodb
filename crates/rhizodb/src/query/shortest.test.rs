@@ -22,13 +22,12 @@ fn every_way_back_through_the_layers_is_a_shortest_walk() {
     search.begin(Selector::AllShortest, NodeId(0));
     assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
     assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
-    assert!(!search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
     assert!(!search.reach(NodeId(0), RelationshipId(12), NodeId(0)));
     assert!(search.advance());
     assert_eq!(search.depth(), 1);
     assert!(search.reach(NodeId(1), RelationshipId(13), NodeId(3)));
-    assert!(!search.reach(NodeId(2), RelationshipId(14), NodeId(3)));
-    assert!(!search.reach(NodeId(2), RelationshipId(15), NodeId(3)));
+    assert!(search.reach(NodeId(2), RelationshipId(14), NodeId(3)));
+    assert!(search.reach(NodeId(2), RelationshipId(15), NodeId(3)));
     assert!(!search.reach(NodeId(3), RelationshipId(16), NodeId(1)));
     assert!(search.advance());
     assert!(search.reach(NodeId(3), RelationshipId(17), NodeId(4)));
@@ -60,4 +59,19 @@ fn a_search_begun_again_forgets_what_it_reached() {
     assert!(search.reach(NodeId(1), RelationshipId(1), NodeId(0)));
     assert!(search.advance());
     assert_eq!(walks(&mut search, NodeId(0)), [vec![(1, 0)]]);
+}
+
+#[test]
+fn any_shortest_keeps_only_the_first_way_to_a_node() {
+    let mut search = Shortest::default();
+    search.begin(Selector::AnyShortest, NodeId(0));
+    assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+    assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
+    assert!(search.advance());
+    assert!(search.reach(NodeId(1), RelationshipId(12), NodeId(3)));
+    assert!(!search.reach(NodeId(2), RelationshipId(13), NodeId(3)));
+    assert!(search.advance());
+
+    assert_eq!(search.links.len(), 3);
+    assert_eq!(walks(&mut search, NodeId(3)), [vec![(10, 1), (12, 3)]]);
 }

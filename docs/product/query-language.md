@@ -111,7 +111,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - A selector applies only to a part of one variable-length relationship between two nodes whose lower bound is 0 or 1, and other selectors, path modes, and longer parts are reported as unsupported.
 - A selector may head a pattern part of `MATCH` or of a pattern subquery such as `EXISTS { ... }`, but not one that creates.
 - A selector picks among the matches its pattern part allows, so the part's labels, property maps, and length bounds, and the relationships the other parts of the `MATCH` take, apply before it picks, and the `WHERE` of the `MATCH` filters what it picked, as in GQL.
-- A selected part never matches a walk of one or more relationships that ends where it began, so a node's shortest match to itself is the empty walk when the lower bound is 0, and there is none otherwise.
+- Neo4j applies the `WHERE` of a `MATCH` to the walks of `shortestPath(...)` and `allShortestPaths(...)` before it picks, so such a `WHERE` that reads the path or relationship variable of the part is reported as unsupported rather than answered differently, and a condition on each relationship goes in the part's property map instead.
+- A selected part never matches a walk of one or more relationships that ends where it began, so a node's shortest match to itself is the empty walk when the lower bound is 0, and there is none otherwise, and a part whose two ends are the same variable needs the lower bound 0.
 - Which of several equally short matches `ANY SHORTEST` keeps is left unspecified.
 - The nodes the search of a selected part reaches count toward the bytes a query may hold.
 - A pattern that creates rejects the edge forms with `~` as missing a direction, and `INSERT` also rejects `-` and `<->`.
