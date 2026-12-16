@@ -1475,6 +1475,52 @@ impl Database {
         Ok(tx.commit()?)
     }
 
+    /// Creates the unique index `name` over the property `property` of every node or
+    /// relationship that `target` covers, in one write transaction. It is a property index
+    /// that queries use as they use any other, and it also holds each value for at most one
+    /// element: two elements hold the same value when `=` holds between their values, so the
+    /// integer 1 and the float 1.0 are the same value. An element without the property, or
+    /// with NaN, holds no value, so any number of them may exist.
+    ///
+    /// Each statement, and each commit, checks the values it wrote. A statement that leaves
+    /// two elements with one value fails with
+    /// [`ErrorKind::UniqueViolation`](crate::ErrorKind::UniqueViolation) and rolls back the
+    /// whole transaction, as any failed query does, while one that only passes through a shared
+    /// value, as a swap of two values does, succeeds.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::IndexTarget;
+    /// use rhizodb::Parameters;
+    ///
+    /// let db = Database::in_memory()?;
+    /// db.create_unique_index("person_email", IndexTarget::Label("Person"), "email")?;
+    /// db.execute("INSERT (:Person {email: 'ada@example.com'})", &Parameters::new())?;
+    /// let error = db
+    ///     .execute("INSERT (:Person {email: 'ada@example.com'})", &Parameters::new())
+    ///     .unwrap_err();
+    /// assert_eq!(error.kind(), ErrorKind::UniqueViolation);
+    /// let people = db.execute("MATCH (p:Person) RETURN count(p)", &Parameters::new())?;
+    /// assert_eq!(people.rows(), [vec![rhizodb::Value::Integer(1)]]);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
+    ///
+    /// Fails with [`ErrorKind::UniqueViolation`](crate::ErrorKind::UniqueViolation) when two
+    /// of the elements already there hold one value, and otherwise as
+    /// [`Database::create_property_index`] does. A unique index and a property index are
+    /// different definitions, so one name cannot hold both.
+    pub fn create_unique_index(
+        &self,
+        name: &str,
+        target: IndexTarget<'_>,
+        property: &str,
+    ) -> Result<(), Error> {
+        let mut tx = self.graph.write()?;
+        tx.create_unique_index(name, target, property)?;
+        Ok(tx.commit()?)
+    }
+
     /// Writes every committed transaction into the database file, moves the live data into as
     /// little of the file as it needs, and shortens the file to fit.
     ///

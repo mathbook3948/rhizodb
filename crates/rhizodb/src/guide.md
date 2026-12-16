@@ -224,6 +224,9 @@ its schema commits the indexes and its first data in one commit.
 
 - [`Database::create_property_index`] indexes one property for lookups by value. Queries never
   name it: `MATCH (p:Person {id: $id})` and `WHERE p.age >= 18` use it whenever they can.
+- [`Database::create_unique_index`] is a property index that also holds each value for at most
+  one element, so a statement that would leave two elements with one value fails with
+  [`ErrorKind::UniqueViolation`] and rolls back its transaction.
 - [`Database::create_keyword_index`] indexes the words of string properties, searched with
   `CALL db.index.keyword.queryNodes(name, text, limit)` or `queryRelationships`, ranked by BM25.
 - [`Database::create_vector_index`] indexes a list of numbers of a fixed dimension, searched with

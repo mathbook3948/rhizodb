@@ -93,6 +93,15 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - The integrity check derives every index entry from the nodes and relationships and compares it with the stored entries byte for byte.
 - An entry under an ID that more than one index holds, which the check reports as a duplicate, is judged only by whether it is there, since each of those indexes builds its own value for it.
 - A property index covers one property, and the host creates it with `Database::create_property_index`.
+- A unique index is a property index that holds each value for at most one element, and the host creates it with `Database::create_unique_index`.
+- A unique index is its own kind of index: `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
+- Two elements hold the same value in a unique index exactly when their property index keys are equal, so `=` decides it, an integer and a float of one number collide, and an element without the property or with NaN holds no value.
+- Each write transaction keeps the values it stored in its unique indexes, and the end of each statement and each commit reads every one of them back from the index and fails with `UniqueViolation` when two elements hold it.
+- So a statement may pass through a shared value, as a swap of two values does, and a value freed earlier in the statement may go to a new element.
+- A unique index violation rolls back the whole transaction, as any failed query does, so a host learns of it at the statement that caused it.
+- Creating a unique index over elements that already share a value fails with `UniqueViolation` after one ordered scan of its entries, holding no values in memory.
+- Queries look values up through a unique index as through any property index, and a pattern part uses either when both cover its property.
+- The integrity check reports two stored entries of one value in a unique index, read from the entries in key order.
 - A write transaction creates indexes of every kind too, so they commit with its other writes or roll back with them, and a failed creation rolls back the whole transaction as a failed query does.
 - A property index entry is keyed by the index ID, the key of the property value, and the element ID.
 - Two property values have the same key exactly when `=` holds between them.
