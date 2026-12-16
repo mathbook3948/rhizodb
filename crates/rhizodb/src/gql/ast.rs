@@ -131,7 +131,20 @@ pub(crate) struct YieldItem {
 pub(crate) struct Match {
     pub optional: bool,
     pub patterns: Vec<PatternPart>,
+    pub search: Option<Box<Search>>,
     pub filter: Option<Expr>,
+}
+
+/// `SEARCH variable IN (VECTOR INDEX index FOR query WHERE filter LIMIT limit) SCORE AS score`,
+/// where `filter` is `None` without `WHERE` and `score` is `None` without `SCORE AS`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Search {
+    pub variable: Name,
+    pub index: Name,
+    pub query: Expr,
+    pub filter: Option<Expr>,
+    pub limit: Expr,
+    pub score: Option<Name>,
 }
 
 /// `MERGE pattern ON CREATE SET ... ON MATCH SET ...`. Repeated `ON` actions of

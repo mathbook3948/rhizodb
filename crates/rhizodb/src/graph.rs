@@ -71,6 +71,7 @@ pub use index::IndexDetails;
 pub use index::IndexInfo;
 pub(crate) use index::IndexKind;
 pub use index::IndexTarget;
+pub(crate) use index::Ranked;
 pub(crate) use index::Target;
 pub use index::VectorMetric;
 pub(crate) use meta::LabelReader;
