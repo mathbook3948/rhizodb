@@ -4,6 +4,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Changed
+
+- A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
+
 ## 0.4.0
 
 Released on 2026-12-12.
