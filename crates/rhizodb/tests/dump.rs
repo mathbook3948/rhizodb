@@ -1,6 +1,6 @@
-//! Imports the checked-in dump of format version 1 and checks every value and index it holds,
-//! checks that exporting it again gives the same bytes, and checks that every malformed or cut
-//! dump fails with its own error kind.
+//! Imports the checked-in dump of format version 2 and checks every value and index it holds,
+//! checks that exporting it again gives the same bytes, checks that the dump of version 1 still
+//! imports, and checks that every malformed or cut dump fails with its own error kind.
 
 mod support;
 
@@ -24,7 +24,8 @@ use rhizodb::Time;
 use rhizodb::Value;
 use support::*;
 
-const FIXTURE: &str = include_str!("fixtures/dump-v1.jsonl");
+const FIXTURE: &str = include_str!("fixtures/dump-v2.jsonl");
+const VERSION_ONE: &str = include_str!("fixtures/dump-v1.jsonl");
 
 fn imported(text: &str) -> Database {
     let db = db();
@@ -74,7 +75,7 @@ fn temporal(value: Temporal) -> Value {
 }
 
 #[test]
-fn the_version_one_fixture_imports_every_value_exactly() {
+fn the_fixture_imports_every_value_exactly() {
     let db = imported(FIXTURE);
     let ada = properties(&db, 0);
     assert_eq!(ada["age"], Value::Integer(36));
@@ -195,7 +196,7 @@ fn the_version_one_fixture_imports_every_value_exactly() {
 }
 
 #[test]
-fn the_version_one_fixture_keeps_its_indexes_and_next_ids() {
+fn the_fixture_keeps_its_indexes_and_next_ids() {
     let db = imported(FIXTURE);
     assert_eq!(
         run(
@@ -230,6 +231,30 @@ fn the_version_one_fixture_keeps_its_indexes_and_next_ids() {
         ),
         [vec![Value::Integer(5), Value::Integer(3)]]
     );
+}
+
+#[test]
+fn a_dump_of_version_one_imports_and_exports_as_the_current_version() {
+    let current: String = FIXTURE
+        .lines()
+        .filter(|line| !line.contains("\"index\":\"unique\""))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        current,
+        VERSION_ONE.replacen("\"version\":1,", "\"version\":2,", 1)
+    );
+    assert_eq!(exported(&imported(VERSION_ONE)), current);
+}
+
+#[test]
+fn the_fixture_keeps_its_unique_index() {
+    let db = imported(FIXTURE);
+    assert_eq!(
+        error_kind(&db, "INSERT (:Person {age: 36.0})"),
+        ErrorKind::UniqueViolation
+    );
+    run(&db, "INSERT (:Person {age: 37})");
 }
 
 #[test]
@@ -367,7 +392,7 @@ fn a_malformed_dump_fails_as_invalid() {
 
 #[test]
 fn a_newer_version_fails_with_its_own_kind() {
-    let newer = FIXTURE.replacen("\"version\":1", "\"version\":2", 1);
+    let newer = FIXTURE.replacen("\"version\":2", "\"version\":3", 1);
     assert_eq!(import_error(&newer), ErrorKind::UnsupportedDumpVersion);
 }
 
@@ -1148,7 +1173,7 @@ fn an_import_where_no_write_is_taken_fails_as_a_write_does() {
 
 fn header_only(next_node: &str, next_relationship: &str) -> String {
     format!(
-        "{{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":1,\
+        "{{\"type\":\"header\",\"format\":\"rhizodb-dump\",\"version\":2,\
          \"next_node_id\":{next_node},\"next_relationship_id\":{next_relationship}}}\n\
          {{\"type\":\"end\",\"nodes\":0,\"relationships\":0}}\n"
     )

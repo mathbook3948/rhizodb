@@ -221,6 +221,9 @@ its schema commits the indexes and its first data in one commit.
 
 - [`Database::create_property_index`] indexes one property for lookups by value. Queries never
   name it: `MATCH (p:Person {id: $id})` and `WHERE p.age >= 18` use it whenever they can.
+- [`Database::create_unique_index`] is a property index that also holds each value for at most
+  one element, so a statement that would leave two elements with one value fails with
+  [`ErrorKind::UniqueViolation`] and rolls back its transaction.
 - [`Database::create_keyword_index`] indexes the words of string properties, searched with
   `CALL db.index.keyword.queryNodes(name, text, limit)` or `queryRelationships`, ranked by BM25.
 - [`Database::create_vector_index`] indexes a list of numbers of a fixed dimension, searched with
@@ -297,7 +300,7 @@ lines in ID order, relationship lines in ID order, and an end line that counts t
 dump fails to import.
 
 ```text
-{"type":"header","format":"rhizodb-dump","version":1,"next_node_id":2,"next_relationship_id":1}
+{"type":"header","format":"rhizodb-dump","version":2,"next_node_id":2,"next_relationship_id":1}
 {"type":"index","name":"by_name","index":"property","label":"Person","property":"name"}
 {"type":"node","id":0,"labels":["Person"],"properties":{"born":1815,"height":1.65,"name":"Ada"}}
 {"type":"node","id":1,"labels":["Person"],"properties":{"name":"Grace"}}

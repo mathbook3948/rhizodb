@@ -41,7 +41,7 @@ use self::json::Json;
 
 pub(crate) mod json;
 
-pub(crate) const VERSION: i64 = 1;
+pub(crate) const VERSION: i64 = 2;
 const FORMAT: &str = "rhizodb-dump";
 const BATCH_LINES: usize = 10_000;
 const BATCH_BYTES: usize = 16 << 20;
@@ -157,7 +157,8 @@ fn write_index<T: ReadTransaction>(
     line.push_str(match definition.kind {
         IndexKind::Keyword { .. } => "\"keyword\"",
         IndexKind::Vector { .. } => "\"vector\"",
-        IndexKind::Property { .. } => "\"property\"",
+        IndexKind::Property { unique: false, .. } => "\"property\"",
+        IndexKind::Property { unique: true, .. } => "\"unique\"",
     });
     match definition.target {
         Target::Label(label) => {
@@ -198,7 +199,7 @@ fn write_index<T: ReadTransaction>(
                 metric.name()
             );
         }
-        IndexKind::Property { property } => {
+        IndexKind::Property { property, .. } => {
             line.push_str(",\"property\":");
             json::write_string(line, &tx.token_name(*property)?);
         }
@@ -726,6 +727,11 @@ impl Import {
                 let property = fields.string("property").map_err(fail)?;
                 fields.finish().map_err(fail)?;
                 tx.create_property_index(&name, target, &property)
+            }
+            "unique" => {
+                let property = fields.string("property").map_err(fail)?;
+                fields.finish().map_err(fail)?;
+                tx.create_unique_index(&name, target, &property)
             }
             other => {
                 return Err(invalid(
