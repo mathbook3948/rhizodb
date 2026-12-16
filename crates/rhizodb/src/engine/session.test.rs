@@ -2340,7 +2340,7 @@ fn a_session_that_drops_gives_up_its_write_checkpoint_and_peers_locks() {
 // ast-grep-ignore
 // A first process that creates the side file right after another open found none holds the database file until it is ready, which that open must join rather than take for an exclusive open.
 #[test]
-fn an_open_that_finds_no_side_file_joins_the_first_process_that_creates_one_before_its_lock() {
+fn an_open_that_finds_no_side_file_joins_the_first_process_that_creates_one_before_it_does() {
     let fs = written(1);
     let first = Arc::new(std::sync::Mutex::new(None));
     let joined = within(
@@ -2357,6 +2357,30 @@ fn an_open_that_finds_no_side_file_joins_the_first_process_that_creates_one_befo
         },
     );
     assert!(first.lock().unwrap().is_some(), "the hook never ran");
+    assert_eq!(joined.unwrap(), Some(1));
+}
+
+// ast-grep-ignore
+// An open that is about to create the side file holds nothing another open could take for an exclusive open's, so an open that runs meanwhile starts the session and the first joins it.
+#[test]
+fn an_open_that_runs_while_another_is_about_to_create_the_side_file_starts_the_session() {
+    let fs = written(1);
+    let first = Arc::new(std::sync::Mutex::new(None));
+    let joined = within(
+        "an open beside one about to create the side file".to_owned(),
+        {
+            let (fs, first) = (fs.clone(), Arc::clone(&first));
+            move || {
+                let (inner, slot) = (fs.clone(), Arc::clone(&first));
+                on_creating_side(move || {
+                    *slot.lock().unwrap() = Some(writer(&inner, EngineOptions::default()));
+                });
+                writer(&fs, EngineOptions::default()).map(|second| second.session_slot())
+            }
+        },
+    );
+    let first = first.lock().unwrap().take().expect("the hook never ran");
+    assert_eq!(first.unwrap().session_slot(), Some(0));
     assert_eq!(joined.unwrap(), Some(1));
 }
 

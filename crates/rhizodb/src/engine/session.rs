@@ -273,7 +273,7 @@ thread_local! {
 
 #[cfg(test)]
 /// Runs `step` once, on this thread, right after an open of this thread finds no side file,
-/// so a test puts another process's first open between that look and the lock it takes next.
+/// so a test puts another process's first open between that look and the create that follows.
 pub(crate) fn on_missing_side(step: impl FnOnce() + 'static) {
     MISSING_SIDE.with(|hook| *hook.borrow_mut() = Some(Box::new(step)));
 }
@@ -281,6 +281,27 @@ pub(crate) fn on_missing_side(step: impl FnOnce() + 'static) {
 fn missing_side() {
     #[cfg(test)]
     if let Some(step) = MISSING_SIDE.with(|hook| hook.borrow_mut().take()) {
+        step();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static CREATING_SIDE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+/// Runs `step` once, on this thread, right before an open of this thread creates the side
+/// file, so a test puts another process's open between the moment an open decided to create
+/// the side file and the moment it does.
+pub(crate) fn on_creating_side(step: impl FnOnce() + 'static) {
+    CREATING_SIDE.with(|hook| *hook.borrow_mut() = Some(Box::new(step)));
+}
+
+fn creating_side() {
+    #[cfg(test)]
+    if let Some(step) = CREATING_SIDE.with(|hook| hook.borrow_mut().take()) {
         step();
     }
 }
@@ -304,20 +325,16 @@ fn alone(file: &impl BlockFile) -> Result<Joined, EngineError> {
 }
 
 // ast-grep-ignore
-// The creator holds the file exclusively, so a phase 1 reader keeps it out or sees the side file. A lock refused after no side file was found is looked at once more, since a first process that created the side file since holds the file until it is ready, and an exclusive open leaves none. On Windows a refused create may be a side file still being removed, which keeps its name until its last handle closes, so a refusal counts as the directory's only once a create without that name was refused twice, since a removal may end between the create and the look.
+// No open holds the database file while it creates the side file, so an open that finds no side file never meets a lock that a creator holds before its side file exists, and the only opens that hold the file with no side file beside it are those outside any session, which the first process's lock in join tells apart. On Windows a refused create may be a side file still being removed, which keeps its name until its last handle closes, so a refusal counts as the directory's only once a create without that name was refused twice, since a removal may end between the create and the look.
 fn open_or_create<F: FileSystem>(
     fs: &F,
     name: &str,
     file: &F::File,
 ) -> Result<Result<Box<dyn SideFile>, Joined>, EngineError> {
-    let mut refused = false;
     let mut create_refused = false;
     for _ in 0..OPEN_TRIES {
         match fs.open_side(name) {
             Ok(side) => return Ok(Ok(side)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound && refused => {
-                return Ok(Err(Joined::Alone { recheck: true }));
-            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => missing_side(),
             Err(error) if error.kind() == io::ErrorKind::ReadOnlyFilesystem => {
                 return alone_unless_held(file);
@@ -343,26 +360,17 @@ fn open_or_create<F: FileSystem>(
             }
             Err(error) => return Err(error.into()),
         }
-        match file.lock() {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                refused = true;
-                continue;
-            }
-            Err(error) => return Err(error.into()),
-        }
-        let created = fs.create_side(name);
-        if matches!(&created, Err(error) if error.kind() == io::ErrorKind::Unsupported) {
-            match fs.remove_side(name) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
-                _ => {}
-            }
-        }
-        file.unlock()?;
-        match created {
+        creating_side();
+        match fs.create_side(name) {
             Ok(side) => return Ok(Ok(side)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                match fs.remove_side(name) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(error.into());
+                    }
+                    _ => {}
+                }
                 return alone_unless_held(file);
             }
             Err(error)
@@ -387,11 +395,14 @@ fn open_or_create<F: FileSystem>(
     ))
 }
 
-/// Opens the side file of the database file `name`, creating it under `file`'s exclusive lock
-/// when there is none, and elects this open the session's first process or joins the session.
+/// Opens the side file of the database file `name`, creating it when there is none, and elects
+/// this open the session's first process or joins the session.
 ///
 /// The first process holds `file` exclusively and the session's gate until
-/// [`Elected::finish`], so no other open reads the file or joins while it gets ready.
+/// [`Elected::finish`], so no other open reads the file or joins while it gets ready. A first
+/// process that finds `file` held removes the side file and opens alone as with
+/// `Alone { recheck: true }`, since every process of a session holds the gate or a side file
+/// the path names while it holds `file`, so the holder is an open outside any session.
 pub(crate) fn join<F: FileSystem>(
     fs: &F,
     name: &str,
@@ -415,6 +426,9 @@ pub(crate) fn join<F: FileSystem>(
                 side.unlock(SideLock::Session)?;
                 side.unlock(SideLock::Gate)?;
                 removed?;
+                if error.kind() == io::ErrorKind::WouldBlock {
+                    return Ok(Joined::Alone { recheck: true });
+                }
                 return Err(error.into());
             }
         } else {

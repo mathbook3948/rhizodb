@@ -1977,6 +1977,27 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn ranked_elements_come_in_the_order_of_a_full_sort(
+        scores in prop::collection::vec(prop_oneof![Just(f64::NAN), -3.0f64..3.0, Just(1.0)], 0..60),
+    ) {
+        let scored: Vec<(u64, f64)> = scores
+            .iter()
+            .enumerate()
+            .map(|(id, score)| ((id as u64 * 7) % 61, *score))
+            .collect();
+        let mut sorted = scored.clone();
+        sorted.sort_by(ranking);
+        let ranked: Vec<(u64, f64)> = Ranked::new(scored).collect();
+        prop_assert_eq!(ranked.len(), sorted.len());
+        for (got, want) in ranked.iter().zip(&sorted) {
+            prop_assert_eq!(got.0, want.0);
+            prop_assert_eq!(got.1.to_bits(), want.1.to_bits());
+        }
+    }
+}
+
 fn searched_graph(count: usize) -> Graph<TestStorage> {
     let graph = Graph::open(test_engine::in_memory()).unwrap();
     let mut write = graph.write().unwrap();

@@ -98,6 +98,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A label scan walks the node meta chunks in group order and yields node IDs in ascending order.
 - There is no table from label to node ID.
 - A write transaction edits node meta in memory and writes it once, at commit.
+- A commit leaves each group's node meta as it stored it, chunk and deltas, in memory for the next writer of this process, up to a fixed budget of bytes, so a run of small writes to one group reads the group from storage once rather than in every transaction.
+- A writer takes the node meta a commit left only while no write outside this process's commits changed the graph since, as for the delta counts of property columns.
 - A write transaction decodes all slots of a group only when it rewrites the group's chunk or a read needs every slot.
 - A commit that changes a few slots of a group with a stored chunk writes one small delta per changed slot beside the chunk instead of rewriting it.
 - A delta holds its slot's state in the chunk and its state now, so a count applies it without reading the chunk's slots.

@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use crate::storage::ReadTransaction;
@@ -269,7 +270,7 @@ impl<T: Copy + Default + Into<f64>> Batch<T> {
         metric: VectorMetric,
         query: &[f64],
         query_norm: f64,
-        scored: &mut Best,
+        scored: &mut impl Scores,
     ) {
         if self.len == 0 {
             return;
@@ -997,23 +998,23 @@ fn ranking(left: &(u64, f64), right: &(u64, f64)) -> Ordering {
         .then_with(|| left.0.cmp(&right.0))
 }
 
+trait Scores {
+    fn offer(&mut self, scored: (u64, f64));
+}
+
+impl Scores for Vec<(u64, f64)> {
+    fn offer(&mut self, scored: (u64, f64)) {
+        self.push(scored);
+    }
+}
+
 struct Best {
     limit: usize,
     held: Vec<(u64, f64)>,
     floor: Option<(u64, f64)>,
 }
 
-impl Best {
-    const LEAST_ROOM: usize = 64;
-
-    fn new(limit: usize) -> Self {
-        Self {
-            limit,
-            held: Vec::new(),
-            floor: None,
-        }
-    }
-
+impl Scores for Best {
     fn offer(&mut self, scored: (u64, f64)) {
         if self.limit == 0
             || self.floor.is_some_and(|floor| {
@@ -1028,6 +1029,18 @@ impl Best {
             self.floor = self.held.last().copied();
         }
     }
+}
+
+impl Best {
+    const LEAST_ROOM: usize = 64;
+
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            held: Vec::new(),
+            floor: None,
+        }
+    }
 
     fn keep_best(&mut self) {
         if self.limit < self.held.len() {
@@ -1040,6 +1053,47 @@ impl Best {
         self.keep_best();
         self.held.sort_unstable_by(ranking);
         self.held
+    }
+}
+
+/// Scored elements read best first, in the order of [`ranking`]. Building it costs about one
+/// comparison per element, and reading each element about two per level of the heap, so a
+/// search that reads few of many elements does not sort the rest.
+pub(crate) struct Ranked(BinaryHeap<Ranking>);
+
+struct Ranking((u64, f64));
+
+impl Ord for Ranking {
+    fn cmp(&self, other: &Self) -> Ordering {
+        ranking(&other.0, &self.0)
+    }
+}
+
+impl PartialOrd for Ranking {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranking {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Ranking {}
+
+impl Ranked {
+    pub(crate) fn new(scored: Vec<(u64, f64)>) -> Self {
+        Self(scored.into_iter().map(Ranking).collect())
+    }
+}
+
+impl Iterator for Ranked {
+    type Item = (u64, f64);
+
+    fn next(&mut self) -> Option<(u64, f64)> {
+        self.0.pop().map(|Ranking(scored)| scored)
     }
 }
 
@@ -1401,6 +1455,31 @@ impl<T: ReadTransaction> GraphTx<T> {
         query: &[f64],
         limit: usize,
     ) -> Result<Vec<(u64, f64)>, GraphError> {
+        let mut best = Best::new(limit);
+        self.score_vectors(name, element, query, &mut best)?;
+        Ok(best.into_sorted())
+    }
+
+    /// Every element of kind `element` in the vector index `name`, with the score of its vector
+    /// against `query`, in no particular order.
+    pub(crate) fn vector_scores(
+        &self,
+        name: &str,
+        element: ElementKind,
+        query: &[f64],
+    ) -> Result<Vec<(u64, f64)>, GraphError> {
+        let mut scored = Vec::new();
+        self.score_vectors(name, element, query, &mut scored)?;
+        Ok(scored)
+    }
+
+    fn score_vectors(
+        &self,
+        name: &str,
+        element: ElementKind,
+        query: &[f64],
+        scored: &mut impl Scores,
+    ) -> Result<(), GraphError> {
         let (id, VectorFields { dimension, metric }) = self.searched_index(name, element)?;
         if usize::try_from(dimension).ok() != Some(query.len()) {
             return Err(GraphError::InvalidQueryVector(format!(
@@ -1420,7 +1499,6 @@ impl<T: ReadTransaction> GraphTx<T> {
             ));
         }
         let query_norm = norm(query);
-        let mut scored = Best::new(limit);
         let mut singles = Batch::<f32>::new(query.len());
         let mut doubles = Batch::<f64>::new(query.len());
         self.transaction.visit_prefix(
@@ -1431,21 +1509,21 @@ impl<T: ReadTransaction> GraphTx<T> {
                 match stored_vector(value, query.len())? {
                     StoredVector::Single(numbers) => {
                         if singles.push(id, numbers, f32::from_be_bytes) {
-                            singles.score_into(metric, query, query_norm, &mut scored);
+                            singles.score_into(metric, query, query_norm, scored);
                         }
                     }
                     StoredVector::Double(numbers) => {
                         if doubles.push(id, numbers, f64::from_be_bytes) {
-                            doubles.score_into(metric, query, query_norm, &mut scored);
+                            doubles.score_into(metric, query, query_norm, scored);
                         }
                     }
                 }
                 Ok(())
             },
         )?;
-        singles.score_into(metric, query, query_norm, &mut scored);
-        doubles.score_into(metric, query, query_norm, &mut scored);
-        Ok(scored.into_sorted())
+        singles.score_into(metric, query, query_norm, scored);
+        doubles.score_into(metric, query, query_norm, scored);
+        Ok(())
     }
 
     /// The ID of a property index, unique or not, over `property` of the elements `target`
