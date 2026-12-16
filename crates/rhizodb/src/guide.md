@@ -68,6 +68,23 @@ a `Vec` or slice, a map, or a temporal value, and a result's values read back wi
 [`Value::as_str`], [`Value::as_i64`], and the other `as_` methods, by row and column name with
 [`QueryResult::get`], or as one value with [`QueryResult::single`].
 
+To read a large result without holding it whole, prepare the query in a [`ReadTransaction`] with
+[`ReadTransaction::prepare`] and read its rows one at a time from [`Statement::rows`], which
+stops reading whenever the host stops asking.
+
+```
+use rhizodb::Database;
+use rhizodb::Parameters;
+
+let db = Database::in_memory()?;
+db.execute("UNWIND range(1, 3) AS n INSERT (:Item {n: n})", &Parameters::new())?;
+let tx = db.begin_read()?;
+let mut statement = tx.prepare("MATCH (i:Item) RETURN i.n ORDER BY i.n", &Parameters::new())?;
+let first = statement.rows().next().transpose()?;
+assert_eq!(first.and_then(|row| row[0].as_i64()), Some(1));
+# Ok::<(), rhizodb::Error>(())
+```
+
 Node and relationship IDs, [`NodeId`] and [`RelationshipId`], only grow and are never reused
 after a delete, so a host may keep them as references. `id(n)` reads an ID in a query, and
 `MATCH (n) WHERE id(n) = $id` reads one node by ID without a scan, with the ID passed as is.

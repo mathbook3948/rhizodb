@@ -56,6 +56,18 @@ fn none() -> Parameters {
     Parameters::new()
 }
 
+fn one_at_a_time(db: &Database, text: &str) -> Outcome {
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx.prepare(text, &none()).map_err(|error| error.kind())?;
+    statement
+        .rows()
+        .map(|row| {
+            row.map(|row| format!("{row:?}"))
+                .map_err(|error| error.kind())
+        })
+        .collect()
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -231,6 +243,11 @@ fn streamed_queries_match_clauses_applied_in_turn() {
                 panic!("{text} does not bind: {in_turn:?}");
             }
             assert_eq!(streamed, in_turn, "{text}\n{writes:#?}");
+            assert_eq!(
+                one_at_a_time(&serial, &text),
+                in_turn,
+                "{text} one row at a time\n{writes:#?}"
+            );
             match &in_turn {
                 Ok(_) => found += 1,
                 Err(_) => failed += 1,
@@ -321,6 +338,24 @@ fn a_limit_stops_the_match_once_it_has_its_rows() {
             "{text} produced {read} matches, more than {most}"
         );
         assert!(all > 100, "{text} produced only {all} matches in turn");
+    }
+}
+
+#[test]
+fn a_statement_reads_only_the_matches_of_the_rows_it_gives() {
+    let db = chain(500);
+    let tx = db.begin_read().unwrap();
+    for text in [
+        "MATCH (a)-[:R]->(b) RETURN a.k, b.k",
+        "MATCH (a:N) RETURN a.k",
+        "MATCH (a:N) MATCH (a)-[:R]->(b)-[:R]->(c) RETURN c.k",
+    ] {
+        let mut statement = tx.prepare(text, &none()).unwrap();
+        let before = PRODUCED.with(Cell::get);
+        let rows = statement.rows().take(5).map(Result::unwrap).count();
+        let read = PRODUCED.with(Cell::get) - before;
+        assert_eq!(rows, 5, "{text}");
+        assert!(read <= 15, "{text} read {read} matches for 5 rows");
     }
 }
 

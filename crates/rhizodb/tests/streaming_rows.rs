@@ -1,0 +1,210 @@
+//! Reading the rows of a query one at a time through a prepared statement: the rows and errors
+//! are those `execute` gives, the run holds no more than its clauses need, and it stops as a
+//! running query does.
+
+use rhizodb::Database;
+use rhizodb::ErrorKind;
+use rhizodb::OpenOptions;
+use rhizodb::Parameters;
+use rhizodb::Value;
+
+fn people(db: &Database) {
+    db.execute(
+        "INSERT (a:Person {name: 'Ada', age: 36}), (b:Person {name: 'Bo', age: 29}), \
+         (c:Person {name: 'Cy', age: 36}), (d:Person {name: 'Di'}), (s:City {name: 'Seoul'}), \
+         (a)-[:KNOWS {since: 2001}]->(b), (a)-[:KNOWS {since: 2010}]->(c), \
+         (b)-[:KNOWS {since: 2005}]->(c), (c)-[:KNOWS]->(a), (a)-[:LIVES_IN]->(s)",
+        &Parameters::new(),
+    )
+    .unwrap();
+}
+
+fn streamed(db: &Database, query: &str) -> Result<Vec<Vec<Value>>, ErrorKind> {
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx
+        .prepare(query, &Parameters::new())
+        .map_err(|error| error.kind())?;
+    statement
+        .rows()
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.kind())
+}
+
+fn executed(db: &Database, query: &str) -> Result<Vec<Vec<Value>>, ErrorKind> {
+    db.execute(query, &Parameters::new())
+        .map(|result| result.into_rows())
+        .map_err(|error| error.kind())
+}
+
+#[test]
+fn rows_read_one_at_a_time_are_the_rows_execute_returns() {
+    let db = Database::in_memory().unwrap();
+    people(&db);
+    let queries = [
+        "MATCH (p:Person) RETURN p.name ORDER BY p.name",
+        "MATCH (p:Person) RETURN p",
+        "MATCH (p:Person)-[k:KNOWS]->(q) RETURN p.name, q.name, k.since",
+        "MATCH path = (:Person)-[:KNOWS]->(:Person)-[:KNOWS]->(:Person) RETURN path",
+        "MATCH (p:Person) WHERE p.age > 30 RETURN p.name, p.name AS again, p.age",
+        "MATCH (p:Person) RETURN p.name LIMIT 2",
+        "MATCH (p:Person) RETURN p.name SKIP 1 LIMIT 2",
+        "MATCH (p:Person) RETURN DISTINCT p.age",
+        "MATCH (p:Person) OPTIONAL MATCH (p)-[:KNOWS]->(q) RETURN p.name, q.name",
+        "MATCH (p:Person) RETURN p.age, count(*) AS n ORDER BY n DESC, p.age",
+        "MATCH (p:Person) WITH p ORDER BY p.name LIMIT 2 MATCH (p)-[:KNOWS]->(q) RETURN p.name, q.name",
+        "MATCH (p:Person) WITH p.age AS age, collect(p.name) AS names UNWIND names AS name RETURN age, name",
+        "UNWIND range(1, 5) AS x RETURN x, x * x",
+        "UNWIND [1, 2] AS x CALL { MATCH (p:Person) RETURN count(p) AS c } RETURN x, c",
+        "MATCH (p:Person) CALL { WITH p MATCH (p)-[:KNOWS]->(q) RETURN q.name AS qn } RETURN p.name, qn",
+        "MATCH (p:Person) RETURN p.name UNION ALL MATCH (c:City) RETURN c.name",
+        "MATCH (p:Person) RETURN p.age AS a UNION MATCH (p:Person) RETURN p.age AS a",
+        "MATCH (p:Person) RETURN p.age AS a EXCEPT RETURN 36 AS a",
+        "MATCH (p:Person) RETURN p.name AS n INTERSECT ALL MATCH (p:Person) RETURN p.name AS n",
+        "MATCH (x:Missing) RETURN x.name AS n OTHERWISE MATCH (c:City) RETURN c.name AS n",
+        "MATCH (x:Missing) RETURN x",
+        "RETURN 1 AS one, 'a' AS letter",
+    ];
+    for query in queries {
+        assert_eq!(streamed(&db, query), executed(&db, query), "{query}");
+    }
+}
+
+#[test]
+fn a_failing_row_comes_after_the_rows_before_it() {
+    let db = Database::in_memory().unwrap();
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx
+        .prepare(
+            "UNWIND [4, 2, 0, 1] AS x RETURN 8 / x AS y",
+            &Parameters::new(),
+        )
+        .unwrap();
+    let mut rows = statement.rows();
+    assert_eq!(rows.next().unwrap().unwrap(), [Value::Integer(2)]);
+    assert_eq!(rows.next().unwrap().unwrap(), [Value::Integer(4)]);
+    assert_eq!(
+        rows.next().unwrap().unwrap_err().kind(),
+        ErrorKind::DivisionByZero
+    );
+    assert!(rows.next().is_none());
+}
+
+#[test]
+fn an_error_is_the_one_execute_raises_even_after_rows_were_given() {
+    let db = Database::in_memory().unwrap();
+    let query = "UNWIND [1, 2, 0] AS x WITH x, 10 / x AS y \
+                 RETURN CASE WHEN x = 2 THEN 9223372036854775807 + y ELSE y END AS z";
+    assert_eq!(executed(&db, query), Err(ErrorKind::DivisionByZero));
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx.prepare(query, &Parameters::new()).unwrap();
+    let mut rows = statement.rows();
+    assert_eq!(rows.next().unwrap().unwrap(), [Value::Integer(10)]);
+    assert_eq!(
+        rows.next().unwrap().unwrap_err().kind(),
+        ErrorKind::DivisionByZero
+    );
+    assert!(rows.next().is_none());
+}
+
+#[test]
+fn a_result_larger_than_the_query_may_hold_streams_whole() {
+    let db = OpenOptions::new()
+        .max_query_bytes(256 << 10)
+        .in_memory()
+        .unwrap();
+    for first in (1..=4000).step_by(500) {
+        db.execute(
+            "UNWIND range($first, $first + 499) AS n \
+             INSERT (:Item {n: n, text: 'some words ' || toString(n)})",
+            &Parameters::new().with("first", first),
+        )
+        .unwrap();
+    }
+    let query = "MATCH (i:Item) RETURN i.n, i.text";
+    assert_eq!(executed(&db, query), Err(ErrorKind::QueryMemoryExceeded));
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx.prepare(query, &Parameters::new()).unwrap();
+    let mut count = 0;
+    for row in statement.rows() {
+        row.unwrap();
+        count += 1;
+    }
+    assert_eq!(count, 4000);
+}
+
+#[test]
+fn each_run_starts_from_the_first_row_and_sees_the_snapshot() {
+    let db = Database::in_memory().unwrap();
+    people(&db);
+    let tx = db.begin_read().unwrap();
+    db.execute("INSERT (:Person {name: 'Late'})", &Parameters::new())
+        .unwrap();
+    let mut statement = tx
+        .prepare(
+            "MATCH (p:Person) RETURN p.name AS name ORDER BY name",
+            &Parameters::new(),
+        )
+        .unwrap();
+    assert_eq!(statement.columns(), ["name"]);
+    let first: Vec<_> = statement.rows().take(1).map(Result::unwrap).collect();
+    let all: Vec<_> = statement.rows().map(Result::unwrap).collect();
+    assert_eq!(first, [vec![Value::from("Ada")]]);
+    assert_eq!(all.len(), 4);
+    assert_eq!(all[0], first[0]);
+}
+
+#[test]
+fn parameters_bind_when_the_statement_is_prepared() {
+    let db = Database::in_memory().unwrap();
+    people(&db);
+    let tx = db.begin_read().unwrap();
+    let parameters = Parameters::new().with("age", 36);
+    let mut statement = tx
+        .prepare(
+            "MATCH (p:Person {age: $age}) RETURN p.name AS name ORDER BY name",
+            &parameters,
+        )
+        .unwrap();
+    let rows = statement.rows();
+    let name = rows.column_index("name").unwrap();
+    let names: Vec<Value> = rows.map(|row| row.unwrap().swap_remove(name)).collect();
+    assert_eq!(names, [Value::from("Ada"), Value::from("Cy")]);
+}
+
+#[test]
+fn a_query_that_cannot_run_fails_when_it_is_prepared() {
+    let db = Database::in_memory().unwrap();
+    let tx = db.begin_read().unwrap();
+    let kind =
+        |query: &str, parameters: &Parameters| tx.prepare(query, parameters).unwrap_err().kind();
+    assert_eq!(
+        kind("INSERT (:Node)", &Parameters::new()),
+        ErrorKind::ReadOnlyTransaction
+    );
+    assert!(matches!(
+        kind("MATCH (n RETURN n", &Parameters::new()),
+        ErrorKind::Syntax(_)
+    ));
+    assert_eq!(
+        kind("RETURN $missing", &Parameters::new()),
+        executed(&db, "RETURN $missing").unwrap_err()
+    );
+}
+
+#[test]
+fn an_interrupt_stops_a_run_that_is_being_read() {
+    let db = Database::in_memory().unwrap();
+    let tx = db.begin_read().unwrap();
+    let mut statement = tx
+        .prepare("UNWIND range(1, 1000000) AS x RETURN x", &Parameters::new())
+        .unwrap();
+    let mut rows = statement.rows();
+    assert_eq!(rows.next().unwrap().unwrap(), [Value::Integer(1)]);
+    db.interrupt();
+    let error = rows.find_map(Result::err).unwrap();
+    assert_eq!(error.kind(), ErrorKind::QueryInterrupted);
+    assert!(rows.next().is_none());
+    drop(rows);
+    let mut again = statement.rows();
+    assert_eq!(again.next().unwrap().unwrap(), [Value::Integer(1)]);
+}

@@ -131,7 +131,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 Some(Found::One(None) | Found::Done) => return Ok(()),
             };
             filter.set(filtered);
-            matches.each(&mut each)
+            matches.each(self, &mut each)
         });
         match ran {
             Ok(()) => Ok(Ok(outputs)),

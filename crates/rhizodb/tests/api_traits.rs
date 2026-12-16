@@ -34,8 +34,10 @@ use rhizodb::Relationship;
 use rhizodb::RelationshipId;
 use rhizodb::ReplicationFailure;
 use rhizodb::Role;
+use rhizodb::Rows;
 use rhizodb::Snapshot;
 use rhizodb::SnapshotReader;
+use rhizodb::Statement;
 use rhizodb::SyntaxErrorKind;
 use rhizodb::Temporal;
 use rhizodb::Time;
@@ -44,6 +46,10 @@ use rhizodb::ValueType;
 use rhizodb::VectorMetric;
 
 fn shared<T: Send + Sync + Debug>() {}
+
+fn sent<T: Send + Debug>() {}
+
+fn debug<T: Debug>() {}
 
 fn error<T: StdError + Send + Sync + 'static>() {}
 
@@ -86,6 +92,12 @@ fn values_and_handles_move_and_share_across_threads() {
     shared::<ErrorKind>();
     shared::<SyntaxErrorKind>();
     shared::<ReadTransaction<'static>>();
+}
+
+#[test]
+fn a_statement_moves_across_threads_and_its_rows_stay_on_one() {
+    sent::<Statement<'static>>();
+    debug::<Rows<'static>>();
 }
 
 #[test]

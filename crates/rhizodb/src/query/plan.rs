@@ -25,8 +25,8 @@ pub(crate) type Slot = usize;
 /// A bound query: read-only plans can only hold read clauses, so they run on a read transaction.
 #[derive(Clone, Debug)]
 pub(crate) enum Plan {
-    ReadOnly(Program<ReadClause>),
-    Updating(Program<Clause>),
+    ReadOnly(Arc<Program<ReadClause>>),
+    Updating(Arc<Program<Clause>>),
 }
 
 impl Plan {

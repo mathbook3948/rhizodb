@@ -12,6 +12,7 @@ use crate::query;
 use crate::query::Statements;
 use crate::result::Parameters;
 use crate::result::QueryResult;
+use crate::statement::Statement;
 use crate::storage::Storage;
 use crate::temporal;
 use crate::temporal::DateTime;
@@ -66,6 +67,18 @@ impl<'db> ReadTransaction<'db> {
     /// stops it.
     pub fn execute(&self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
         query::execute_read(&self.tx, &self.began, self.statements, query, parameters)
+    }
+
+    /// Parses and binds one GQL query with its parameters, to read its rows one at a time with
+    /// [`Statement::rows`] instead of all at once.
+    ///
+    /// Fails as [`ReadTransaction::execute`] fails before it reads data: with the kind that
+    /// names what is wrong with the query text or its parameters, and with
+    /// [`ErrorKind::ReadOnlyTransaction`](crate::ErrorKind::ReadOnlyTransaction) for a query that
+    /// updates the graph.
+    pub fn prepare(&self, query: &str, parameters: &Parameters) -> Result<Statement<'_>, Error> {
+        query::prepare_read(&self.tx, &self.began, self.statements, query, parameters)
+            .map(Statement::new)
     }
 }
 
