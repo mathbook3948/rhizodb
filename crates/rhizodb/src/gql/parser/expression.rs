@@ -574,7 +574,7 @@ impl Parser {
         let body = if self.at_clause_start() {
             Subquery::Query(self.inner_query()?)
         } else {
-            let patterns = self.pattern_parts()?;
+            let patterns = self.matched_pattern_parts()?;
             let filter = if self.eat_keyword("WHERE") {
                 Some(self.predicate()?)
             } else {

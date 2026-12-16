@@ -107,6 +107,13 @@ GQL is the reference language, but the only public conformance suite is the open
 - Every stored relationship is directed, so `~` matches no relationship, and `<~` and `~>` match what `<-` and `->` match.
 - A variable-length `~` edge still matches a path of zero hops.
 - `<~>` and `<~[]~>` are syntax errors.
+- `ANY SHORTEST` and `ALL SHORTEST` at the head of a pattern part keep, between each start and end node, one of its shortest matches or all of them, and Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean the same.
+- A selector applies only to a part of one variable-length relationship between two nodes whose lower bound is 0 or 1, and other selectors, path modes, and longer parts are reported as unsupported.
+- A selector may head a pattern part of `MATCH` or of a pattern subquery such as `EXISTS { ... }`, but not one that creates.
+- A selector picks among the matches its pattern part allows, so the part's labels, property maps, and length bounds, and the relationships the other parts of the `MATCH` take, apply before it picks, and the `WHERE` of the `MATCH` filters what it picked, as in GQL.
+- A selected part never matches a walk of one or more relationships that ends where it began, so a node's shortest match to itself is the empty walk when the lower bound is 0, and there is none otherwise.
+- Which of several equally short matches `ANY SHORTEST` keeps is left unspecified.
+- The nodes the search of a selected part reaches count toward the bytes a query may hold.
 - A pattern that creates rejects the edge forms with `~` as missing a direction, and `INSERT` also rejects `-` and `<->`.
 - A label test on a relationship treats its type as its only label, so `r:T` is true when the type is `T`.
 - Label expressions take `|`, `&`, `!`, `%`, and parentheses, with `|` binding weakest and `!` tightest.

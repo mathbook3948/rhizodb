@@ -90,6 +90,12 @@ Node and relationship IDs, [`NodeId`] and [`RelationshipId`], only grow and are 
 after a delete, so a host may keep them as references. `id(n)` reads an ID in a query, and
 `MATCH (n) WHERE id(n) = $id` reads one node by ID without a scan, with the ID passed as is.
 
+`MATCH p = ANY SHORTEST (a)-[:KNOWS*]-(b)` keeps one shortest path between each two nodes the
+pattern matches, and `ALL SHORTEST` keeps every path of that length, by a breadth-first search
+from each start. Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean the same. A
+`WHERE` after the pattern filters the paths the selector kept, so a condition the path must meet
+on the way belongs in the pattern, such as a property map on the relationship.
+
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
 values of [`Temporal`], and lists of those. Setting a property to null removes it, and maps,
 nodes, relationships, and paths cannot be stored.

@@ -10,6 +10,7 @@ use crate::gql::ast::PatternPart;
 use crate::gql::ast::PatternStep;
 use crate::gql::ast::Properties;
 use crate::gql::ast::RelationshipPattern;
+use crate::gql::ast::Selector;
 use crate::gql::error::SyntaxError;
 use crate::gql::error::SyntaxErrorKind;
 use crate::gql::lexer::Punct;
@@ -20,7 +21,16 @@ impl Parser {
         self.comma_separated(Self::pattern_part)
     }
 
+    /// Pattern parts that a match reads, which may each select the shortest of their matches.
+    pub(super) fn matched_pattern_parts(&mut self) -> ParseResult<Vec<PatternPart>> {
+        self.comma_separated(|parser| parser.part(true))
+    }
+
     pub(super) fn pattern_part(&mut self) -> ParseResult<PatternPart> {
+        self.part(false)
+    }
+
+    fn part(&mut self, selects: bool) -> ParseResult<PatternPart> {
         let path_variable = if self.at_word() && self.punct_at(1, Punct::Eq) {
             let name = self.name()?;
             self.pos += 1;
@@ -28,14 +38,57 @@ impl Parser {
         } else {
             None
         };
-        if self.at_word() && self.punct_at(1, Punct::LParen) {
+        let at = self.offset();
+        let selector = self.selector();
+        let element = match selector {
+            Some(_) if !selects => {
+                return Err(SyntaxError::new(at, SyntaxErrorKind::UnexpectedToken));
+            }
+            Some((_, wrapped)) => self.selected_element(wrapped)?,
+            None if self.at_keyword("SHORTEST")
+                || self.at_word() && self.punct_at(1, Punct::LParen) =>
+            {
+                return Err(self.unsupported());
+            }
+            None => self.pattern_element()?,
+        };
+        let selector = selector.map(|(selector, _)| selector);
+        if selector.is_some() && !selects_shortest(&element) {
+            return Err(SyntaxError::new(at, SyntaxErrorKind::UnsupportedFeature));
+        }
+        Ok(PatternPart {
+            path_variable,
+            selector,
+            element,
+        })
+    }
+
+    fn selector(&mut self) -> Option<(Selector, bool)> {
+        let (selector, length, wrapped) =
+            if self.keyword_at(1, "SHORTEST") && self.at_keyword("ANY") {
+                (Selector::AnyShortest, 2, false)
+            } else if self.keyword_at(1, "SHORTEST") && self.at_keyword("ALL") {
+                (Selector::AllShortest, 2, false)
+            } else if self.at_keyword("shortestPath") && self.punct_at(1, Punct::LParen) {
+                (Selector::AnyShortest, 2, true)
+            } else if self.at_keyword("allShortestPaths") && self.punct_at(1, Punct::LParen) {
+                (Selector::AllShortest, 2, true)
+            } else {
+                return None;
+            };
+        self.pos += length;
+        Some((selector, wrapped))
+    }
+
+    fn selected_element(&mut self, wrapped: bool) -> ParseResult<PatternElement> {
+        if self.at_word() {
             return Err(self.unsupported());
         }
         let element = self.pattern_element()?;
-        Ok(PatternPart {
-            path_variable,
-            element,
-        })
+        if wrapped {
+            self.expect_punct(Punct::RParen)?;
+        }
+        Ok(element)
     }
 
     pub(super) fn pattern_element(&mut self) -> ParseResult<PatternElement> {
@@ -216,3 +269,13 @@ impl Parser {
 #[cfg(test)]
 #[path = "pattern.test.rs"]
 mod tests;
+
+fn selects_shortest(element: &PatternElement) -> bool {
+    match element.steps.as_slice() {
+        [step] => step
+            .relationship
+            .length
+            .is_some_and(|length| length.min.is_none_or(|min| min <= 1)),
+        _ => false,
+    }
+}

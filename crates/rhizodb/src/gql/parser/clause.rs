@@ -157,7 +157,7 @@ impl Parser {
     fn match_clause(&mut self) -> ParseResult<Clause> {
         let optional = self.eat_keyword("OPTIONAL");
         self.expect_keyword("MATCH")?;
-        let patterns = self.pattern_parts()?;
+        let patterns = self.matched_pattern_parts()?;
         let search = if self.eat_keyword("SEARCH") {
             Some(Box::new(self.search()?))
         } else {

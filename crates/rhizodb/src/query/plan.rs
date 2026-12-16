@@ -6,6 +6,7 @@ use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::Quantifier;
+use crate::gql::ast::Selector;
 use crate::gql::ast::SortDirection;
 use crate::gql::ast::TypeExpr;
 use crate::gql::ast::UnionKind;
@@ -224,6 +225,9 @@ pub(crate) struct MergeClause {
 #[derive(Clone, Debug)]
 pub(crate) struct PatternPart {
     pub(crate) path: Option<Slot>,
+    /// Set when the part keeps only the shortest of its matches between each two end nodes, in
+    /// which case it has one step, of a variable-length relationship.
+    pub(crate) selector: Option<Selector>,
     pub(crate) start: NodePattern,
     pub(crate) steps: Vec<Step>,
     pub(crate) left: usize,
