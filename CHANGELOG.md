@@ -17,6 +17,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `QueryResult::column_index`, `get`, `single`, and `into_rows`, and `IntoIterator` for `QueryResult` and `&QueryResult`, read a value by column name rather than position, the one value of a result such as a `count(*)`, and the rows without copying them.
 - `Snapshot::reader` returns a `SnapshotReader`, which implements `Read` and `Seek`, so a host copies a snapshot with `std::io::copy` or installs it with `Database::install_snapshot(path, snapshot.reader())` instead of looping over `Snapshot::read_at`.
 
+### Changed
+
+- A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
+
 ### Fixed
 
 - Processes that open one existing database file at once with `OpenOptions::multi_process` all join its session. Before, an open that looked for the `-shm` file while another open held the database file just before it created that `-shm` file took the holder for an exclusive open and failed with `ErrorKind::DatabaseAlreadyOpen`, which Windows hit most. An open now creates the `-shm` file without holding the database file, so only opens outside any session hold the file with no `-shm` file beside it.

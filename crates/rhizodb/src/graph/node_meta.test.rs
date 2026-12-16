@@ -850,6 +850,41 @@ fn one_node_commits_to_a_stored_group_keep_deltas_up_to_the_limit_then_rewrite_t
 }
 
 #[test]
+fn writes_after_a_commit_edit_its_node_meta_without_reading_the_group_again() {
+    let fs = SimFs::new();
+    let graph = open(&fs);
+    let mut model = Model::default();
+    let rounds = 3 * meta::MAX_DELTAS;
+    let ((), reads) = tests::counted(|| {
+        for round in 0..rounds {
+            let mut write = graph.write().unwrap();
+            create(&mut write, &mut model, labels_of(1), None);
+            if round % 2 == 1 {
+                apply(&mut write, &mut model, &Op::AddLabel(round - 1, 2)).unwrap();
+            }
+            write.commit().unwrap();
+        }
+    });
+    assert_eq!(reads.writer_meta_loads, 1);
+    check(&graph.read().unwrap(), &model).unwrap();
+    drop(graph);
+    let graph = open(&fs);
+    check(&graph.read().unwrap(), &model).unwrap();
+    let ((), reads) = tests::counted(|| {
+        for _ in 0..2 {
+            let mut write = graph.write().unwrap();
+            create(&mut write, &mut model, labels_of(1), None);
+            write.commit().unwrap();
+        }
+    });
+    assert_eq!(
+        reads.writer_meta_loads, 1,
+        "a reopened graph reads each group once"
+    );
+    check(&graph.read().unwrap(), &model).unwrap();
+}
+
+#[test]
 fn a_label_set_a_group_starts_and_stops_naming_in_its_deltas_is_counted_both_ways() {
     let db = crate::Database::in_memory().unwrap();
     let none = crate::Parameters::new();
