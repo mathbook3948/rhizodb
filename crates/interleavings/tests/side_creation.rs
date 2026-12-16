@@ -123,7 +123,10 @@ fn files() -> Arc<Files> {
     })
 }
 
-/// Three processes open the database file at once, and every one must join the session.
+/// Three processes open the database file at once, and every one must join the session. With
+/// `Create::UnderTheDatabaseLock`, an open is turned away either while it looks for the side
+/// file or, once another open has created it, while a third still holds the database file to
+/// create it again, so both asserts name the same failure.
 fn opens(create: Create) {
     let files = files();
     let processes: Vec<_> = (0..3)
@@ -133,7 +136,10 @@ fn opens(create: Create) {
         })
         .collect();
     for process in processes {
-        assert!(process.join().unwrap(), "an open was turned away");
+        assert!(
+            process.join().unwrap(),
+            "an open of the session was turned away: it found the database file held, with the side file beside it, and took the holder for an open outside any session"
+        );
     }
     assert_eq!(files.members.load(Ordering::SeqCst), 3);
 }
