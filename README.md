@@ -56,7 +56,7 @@ cargo add rhizodb
 * ACID transactions: one writer and snapshot readers that never block each other, through `begin_read`, `begin_write`, or a one-shot `execute`.
 * Crash safe by default: a commit returns only once it is on disk, and tests cut power and kill writers mid-write to check it.
 * Corruption is reported, never served: a damaged file fails with `ErrorKind::CorruptData`.
-* Property indexes, BM25 keyword indexes with phrases and prefixes, and exact vector indexes, all updated in the same transaction as the data they index.
+* Property and unique indexes, BM25 keyword indexes with phrases and prefixes, and exact vector indexes, all updated in the same transaction as the data they index.
 * Online backups, and a versioned JSON Lines export and import.
 * Replication that your program wires up: one writer, replicas that apply and relay its changes, a writer handover that loses no write, and new replicas seeded while writes go on.
 * Several processes on one machine can share a database with `OpenOptions::multi_process`. It needs a local file system with byte-range locks and shared mappings.

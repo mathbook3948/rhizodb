@@ -6,11 +6,16 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Upgrading from 0.4.x
 
-- The file format changes, and the change cannot be undone. This release writes graph format 19, whose column tables may keep the values of deleted nodes until a compaction erases them, so an earlier release refuses a file this release has written. Opening a file of format 18 as writer only records the new format.
+- The file format changes, and the change cannot be undone. This release writes graph format 20, which can hold a unique index and whose column tables may keep the values of deleted nodes until they are erased, so an older release refuses the file instead of reading a unique index it does not know or the values of a node it deleted. The upgrade only records the new format when this release first opens the file as its writer.
+- Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
+
+### Added
+
+- `Database::create_unique_index` and `WriteTransaction::create_unique_index`: a property index that holds each value for at most one element. A statement that leaves two elements of the label or relationship type with equal values of the property, by `=`, fails with the new `ErrorKind::UniqueViolation` and rolls back the transaction, and creating the index over elements that already share a value fails the same way. A host that kept an ID or an email unique by reading before each insert drops that read, and a mistake in one write path can no longer leave a duplicate. Queries look values up through it as through a property index, `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
 
 ### Changed
 
-- `DETACH DELETE` and `DELETE` take less than half the time on a graph with indexed and vector properties. Deleting a node no longer rewrites the property segments of its group: its values stay where they are, masked by the node's liveness, until `Database::compact` erases them. Deleting a relationship reads only its type and ends unless an index covers its type, and removing it from the adjacency of its nodes defers the check that they held it to where the commit decodes the slot anyway.
+- `DETACH DELETE` and `DELETE` take less than half the time on a graph with indexed and vector properties. Deleting a node no longer rewrites the property segments of its group: its values stay where they are, masked by the node's liveness, until `Database::compact` erases them, or a commit does once a group's deleted nodes outnumber its live ones. Deleting a relationship reads only its type and ends unless an index covers its type, and removing it from the adjacency of its nodes defers the check that they held it to where the commit decodes the slot anyway.
 
 ## 0.4.0
 

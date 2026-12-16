@@ -181,6 +181,10 @@ pub enum ErrorKind {
     /// An index definition cannot be built: no name, no keyword property, or a vector dimension
     /// of zero or above `u32::MAX`.
     InvalidIndexDefinition,
+    /// A write left two elements that a unique index covers with equal values of its property,
+    /// or a unique index was created over elements that already do. The statement or commit
+    /// that found it rolls back the whole transaction.
+    UniqueViolation,
     /// A host procedure was registered in the `db` namespace, which built-in procedures reserve.
     ReservedProcedureName,
     /// A write transaction's changes pass the 1 GiB that the log holds in one record. The commit
@@ -519,6 +523,7 @@ impl From<GraphError> for Error {
             GraphError::IndexNotFound(..) => ErrorKind::IndexNotFound,
             GraphError::IndexExists(_) => ErrorKind::IndexAlreadyExists,
             GraphError::InvalidIndex(_) => ErrorKind::InvalidIndexDefinition,
+            GraphError::UniqueViolation { .. } => ErrorKind::UniqueViolation,
             GraphError::InvalidQueryVector(_) => ErrorKind::InvalidArgumentValue,
             GraphError::NotWriter(_) => ErrorKind::NotWriter,
             GraphError::ReadOnly(_) => ErrorKind::ReadOnly,

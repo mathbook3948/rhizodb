@@ -139,6 +139,10 @@ pub(crate) enum IntegrityViolation {
         table: Table,
         key: Vec<u8>,
     },
+    SharedUniqueValue {
+        index: u32,
+        elements: (u64, u64),
+    },
 }
 
 pub(super) type Resolve<'a> = &'a dyn Fn(LabelSetId) -> Option<Arc<[Token<Label>]>>;
@@ -1988,6 +1992,18 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         }
         self.compare_rows(totals)?;
         self.check_unexpected_entries()?;
+        for index in &self.indexes {
+            if matches!(
+                index.definition.kind,
+                IndexKind::Property { unique: true, .. }
+            ) && let Some(elements) = self.tx.first_shared_value(index.id)?
+            {
+                self.violations.push(IntegrityViolation::SharedUniqueValue {
+                    index: index.id,
+                    elements,
+                });
+            }
+        }
         let highest_index = self.indexes.iter().map(|index| u64::from(index.id)).max();
         self.check_counter(Counter::NodeId, keys::NEXT_NODE_ID_KEY, self.highest_node)?;
         self.check_counter(
