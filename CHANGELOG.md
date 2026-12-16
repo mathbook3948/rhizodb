@@ -26,6 +26,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 - A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
 
+### Changed
+
+- A query in a write transaction that fails before it runs, with a syntax or binding error or a missing or invalid parameter, no longer rolls the transaction back. It has changed nothing, so the transaction keeps its earlier writes and the host fixes the query and carries on, rather than beginning again. A query that fails while it runs still rolls the whole transaction back, and every later call fails with `ErrorKind::TransactionAborted`.
+
 ### Fixed
 
 - Processes that open one existing database file at once with `OpenOptions::multi_process` all join its session. Before, an open that looked for the `-shm` file while another open held the database file just before it created that `-shm` file took the holder for an exclusive open and failed with `ErrorKind::DatabaseAlreadyOpen`, which Windows hit most. An open now creates the `-shm` file without holding the database file, so only opens outside any session hold the file with no `-shm` file beside it.
