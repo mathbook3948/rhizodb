@@ -4,6 +4,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Fixed
+
+- Processes that open one existing database file at once with `OpenOptions::multi_process` all join its session. Before, an open that looked for the `-shm` file while another open held the database file just before it created that `-shm` file took the holder for an exclusive open and failed with `ErrorKind::DatabaseAlreadyOpen`, which Windows hit most. An open now creates the `-shm` file without holding the database file, so only opens outside any session hold the file with no `-shm` file beside it.
+
 ## 0.4.0
 
 Released on 2026-12-12.
