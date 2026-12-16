@@ -41,6 +41,7 @@ pub(crate) enum UpgradeStep {
     LabelSetUses,
     LargeDeltas,
     SingleVectors,
+    RelationshipCounts,
 }
 
 impl UpgradeStep {
@@ -55,6 +56,7 @@ impl UpgradeStep {
             Self::LabelSetUses => 7,
             Self::LargeDeltas => 8,
             Self::SingleVectors => 9,
+            Self::RelationshipCounts => 10,
         }
     }
 
@@ -69,6 +71,7 @@ impl UpgradeStep {
             7 => Some(Self::LabelSetUses),
             8 => Some(Self::LargeDeltas),
             9 => Some(Self::SingleVectors),
+            10 => Some(Self::RelationshipCounts),
             _ => None,
         }
     }

@@ -39,7 +39,7 @@ fn agrees(query: &str, mut run: impl FnMut(&str) -> Outcome) -> bool {
     took
 }
 
-const QUERIES: [&str; 15] = [
+const QUERIES: [&str; 19] = [
     "MATCH ()-[r:T]->() RETURN count(*), count(r), count(r.p), sum(r.p), avg(r.p), min(r.p), max(r.p)",
     "MATCH (:A)-[r:T]->(:B) RETURN count(*), sum(r.p), max(r.q)",
     "MATCH (a:A)<-[r]-(b) RETURN count(a), count(b), sum(r.p), min(r.p)",
@@ -55,6 +55,10 @@ const QUERIES: [&str; 15] = [
     "MATCH ()-[r:T]->() RETURN sum(DISTINCT r.p)",
     "MATCH ()-[r:T*1..2]->() RETURN count(*)",
     "MATCH ()-[r:T*2]->() RETURN count(*)",
+    "MATCH ()-[r:T]->() RETURN count(*)",
+    "MATCH ()<-[r:U]-() RETURN count(r), count(*)",
+    "MATCH (a)-[r]->(b) RETURN count(a), count(r), count(b)",
+    "MATCH ()-[r:Nope]->() RETURN count(*)",
 ];
 
 struct Rng(u64);
@@ -339,6 +343,64 @@ fn a_write_transaction_folds_its_own_uncommitted_changes() {
             Value::Integer(1),
         ]]
     );
+}
+
+fn counted(query: &str, mut run: impl FnMut(&str) -> Outcome) -> String {
+    assert!(!agrees(query, &mut run), "{query} folded the chunks");
+    let rows = run(query).unwrap();
+    assert_eq!(rows.len(), 1, "{query}");
+    rows.into_iter().next().unwrap_or_default()
+}
+
+#[test]
+fn a_count_of_relationships_with_unlabelled_ends_reads_the_kept_counts() {
+    let db = database(4);
+    let none = Parameters::new;
+    db.execute(
+        "UNWIND range(1, 300) AS i CREATE (a {i: i})-[:T {p: i}]->(b), (a)-[:U]->(a)",
+        &none(),
+    )
+    .unwrap();
+    let all = "MATCH ()-[r]->() RETURN count(*)";
+    let t = "MATCH ()-[r:T]->() RETURN count(r)";
+    let u = "MATCH ()<-[r:U]-() RETURN count(*)";
+    let nope = "MATCH ()-[r:Nope]->() RETURN count(*)";
+    let on_db = |query: &str| outcome(db.execute(query, &none()));
+    assert_eq!(counted(all, on_db), "[Integer(600)]");
+    assert_eq!(counted(t, on_db), "[Integer(300)]");
+    assert_eq!(counted(u, on_db), "[Integer(300)]");
+    assert_eq!(counted(nope, on_db), "[Integer(0)]");
+
+    let read = db.begin_read().unwrap();
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("MATCH ()-[r:T]->() WHERE r.p > 100 DELETE r", &none())
+        .unwrap();
+    tx.execute("MATCH (n) WHERE n.i <= 10 DETACH DELETE n", &none())
+        .unwrap();
+    tx.execute("UNWIND range(1, 5) AS i CREATE ()-[:V]->()", &none())
+        .unwrap();
+    let mut in_tx = |query: &str| outcome(tx.execute(query, &none()));
+    assert_eq!(counted(t, &mut in_tx), "[Integer(90)]");
+    assert_eq!(counted(u, &mut in_tx), "[Integer(290)]");
+    assert_eq!(
+        counted("MATCH ()-[r:V]->() RETURN count(*)", &mut in_tx),
+        "[Integer(5)]"
+    );
+    assert_eq!(counted(all, &mut in_tx), "[Integer(385)]");
+    tx.rollback().unwrap();
+    assert_eq!(counted(all, on_db), "[Integer(600)]");
+
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("MATCH ()-[r:T]->() WHERE r.p > 100 DELETE r", &none())
+        .unwrap();
+    tx.execute("MATCH ()-[r:U]->() DELETE r", &none()).unwrap();
+    tx.commit().unwrap();
+    assert_eq!(counted(t, on_db), "[Integer(100)]");
+    assert_eq!(counted(u, on_db), "[Integer(0)]");
+    assert_eq!(counted(all, on_db), "[Integer(100)]");
+    let on_read = |query: &str| outcome(read.execute(query, &none()));
+    assert_eq!(counted(all, on_read), "[Integer(600)]");
+    db.check().unwrap();
 }
 
 #[test]

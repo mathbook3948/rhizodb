@@ -195,7 +195,7 @@ fn every_kind_of_unbounded_loop_counts_its_steps() {
         ("MATCH (a:A)-[*1..2]->(b) RETURN a.k, b.k", 200),
         ("MATCH (a:A) WHERE a.k > 0 RETURN a.k", 100),
         ("MATCH (a:A)-->(b) WHERE b.k > 0 RETURN a.k, b.k", 100),
-        ("MATCH ()-[r:R]->() RETURN count(r)", 100),
+        ("MATCH (:A)-[r:R]->() RETURN count(r)", 100),
         ("UNWIND range(1, 1000) AS i RETURN count(*)", 1000),
         ("UNWIND [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS i RETURN i", 10),
         ("RETURN [x IN range(1, 1000) | x * 2] AS l", 1000),
