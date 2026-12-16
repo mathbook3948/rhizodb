@@ -367,6 +367,10 @@ pub(crate) type SharedGroupStates = Mutex<GroupStates>;
 /// loaded in a snapshot also at or past that change. Catching up with another process, or
 /// anything else that changes the file outside, starts over from the position the store reads
 /// then.
+///
+/// For the writer it also keeps each group's node meta as the last commit of this process stored
+/// it. The writer takes that without looking at positions, since only this process's commits put
+/// it there and every change outside them starts the states over, which forgets it.
 #[derive(Debug)]
 pub(crate) struct GroupStates {
     floor: Option<u64>,
@@ -2987,7 +2991,6 @@ impl<T: WriteTransaction> GraphTx<T> {
                 .and_then(|states| lock(states).newest_meta(group));
             let stored = match newest {
                 Some(stored) => {
-                    #[cfg(debug_assertions)]
                     debug_assert_eq!(
                         stored,
                         self.stored_meta(group)?,
