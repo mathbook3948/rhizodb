@@ -1076,7 +1076,7 @@ fn a_change_that_removes_a_relationship_its_slot_does_not_hold_fails_once_a_read
     put_edges(&mut encoded, &stored);
     let change = Change {
         removed: [RelationshipId(7)].into_iter().collect(),
-        added: BTreeMap::new(),
+        added: Default::default(),
     };
     let slot = StoredSlot {
         rel_type: 0,
@@ -1093,4 +1093,34 @@ fn a_change_that_removes_a_relationship_its_slot_does_not_hold_fails_once_a_read
     assert!(fails_with(lazily.next(), DELTA_DISAGREES));
     let mut at_once = Vec::new();
     assert!(fails_with(at_once.slot(slot), DELTA_DISAGREES));
+}
+
+#[test]
+fn added_edges_stay_ascending_whatever_order_they_come_and_go_in() {
+    let edge = |id: u64| Edge {
+        relationship: RelationshipId(id),
+        other: NodeId(id + 100),
+    };
+    let ids =
+        |added: &AddedEdges| -> Vec<u64> { added.values().map(|e| e.relationship.0).collect() };
+    let mut added = AddedEdges::default();
+    for id in [3, 5, 8] {
+        added.insert(edge(id));
+    }
+    assert!(matches!(added, AddedEdges::Ascending(_)));
+    assert_eq!(added.remove(RelationshipId(8)), Some(edge(8)));
+    assert_eq!(added.remove(RelationshipId(9)), None);
+    assert!(matches!(added, AddedEdges::Ascending(_)));
+    assert_eq!(added.remove(RelationshipId(4)), None);
+    assert!(matches!(added, AddedEdges::Ascending(_)));
+    let ascending = added.clone();
+    assert_eq!(added.remove(RelationshipId(3)), Some(edge(3)));
+    assert!(matches!(added, AddedEdges::Ordered(_)));
+    added.insert(edge(3));
+    assert_eq!(added, ascending);
+    added.insert(edge(1));
+    added.insert(edge(9));
+    assert_eq!(added.remove(RelationshipId(3)), Some(edge(3)));
+    assert_eq!(ids(&added), [1, 5, 9]);
+    assert_eq!(added.values().len(), 3);
 }
