@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::hash_map;
 use std::hash::BuildHasherDefault;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -83,28 +84,33 @@ impl<K: Copy + Eq + Hash, V: Weigh> Budgeted<K, V> {
 
     /// Holds `value` for `key` in place of what it held before.
     pub(crate) fn insert(&mut self, key: K, value: V) -> &mut V {
-        if let Some(old) = self.entries.remove(&key) {
-            self.bytes -= old.weight;
-        }
         if self.entries.capacity() == 0 {
             self.entries.reserve(FIRST_ROOM);
         }
         let weight = size_of::<(K, Entry<V>)>() + value.weight();
         if self.bytes + weight > self.budget {
-            self.shrink((self.budget / 2).saturating_sub(weight));
+            self.remove(&key);
+            if self.bytes + weight > self.budget {
+                self.shrink((self.budget / 2).saturating_sub(weight));
+            }
         }
         self.clock += 1;
+        let entry = Entry {
+            value,
+            used: self.clock,
+            weight,
+        };
+        let held = match self.entries.entry(key) {
+            hash_map::Entry::Occupied(occupied) => {
+                let held = occupied.into_mut();
+                self.bytes -= held.weight;
+                *held = entry;
+                held
+            }
+            hash_map::Entry::Vacant(vacant) => vacant.insert(entry),
+        };
         self.bytes += weight;
-        &mut self
-            .entries
-            .entry(key)
-            .insert_entry(Entry {
-                value,
-                used: self.clock,
-                weight,
-            })
-            .into_mut()
-            .value
+        &mut held.value
     }
 
     pub(crate) fn remove(&mut self, key: &K) {
