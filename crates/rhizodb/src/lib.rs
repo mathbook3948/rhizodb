@@ -59,6 +59,7 @@ pub use result::QueryResult;
 pub use result::Relationship;
 pub use result::Value;
 pub use snapshot::Snapshot;
+pub use snapshot::SnapshotReader;
 pub use temporal::Date;
 pub use temporal::DateTime;
 pub use temporal::Duration;

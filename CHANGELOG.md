@@ -4,6 +4,13 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Added
+
+- `Value::as_bool`, `as_i64`, `as_f64`, `as_str`, `as_bytes`, `as_list`, `as_map`, `as_node`, `as_relationship`, `as_path`, `as_temporal`, and `is_null` read a value of one variant, so a host reads a result without writing a `match` per column or helpers of its own. Each reads its own variant alone: `as_f64` of an `Integer` is `None`.
+- `Value` converts with `From` from `Option` (`None` is `Null`), from `Vec` and slices (a `List`, or `Bytes` for `u8`), from `BTreeMap` and `HashMap` with string keys, from `f32`, from `Temporal` and each temporal type, and from `NodeId` and `RelationshipId`, as the `Integer` that `id()` returns. Passing an embedding of 32-bit floats, an optional property, or a list of names no longer needs a loop that builds `Value`s.
+- `QueryResult::column_index`, `get`, `single`, and `into_rows`, and `IntoIterator` for `QueryResult` and `&QueryResult`, read a value by column name rather than position, the one value of a result such as a `count(*)`, and the rows without copying them.
+- `Snapshot::reader` returns a `SnapshotReader`, which implements `Read` and `Seek`, so a host copies a snapshot with `std::io::copy` or installs it with `Database::install_snapshot(path, snapshot.reader())` instead of looping over `Snapshot::read_at`.
+
 ## 0.4.0
 
 Released on 2026-12-12.

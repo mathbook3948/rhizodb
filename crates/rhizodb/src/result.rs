@@ -1,12 +1,19 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Write;
 
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::query::float_text;
+use crate::temporal::Date;
+use crate::temporal::DateTime;
+use crate::temporal::Duration;
+use crate::temporal::LocalDateTime;
+use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
+use crate::temporal::Time;
 
 /// Named query parameters, referred to as `$name` in the query text.
 ///
@@ -137,6 +144,40 @@ impl<K: Into<String>, V: Into<Value>, const N: usize> From<[(K, V); N]> for Para
 /// # Ok::<(), rhizodb::Error>(())
 /// ```
 ///
+/// The `as_` methods read a value of one variant and give `None` for every other, so an integer
+/// never reads as a float or the other way around. Values convert from Rust types with `From`:
+/// `Option` gives `Null` for `None`, a `Vec` or slice gives a `List` (of `u8`, a `Bytes`), a map
+/// gives a `Map`, the temporal types give a `Temporal`, and a [`NodeId`] or [`RelationshipId`]
+/// gives the `Integer` that `id()` returns for it.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// use rhizodb::Database;
+/// use rhizodb::Parameters;
+/// use rhizodb::Value;
+///
+/// let db = Database::in_memory()?;
+/// let embedding: Vec<f32> = vec![0.5, 0.25];
+/// let nickname: Option<&str> = None;
+/// let parameters = Parameters::new()
+///     .with("embedding", embedding.as_slice())
+///     .with("nickname", nickname)
+///     .with("tags", vec!["a", "b"])
+///     .with("extra", BTreeMap::from([("k", 1_i64)]));
+/// let result = db.execute(
+///     "RETURN $embedding AS e, $nickname AS n, size($tags) AS t, $extra.k AS k",
+///     &parameters,
+/// )?;
+/// let row = &result.rows()[0];
+/// let floats: Vec<f64> = row[0].as_list().unwrap_or_default().iter().filter_map(Value::as_f64).collect();
+/// assert_eq!(floats, [0.5, 0.25]);
+/// assert!(row[1].is_null());
+/// assert_eq!(row[2].as_i64(), Some(2));
+/// assert_eq!(row[3].as_f64(), None);
+/// # Ok::<(), rhizodb::Error>(())
+/// ```
+///
 /// Values travel into a query as parameters and come back unchanged:
 ///
 /// ```
@@ -221,6 +262,190 @@ impl From<&str> for Value {
     }
 }
 
+impl From<f32> for Value {
+    fn from(value: f32) -> Self {
+        Self::Float(f64::from(value))
+    }
+}
+
+impl From<Vec<u8>> for Value {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+impl From<&[u8]> for Value {
+    fn from(bytes: &[u8]) -> Self {
+        Self::Bytes(bytes.to_vec())
+    }
+}
+
+impl<T: Into<Value>> From<Option<T>> for Value {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Null, Into::into)
+    }
+}
+
+impl<T: Into<Value>> From<Vec<T>> for Value {
+    fn from(items: Vec<T>) -> Self {
+        Self::List(items.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<T: Clone + Into<Value>> From<&[T]> for Value {
+    fn from(items: &[T]) -> Self {
+        Self::List(items.iter().cloned().map(Into::into).collect())
+    }
+}
+
+impl<K: Into<String>, V: Into<Value>> From<BTreeMap<K, V>> for Value {
+    fn from(entries: BTreeMap<K, V>) -> Self {
+        Self::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+        )
+    }
+}
+
+impl<K: Into<String>, V: Into<Value>, S> From<HashMap<K, V, S>> for Value {
+    fn from(entries: HashMap<K, V, S>) -> Self {
+        Self::Map(
+            entries
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .collect(),
+        )
+    }
+}
+
+impl From<Temporal> for Value {
+    fn from(value: Temporal) -> Self {
+        Self::Temporal(value)
+    }
+}
+
+macro_rules! from_temporal {
+    ($($kind:ident),*) => {$(
+        impl From<$kind> for Value {
+            fn from(value: $kind) -> Self {
+                Self::Temporal(Temporal::$kind(value))
+            }
+        }
+    )*};
+}
+
+from_temporal!(Date, LocalTime, Time, LocalDateTime, DateTime, Duration);
+
+impl From<NodeId> for Value {
+    fn from(id: NodeId) -> Self {
+        Self::Integer(id.as_u64() as i64)
+    }
+}
+
+impl From<RelationshipId> for Value {
+    fn from(id: RelationshipId) -> Self {
+        Self::Integer(id.as_u64() as i64)
+    }
+}
+
+impl Value {
+    /// Whether the value is `Null`.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    /// The boolean, when the value is a `Boolean`.
+    pub fn as_bool(&self) -> Option<bool> {
+        match self {
+            Self::Boolean(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The integer, when the value is an `Integer`. A `Float` gives `None`, even when its number
+    /// is whole.
+    pub fn as_i64(&self) -> Option<i64> {
+        match self {
+            Self::Integer(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The float, when the value is a `Float`. An `Integer` gives `None`.
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Self::Float(value) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The text, when the value is a `String`.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The bytes, when the value is a `Bytes`.
+    pub fn as_bytes(&self) -> Option<&[u8]> {
+        match self {
+            Self::Bytes(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    /// The items, when the value is a `List`.
+    pub fn as_list(&self) -> Option<&[Value]> {
+        match self {
+            Self::List(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    /// The entries, when the value is a `Map`.
+    pub fn as_map(&self) -> Option<&BTreeMap<String, Value>> {
+        match self {
+            Self::Map(entries) => Some(entries),
+            _ => None,
+        }
+    }
+
+    /// The node, when the value is a `Node`.
+    pub fn as_node(&self) -> Option<&Node> {
+        match self {
+            Self::Node(node) => Some(node),
+            _ => None,
+        }
+    }
+
+    /// The relationship, when the value is a `Relationship`.
+    pub fn as_relationship(&self) -> Option<&Relationship> {
+        match self {
+            Self::Relationship(relationship) => Some(relationship),
+            _ => None,
+        }
+    }
+
+    /// The path, when the value is a `Path`.
+    pub fn as_path(&self) -> Option<&Path> {
+        match self {
+            Self::Path(path) => Some(path),
+            _ => None,
+        }
+    }
+
+    /// The date, time, datetime, or duration, when the value is a `Temporal`.
+    pub fn as_temporal(&self) -> Option<&Temporal> {
+        match self {
+            Self::Temporal(temporal) => Some(temporal),
+            _ => None,
+        }
+    }
+}
+
 /// A node as it was when the query finished.
 ///
 /// A node displays as `(:Label1:Label2 {key: value})` in label and key order, without its ID, and
@@ -234,12 +459,12 @@ impl From<&str> for Value {
 ///
 /// let db = Database::in_memory()?;
 /// let result = db.execute("INSERT (n:Person:Admin {name: 'Ada'}) RETURN n", &Parameters::new())?;
-/// let Value::Node(node) = &result.rows()[0][0] else { panic!("not a node") };
+/// let node = result.single().and_then(Value::as_node).expect("a node");
 /// assert!(node.has_label("Admin"));
-/// assert_eq!(node.property("name").unwrap(), &Value::String("Ada".to_owned()));
+/// assert_eq!(node.property("name").and_then(Value::as_str), Some("Ada"));
 /// let found = db.execute(
 ///     "MATCH (n) WHERE id(n) = $id RETURN n.name",
-///     &Parameters::from([("id".to_owned(), Value::Integer(node.id().as_u64() as i64))]),
+///     &Parameters::from([("id", node.id())]),
 /// )?;
 /// assert_eq!(found.rows().len(), 1);
 /// assert_eq!(node.to_string(), "(:Admin:Person {name: 'Ada'})");
@@ -548,6 +773,13 @@ fn write_name(formatter: &mut fmt::Formatter<'_>, name: &str) -> fmt::Result {
 /// let result = db.execute("UNWIND [1, 2] AS x RETURN x, x * 10 AS y", &Parameters::new())?;
 /// assert_eq!(result.columns(), ["x", "y"]);
 /// assert_eq!(result.rows()[1], [Value::Integer(2), Value::Integer(20)]);
+/// assert_eq!(result.get(1, "y").and_then(Value::as_i64), Some(20));
+/// let y = result.column_index("y").expect("a column y");
+/// let ys: Vec<Value> = result.into_iter().map(|mut row| row.swap_remove(y)).collect();
+/// assert_eq!(ys, [Value::Integer(10), Value::Integer(20)]);
+///
+/// let count = db.execute("UNWIND range(1, 5) AS x RETURN count(*)", &Parameters::new())?;
+/// assert_eq!(count.single(), Some(&Value::Integer(5)));
 /// assert!(db.execute("INSERT ()", &Parameters::new())?.rows().is_empty());
 /// # Ok::<(), rhizodb::Error>(())
 /// ```
@@ -570,5 +802,52 @@ impl QueryResult {
     /// Rows, each with one value per column.
     pub fn rows(&self) -> &[Vec<Value>] {
         &self.rows
+    }
+
+    /// The position of the column `name` in each row, or `None` when no column has that name.
+    /// When two columns share the name, the first.
+    pub fn column_index(&self, name: &str) -> Option<usize> {
+        self.columns.iter().position(|column| column == name)
+    }
+
+    /// The value in row `row` under the column `name`, or `None` when there is no such row or
+    /// column.
+    pub fn get(&self, row: usize, name: &str) -> Option<&Value> {
+        self.rows.get(row)?.get(self.column_index(name)?)
+    }
+
+    /// The one value of a result with one row and one column, such as a `count(*)`, or `None`
+    /// for any other shape.
+    pub fn single(&self) -> Option<&Value> {
+        match self.rows.as_slice() {
+            [row] => match row.as_slice() {
+                [value] => Some(value),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The rows, taken out of the result without copying them.
+    pub fn into_rows(self) -> Vec<Vec<Value>> {
+        self.rows
+    }
+}
+
+impl IntoIterator for QueryResult {
+    type Item = Vec<Value>;
+    type IntoIter = std::vec::IntoIter<Vec<Value>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.into_iter()
+    }
+}
+
+impl<'result> IntoIterator for &'result QueryResult {
+    type Item = &'result Vec<Value>;
+    type IntoIter = std::slice::Iter<'result, Vec<Value>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.rows.iter()
     }
 }
