@@ -7,6 +7,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Fixed
 
 - Processes that open one existing database file at once with `OpenOptions::multi_process` all join its session. Before, an open that looked for the `-shm` file while another open held the database file just before it created that `-shm` file took the holder for an exclusive open and failed with `ErrorKind::DatabaseAlreadyOpen`, which Windows hit most. An open now creates the `-shm` file without holding the database file, so only opens outside any session hold the file with no `-shm` file beside it.
+- A database that an install returned, after it replaced an existing file, now keeps other opens of this process from opening the new file, and no longer holds the replaced file's identity. Before, an open of an unrelated file that the file system gave that freed identity, as Linux reuses inode numbers, failed with `ErrorKind::DatabaseAlreadyOpen` while the installed database stayed open.
 
 ## 0.4.0
 

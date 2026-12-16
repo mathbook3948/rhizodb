@@ -135,6 +135,7 @@ The engine locks its file exclusively, keeps the commits since the last checkpoi
 - macOS uses classic `fcntl` locks, since its public API offers no open-file-description locks.
 - Where only classic `fcntl` locks exist, as on macOS, a process opens the side file once and never closes a descriptor of it while it is open, since closing any descriptor of a file drops every `fcntl` lock the process holds on it.
 - An open that holds the database file alone, as an exclusive open or an install does, claims the file in its process before it opens it, so one that another open of the process refuses never opens or closes a descriptor of the file.
+- A file renamed over the database file's name, as a new database or an installed snapshot is, becomes the claimed file in place of the one it replaced, claimed before the rename, so the open's claim always names the file it holds, and the replaced file's identity, which the file system may give the next file it creates, is free.
 - That refusal is tested on Linux alone, through a classic lock that an open-file-description test there sees, since off Linux every open also holds a whole-file lock in the same list, which no other process can tell from a classic range lock that a stray close dropped.
 - An open's creation step reads whether a database lies at its name without a descriptor of the file, and keeps every other open of a file it created out of its process until it has closed the staging descriptor that names it, for the same reason.
 - The engine opens the side file only through its one handle.
