@@ -67,6 +67,21 @@ pub(crate) fn derive(part: &PatternPart, filter: Option<&Expr>, bound_later: &[S
             relationship.properties.as_ref(),
         );
     }
+    if let Some(relationship) = part.steps.first().map(|step| &step.relationship)
+        && relationship.bound
+        && relationship.length.is_none()
+        && relationship.direction != Direction::Undirected
+    {
+        found.push((
+            SeekElement::FirstRelationship,
+            SeekKey::Id,
+            SeekTest::Equal(Expr::Call(
+                Function::Id,
+                vec![Expr::Slot(relationship.slot)],
+            )),
+            false,
+        ));
+    }
     let single = first.filter(|relationship| relationship.length.is_none());
     let element_of = |slot: Slot| {
         if slot == part.start.slot {

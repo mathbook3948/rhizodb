@@ -12,6 +12,19 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Added
 
 - `Database::create_unique_index` and `WriteTransaction::create_unique_index`: a property index that holds each value for at most one element. A statement that leaves two elements of the label or relationship type with equal values of the property, by `=`, fails with the new `ErrorKind::UniqueViolation` and rolls back the transaction, and creating the index over elements that already share a value fails the same way. A host that kept an ID or an email unique by reading before each insert drops that read, and a mistake in one write path can no longer leave a duplicate. Queries look values up through it as through a property index, `Database::indexes` lists it as `IndexDetails::Unique`, and `db.indexes()` and dumps name its kind `unique`.
+- `Value::as_bool`, `as_i64`, `as_f64`, `as_str`, `as_bytes`, `as_list`, `as_map`, `as_node`, `as_relationship`, `as_path`, `as_temporal`, and `is_null` read a value of one variant, so a host reads a result without writing a `match` per column or helpers of its own. Each reads its own variant alone: `as_f64` of an `Integer` is `None`.
+- `Value` converts with `From` from `Option` (`None` is `Null`), from `Vec` and slices (a `List`, with integer literals in it read as `i64`), from `BTreeMap` and `HashMap` with string keys, from `f32`, from `Temporal` and each temporal type, and from `NodeId` and `RelationshipId`, as the `Integer` that `id()` returns. Passing an embedding of 32-bit floats, an optional property, or a list of names no longer needs a loop that builds `Value`s.
+- `QueryResult::column_index`, `get`, `single`, and `into_rows`, and `IntoIterator` for `QueryResult` and `&QueryResult`, read a value by column name rather than position, the one value of a result such as a `count(*)`, and the rows without copying them.
+- `Snapshot::reader` returns a `SnapshotReader`, which implements `Read` and `Seek`, so a host copies a snapshot with `std::io::copy` or installs it with `Database::install_snapshot(path, snapshot.reader())` instead of looping over `Snapshot::read_at`.
+- `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10) SCORE AS score`: Neo4j's `SEARCH` subclause finds the best ten documents that pass the filter, where `CALL db.index.vector.queryNodes` followed by a `WHERE` takes the best ten first and then filters them, often down to none. The filter may be any predicate over the searched element and the outer row, since vector search is exact, and a filter that most elements pass costs about what the procedure costs. Without a filter, `SEARCH` gives what the procedure gives.
+
+### Changed
+
+- A pattern through a relationship that an earlier clause binds, such as `MATCH (a)-[r]->(b)` after a clause that binds `r`, begins at the relationship's ends instead of reading every node of its first label.
+
+### Changed
+
+- A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
 
 ### Changed
 

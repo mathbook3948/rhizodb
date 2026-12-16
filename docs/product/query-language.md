@@ -79,6 +79,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - `timestamp()` gives the statement clock in milliseconds since the Unix epoch.
 - `ceiling` is another name for `ceil`.
 - `toBooleanList`, `toIntegerList`, `toFloatList`, and `toStringList` convert each item of a list as the `OrNull` conversions do.
+- `MATCH` takes Neo4j's `SEARCH` subclause for vector indexes, and `SEARCH`, `VECTOR`, `INDEX`, `FOR`, and `SCORE` are keywords only there, so they still work as names.
 - `vector.similarity.cosine` and `vector.similarity.euclidean` follow Neo4j: `(1 + cosine) / 2` and `1 / (1 + d²)`, null when an item is null or a cosine vector is zero, and an error for vectors of different lengths.
 - `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `LOCAL_TIME`, `LOCAL_TIMESTAMP`, and `LOCAL_DATETIME` without parentheses read the statement clock, unless a variable of that name is in scope.
 - `trim([LEADING | TRAILING | BOTH] [characters] FROM text)` and two-argument `ltrim`, `rtrim`, and `btrim` strip any character of `characters` rather than one character string.

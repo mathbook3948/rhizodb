@@ -14,6 +14,7 @@ use crate::gql::ast::Projection;
 use crate::gql::ast::ProjectionItem;
 use crate::gql::ast::ProjectionItems;
 use crate::gql::ast::RemoveItem;
+use crate::gql::ast::Search;
 use crate::gql::ast::SetItem;
 use crate::gql::ast::SortDirection;
 use crate::gql::ast::SortItem;
@@ -157,12 +158,47 @@ impl Parser {
         let optional = self.eat_keyword("OPTIONAL");
         self.expect_keyword("MATCH")?;
         let patterns = self.pattern_parts()?;
+        let search = if self.eat_keyword("SEARCH") {
+            Some(Box::new(self.search()?))
+        } else {
+            None
+        };
         let filter = self.where_filter()?;
         Ok(Clause::Match(Match {
             optional,
             patterns,
+            search,
             filter,
         }))
+    }
+
+    fn search(&mut self) -> ParseResult<Search> {
+        let variable = self.name()?;
+        self.expect_keyword("IN")?;
+        self.expect_punct(Punct::LParen)?;
+        self.expect_keyword("VECTOR")?;
+        self.expect_keyword("INDEX")?;
+        let index = self.name()?;
+        self.expect_keyword("FOR")?;
+        let query = self.expression()?;
+        let filter = self.where_filter()?;
+        self.expect_keyword("LIMIT")?;
+        let limit = self.expression()?;
+        self.expect_punct(Punct::RParen)?;
+        let score = if self.eat_keyword("SCORE") {
+            self.expect_keyword("AS")?;
+            Some(self.name()?)
+        } else {
+            None
+        };
+        Ok(Search {
+            variable,
+            index,
+            query,
+            filter,
+            limit,
+            score,
+        })
     }
 
     fn call_clause(&mut self) -> ParseResult<Clause> {

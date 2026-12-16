@@ -1,9 +1,7 @@
 use std::collections::BTreeMap;
-use std::collections::btree_map;
 use std::fmt;
 use std::ops::Deref;
 use std::ops::DerefMut;
-use std::slice;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
@@ -660,7 +658,11 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
             }
             let mut stored = Vec::with_capacity(items.len());
             for item in items.iter() {
-                stored.push(to_stored(item, depth + 1)?);
+                stored.push(match item {
+                    Datum::Integer(value) => PropertyValue::Integer(*value),
+                    Datum::Float(value) => PropertyValue::Float(*value),
+                    other => to_stored(other, depth + 1)?,
+                });
             }
             Ok(PropertyValue::List(stored))
         }
@@ -733,49 +735,16 @@ pub(crate) fn from_parameter_until(
     value: &Value,
     pace: &mut impl Pace,
 ) -> Result<Option<Datum>, Error> {
-    let mut open: Vec<Children<'_>> = Vec::new();
-    let mut next = Some(value);
-    loop {
-        if let Some(value) = next.take() {
-            let children = match value {
-                Value::List(items) => Children::List(items.iter()),
-                Value::Map(entries) => Children::Map(entries.values()),
-                _ => Children::None,
-            };
-            if !matches!(children, Children::None) {
-                if open.len() == MAX_NESTING {
-                    return Err(nesting_too_deep());
-                }
-                open.push(children);
-            }
-        }
-        let Some(children) = open.last_mut() else {
-            break;
-        };
-        match children.next() {
-            Some(child) => next = Some(child),
-            None => {
-                open.pop();
-            }
-        }
+    match converted(value, &mut Vec::new(), pace, MAX_NESTING) {
+        Ok(datum) => Ok(Some(datum)),
+        Err(Unconverted::Stopped) => Ok(None),
+        Err(Unconverted::TooDeep) => Err(nesting_too_deep()),
     }
-    Ok(converted(value, &mut Vec::new(), pace))
 }
 
-enum Children<'a> {
-    None,
-    List(slice::Iter<'a, Value>),
-    Map(btree_map::Values<'a, String, Value>),
-}
-
-impl<'a> Children<'a> {
-    fn next(&mut self) -> Option<&'a Value> {
-        match self {
-            Children::None => None,
-            Children::List(items) => items.next(),
-            Children::Map(entries) => entries.next(),
-        }
-    }
+enum Unconverted {
+    Stopped,
+    TooDeep,
 }
 
 /// Drops `values` one level at a time, so a value of any depth is dropped without recursing.
@@ -807,11 +776,16 @@ fn holds_values(value: &Value) -> bool {
     )
 }
 
-fn converted(value: &Value, keys: &mut Vec<Arc<str>>, pace: &mut impl Pace) -> Option<Datum> {
+fn converted(
+    value: &Value,
+    keys: &mut Vec<Arc<str>>,
+    pace: &mut impl Pace,
+    levels: usize,
+) -> Result<Datum, Unconverted> {
     if pace.step() {
-        return None;
+        return Err(Unconverted::Stopped);
     }
-    Some(match value {
+    Ok(match value {
         Value::Null => Datum::Null,
         Value::Boolean(value) => Datum::Boolean(*value),
         Value::Integer(value) => Datum::Integer(*value),
@@ -820,16 +794,25 @@ fn converted(value: &Value, keys: &mut Vec<Arc<str>>, pace: &mut impl Pace) -> O
         Value::Bytes(value) => Datum::bytes(value.clone()),
         Value::Temporal(value) => Datum::Temporal(value.clone()),
         Value::List(items) => {
+            let inner = levels.checked_sub(1).ok_or(Unconverted::TooDeep)?;
             let mut list = Vec::with_capacity(items.len());
             for item in items {
-                list.push(converted(item, keys, pace)?);
+                list.push(match item {
+                    Value::Integer(_) | Value::Float(_) if pace.step() => {
+                        return Err(Unconverted::Stopped);
+                    }
+                    Value::Integer(value) => Datum::Integer(*value),
+                    Value::Float(value) => Datum::Float(*value),
+                    other => converted(other, keys, pace, inner)?,
+                });
             }
             Datum::list(list)
         }
         Value::Map(entries) => {
+            let inner = levels.checked_sub(1).ok_or(Unconverted::TooDeep)?;
             let mut map = BTreeMap::new();
             for (key, value) in entries {
-                map.insert(shared_key(keys, key), converted(value, keys, pace)?);
+                map.insert(shared_key(keys, key), converted(value, keys, pace, inner)?);
             }
             Datum::map(map)
         }

@@ -539,14 +539,15 @@ impl<'a> MetaHead<'a> {
     }
 
     /// The label sets the group uses, in code order.
-    pub(crate) fn dictionary(&self) -> impl Iterator<Item = LabelSetId> + '_ {
-        (0..self.layout.dictionary).map(|index| {
+    pub(crate) fn dictionary(&self) -> impl Iterator<Item = LabelSetId> + use<'a> {
+        let bytes = self.bytes;
+        (0..self.layout.dictionary).map(move |index| {
             let at = DICTIONARY + 2 + 4 * index;
             LabelSetId(u32::from_be_bytes([
-                self.bytes[at],
-                self.bytes[at + 1],
-                self.bytes[at + 2],
-                self.bytes[at + 3],
+                bytes[at],
+                bytes[at + 1],
+                bytes[at + 2],
+                bytes[at + 3],
             ]))
         })
     }
@@ -665,18 +666,105 @@ impl<'a> MetaBytes<'a> {
     }
 }
 
-/// The node meta of one group in a write transaction: the stored chunk, the slots the stored
-/// deltas and this transaction changed, and what commit needs to store the group as a rewritten
-/// chunk or as deltas beside the stored one. The whole group is decoded only when a read needs
-/// every slot or commit rewrites the chunk.
+/// A group's node meta as stored: its chunk, whose checksums were checked, and its deltas in
+/// slot order, each of which amends the chunk. A commit leaves the stored form of every group it
+/// edited for the next writer, which then edits the group without reading it again.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StoredMeta {
+    chunk: Arc<[u8]>,
+    live: u64,
+    deltas: Vec<Delta>,
+}
+
+/// A group's stored node meta, or `None` when the group stores no chunk.
+pub(crate) type Stored = Option<Arc<StoredMeta>>;
+
+impl Weigh for Stored {
+    fn weight(&self) -> usize {
+        self.as_ref().map_or(0, |stored| {
+            stored.chunk.len() + stored.deltas.capacity() * size_of::<Delta>()
+        })
+    }
+}
+
+impl StoredMeta {
+    /// The group as read from storage: its chunk, whose checksums were checked, if any, and its
+    /// deltas, which must amend the chunk.
+    pub(crate) fn load(
+        chunk: Option<Box<[u8]>>,
+        mut deltas: Vec<Delta>,
+    ) -> Result<Stored, GraphError> {
+        let Some(chunk) = chunk else {
+            return match deltas.is_empty() {
+                true => Ok(None),
+                false => Err(DELTA_WITHOUT_CHUNK),
+            };
+        };
+        let bytes = MetaBytes::trusted(&chunk)?;
+        let mut live = bytes.head().live();
+        deltas.sort_unstable_by_key(|delta| delta.slot);
+        for delta in &deltas {
+            if bytes.label_set(delta.slot)? != delta.before {
+                return Err(DELTA_DISAGREES);
+            }
+            live = counted(live, delta.before, delta.after)?;
+        }
+        Ok(Some(Arc::new(Self {
+            chunk: chunk.into(),
+            live,
+            deltas,
+        })))
+    }
+
+    /// The group as stored once a commit rewrote it as `chunk`, or deleted its chunk.
+    pub(crate) fn rewritten(chunk: Option<Vec<u8>>) -> Result<Stored, GraphError> {
+        let Some(chunk) = chunk else {
+            return Ok(None);
+        };
+        let live = MetaBytes::trusted(&chunk)?.head().live();
+        Ok(Some(Arc::new(Self {
+            chunk: chunk.into(),
+            live,
+            deltas: Vec::new(),
+        })))
+    }
+
+    fn bytes(&self) -> Result<MetaBytes<'_>, GraphError> {
+        MetaBytes::trusted(&self.chunk)
+    }
+
+    fn delta(&self, slot: usize) -> Option<&Delta> {
+        self.deltas
+            .binary_search_by_key(&slot, |delta| delta.slot)
+            .ok()
+            .and_then(|at| self.deltas.get(at))
+    }
+
+    fn chunk_state(&self, slot: usize) -> Result<Slot, GraphError> {
+        self.bytes()?.label_set(slot)
+    }
+
+    fn label_set(&self, slot: usize) -> Result<Slot, GraphError> {
+        match self.delta(slot) {
+            Some(delta) => Ok(delta.after),
+            None => self.chunk_state(slot),
+        }
+    }
+
+    fn dictionary(&self) -> Result<impl Iterator<Item = LabelSetId> + '_, GraphError> {
+        Ok(self.bytes()?.head().dictionary())
+    }
+}
+
+/// The node meta of one group in a write transaction: the group as stored, the slots this
+/// transaction changed, and what commit needs to store the group as a rewritten chunk or as
+/// deltas beside the stored one. The whole group is decoded only when a read needs every slot or
+/// commit rewrites the chunk.
 #[derive(Clone, Debug)]
 pub(crate) struct GroupEdit {
-    chunk: Option<Box<[u8]>>,
+    stored: Stored,
     live: u64,
-    stored_deltas: BTreeMap<usize, Slot>,
-    stored_after: Vec<(usize, Slot)>,
     current: BTreeMap<usize, Slot>,
-    touched: BTreeMap<usize, Slot>,
     fresh: usize,
     rewrite: bool,
     full: Option<MetaEdit>,
@@ -709,13 +797,24 @@ pub(crate) enum Flush {
         view: Box<MetaEdit>,
         stale: Vec<usize>,
     },
-    /// Keep the chunk, store the deltas `put`, and delete the deltas at `delete`.
-    Deltas { put: Vec<Delta>, delete: Vec<usize> },
+    /// Keep the chunk, store the deltas `put`, and delete the deltas at `delete`, which leaves
+    /// the group stored as `stored`.
+    Deltas {
+        put: Vec<Delta>,
+        delete: Vec<usize>,
+        stored: Arc<StoredMeta>,
+    },
 }
 
-fn decode(chunk: Option<&[u8]>, current: &BTreeMap<usize, Slot>) -> Result<MetaEdit, GraphError> {
-    let mut edit = match chunk {
-        Some(chunk) => MetaBytes::trusted(chunk)?.to_edit()?,
+fn decode(stored: &Stored, current: &BTreeMap<usize, Slot>) -> Result<MetaEdit, GraphError> {
+    let mut edit = match stored {
+        Some(stored) => {
+            let mut edit = stored.bytes()?.to_edit()?;
+            for delta in &stored.deltas {
+                edit.set(delta.slot, delta.after);
+            }
+            edit
+        }
         None => MetaEdit::default(),
     };
     for (slot, state) in current {
@@ -731,45 +830,23 @@ fn counted(live: u64, was: Slot, is: Slot) -> Result<u64, GraphError> {
 }
 
 impl GroupEdit {
-    /// The group as stored: its chunk, whose checksums were checked, if any, and its deltas,
-    /// which must amend the chunk.
-    pub(crate) fn load(chunk: Option<Box<[u8]>>, deltas: Vec<Delta>) -> Result<Self, GraphError> {
-        if chunk.is_none() && !deltas.is_empty() {
-            return Err(DELTA_WITHOUT_CHUNK);
-        }
-        let mut edit = Self {
-            live: 0,
-            rewrite: chunk.is_none(),
-            chunk,
-            stored_deltas: BTreeMap::new(),
-            stored_after: Vec::new(),
+    /// An edit of the group as `stored` holds it.
+    pub(crate) fn load(stored: Stored) -> Self {
+        Self {
+            live: stored.as_ref().map_or(0, |stored| stored.live),
+            rewrite: stored.is_none(),
+            stored,
             current: BTreeMap::new(),
-            touched: BTreeMap::new(),
             fresh: 0,
             full: None,
             view: OnceLock::new(),
-        };
-        if let Some(chunk) = &edit.chunk {
-            edit.live = MetaBytes::trusted(chunk)?.head().live();
         }
-        for delta in deltas {
-            if edit.chunk_state(delta.slot)? != delta.before {
-                return Err(DELTA_DISAGREES);
-            }
-            edit.live = counted(edit.live, delta.before, delta.after)?;
-            edit.stored_deltas.insert(delta.slot, delta.before);
-            edit.stored_after.push((delta.slot, delta.after));
-            edit.current.insert(delta.slot, delta.after);
-        }
-        edit.stored_after.sort_unstable_by_key(|(slot, _)| *slot);
-        Ok(edit)
     }
 
-    fn chunk_state(&self, slot: usize) -> Result<Slot, GraphError> {
-        match &self.chunk {
-            Some(chunk) => MetaBytes::trusted(chunk)?.label_set(slot),
-            None => Ok(None),
-        }
+    fn stored_deltas(&self) -> &[Delta] {
+        self.stored
+            .as_ref()
+            .map_or(&[][..], |stored| &stored.deltas)
     }
 
     /// The label set of the node in `slot` as the transaction sees it, if the slot is live.
@@ -777,16 +854,17 @@ impl GroupEdit {
         if let Some(full) = &self.full {
             return Ok(full.label_set(slot));
         }
-        match self.current.get(&slot) {
-            Some(state) => Ok(*state),
-            None => self.chunk_state(slot),
+        match (self.current.get(&slot), &self.stored) {
+            (Some(state), _) => Ok(*state),
+            (None, Some(stored)) => stored.label_set(slot),
+            (None, None) => Ok(None),
         }
     }
 
     fn build(&self) -> Result<MetaEdit, GraphError> {
         match &self.full {
             Some(full) => Ok(full.clone()),
-            None => decode(self.chunk.as_deref(), &self.current),
+            None => decode(&self.stored, &self.current),
         }
     }
 
@@ -806,16 +884,16 @@ impl GroupEdit {
     /// more than `MAX_DELTAS` deltas.
     pub(crate) fn set(&mut self, slot: usize, state: Slot) -> Result<(), GraphError> {
         let now = self.label_set(slot)?;
-        if !self.rewrite && !self.touched.contains_key(&slot) {
-            let before = match self.stored_deltas.get(&slot) {
-                Some(before) => *before,
-                None => {
-                    self.fresh += 1;
-                    now
-                }
-            };
-            self.touched.insert(slot, before);
-            self.rewrite = self.stored_deltas.len() + self.fresh > MAX_DELTAS;
+        if !self.rewrite && !self.current.contains_key(&slot) {
+            if self
+                .stored
+                .as_ref()
+                .and_then(|stored| stored.delta(slot))
+                .is_none()
+            {
+                self.fresh += 1;
+            }
+            self.rewrite = self.stored_deltas().len() + self.fresh > MAX_DELTAS;
         }
         self.live = counted(self.live, now, state)?;
         if self.rewrite {
@@ -835,61 +913,67 @@ impl GroupEdit {
     }
 
     fn stored_references(&self) -> Result<BTreeSet<LabelSetId>, GraphError> {
-        let mut sets: BTreeSet<LabelSetId> = match &self.chunk {
-            Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
+        let mut sets: BTreeSet<LabelSetId> = match &self.stored {
+            Some(stored) => stored.dictionary()?.collect(),
             None => BTreeSet::new(),
         };
-        sets.extend(self.stored_after.iter().filter_map(|(_, state)| *state));
+        sets.extend(self.stored_deltas().iter().filter_map(|delta| delta.after));
         sets.remove(&LabelSetId::EMPTY);
         Ok(sets)
     }
 
     /// What commit writes for the group, with the label sets the group names before and after.
     pub(crate) fn flush(self) -> Result<(Flush, References), GraphError> {
-        if self.rewrite || self.chunk.is_none() || self.live == 0 {
-            let before = self.stored_references()?;
-            let view = match (self.full, self.view.into_inner()) {
-                (Some(full), _) => full,
-                (None, Some(view)) => view,
-                (None, None) => decode(self.chunk.as_deref(), &self.current)?,
-            };
-            let mut after: BTreeSet<LabelSetId> = view.uses().map(|(set, _)| set).collect();
-            after.remove(&LabelSetId::EMPTY);
-            return Ok((
-                Flush::Rewrite {
-                    view: Box::new(view),
-                    stale: self.stored_deltas.into_keys().collect(),
-                },
-                References::between(&before, &after),
-            ));
-        }
+        let stored = match &self.stored {
+            Some(stored) if !self.rewrite && self.live > 0 => Arc::clone(stored),
+            _ => {
+                let before = self.stored_references()?;
+                let stale = self
+                    .stored_deltas()
+                    .iter()
+                    .map(|delta| delta.slot)
+                    .collect();
+                let view = match (self.full, self.view.into_inner()) {
+                    (Some(full), _) => full,
+                    (None, Some(view)) => view,
+                    (None, None) => decode(&self.stored, &self.current)?,
+                };
+                let mut after: BTreeSet<LabelSetId> = view.uses().map(|(set, _)| set).collect();
+                after.remove(&LabelSetId::EMPTY);
+                return Ok((
+                    Flush::Rewrite {
+                        view: Box::new(view),
+                        stale,
+                    },
+                    References::between(&before, &after),
+                ));
+            }
+        };
         let mut put = Vec::new();
         let mut delete = Vec::new();
-        for (slot, before) in &self.touched {
-            let after = self.label_set(*slot)?;
-            if after != *before {
+        for (slot, after) in &self.current {
+            let before = stored.chunk_state(*slot)?;
+            if *after != before {
                 put.push(Delta {
                     slot: *slot,
-                    before: *before,
-                    after,
+                    before,
+                    after: *after,
                 });
-            } else if self.stored_deltas.contains_key(slot) {
+            } else if stored.delta(*slot).is_some() {
                 delete.push(*slot);
             }
         }
-        let references = self.delta_references(&put)?;
+        let references = self.delta_references(&stored, &put)?;
+        let kept = stored
+            .deltas
+            .iter()
+            .filter(|delta| !self.current.contains_key(&delta.slot));
+        let mut deltas: Vec<Delta> = kept.chain(&put).copied().collect();
+        deltas.sort_unstable_by_key(|delta| delta.slot);
         #[cfg(debug_assertions)]
         {
-            let mut after: BTreeSet<LabelSetId> = match &self.chunk {
-                Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
-                None => BTreeSet::new(),
-            };
-            for (slot, state) in &self.stored_after {
-                if !self.touched.contains_key(slot) {
-                    after.extend(*state);
-                }
-            }
-            after.extend(put.iter().filter_map(|delta| delta.after));
+            let mut after: BTreeSet<LabelSetId> = stored.dictionary()?.collect();
+            after.extend(deltas.iter().filter_map(|delta| delta.after));
             after.remove(&LabelSetId::EMPTY);
             debug_assert_eq!(
                 references,
@@ -897,25 +981,31 @@ impl GroupEdit {
                 "the label sets a group's deltas name change as a full comparison finds"
             );
         }
-        Ok((Flush::Deltas { put, delete }, references))
+        let stored = Arc::new(StoredMeta {
+            chunk: Arc::clone(&stored.chunk),
+            live: self.live,
+            deltas,
+        });
+        Ok((
+            Flush::Deltas {
+                put,
+                delete,
+                stored,
+            },
+            references,
+        ))
     }
 
-    fn delta_references(&self, put: &[Delta]) -> Result<References, GraphError> {
-        let dictionary: Vec<LabelSetId> = match &self.chunk {
-            Some(chunk) => MetaBytes::trusted(chunk)?.head().dictionary().collect(),
-            None => Vec::new(),
-        };
-        let stored = |slot: &usize| {
-            self.stored_after
-                .binary_search_by_key(slot, |(held, _)| *held)
-                .ok()
-                .and_then(|at| self.stored_after.get(at))
-                .and_then(|(_, state)| *state)
-        };
+    fn delta_references(
+        &self,
+        stored: &StoredMeta,
+        put: &[Delta],
+    ) -> Result<References, GraphError> {
+        let dictionary: Vec<LabelSetId> = stored.dictionary()?.collect();
         let mut candidates: Vec<LabelSetId> = self
-            .touched
+            .current
             .keys()
-            .filter_map(stored)
+            .filter_map(|slot| stored.delta(*slot).and_then(|delta| delta.after))
             .chain(put.iter().filter_map(|delta| delta.after))
             .filter(|set| *set != LabelSetId::EMPTY && !dictionary.contains(set))
             .collect();
@@ -923,15 +1013,11 @@ impl GroupEdit {
         candidates.dedup();
         let mut references = References::default();
         for set in candidates {
-            let before = self
-                .stored_after
-                .iter()
-                .any(|(_, state)| *state == Some(set));
+            let before = stored.deltas.iter().any(|delta| delta.after == Some(set));
             let after = put.iter().any(|delta| delta.after == Some(set))
-                || self
-                    .stored_after
-                    .iter()
-                    .any(|(slot, state)| *state == Some(set) && !self.touched.contains_key(slot));
+                || stored.deltas.iter().any(|delta| {
+                    delta.after == Some(set) && !self.current.contains_key(&delta.slot)
+                });
             match (before, after) {
                 (false, true) => references.added.push(set),
                 (true, false) => references.removed.push(set),
