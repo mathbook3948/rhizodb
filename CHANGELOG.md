@@ -28,6 +28,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- A query in a write transaction that fails before it runs, with a syntax or binding error or a missing or invalid parameter, no longer rolls the transaction back. It has changed nothing, so the transaction keeps its earlier writes and the host fixes the query and carries on, rather than beginning again. A query that fails while it runs still rolls the whole transaction back, and every later call fails with `ErrorKind::TransactionAborted`.
 - A keyword or vector search keeps only its best results so far as it scores, rather than every score until the end, and a scan reads a page of the file without checking each key against the end of its range. Searching 20,000 vectors of 16 numbers in a database on disk runs about a third fewer instructions and about a quarter less time, and a one-hop traversal from a node looked up by a property index about 4% fewer instructions.
 
 ### Fixed
