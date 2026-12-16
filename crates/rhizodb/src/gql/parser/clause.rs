@@ -13,9 +13,11 @@ use crate::gql::ast::Name;
 use crate::gql::ast::Projection;
 use crate::gql::ast::ProjectionItem;
 use crate::gql::ast::ProjectionItems;
+use crate::gql::ast::Query;
 use crate::gql::ast::RemoveItem;
 use crate::gql::ast::Search;
 use crate::gql::ast::SetItem;
+use crate::gql::ast::SingleQuery;
 use crate::gql::ast::SortDirection;
 use crate::gql::ast::SortItem;
 use crate::gql::ast::Span;
@@ -33,7 +35,11 @@ const CLAUSE_KEYWORDS: [&str; 17] = [
     "DETACH", "MERGE", "CALL", "FOREACH", "LOAD", "FILTER", "LET",
 ];
 
-const UNSUPPORTED_CLAUSE_KEYWORDS: [&str; 2] = ["FOREACH", "LOAD"];
+const UNSUPPORTED_CLAUSE_KEYWORDS: [&str; 1] = ["LOAD"];
+
+const FOREACH_CLAUSE_KEYWORDS: [&str; 8] = [
+    "INSERT", "CREATE", "MERGE", "SET", "REMOVE", "DELETE", "DETACH", "FOREACH",
+];
 
 impl Parser {
     pub(super) fn at_clause_start(&self) -> bool {
@@ -62,6 +68,8 @@ impl Parser {
                 Self::filter_clause
             } else if self.eat_keyword("LET") {
                 Self::let_clause
+            } else if self.eat_keyword("FOREACH") {
+                Self::foreach_clause
             } else if self.eat_keyword("SET") {
                 Self::set_clause
             } else if self.eat_keyword("REMOVE") {
@@ -84,6 +92,37 @@ impl Parser {
                 return Err(self.unexpected());
             };
         parse(self)
+    }
+
+    fn foreach_clause(&mut self) -> ParseResult<Clause> {
+        self.expect_punct(Punct::LParen)?;
+        let variable = self.name()?;
+        self.expect_keyword("IN")?;
+        let list = self.expression()?;
+        self.expect_punct(Punct::Pipe)?;
+        let mut clauses = vec![Clause::Unwind(Unwind {
+            expr: list,
+            variable,
+        })];
+        self.nested(|parser| {
+            loop {
+                if !FOREACH_CLAUSE_KEYWORDS
+                    .iter()
+                    .any(|keyword| parser.at_keyword(keyword))
+                {
+                    return Err(parser.unexpected());
+                }
+                clauses.push(parser.clause()?);
+                if parser.eat_punct(Punct::RParen) {
+                    return Ok(());
+                }
+            }
+        })?;
+        Ok(Clause::Foreach(Box::new(CallSubquery {
+            optional: false,
+            imports: Some(Imports::All),
+            body: Query::Single(SingleQuery { clauses }),
+        })))
     }
 
     fn insert_clause(&mut self) -> ParseResult<Clause> {

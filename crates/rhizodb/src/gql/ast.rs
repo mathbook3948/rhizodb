@@ -82,6 +82,10 @@ pub(crate) enum Clause {
     /// `LET a = value, b = value`. Never empty.
     Let(Vec<(Name, Expr)>),
     CallSubquery(Box<CallSubquery>),
+    /// `FOREACH (x IN list | clauses)`, held as the `CALL (*) { UNWIND list AS x clauses }` it
+    /// means, which is an updating clause like the clauses inside it. Its list must be a list
+    /// where the query shows its type.
+    Foreach(Box<CallSubquery>),
 }
 
 /// `[OPTIONAL] CALL [(variables)] { query }`.
