@@ -721,3 +721,40 @@ fn a_roll_over_takes_a_number_a_file_already_holds() {
             .is_some()
     );
 }
+
+// ast-grep-ignore
+// An install renames its new file over the one the path named, so the open it returns claims the new file, and the replaced file's identity, which the file system may give the next file it creates, stays free.
+#[test]
+fn an_install_over_a_database_claims_the_file_it_installed_and_frees_the_one_it_replaced() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source.rhizodb");
+    let source = open_path(&source, EngineOptions::default()).unwrap();
+    let export = source.export(&[]).unwrap();
+    let mut bytes = vec![0; usize::try_from(export.len()).unwrap()];
+    assert_eq!(export.read_at(0, &mut bytes).unwrap(), bytes.len());
+    drop(export);
+    drop(source);
+    let target = directory.path().join("target.rhizodb");
+    let identity = || rhizodb_shm::file_id(&std::fs::File::open(&target).unwrap()).unwrap();
+    install_path(&target, bytes.as_slice(), EngineOptions::default(), false)
+        .unwrap()
+        .close()
+        .unwrap();
+    let replaced = identity();
+    let installed =
+        install_path(&target, bytes.as_slice(), EngineOptions::default(), false).unwrap();
+    assert_ne!(
+        identity(),
+        replaced,
+        "the install kept the file it replaced"
+    );
+    assert!(
+        crate::engine::os_fs::is_claimed(&identity()),
+        "no open of this process claims the installed file"
+    );
+    assert!(
+        !crate::engine::os_fs::is_claimed(&replaced),
+        "the open still claims the file the install replaced"
+    );
+    drop(installed);
+}
