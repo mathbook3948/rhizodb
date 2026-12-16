@@ -34,6 +34,23 @@ pub(crate) const TOKENIZER_KEY: &[u8] = b"tokenizer";
 pub(crate) const UPGRADE_PROGRESS_KEY: &[u8] = b"upgrade_progress";
 pub(crate) const IMPORT_IN_PROGRESS_KEY: &[u8] = b"import_in_progress";
 
+/// The start of the keys that count the relationships of each type, so a scan of this prefix
+/// lists every type that has a relationship.
+pub(crate) const RELATIONSHIP_COUNT_PREFIX: &[u8] = b"relationship_count\0";
+
+pub(crate) fn relationship_count_key(rel_type: u32) -> [u8; 23] {
+    let mut key = [0u8; 23];
+    key[..19].copy_from_slice(RELATIONSHIP_COUNT_PREFIX);
+    key[19..].copy_from_slice(&rel_type.to_be_bytes());
+    key
+}
+
+/// The type a key under [`RELATIONSHIP_COUNT_PREFIX`] counts.
+pub(crate) fn parse_relationship_count_key(key: &[u8]) -> Option<u32> {
+    let id = key.strip_prefix(RELATIONSHIP_COUNT_PREFIX)?;
+    Some(u32::from_be_bytes(id.try_into().ok()?))
+}
+
 pub(crate) fn index_prefix(index: u32) -> [u8; 4] {
     index.to_be_bytes()
 }

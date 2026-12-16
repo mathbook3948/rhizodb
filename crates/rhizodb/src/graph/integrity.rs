@@ -64,6 +64,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         let nodes = self.load_nodes(&label_sets, &mut groups_naming, &mut violations)?;
         self.check_label_set_uses(&groups_naming, &mut violations)?;
         let relationships = self.load_relationships(&mut violations)?;
+        self.check_relationship_counts(&relationships, &mut violations)?;
         let adjacency = self.load_adjacency(&mut violations)?;
         let indexes = self.load_indexes(&mut violations)?;
 
@@ -154,6 +155,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             && self.relationship_chunks.is_empty()
             && self.postings.under(&[]).next().is_none()
             && self.counters.is_empty()
+            && self.relationship_counts.is_empty()
             && self.new_label_sets.is_empty();
         if committed {
             let listed = |violations: &[IntegrityViolation]| {
@@ -532,6 +534,55 @@ impl<T: ReadTransaction> GraphTx<T> {
             }
         }
         Ok(relationships)
+    }
+
+    fn check_relationship_counts(
+        &self,
+        relationships: &BTreeMap<RelationshipId, RelationshipRecord>,
+        violations: &mut Vec<IntegrityViolation>,
+    ) -> Result<(), GraphError> {
+        let mut actual: BTreeMap<u32, u64> = BTreeMap::new();
+        for record in relationships.values() {
+            *actual.entry(record.rel_type.id()).or_default() += 1;
+        }
+        let mut stored: BTreeMap<u32, i64> = BTreeMap::new();
+        let mut zero = BTreeSet::new();
+        for (key, value) in self
+            .transaction
+            .scan_prefix(Table::Metadata, keys::RELATIONSHIP_COUNT_PREFIX)?
+        {
+            let count = decode_u64(&value)
+                .ok()
+                .and_then(|count| i64::try_from(count).ok());
+            match (keys::parse_relationship_count_key(&key), count) {
+                (Some(rel_type), Some(count)) => {
+                    if count == 0 {
+                        zero.insert(rel_type);
+                    }
+                    stored.insert(rel_type, count);
+                }
+                _ => violations.push(IntegrityViolation::Undecodable {
+                    table: Table::Metadata,
+                    key,
+                }),
+            }
+        }
+        for (rel_type, change) in &self.relationship_counts {
+            *stored.entry(*rel_type).or_default() += change;
+        }
+        let types: BTreeSet<u32> = stored.keys().chain(actual.keys()).copied().collect();
+        for rel_type in types {
+            let held = stored.get(&rel_type).copied().unwrap_or_default();
+            let found = actual.get(&rel_type).copied().unwrap_or_default();
+            if zero.contains(&rel_type) || i64::try_from(found).ok() != Some(held) {
+                violations.push(IntegrityViolation::RelationshipCount {
+                    rel_type,
+                    stored: u64::try_from(held).unwrap_or_default(),
+                    actual: found,
+                });
+            }
+        }
+        Ok(())
     }
 
     fn load_adjacency(

@@ -333,6 +333,20 @@ impl<T: ReadTransaction> Env<'_, T> {
             },
             None => None,
         };
+        if scan.source.is_none()
+            && scan.target.is_none()
+            && scan.folds.iter().all(|fold| matches!(fold, Fold::Rows))
+        {
+            let count = self.tx.count_relationships(rel_type)?;
+            let counted = usize::try_from(count).unwrap_or(usize::MAX);
+            let mut folded = empty;
+            for fold in &mut folded {
+                fold.rows = counted;
+                fold.counted = counted;
+            }
+            groups.fold(folded);
+            return Ok(Some(groups));
+        }
         let Some(source) = self.labeled(scan.source)? else {
             groups.fold(empty);
             return Ok(Some(groups));

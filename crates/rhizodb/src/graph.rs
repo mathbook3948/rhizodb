@@ -130,7 +130,7 @@ use upgrade::UpgradeStep;
 use written::Recorded;
 use written::Written;
 
-pub(crate) const FORMAT_VERSION: u32 = 20;
+pub(crate) const FORMAT_VERSION: u32 = 21;
 
 /// The node and relationship counters never pass this, so every ID and next ID that a query
 /// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.
@@ -184,7 +184,8 @@ const RELATIONSHIP_CHECKSUMS_FORMAT_VERSION: u32 = 15;
 const RELATIONSHIP_COLUMNS_FORMAT_VERSION: u32 = 16;
 const LABEL_SET_USES_FORMAT_VERSION: u32 = 17;
 const SINGLE_VECTORS_FORMAT_VERSION: u32 = 18;
-const UPGRADE_STEPS: [(u32, UpgradeStep); 8] = [
+const RELATIONSHIP_COUNTS_FORMAT_VERSION: u32 = 21;
+const UPGRADE_STEPS: [(u32, UpgradeStep); 9] = [
     (
         RELATIONSHIP_CHUNKS_FORMAT_VERSION,
         UpgradeStep::RelationshipChunks,
@@ -202,6 +203,10 @@ const UPGRADE_STEPS: [(u32, UpgradeStep); 8] = [
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LabelSetUses),
     (LABEL_SET_USES_FORMAT_VERSION, UpgradeStep::LargeDeltas),
     (SINGLE_VECTORS_FORMAT_VERSION, UpgradeStep::SingleVectors),
+    (
+        RELATIONSHIP_COUNTS_FORMAT_VERSION,
+        UpgradeStep::RelationshipCounts,
+    ),
 ];
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
 const LABEL_SET_MISSING: GraphError =
@@ -1407,6 +1412,7 @@ pub(crate) struct GraphTx<T> {
     committing: bool,
     postings: postings::Held,
     counters: Vec<(Vec<u8>, u64)>,
+    relationship_counts: BTreeMap<u32, i64>,
     unique_values: BTreeSet<(u32, Vec<u8>)>,
 }
 
@@ -1456,6 +1462,7 @@ impl<T> GraphTx<T> {
             committing: false,
             postings: postings::Held::default(),
             counters: Vec::new(),
+            relationship_counts: BTreeMap::new(),
             unique_values: BTreeSet::new(),
         }
     }
@@ -2288,6 +2295,49 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(count)
     }
 
+    /// How many relationships there are of `rel_type`, or of every type, from the count of each
+    /// type that commits keep, with this transaction's own changes.
+    pub(crate) fn count_relationships(
+        &self,
+        rel_type: Option<Token<RelationshipType>>,
+    ) -> Result<u64, GraphError> {
+        let total = match rel_type {
+            Some(rel_type) => {
+                let key = keys::relationship_count_key(rel_type.id());
+                let own = self
+                    .relationship_counts
+                    .get(&rel_type.id())
+                    .copied()
+                    .unwrap_or_default();
+                self.stored_relationship_count(&key)?
+                    .checked_add_signed(own)
+            }
+            None => {
+                let mut total = 0u64;
+                self.transaction.visit_prefix(
+                    Table::Metadata,
+                    keys::RELATIONSHIP_COUNT_PREFIX,
+                    |_, value| {
+                        total = total.saturating_add(decode_u64(value)?);
+                        Ok::<(), GraphError>(())
+                    },
+                )?;
+                let own: i64 = self.relationship_counts.values().sum();
+                total.checked_add_signed(own)
+            }
+        };
+        total.ok_or(GraphError::Corrupt(
+            "a relationship count does not cover the relationships a transaction deleted",
+        ))
+    }
+
+    fn stored_relationship_count(&self, key: &[u8]) -> Result<u64, GraphError> {
+        match self.transaction.get(Table::Metadata, key)? {
+            Some(bytes) => Ok(decode_u64(&bytes)?),
+            None => Ok(0),
+        }
+    }
+
     /// How many nodes carry `label`, from the label counts each group keeps. A count checks only
     /// the head of each chunk and trusts each delta's state in the chunk.
     pub(crate) fn count_nodes_with_label(&self, label: Token<Label>) -> Result<u64, GraphError> {
@@ -2617,6 +2667,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             std::mem::take(&mut self.own_column_deltas),
             std::mem::take(&mut self.own_meta),
             std::mem::take(&mut self.counters),
+            std::mem::take(&mut self.relationship_counts),
             std::mem::take(&mut self.record_buffer),
             std::mem::take(&mut self.postings),
             std::mem::take(&mut self.unique_values),
@@ -2672,6 +2723,21 @@ impl<T: WriteTransaction> GraphTx<T> {
         for (key, next) in std::mem::take(&mut self.counters) {
             self.transaction
                 .put(Table::Metadata, &key, &next.to_be_bytes())?;
+        }
+        for (rel_type, change) in std::mem::take(&mut self.relationship_counts) {
+            let key = keys::relationship_count_key(rel_type);
+            let stored = self.stored_relationship_count(&key)?;
+            let count = stored
+                .checked_add_signed(change)
+                .ok_or(GraphError::Corrupt(
+                    "a relationship count does not cover the relationships a commit deletes",
+                ))?;
+            match count {
+                0 => self.transaction.delete(Table::Metadata, &key)?,
+                count => self
+                    .transaction
+                    .put(Table::Metadata, &key, &count.to_be_bytes())?,
+            }
         }
         self.flush_postings()?;
         self.flush_columns()?;
@@ -2834,6 +2900,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             UpgradeStep::LabelSetUses => self.count_label_set_uses_from(cursor, budget)?,
             UpgradeStep::LargeDeltas => self.fold_deltas_from(cursor, budget, Folding::Large)?,
             UpgradeStep::SingleVectors => self.narrow_vectors_from(cursor, budget)?,
+            UpgradeStep::RelationshipCounts => self.count_relationships_from(cursor, budget)?,
         };
         upgrade::advanced(cursor, next)
     }
@@ -2906,6 +2973,45 @@ impl<T: WriteTransaction> GraphTx<T> {
         for (key, bytes) in upgraded {
             self.transaction
                 .put(Table::RelationshipChunks, &key, &bytes)?;
+        }
+        Ok(if complete { None } else { next })
+    }
+
+    fn count_relationships_from(
+        &mut self,
+        cursor: Option<&[u8]>,
+        budget: &mut UpgradeBudget,
+    ) -> Result<Option<Vec<u8>>, GraphError> {
+        if cursor.is_none() {
+            self.transaction.delete_range(
+                Table::Metadata,
+                &keys::relationship_count_key(0),
+                &[keys::RELATIONSHIP_COUNT_PREFIX, &[0xff; 5]].concat(),
+            )?;
+        }
+        let mut counts: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut next = None;
+        let complete = upgrade::finished(self.transaction.visit_range(
+            Table::RelationshipChunks,
+            cursor.unwrap_or_default(),
+            &[0xff; 9],
+            |key, value| {
+                if budget.full() {
+                    next = Some(key.to_vec());
+                    return Err(upgrade::Scan::Full);
+                }
+                budget.spend(key.len() + value.len());
+                for rel_type in ChunkRef::parse(key, value)?.rel_types() {
+                    *counts.entry(rel_type?).or_default() += 1;
+                }
+                Ok(())
+            },
+        ))?;
+        for (rel_type, count) in counts {
+            let key = keys::relationship_count_key(rel_type);
+            let count = self.stored_relationship_count(&key)? + count;
+            self.transaction
+                .put(Table::Metadata, &key, &count.to_be_bytes())?;
         }
         Ok(if complete { None } else { next })
     }
@@ -3216,6 +3322,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             self.next_counter_below(keys::NEXT_RELATIONSHIP_ID_KEY, ELEMENT_ID_END)?,
         );
         self.store_relationship(id, Some(record))?;
+        self.count_relationship(record.rel_type, 1);
         for (side, node, other) in [
             (Side::Outgoing, record.source, record.target),
             (Side::Incoming, record.target, record.source),
@@ -3405,6 +3512,7 @@ impl<T: WriteTransaction> GraphTx<T> {
         record: Option<&RelationshipRecord>,
     ) -> Result<(), GraphError> {
         self.store_relationship(id, None)?;
+        self.count_relationship(ends.rel_type, -1);
         for (side, node) in [(Side::Outgoing, ends.source), (Side::Incoming, ends.target)] {
             let (segment, position) = adjacency::locate(side, node, ends.rel_type.id());
             adjacency_edit(&mut self.adjacency, &self.transaction, segment)?
@@ -3583,6 +3691,10 @@ impl<T: WriteTransaction> GraphTx<T> {
             Some(Element::Relationship(&record)),
         )?;
         Ok(result)
+    }
+
+    fn count_relationship(&mut self, rel_type: Token<RelationshipType>, change: i64) {
+        *self.relationship_counts.entry(rel_type.id()).or_default() += change;
     }
 
     fn next_counter(&mut self, key: &[u8]) -> Result<u64, GraphError> {
@@ -3832,3 +3944,7 @@ fn amend(ids: &mut Vec<NodeId>, node: NodeId, was: bool, is: bool) -> Result<(),
 #[cfg(test)]
 #[path = "graph/single_vectors.test.rs"]
 mod single_vectors_tests;
+
+#[cfg(test)]
+#[path = "graph/relationship_counts.test.rs"]
+mod relationship_counts_tests;

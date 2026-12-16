@@ -109,6 +109,11 @@ pub(crate) enum IntegrityViolation {
         stored: u64,
         actual: u64,
     },
+    RelationshipCount {
+        rel_type: u32,
+        stored: u64,
+        actual: u64,
+    },
     UnknownLabelSet {
         node: NodeId,
         set: u32,
@@ -535,6 +540,8 @@ pub(super) fn check_columns(
     }
     Ok(properties)
 }
+
+type StoredCount = Option<(u32, u64)>;
 
 const BATCH: usize = 256;
 const HELD_GROUPS: usize = 4;
@@ -1120,6 +1127,111 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                         set: set.0,
                         stored: u64::try_from(stored).unwrap_or_default(),
                         actual,
+                    });
+                }
+            }
+            if high == u32::MAX {
+                return Ok(());
+            }
+            low = high + 1;
+        }
+    }
+
+    fn relationship_types(&mut self, each: &mut dyn FnMut(u32)) -> Result<(), GraphError> {
+        self.scan(Table::RelationshipChunks, &[], &mut |this, key, value| {
+            let Ok(chunk) = relationships::parse_key(&key) else {
+                return Ok(());
+            };
+            if let Some(records) = decode_chunk(chunk, &key, &value) {
+                this.note(records.len());
+                for record in records.values() {
+                    each(record.rel_type.id());
+                }
+            }
+            Ok(())
+        })
+    }
+
+    fn stored_relationship_counts(
+        &mut self,
+        each: &mut dyn FnMut(&mut Self, Vec<u8>, StoredCount),
+    ) -> Result<(), GraphError> {
+        self.scan(
+            Table::Metadata,
+            keys::RELATIONSHIP_COUNT_PREFIX,
+            &mut |this, key, value| {
+                let count = decode_u64(&value)
+                    .ok()
+                    .filter(|count| i64::try_from(*count).is_ok());
+                let stored = keys::parse_relationship_count_key(&key).zip(count);
+                each(this, key, stored);
+                Ok(())
+            },
+        )
+    }
+
+    // ast-grep-ignore
+    // Compares the count of each relationship type with the relationships of that type, over windows of a fixed number of types, so how many types the graph has does not change what the check holds.
+    fn check_relationship_counts(&mut self) -> Result<(), GraphError> {
+        self.stored_relationship_counts(&mut |this, key, stored| {
+            if stored.is_none() {
+                this.violations.push(IntegrityViolation::Undecodable {
+                    table: Table::Metadata,
+                    key,
+                });
+            }
+        })?;
+        let mut low = 0u32;
+        loop {
+            let mut window: BTreeSet<u32> = BTreeSet::new();
+            let admit = |window: &mut BTreeSet<u32>, rel_type: u32| {
+                if rel_type >= low {
+                    window.insert(rel_type);
+                    if window.len() > SET_WINDOW {
+                        window.pop_last();
+                    }
+                }
+            };
+            self.stored_relationship_counts(&mut |_, _, stored| {
+                if let Some((rel_type, _)) = stored {
+                    admit(&mut window, rel_type);
+                }
+            })?;
+            self.relationship_types(&mut |rel_type| admit(&mut window, rel_type))?;
+            let Some(&last) = window.last() else {
+                return Ok(());
+            };
+            let high = if window.len() == SET_WINDOW {
+                last
+            } else {
+                u32::MAX
+            };
+            drop(window);
+            let within = |rel_type: u32| (low..=high).contains(&rel_type);
+            let mut stored: BTreeMap<u32, u64> = BTreeMap::new();
+            self.stored_relationship_counts(&mut |_, _, held| {
+                if let Some((rel_type, count)) = held
+                    && within(rel_type)
+                {
+                    stored.insert(rel_type, count);
+                }
+            })?;
+            let mut actual: BTreeMap<u32, u64> = BTreeMap::new();
+            self.relationship_types(&mut |rel_type| {
+                if within(rel_type) {
+                    *actual.entry(rel_type).or_default() += 1;
+                }
+            })?;
+            let types: BTreeSet<u32> = stored.keys().chain(actual.keys()).copied().collect();
+            self.note(stored.len() + actual.len() + types.len());
+            for rel_type in types {
+                let held = stored.get(&rel_type).copied();
+                let found = actual.get(&rel_type).copied().unwrap_or_default();
+                if held == Some(0) || held.unwrap_or_default() != found {
+                    self.violations.push(IntegrityViolation::RelationshipCount {
+                        rel_type,
+                        stored: held.unwrap_or_default(),
+                        actual: found,
                     });
                 }
             }
@@ -1979,6 +2091,7 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         }
         self.check_nodes()?;
         self.check_relationships()?;
+        self.check_relationship_counts()?;
         self.check_adjacency()?;
         let mut totals = BTreeMap::new();
         for (at, index) in self.indexes.iter().enumerate() {

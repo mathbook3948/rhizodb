@@ -6,7 +6,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Upgrading from 0.4.x
 
-- The file format changes, and the change cannot be undone. This release writes graph format 20, which can hold a unique index and whose column tables may keep the values of deleted nodes until they are erased, so an older release refuses the file instead of reading a unique index it does not know or the values of a node it deleted. The upgrade only records the new format when this release first opens the file as its writer.
+- The file format changes, and the change cannot be undone. This release writes graph format 21, which can hold a unique index, whose column tables may keep the values of deleted nodes until they are erased, and which keeps the number of relationships of each type, so an older release refuses the file instead of reading a unique index it does not know or the values of a node it deleted. The upgrade counts the relationships of each type once, and only records the new format when this release first opens the file as its writer.
 - Export writes dump version 2 when the database holds a unique index, which 0.4.0 and earlier refuse, and version 1 otherwise, as before.
 
 ### Added
@@ -22,6 +22,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Changed
 
+- `MATCH ()-[r:KNOWS]->() RETURN count(*)`, and the same count over every type or in the other direction, takes the same time however many relationships there are: commits keep the number of relationships of each type, so the count reads one value instead of every relationship chunk. On 200,000 relationships it runs about 13,000 instructions instead of 7.8 million.
 - A pattern through a relationship that an earlier clause binds, such as `MATCH (a)-[r]->(b)` after a clause that binds `r`, begins at the relationship's ends instead of reading every node of its first label.
 - A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
 - A query in a write transaction that fails before it runs, with a syntax or binding error or a missing or invalid parameter, no longer rolls the transaction back. It has changed nothing, so the transaction keeps its earlier writes and the host fixes the query and carries on, rather than beginning again. A query that fails while it runs still rolls the whole transaction back, and every later call fails with `ErrorKind::TransactionAborted`.
