@@ -353,7 +353,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                         entries.remove(meta::delta_key(*group, slot).as_slice());
                     }
                 }
-                Flush::Deltas { put, delete } => {
+                Flush::Deltas { put, delete, .. } => {
                     for delta in put {
                         entries.insert(
                             meta::delta_key(*group, delta.slot).to_vec(),
