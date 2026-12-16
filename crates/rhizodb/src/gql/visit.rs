@@ -113,6 +113,11 @@ fn any_in_clause(clause: &Clause, found: &mut dyn FnMut(&Expr) -> bool) -> bool 
     match clause {
         Clause::Match(clause) => {
             any_in_patterns(&clause.patterns, found)
+                || clause.search.iter().any(|search| {
+                    any_expr(&search.query, found)
+                        || search.filter.iter().any(|filter| any_expr(filter, found))
+                        || any_expr(&search.limit, found)
+                })
                 || clause.filter.iter().any(|filter| any_expr(filter, found))
         }
         Clause::Merge(merge) => {

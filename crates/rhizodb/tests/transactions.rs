@@ -89,12 +89,35 @@ fn an_updating_query_in_a_read_transaction_fails_and_leaves_it_usable() {
 }
 
 #[test]
+fn a_query_that_fails_before_it_runs_leaves_the_write_transaction_as_it_was() {
+    for failing in [
+        "RETURN",
+        "MATCH (n RETURN n",
+        "RETURN undefined",
+        "CREATE (:B {x: $missing})",
+    ] {
+        let db = db();
+        let mut tx = db.begin_write().unwrap();
+        tx.execute("CREATE (:A)", &Parameters::new()).unwrap();
+        let error = tx.execute(failing, &Parameters::new()).unwrap_err();
+        assert_ne!(error.kind(), ErrorKind::TransactionAborted, "{failing}");
+        assert_eq!(
+            tx.execute(COUNT, &Parameters::new()).unwrap().rows(),
+            [vec![int(1)]],
+            "{failing}"
+        );
+        tx.execute("CREATE (:A)", &Parameters::new()).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(count(&db), 2, "{failing}");
+    }
+}
+
+#[test]
 fn a_failed_query_rolls_back_the_whole_write_transaction() {
     for failing in [
         "CREATE (:B {x: 1 / 0})",
         "RETURN 1 / 0",
-        "RETURN undefined",
-        "RETURN",
+        "MATCH (a:A) SET a.x = 1 WITH a RETURN a.x / 0",
     ] {
         let db = db();
         let mut tx = db.begin_write().unwrap();

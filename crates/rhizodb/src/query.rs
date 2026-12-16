@@ -230,17 +230,27 @@ where
     }
 }
 
-/// Parses, binds, and runs one query in a write transaction, which the caller commits. A failed
-/// query may leave some of its writes in the transaction.
+/// How a query run in a write transaction failed: before it could change the transaction, or
+/// after it may have written part of its changes.
+pub(crate) enum WriteFailure {
+    Untouched(Error),
+    Aborted(Error),
+}
+
+/// Parses, binds, and runs one query in a write transaction, which the caller commits. A query
+/// that fails to parse or bind, or misses a parameter, has run nothing and leaves the transaction
+/// as it was, and a query that fails while it runs may leave some of its writes in it.
 pub(crate) fn execute_write<W: WriteTransaction>(
     tx: &mut GraphTx<W>,
     began: &DateTime,
     statements: &Statements,
     query: &str,
     parameters: &Parameters,
-) -> Result<QueryResult, Error> {
+) -> Result<QueryResult, WriteFailure> {
     let _reaping = reap::Reaping::new();
-    let (plan, values) = statements.prepare(query, parameters)?;
+    let (plan, values) = statements
+        .prepare(query, parameters)
+        .map_err(WriteFailure::Untouched)?;
     match &*plan {
         Plan::ReadOnly(program) => exec::run_read(
             tx,
@@ -248,13 +258,15 @@ pub(crate) fn execute_write<W: WriteTransaction>(
             &values,
             &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
-        ),
+        )
+        .map_err(WriteFailure::Aborted),
         Plan::Updating(program) => exec::run_write(
             tx,
             program,
             &values,
             &Clocks::within(began).stopping(statements.stop()),
             statements.limits,
-        ),
+        )
+        .map_err(WriteFailure::Aborted),
     }
 }

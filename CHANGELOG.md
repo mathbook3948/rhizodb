@@ -17,10 +17,13 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `QueryResult::column_index`, `get`, `single`, and `into_rows`, and `IntoIterator` for `QueryResult` and `&QueryResult`, read a value by column name rather than position, the one value of a result such as a `count(*)`, and the rows without copying them.
 - `Snapshot::reader` returns a `SnapshotReader`, which implements `Read` and `Seek`, so a host copies a snapshot with `std::io::copy` or installs it with `Database::install_snapshot(path, snapshot.reader())` instead of looping over `Snapshot::read_at`.
 - `WriteTransaction::create_node` and `WriteTransaction::create_relationship` create a node or a relationship without a query to parse and plan, which loads a graph in about half the time of batched `UNWIND` queries.
+- `MATCH (d:Doc) SEARCH d IN (VECTOR INDEX docs FOR $vector WHERE d.owner = $owner LIMIT 10) SCORE AS score`: Neo4j's `SEARCH` subclause finds the best ten documents that pass the filter, where `CALL db.index.vector.queryNodes` followed by a `WHERE` takes the best ten first and then filters them, often down to none. The filter may be any predicate over the searched element and the outer row, since vector search is exact, and a filter that most elements pass costs about what the procedure costs. Without a filter, `SEARCH` gives what the procedure gives.
 
 ### Changed
 
+- A pattern through a relationship that an earlier clause binds, such as `MATCH (a)-[r]->(b)` after a clause that binds `r`, begins at the relationship's ends instead of reading every node of its first label.
 - A small write transaction runs about a third fewer instructions: a commit hands the node meta it wrote to the next write transaction, which no longer reads and checks its row group's node meta chunk and deltas again. A bulk load through `UNWIND` of parameter rows runs about 7 percent fewer, since a parameter is turned into the query's form in one pass and lists of numbers go into a property without a call per number.
+- A query in a write transaction that fails before it runs, with a syntax or binding error or a missing or invalid parameter, no longer rolls the transaction back. It has changed nothing, so the transaction keeps its earlier writes and the host fixes the query and carries on, rather than beginning again. A query that fails while it runs still rolls the whole transaction back, and every later call fails with `ErrorKind::TransactionAborted`.
 
 ### Fixed
 

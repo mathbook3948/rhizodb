@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::BinaryHeap;
 use std::sync::Arc;
 
 use crate::storage::ReadTransaction;
@@ -997,6 +998,47 @@ fn ranking(left: &(u64, f64), right: &(u64, f64)) -> Ordering {
         .then_with(|| left.0.cmp(&right.0))
 }
 
+/// Scored elements read best first, in the order of [`ranking`]. Building it costs about one
+/// comparison per element, and reading each element about two per level of the heap, so a
+/// search that reads few of many elements does not sort the rest.
+pub(crate) struct Ranked(BinaryHeap<Ranking>);
+
+struct Ranking((u64, f64));
+
+impl Ord for Ranking {
+    fn cmp(&self, other: &Self) -> Ordering {
+        ranking(&other.0, &self.0)
+    }
+}
+
+impl PartialOrd for Ranking {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ranking {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Ranking {}
+
+impl Ranked {
+    pub(crate) fn new(scored: Vec<(u64, f64)>) -> Self {
+        Self(scored.into_iter().map(Ranking).collect())
+    }
+}
+
+impl Iterator for Ranked {
+    type Item = (u64, f64);
+
+    fn next(&mut self) -> Option<(u64, f64)> {
+        self.0.pop().map(|Ranking(scored)| scored)
+    }
+}
+
 fn best(mut scored: Vec<(u64, f64)>, limit: usize) -> Vec<(u64, f64)> {
     if limit < scored.len() {
         scored.select_nth_unstable_by(limit, ranking);
@@ -1358,6 +1400,17 @@ impl<T: ReadTransaction> GraphTx<T> {
         query: &[f64],
         limit: usize,
     ) -> Result<Vec<(u64, f64)>, GraphError> {
+        Ok(best(self.vector_scores(name, element, query)?, limit))
+    }
+
+    /// Every element of kind `element` in the vector index `name`, with the score of its vector
+    /// against `query`, in no particular order.
+    pub(crate) fn vector_scores(
+        &self,
+        name: &str,
+        element: ElementKind,
+        query: &[f64],
+    ) -> Result<Vec<(u64, f64)>, GraphError> {
         let (id, VectorFields { dimension, metric }) = self.searched_index(name, element)?;
         if usize::try_from(dimension).ok() != Some(query.len()) {
             return Err(GraphError::InvalidQueryVector(format!(
@@ -1402,7 +1455,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         )?;
         singles.score_into(metric, query, query_norm, &mut scored);
         doubles.score_into(metric, query, query_norm, &mut scored);
-        Ok(best(scored, limit))
+        Ok(scored)
     }
 
     /// The ID of a property index, unique or not, over `property` of the elements `target`

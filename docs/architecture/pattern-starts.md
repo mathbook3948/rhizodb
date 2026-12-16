@@ -12,6 +12,7 @@ A match that always begins at the leftmost node reads every node of its label, o
 - Otherwise the match picks its start when it runs: of the leftmost node and each later node that an ID lookup or an index lookup serves, the one with the fewest start nodes, with ties going to the leftmost.
 - The start nodes of the leftmost node are those its own lookup finds, else the nodes of its label, else all nodes.
 - The start nodes of a later node are those its lookup finds.
+- A single relationship that an earlier clause binds serves as an ID lookup of the node it is walked from, so a pattern through it begins at its ends.
 - A later node's lookup stops once it finds as many nodes as the best start so far, so trying it reads at most as many index entries as that start has nodes, whether those entries sit in the memtable or in the file.
 - The leftmost node's label size, when it decides, is read once per read-only statement, and once per run of reading clauses in a statement that writes, which then sees that statement's earlier writes.
 - No later node's lookup is tried once a start has at most one node.

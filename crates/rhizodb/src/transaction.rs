@@ -20,6 +20,7 @@ use crate::graph::TokenKind;
 use crate::graph::VectorMetric;
 use crate::query;
 use crate::query::Statements;
+use crate::query::WriteFailure;
 use crate::result::Parameters;
 use crate::result::QueryResult;
 use crate::result::Value;
@@ -143,13 +144,33 @@ impl<'db> WriteTransaction<'db> {
         }
     }
 
-    /// Runs one GQL query in the transaction and returns its rows. A query that fails or panics
-    /// rolls back the whole transaction.
+    /// Runs one GQL query in the transaction and returns its rows. A query that fails while it
+    /// runs, or panics, rolls back the whole transaction. A query that fails before it runs,
+    /// with a syntax or binding error or a missing or invalid parameter, leaves the transaction
+    /// as it was, so the host fixes the query and carries on.
     ///
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with
     /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) on every call
-    /// after a query in the transaction has failed.
+    /// after a query rolled the transaction back.
+    ///
+    /// ```
+    /// use rhizodb::Database;
+    /// use rhizodb::ErrorKind;
+    /// use rhizodb::Parameters;
+    /// use rhizodb::Value;
+    ///
+    /// let db = Database::in_memory()?;
+    /// let mut tx = db.begin_write()?;
+    /// tx.execute("INSERT (:Person {name: 'Ada'})", &Parameters::new())?;
+    /// let typo = tx.execute("MATCH (p:Person RETURN p", &Parameters::new()).unwrap_err();
+    /// assert!(matches!(typo.kind(), ErrorKind::Syntax(_)));
+    /// tx.execute("INSERT (:Person {name: 'Grace'})", &Parameters::new())?;
+    /// tx.commit()?;
+    /// let count = db.execute("MATCH (p:Person) RETURN count(*)", &Parameters::new())?;
+    /// assert_eq!(count.rows(), [vec![Value::Integer(2)]]);
+    /// # Ok::<(), rhizodb::Error>(())
+    /// ```
     /// It fails with
     /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
@@ -157,12 +178,22 @@ impl<'db> WriteTransaction<'db> {
     /// [`OpenOptions`](crate::OpenOptions) or [`Database::interrupt`](crate::Database::interrupt)
     /// stops it.
     pub fn execute(&mut self, query: &str, parameters: &Parameters) -> Result<QueryResult, Error> {
-        let mut tx = self.tx.take().ok_or_else(aborted)?;
-        let result = query::execute_write(&mut tx, &self.began, self.statements, query, parameters);
-        if result.is_ok() {
-            self.tx = Some(tx);
+        let mut held = Held {
+            tx: &mut self.tx,
+            kept: false,
+        };
+        let tx = held.tx.as_mut().ok_or_else(aborted)?;
+        match query::execute_write(tx, &self.began, self.statements, query, parameters) {
+            Ok(result) => {
+                held.kept = true;
+                Ok(result)
+            }
+            Err(WriteFailure::Untouched(error)) => {
+                held.kept = true;
+                Err(error)
+            }
+            Err(WriteFailure::Aborted(error)) => Err(error),
         }
-        result
     }
 
     /// Creates the keyword index `name` in the transaction, as
