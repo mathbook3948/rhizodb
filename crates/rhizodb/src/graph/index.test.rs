@@ -1997,3 +1997,78 @@ proptest! {
         }
     }
 }
+
+fn searched_graph(count: usize) -> Graph<TestStorage> {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    let mut write = graph.write().unwrap();
+    write
+        .create_vector_index(
+            "dots",
+            IndexTarget::Label("Doc"),
+            "at",
+            2,
+            VectorMetric::DotProduct,
+        )
+        .unwrap();
+    write
+        .create_keyword_index("words", IndexTarget::Label("Doc"), &["text"])
+        .unwrap();
+    let label = write.intern_token("Doc").unwrap();
+    let at = write.intern_token("at").unwrap();
+    let text = write.intern_token("text").unwrap();
+    for element in 0..count {
+        let vector = [(element * 7 % 5) as f64 - 2.0, (element % 3) as f64];
+        let words = ["word"; 4][..1 + element % 4].join(" ") + &" filler".repeat(element % 5);
+        write
+            .create_node(NodeRecord {
+                labels: [label].into(),
+                properties: Properties::from([
+                    (
+                        at,
+                        PropertyValue::List(vector.map(PropertyValue::Float).to_vec()),
+                    ),
+                    (text, PropertyValue::String(words)),
+                ]),
+            })
+            .unwrap();
+    }
+    write.commit().unwrap();
+    graph
+}
+
+#[test]
+fn a_search_with_a_limit_finds_the_first_of_everything_it_ranks() {
+    let count = 300;
+    let graph = searched_graph(count);
+    let read = graph.read().unwrap();
+    let searches: [&dyn Fn(usize) -> Vec<(u64, f64)>; 2] = [
+        &|limit| {
+            read.vector_search("dots", ElementKind::Node, &[1.0, 0.5], limit)
+                .unwrap()
+        },
+        &|limit| {
+            read.keyword_search("words", ElementKind::Node, "word", limit)
+                .unwrap()
+        },
+    ];
+    for search in searches {
+        let everything = search(usize::MAX);
+        assert_eq!(everything.len(), count);
+        assert!(
+            everything
+                .windows(2)
+                .all(|pair| pair[0].1 > pair[1].1
+                    || (pair[0].1 == pair[1].1 && pair[0].0 < pair[1].0))
+        );
+        for limit in [0, 1, 7, 31, 32, 33, 64, 65, 150, count, count + 1] {
+            let found = search(limit);
+            let bits = |found: &[(u64, f64)]| {
+                found
+                    .iter()
+                    .map(|(id, score)| (*id, score.to_bits()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(bits(&found), bits(&everything[..limit.min(count)]));
+        }
+    }
+}

@@ -87,6 +87,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - The index's dimension tells the two widths apart by the stored length, so a vector carries no width mark.
 - Opening a database written before graph format 18 stores each vector that fits in four bytes a number as a step of the upgrade, and the step leaves a vector already in four bytes as it is, so it can restart from its beginning.
 - Vector search is exact: each query reads and scores every vector in its index.
+- A keyword search, and a vector search without a filter, keeps only the best results it has scored so far, so its memory follows its limit rather than the index size, and a score below the worst of them costs one comparison.
 - RhizoDB offers no approximate vector index, such as HNSW.
 - A host with more vectors than one query can scan keeps an approximate index of its own outside the database and reads the elements it returns by ID.
 - A `MATCH` followed by `SEARCH v IN (VECTOR INDEX index FOR vector WHERE filter LIMIT k) SCORE AS score` binds `v`, a node or a single relationship of its pattern, to the best `k` elements of the index for which the filter is true, best first, with the procedure's score.

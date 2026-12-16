@@ -387,6 +387,10 @@ fn put_edges<'e>(out: &mut Vec<u8>, edges: impl IntoIterator<Item = &'e Edge>) {
     }
 }
 
+fn edge_count(bytes: &[u8]) -> usize {
+    bytes.iter().filter(|byte| **byte < 0x80).count() / 2
+}
+
 fn visit_edges(
     bytes: &[u8],
     mut visit: impl FnMut(Edge) -> Result<(), GraphError>,
@@ -927,6 +931,9 @@ impl SlotRead {
                         }
                     };
                     let encoded = part.encoded(position);
+                    if !F::KEEPS_ENCODED {
+                        found.expect(edge_count(encoded));
+                    }
                     match &self.change {
                         change if F::KEEPS_ENCODED => found.stored(encoded, change.as_ref())?,
                         None => visit_edges(encoded, |edge| {
@@ -966,6 +973,9 @@ pub(crate) trait Found {
     const KEEPS_ENCODED: bool = false;
 
     fn edge(&mut self, edge: Edge);
+
+    /// Learns that about `edges` relationships follow, decoded one at a time.
+    fn expect(&mut self, _edges: usize) {}
 
     /// Takes the relationships `encoded` holds, amended by `change`.
     fn stored(&mut self, encoded: &[u8], change: Option<&Change>) -> Result<(), GraphError> {
@@ -1025,6 +1035,9 @@ pub(crate) trait FoundAdjacent {
 
     fn adjacent(&mut self, adjacent: Adjacent);
 
+    /// Learns that about `adjacents` relationships follow.
+    fn expect(&mut self, _adjacents: usize) {}
+
     /// Takes the relationships of a stored slot, decoding them as it finds them unless
     /// [`FoundAdjacent::KEEPS_ENCODED`] says otherwise.
     fn slot(&mut self, slot: StoredSlot<'_>) -> Result<(), GraphError> {
@@ -1040,6 +1053,10 @@ impl FoundAdjacent for Vec<Adjacent> {
     #[inline]
     fn adjacent(&mut self, adjacent: Adjacent) {
         self.push(adjacent);
+    }
+
+    fn expect(&mut self, adjacents: usize) {
+        self.reserve(adjacents);
     }
 }
 
