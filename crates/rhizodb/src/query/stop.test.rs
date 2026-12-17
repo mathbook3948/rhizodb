@@ -507,6 +507,33 @@ fn an_interrupt_stops_a_pass_over_held_rows_within_a_step() {
 }
 
 #[test]
+fn a_shortest_path_search_counts_each_relationship_it_reads_and_each_node_it_reaches() {
+    let db = Database::in_memory().unwrap();
+    db.execute(
+        "CREATE (c:C {k: 0}), (:C {k: -1}) WITH c \
+         UNWIND range(1, 2000) AS k CREATE (c)-[:N]->(:C {k: k})",
+        &none(),
+    )
+    .unwrap();
+    let ends = "MATCH (a:C {k: 0}), (b:C {k: -1})";
+    let steps = |text: &str| {
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute(text, &none()).unwrap();
+        i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let plain = steps(&format!("{ends} RETURN a.k"));
+    let searched = steps(&format!(
+        "{ends} MATCH p = ANY SHORTEST (a)-[:N*]->(b) RETURN length(p)"
+    ));
+    assert!(
+        searched >= plain + 4000,
+        "the search took {} steps over the match of its ends",
+        searched - plain
+    );
+    db.interrupt_after(None);
+}
+
+#[test]
 fn an_interrupt_stops_an_updating_clause_within_a_step_of_the_rows_it_writes() {
     let written = || {
         let db = Database::in_memory().unwrap();
