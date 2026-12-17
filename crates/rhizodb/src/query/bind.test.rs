@@ -18,6 +18,7 @@ fn closed_count(query: &str) -> usize {
     {
         Plan::ReadOnly(program) => program.closed.len(),
         Plan::Updating(program) => program.closed.len(),
+        Plan::Explain(_) => unreachable!("bind never gives EXPLAIN"),
     }
 }
 

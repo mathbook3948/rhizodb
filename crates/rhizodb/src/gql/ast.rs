@@ -15,6 +15,13 @@ pub(crate) struct Span {
     pub end: usize,
 }
 
+/// A query, which `EXPLAIN` asks to describe instead of run.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Statement {
+    pub explain: bool,
+    pub query: Query,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Query {
     Single(SingleQuery),

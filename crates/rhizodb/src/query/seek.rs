@@ -427,6 +427,12 @@ impl<T: ReadTransaction> Env<'_, T> {
 
     /// Whether a seek of `part` applies, which may still fail if its value fails to evaluate.
     pub(crate) fn seek_served(&self, part: &PatternPart) -> Result<bool, Error> {
+        Ok(self.served_seek(part)?.is_some())
+    }
+
+    /// The first seek of `part` that applies, as [`Env::seek_start`] tries them, unless every
+    /// value it reads fails to evaluate.
+    pub(crate) fn served_seek<'p>(&self, part: &'p PatternPart) -> Result<Option<&'p Seek>, Error> {
         for seek in &part.seeks {
             let served = match &seek.key {
                 SeekKey::Id => true,
@@ -435,10 +441,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                 }
             };
             if served {
-                return Ok(true);
+                return Ok(Some(seek));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     fn seek_index(&self, part: &PatternPart, seek: &Seek, key: &str) -> Result<Indexed, Error> {

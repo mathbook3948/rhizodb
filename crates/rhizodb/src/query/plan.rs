@@ -29,6 +29,8 @@ pub(crate) type Slot = usize;
 pub(crate) enum Plan {
     ReadOnly(Arc<Program<ReadClause>>),
     Updating(Arc<Program<Clause>>),
+    /// `EXPLAIN` of a query: describes how the plan would run, and runs nothing.
+    Explain(Box<Plan>),
 }
 
 impl Plan {
@@ -37,6 +39,7 @@ impl Plan {
         match self {
             Self::ReadOnly(program) => &program.parameters,
             Self::Updating(program) => &program.parameters,
+            Self::Explain(plan) => plan.parameters(),
         }
     }
 }

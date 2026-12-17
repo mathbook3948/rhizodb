@@ -9,6 +9,7 @@ mod cursor;
 mod datum;
 mod eval;
 mod exec;
+mod explain;
 mod finish;
 mod functions;
 #[cfg(any(test, fuzzing))]
@@ -44,7 +45,9 @@ use std::sync::RwLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
-use crate::gql::parser::parse;
+use crate::gql::error::SyntaxError;
+use crate::gql::error::SyntaxErrorKind;
+use crate::gql::parser::parse_statement;
 use crate::graph::Graph;
 use crate::graph::GraphTx;
 use crate::procedure::Procedure;
@@ -142,7 +145,12 @@ impl Statements {
         let plan = match self.plans.get(query) {
             Some(plan) => plan,
             None => {
-                let plan = bind::bind(&parse(query)?, query, parameters, &procedures)?;
+                let statement = parse_statement(query)?;
+                let plan = bind::bind(&statement.query, query, parameters, &procedures)?;
+                let plan = match statement.explain {
+                    true => Plan::Explain(Box::new(plan)),
+                    false => plan,
+                };
                 self.plans.insert(query, plan.clone());
                 plan
             }
@@ -202,6 +210,14 @@ where
             tx.commit()?;
             Ok(result)
         }
+        Plan::Explain(_) => explain::explain(
+            &graph.read()?,
+            &plan,
+            &values,
+            &Clocks::for_own_transaction().stopping(statements.stop()),
+            statements.limits,
+            Some(statements.parallelism),
+        ),
     }
 }
 
@@ -228,6 +244,14 @@ where
             statements.parallelism,
             &statements.workers,
         ),
+        Plan::Explain(_) => explain::explain(
+            tx,
+            &plan,
+            &values,
+            &Clocks::within(began).stopping(statements.stop()),
+            statements.limits,
+            Some(statements.parallelism),
+        ),
         Plan::Updating(_) => Err(Error::new(
             ErrorKind::ReadOnlyTransaction,
             "a read transaction cannot run a query that updates the graph",
@@ -248,6 +272,7 @@ pub(crate) fn prepare(
             ErrorKind::UpdatingStatement,
             "a statement cannot run a query that updates the graph",
         )),
+        Plan::Explain(_) => Err(SyntaxError::new(0, SyntaxErrorKind::UnsupportedFeature).into()),
     }
 }
 
@@ -289,5 +314,14 @@ pub(crate) fn execute_write<W: WriteTransaction>(
             statements.limits,
         )
         .map_err(WriteFailure::Aborted),
+        Plan::Explain(_) => explain::explain(
+            &*tx,
+            &plan,
+            &values,
+            &Clocks::within(began).stopping(statements.stop()),
+            statements.limits,
+            None,
+        )
+        .map_err(WriteFailure::Untouched),
     }
 }

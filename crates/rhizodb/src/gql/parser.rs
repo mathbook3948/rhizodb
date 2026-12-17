@@ -10,6 +10,7 @@ use super::ast::Clause;
 use super::ast::Name;
 use super::ast::Query;
 use super::ast::SingleQuery;
+use super::ast::Statement;
 use super::ast::Union;
 use super::ast::UnionKind;
 use super::ast::Yield;
@@ -24,9 +25,15 @@ const MAX_DEPTH: usize = 128;
 
 pub(crate) type ParseResult<T> = Result<T, SyntaxError>;
 
-/// Parses one query. Never panics: malformed input, including deeply nested
-/// input, comes back as a `SyntaxError`.
+/// Parses one query, without `EXPLAIN`.
+#[cfg(test)]
 pub(crate) fn parse(input: &str) -> ParseResult<Query> {
+    parse_statement(input).map(|statement| statement.query)
+}
+
+/// Parses one query, which `EXPLAIN` may begin. Never panics: malformed input, including deeply
+/// nested input, comes back as a `SyntaxError`.
+pub(crate) fn parse_statement(input: &str) -> ParseResult<Statement> {
     let tokens = lex(input)?;
     let mut parser = Parser {
         bracket_depths: bracket_depths(&tokens),
@@ -38,7 +45,9 @@ pub(crate) fn parse(input: &str) -> ParseResult<Query> {
         in_where: false,
         pipe_ends_filter: None,
     };
-    parser.query()
+    let explain = parser.eat_keyword("EXPLAIN");
+    let query = parser.query()?;
+    Ok(Statement { explain, query })
 }
 
 fn bracket_depths(tokens: &[Token]) -> Vec<usize> {

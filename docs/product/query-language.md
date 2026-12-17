@@ -127,6 +127,11 @@ GQL is the reference language, but the only public conformance suite is the open
 - A selected part never matches a walk of one or more relationships that ends where it began, so a node's shortest match to itself is the empty walk when the lower bound is 0, and there is none otherwise, and a part whose two ends are the same variable needs the lower bound 0.
 - Which of several equally short matches `ANY SHORTEST` keeps is left unspecified.
 - The nodes the search of a selected part reaches count toward the bytes a query may hold.
+- `EXPLAIN` before a query describes how it would run, one row per step with the columns `depth`, `operator`, and `details`, and runs nothing, so it also describes a query that updates.
+- `EXPLAIN` names each step by calling the functions the run calls to pick it, so a step it shows is the one the run takes from the same input.
+- A step that the data decides at run time, such as a split across threads or a lookup that falls back to running the clauses one at a time, says in its details when it happens, rather than being shown as a step of its own.
+- A step after the first of a part may run from any number of rows, so `EXPLAIN` shows the step for many rows and notes where one row would change it.
+- `EXPLAIN` needs the parameters its query reads, which the plan is bound with, and a `Statement` cannot be prepared from it.
 - A pattern that creates rejects the edge forms with `~` as missing a direction, and `INSERT` also rejects `-` and `<->`.
 - A label test on a relationship treats its type as its only label, so `r:T` is true when the type is `T`.
 - Label expressions take `|`, `&`, `!`, `%`, and parentheses, with `|` binding weakest and `!` tightest.

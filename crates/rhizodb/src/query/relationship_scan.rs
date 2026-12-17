@@ -17,7 +17,6 @@ use crate::storage::StorageError;
 use super::aggregate::Folded;
 use super::aggregate::Groups;
 use super::eval::Env;
-use super::eval::Row;
 use super::plan::Aggregate;
 use super::plan::AggregateFunction;
 use super::plan::Expr;
@@ -303,24 +302,31 @@ impl Prepared {
 }
 
 impl<T: ReadTransaction> Env<'_, T> {
-    /// The groups of an aggregating projection over a [`RelationshipScan`] fed by one row, or
-    /// `None` when the clause has another form or a value it meets could make the result depend
-    /// on the order of the rows, which only the path that matches from each start node fixes.
-    /// `run` folds the chunks, as [`Prepared::fold_all`] does.
+    /// The [`RelationshipScan`] that answers `found` and the aggregating projection with `keys`
+    /// and `aggregates` after it, fed by `inputs` rows, or `None` when the clause has another form.
+    pub(crate) fn relationship_scan<'q>(
+        &self,
+        found: &'q MatchClause,
+        keys: &[(Expr, Slot)],
+        aggregates: &'q [(Aggregate, Slot)],
+        inputs: usize,
+    ) -> Option<RelationshipScan<'q>> {
+        if inputs != 1 || self.check.is_some() || self.morsel.is_some() {
+            return None;
+        }
+        RelationshipScan::of(found, keys, aggregates)
+    }
+
+    /// The groups of an aggregating projection over `scan`, or `None` when a value it meets could
+    /// make the result depend on the order of the rows, which only the path that matches from
+    /// each start node fixes. `run` folds the chunks, as [`Prepared::fold_all`] does.
     pub(crate) fn relationship_groups<'p>(
         &self,
-        found: &MatchClause,
+        scan: RelationshipScan<'_>,
         keys: &'p [(Expr, Slot)],
         aggregates: &'p [(Aggregate, Slot)],
-        rows: &[Row],
         run: impl FnOnce(&Prepared) -> Result<Option<Partial>, Error>,
     ) -> Result<Option<Groups<'p>>, Error> {
-        let Some(scan) = RelationshipScan::of(found, keys, aggregates) else {
-            return Ok(None);
-        };
-        if rows.len() != 1 || self.check.is_some() || self.morsel.is_some() {
-            return Ok(None);
-        }
         let mut groups = self.groups(keys, aggregates);
         let empty = vec![Folded::default(); scan.folds.len()];
         let rel_type = match scan.rel_type {

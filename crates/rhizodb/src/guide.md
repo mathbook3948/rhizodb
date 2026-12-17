@@ -100,6 +100,11 @@ A map projection returns some properties of an element as a map:
 `MATCH (p:Person)-[:KNOWS]->(f) RETURN p {.name, .age, friends: collect(f.name)}` gives one map
 per person, with `.*` for every property.
 
+`EXPLAIN` before a query returns how it would run instead of its rows, one row per step with the
+columns `depth`, `operator`, and `details`, and runs nothing. A `Match` whose details say
+`label scan` reads every node of the label, and one that says `index seek` starts from a
+property index, so `EXPLAIN` shows whether an index a host created serves the query.
+
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
 values of [`Temporal`], and lists of those. Setting a property to null removes it, and maps,
 nodes, relationships, and paths cannot be stored.
