@@ -96,6 +96,10 @@ from each start. Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean t
 `WHERE` after the pattern filters the paths the selector kept, so a condition the path must meet
 on the way belongs in the pattern, such as a property map on the relationship.
 
+A map projection returns some properties of an element as a map:
+`MATCH (p:Person)-[:KNOWS]->(f) RETURN p {.name, .age, friends: collect(f.name)}` gives one map
+per person, with `.*` for every property.
+
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
 values of [`Temporal`], and lists of those. Setting a property to null removes it, and maps,
 nodes, relationships, and paths cannot be stored.

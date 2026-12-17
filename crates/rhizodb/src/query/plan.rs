@@ -404,6 +404,7 @@ pub(crate) enum Expr {
     Slot(Slot),
     List(Vec<Expr>),
     Map(Vec<(String, Expr)>),
+    MapProjection(Box<MapProjection>),
     Property(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
@@ -445,6 +446,21 @@ pub(crate) enum Expr {
     Normalized(Box<Expr>, NormalForm),
     /// `IS DISTINCT FROM`, which treats two nulls as the same and never gives null.
     Distinct(Box<Expr>, Box<Expr>),
+}
+
+/// `variable {...}`: null when `base` is null, and otherwise a map of the entries in order, where
+/// an entry without a key is `properties(base)`, whose entries all go in.
+#[derive(Clone, Debug)]
+pub(crate) struct MapProjection {
+    pub(crate) base: Expr,
+    pub(crate) items: Vec<(Option<String>, Expr)>,
+}
+
+impl MapProjection {
+    /// The values of the entries, which are evaluated only when the base is not null.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Expr> {
+        self.items.iter().map(|(_, value)| value)
+    }
 }
 
 #[derive(Clone, Debug)]

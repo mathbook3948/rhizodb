@@ -10,6 +10,8 @@ use crate::gql::ast::IsTest;
 use crate::gql::ast::ListComprehension;
 use crate::gql::ast::ListPredicate;
 use crate::gql::ast::Literal;
+use crate::gql::ast::MapProjection;
+use crate::gql::ast::MapProjectionItem;
 use crate::gql::ast::Name;
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::PatternComprehension;
@@ -644,7 +646,39 @@ impl Parser {
             return Err(self.unexpected());
         }
         self.pos += 1;
-        Ok(Expr::Variable(Name::new(text)))
+        let variable = Expr::Variable(Name::new(text));
+        if self.at_punct(Punct::LBrace) {
+            return self.map_projection(variable);
+        }
+        Ok(variable)
+    }
+
+    fn map_projection(&mut self, base: Expr) -> ParseResult<Expr> {
+        self.expect_punct(Punct::LBrace)?;
+        let mut items = Vec::new();
+        if !self.at_punct(Punct::RBrace) {
+            items = self.comma_separated(|parser| {
+                if parser.eat_punct(Punct::Dot) {
+                    if parser.eat_punct(Punct::Star) {
+                        return Ok(MapProjectionItem::All);
+                    }
+                    let key = parser.name()?;
+                    let value = Expr::Property {
+                        base: Box::new(base.clone()),
+                        key: key.clone(),
+                    };
+                    return Ok(MapProjectionItem::Entry(key, value));
+                }
+                let key = parser.name()?;
+                if parser.eat_punct(Punct::Colon) {
+                    return Ok(MapProjectionItem::Entry(key, parser.expression()?));
+                }
+                let value = Expr::Variable(key.clone());
+                Ok(MapProjectionItem::Entry(key, value))
+            })?;
+        }
+        self.expect_punct(Punct::RBrace)?;
+        Ok(Expr::MapProjection(Box::new(MapProjection { base, items })))
     }
 
     #[inline(never)]

@@ -24,6 +24,7 @@ pub(crate) fn any_expr(expr: &Expr, found: &mut dyn FnMut(&Expr) -> bool) -> boo
         Expr::Literal(_) | Expr::Parameter(_) | Expr::Variable(_) | Expr::CountStar => false,
         Expr::List(items) => items.iter().any(|item| any_expr(item, found)),
         Expr::Map(entries) => entries.iter().any(|(_, value)| any_expr(value, found)),
+        Expr::MapProjection(projection) => projection.exprs().any(|part| any_expr(part, found)),
         Expr::Property { base, .. } => any_expr(base, found),
         Expr::Index { base, index } => any_expr(base, found) || any_expr(index, found),
         Expr::Slice { base, from, to } => {
