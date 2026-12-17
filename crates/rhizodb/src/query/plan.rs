@@ -30,7 +30,7 @@ pub(crate) enum Plan {
     ReadOnly(Arc<Program<ReadClause>>),
     Updating(Arc<Program<Clause>>),
     /// `EXPLAIN` of a query: describes how the plan would run, and runs nothing.
-    Explain(Box<Plan>),
+    Explain(Arc<Plan>),
 }
 
 impl Plan {

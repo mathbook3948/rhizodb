@@ -89,6 +89,31 @@ fn explain_names_the_ways_the_run_takes() {
 }
 
 #[test]
+fn a_fold_of_relationship_chunks_that_gives_up_goes_on_as_explain_says() {
+    let db = database();
+    db.execute(
+        "MATCH ()-[r:K]->() WHERE r.since = 7 SET r.since = 7.5",
+        &Parameters::new(),
+    )
+    .unwrap();
+    for query in [
+        "MATCH (a:P)-[r:K]->(b) RETURN sum(r.since)",
+        "MATCH (a:P)-[r:K]->(b:Q) RETURN max(r.since)",
+    ] {
+        let explained = db
+            .execute(&format!("EXPLAIN {query}"), &Parameters::new())
+            .unwrap();
+        let details = explained.rows()[0][2].as_str().unwrap().to_owned();
+        let taken = ran(&db, query);
+        assert_eq!(taken, ["HopScanAggregate"], "{query}");
+        assert!(
+            details.contains("else HopScanAggregate"),
+            "{query}: {details}"
+        );
+    }
+}
+
+#[test]
 fn explain_names_the_ways_an_update_takes() {
     let db = database();
     for query in [

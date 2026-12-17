@@ -423,9 +423,9 @@ pub(crate) enum ReadRoute<'q> {
         finals: &'q [(Expr, Slot)],
     },
     /// A node scan of a match fed straight into the plain projection after it.
-    ScanProject(PlainScan<'q>),
+    ScanProject(Box<PlainScan<'q>>),
     /// A node scan of a match that tests the columns its filter reads.
-    ScanMatch(ScanPlan<'q>),
+    ScanMatch(Box<ScanPlan<'q>>),
     /// The first this many clauses, which pass on rows one at a time.
     Stream(usize),
     /// `UNWIND` and the ID lookups after it, read for every item at once. When a value met is
@@ -737,8 +737,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 let rows = groups.finish(self, finals)?;
                 Ok((self.arrange(projection, rows)?, 2))
             }
-            ReadRoute::ScanProject(plan) => Ok((self.scan_plain(plan, &rows)?, 2)),
-            ReadRoute::ScanMatch(plan) => Ok((self.scan_match(plan, &rows)?, 1)),
+            ReadRoute::ScanProject(plan) => Ok((self.scan_plain(*plan, &rows)?, 2)),
+            ReadRoute::ScanMatch(plan) => Ok((self.scan_match(*plan, &rows)?, 1)),
             ReadRoute::Stream(count) => Ok((self.stream_clauses(&clauses[..count], rows)?, count)),
             ReadRoute::UnwindLookups {
                 expr,
@@ -759,6 +759,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     /// How [`Env::read_clauses_at`] applies the first of `clauses` and the clauses after it
     /// that it feeds without collecting rows, given what [`Env::streamed`] gives for `clauses`.
     /// `clauses` holds at least one clause.
+    #[inline]
     pub(crate) fn read_route<'q>(
         &self,
         clauses: &[&'q ReadClause],
@@ -790,12 +791,12 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 && streamed.is_none_or(|count| count <= 2)
                 && let Some(plan) = self.plain_scan(scan, found, projection)?
             {
-                return Ok(ReadRoute::ScanProject(plan));
+                return Ok(ReadRoute::ScanProject(Box::new(plan)));
             }
             if streamed.is_none()
                 && let Some(plan) = self.scan_plan(scan, found)?
             {
-                return Ok(ReadRoute::ScanMatch(plan));
+                return Ok(ReadRoute::ScanMatch(Box::new(plan)));
             }
         }
         if let Some(count) = streamed.filter(|count| *count > 1) {
@@ -866,6 +867,21 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         if let Some(scan) = self.relationship_scan(found, keys, aggregates, inputs) {
             return Ok(GroupRoute::RelationshipChunks(scan));
         }
+        self.scanned_group_route(found, keys, aggregates)
+    }
+
+    /// [`Env::group_route`] past the ways that answer the groups without matching: a scan of
+    /// the start nodes, or of them and one hop, else each match. A fold of relationship chunks
+    /// that meets a value it cannot fold in any order goes on this way.
+    pub(crate) fn scanned_group_route<'p, 'q>(
+        &self,
+        found: &'q MatchClause,
+        keys: &'p [(Expr, Slot)],
+        aggregates: &'p [(Aggregate, Slot)],
+    ) -> Result<GroupRoute<'p, 'q>, Error>
+    where
+        'p: 'q,
+    {
         if let Some(scan) = self.node_scan(found)?
             && let Some(plan) = self.group_scan(scan, found, keys, aggregates)?
         {
@@ -886,7 +902,19 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         aggregates: &'p [(Aggregate, Slot)],
         rows: &[Row],
     ) -> Result<Groups<'p>, Error> {
-        let route = self.group_route(found, keys, aggregates, rows.len())?;
+        let mut route = self.group_route(found, keys, aggregates, rows.len())?;
+        #[cfg(test)]
+        let chosen = route.operator();
+        if let GroupRoute::RelationshipChunks(scan) = route {
+            if let Some(groups) = self.relationship_groups(scan, keys, aggregates, |prepared| {
+                prepared.fold_all(self.tx, &self.now.stop)
+            })? {
+                #[cfg(test)]
+                super::explain::taken(chosen);
+                return Ok(groups);
+            }
+            route = self.scanned_group_route(found, keys, aggregates)?;
+        }
         #[cfg(test)]
         super::explain::taken(route.operator());
         match route {
@@ -903,18 +931,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 groups.count_rows(count.saturating_mul(rows.len()));
                 return Ok(groups);
             }
-            GroupRoute::RelationshipChunks(scan) => {
-                if let Some(groups) =
-                    self.relationship_groups(scan, keys, aggregates, |prepared| {
-                        prepared.fold_all(self.tx, &self.now.stop)
-                    })?
-                {
-                    return Ok(groups);
-                }
-            }
             GroupRoute::NodeScan(plan) => return self.scan_groups(plan, rows),
             GroupRoute::HopScan(plan) => return self.hop_groups(plan, rows),
-            GroupRoute::EachMatch => {}
+            GroupRoute::RelationshipChunks(_) | GroupRoute::EachMatch => {}
         }
         let mut groups = self.groups(keys, aggregates);
         let mut each = EachMatch::new(|matched: &Row| {

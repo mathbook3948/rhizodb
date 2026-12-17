@@ -18,8 +18,10 @@ use super::exec::ReadRoute;
 use super::exec::run;
 use super::parallel::Parallelism;
 use super::parallel::splittable;
+use super::plan::Aggregate;
 use super::plan::CallSubquery;
 use super::plan::Clause;
+use super::plan::Expr;
 use super::plan::Items;
 use super::plan::MatchClause;
 use super::plan::PatternPart;
@@ -29,6 +31,7 @@ use super::plan::Projection;
 use super::plan::ReadClause;
 use super::plan::SeekElement;
 use super::plan::SeekKey;
+use super::plan::Slot;
 use super::plan::UpdateClause;
 use super::regex::Patterns;
 use super::rows::Rows;
@@ -336,7 +339,8 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
             } => {
                 let inputs = if self.one_row.get() { 1 } else { usize::MAX };
                 let route = self.env.group_route(found, keys, aggregates, inputs)?;
-                let (operator, mut details) = self.group_details(found, &route)?;
+                let (operator, mut details) =
+                    self.group_details(found, keys, aggregates, &route)?;
                 if !self.one_row.get() {
                     let alone = self.env.group_route(found, keys, aggregates, 1)?;
                     if alone.operator() != route.operator() {
@@ -444,6 +448,8 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
     fn group_details(
         &self,
         found: &MatchClause,
+        keys: &[(Expr, Slot)],
+        aggregates: &[(Aggregate, Slot)],
         route: &GroupRoute<'_, '_>,
     ) -> Result<(&'static str, String), Error> {
         let operator = route.operator();
@@ -453,9 +459,12 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
             }
             GroupRoute::CountedNodes(None) => "the stored count of all nodes".to_owned(),
             GroupRoute::RelationshipChunks(_) => format!(
-                "{} folded from the stored relationship chunks; matches from each start node \
-                 instead when a value met could make the result depend on order",
-                relationship_details(found)
+                "{} folded from the stored relationship chunks, else {} when a value met could \
+                 make the result depend on order",
+                relationship_details(found),
+                self.env
+                    .scanned_group_route(found, keys, aggregates)?
+                    .operator()
             ),
             GroupRoute::NodeScan(_) => format!(
                 "{}, aggregated from the columns it reads",

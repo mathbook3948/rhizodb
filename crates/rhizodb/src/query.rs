@@ -148,7 +148,7 @@ impl Statements {
                 let statement = parse_statement(query)?;
                 let plan = bind::bind(&statement.query, query, parameters, &procedures)?;
                 let plan = match statement.explain {
-                    true => Plan::Explain(Box::new(plan)),
+                    true => Plan::Explain(Arc::new(plan)),
                     false => plan,
                 };
                 self.plans.insert(query, plan.clone());
