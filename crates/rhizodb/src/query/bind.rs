@@ -175,6 +175,7 @@ fn clause_updates(clause: &ast::Clause) -> bool {
         | ast::Clause::Remove(_)
         | ast::Clause::Delete(_) => true,
         ast::Clause::CallSubquery(call) => query_updates(&call.body),
+        ast::Clause::Foreach(_) => true,
         ast::Clause::Match(_)
         | ast::Clause::With(_)
         | ast::Clause::Return(_)
@@ -512,6 +513,20 @@ impl Binder<'_> {
                 scope,
                 None,
             ),
+            ast::Clause::Foreach(call) => {
+                if let ast::Query::Single(body) = &call.body
+                    && let Some(ast::Clause::Unwind(unwind)) = body.clauses.first()
+                {
+                    self.expect_shape(&unwind.expr, scope, &[Shape::List]);
+                }
+                self.bound_call(
+                    call.optional,
+                    call.imports.as_ref(),
+                    &call.body,
+                    scope,
+                    None,
+                )
+            }
             ast::Clause::With(with) => self.with_clause(with, scope),
             ast::Clause::Return(returned) => self.return_clause(returned, scope, output, reads),
             ast::Clause::Insert(parts) => self.insert_clause(parts, scope),
@@ -3444,7 +3459,7 @@ fn collect_clauses_free<'a>(
                 bound.push(&unwind.variable.0);
             }
             ast::Clause::Filter(condition) => collect_free(condition, bound, free),
-            ast::Clause::CallSubquery(call) => {
+            ast::Clause::CallSubquery(call) | ast::Clause::Foreach(call) => {
                 let (singles, _) = union_parts(&call.body);
                 match &call.imports {
                     Some(ast::Imports::Variables(names)) => {

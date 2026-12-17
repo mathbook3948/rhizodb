@@ -346,6 +346,7 @@ fn clauses_keep_their_source_order() {
             Clause::Filter(_) => "filter",
             Clause::Let(_) => "let",
             Clause::CallSubquery(_) => "call subquery",
+            Clause::Foreach(_) => "foreach",
         })
         .collect();
     assert_eq!(
@@ -437,13 +438,36 @@ fn query_level_errors_report_offsets() {
 
 #[test]
 fn clauses_outside_the_supported_set_are_reported_as_unsupported() {
-    for source in ["FOREACH (x IN [1] | CREATE (:A))", "LOAD CSV FROM 'f' AS r"] {
-        assert_eq!(
-            error(source),
-            (0, SyntaxErrorKind::UnsupportedFeature),
-            "{source}"
-        );
-    }
+    assert_eq!(
+        error("LOAD CSV FROM 'f' AS r"),
+        (0, SyntaxErrorKind::UnsupportedFeature)
+    );
+}
+
+#[test]
+fn foreach_reads_as_an_updating_call_that_unwinds_its_list() {
+    let Clause::Foreach(call) = only_clause("FOREACH (x IN xs | SET x.k = 1 REMOVE x.j)") else {
+        panic!("not a FOREACH");
+    };
+    assert_eq!((call.optional, &call.imports), (false, &Some(Imports::All)));
+    let Query::Single(body) = &call.body else {
+        panic!("{:?}", call.body);
+    };
+    let kinds: Vec<String> = body
+        .clauses
+        .iter()
+        .map(|clause| match clause {
+            Clause::Unwind(unwind) => format!(
+                "unwind {} {}",
+                unwind.variable.0,
+                unwind.expr == Expr::Variable(name("xs"))
+            ),
+            Clause::Set(_) => "set".into(),
+            Clause::Remove(_) => "remove".into(),
+            other => format!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kinds, ["unwind x true", "set", "remove"]);
 }
 
 #[test]
