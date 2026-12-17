@@ -117,6 +117,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - Every stored relationship is directed, so `~` matches no relationship, and `<~` and `~>` match what `<-` and `->` match.
 - A variable-length `~` edge still matches a path of zero hops.
 - `<~>` and `<~[]~>` are syntax errors.
+- An edge, full or abbreviated, takes a GQL quantifier after it that reads as a variable length: `+` as `*1..`, `*` as `*0..`, `{n}` as `*n`, `{m,n}` as `*m..n`, `{m,}` as `*m..`, and `{,n}` as `*0..n`, so its variable binds the list of relationships and the path is a trail.
+- A quantifier on an edge that already has a length, an empty `{}`, and `{m,n}` with `n` below `m` are syntax errors.
 - `ANY SHORTEST` and `ALL SHORTEST` at the head of a pattern part keep, between each start and end node, one of its shortest matches or all of them, and Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean the same.
 - A selector applies only to a part of one variable-length relationship between two nodes whose lower bound is 0 or 1, and other selectors, path modes, and longer parts are reported as unsupported.
 - A selector may head a pattern part of `MATCH` or of a pattern subquery such as `EXISTS { ... }`, but not one that creates.
