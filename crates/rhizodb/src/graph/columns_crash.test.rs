@@ -14,6 +14,7 @@ use crate::engine::sim_fs::SimFs;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
 use crate::test_scale;
+use crate::value::PropertyValue;
 
 const GROUP: u64 = meta::SLOTS as u64;
 

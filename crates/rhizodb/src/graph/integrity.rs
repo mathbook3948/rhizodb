@@ -624,7 +624,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         }
         for (id, edit) in self.adjacency.iter() {
             for (position, edges) in
-                edit.slots(&|key| super::fetch_adjacency(&self.transaction, key))?
+                edit.slots(&|key| super::relationship_ops::fetch_adjacency(&self.transaction, key))?
             {
                 for edge in edges {
                     entries.insert(

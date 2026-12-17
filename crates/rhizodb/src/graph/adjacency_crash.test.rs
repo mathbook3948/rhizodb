@@ -1,3 +1,4 @@
+use super::adjacency::Side;
 use super::adjacency_model_tests::Model;
 use super::adjacency_model_tests::Write;
 use super::adjacency_model_tests::check;
