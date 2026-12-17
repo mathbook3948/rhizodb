@@ -6,6 +6,7 @@ use super::node_meta_tests::ids_without_a_node_worth_asking;
 use super::node_meta_tests::labels_of;
 use super::node_meta_tests::names;
 use super::node_meta_tests::token_names;
+use super::upgrade::UpgradeStep;
 use super::*;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;

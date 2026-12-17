@@ -1,4 +1,5 @@
 use super::tests::store_as_format_sixteen;
+use super::upgrade::UpgradeStep;
 use super::*;
 use crate::engine::sim_fs::Crash;
 use crate::engine::sim_fs::Failure;
