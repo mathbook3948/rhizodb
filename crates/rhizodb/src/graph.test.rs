@@ -4,6 +4,7 @@ use super::upgrade::UpgradeStep;
 use super::*;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
+use crate::value::PropertyValue;
 
 thread_local! {
     static READS: std::cell::Cell<Reads> = const { std::cell::Cell::new(Reads::NONE) };

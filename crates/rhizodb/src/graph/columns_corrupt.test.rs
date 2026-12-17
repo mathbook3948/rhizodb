@@ -9,6 +9,7 @@ use super::*;
 use crate::engine::sim_fs::SimFs;
 use crate::storage::test_engine::TestStorage;
 use crate::test_scale;
+use crate::value::PropertyValue;
 use crate::value::tests::same_bits;
 
 const GROUP: u64 = meta::SLOTS as u64;

@@ -5,6 +5,7 @@ use crate::graph::index::SCORED_BATCHES;
 use crate::graph::index::VectorMetric;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
+use crate::value::PropertyValue;
 
 const DIMENSION: usize = 256;
 

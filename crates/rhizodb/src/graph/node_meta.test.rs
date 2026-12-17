@@ -13,6 +13,7 @@ use crate::engine::sim_fs::SimFs;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
 use crate::test_scale;
+use crate::value::PropertyValue;
 
 pub(super) const LABELS: [&str; 6] = ["A", "B", "C", "D", "E", "F"];
 pub(super) const VALUE: &str = "v";

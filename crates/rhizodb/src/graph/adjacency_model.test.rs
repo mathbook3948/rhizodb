@@ -7,6 +7,7 @@ use proptest::test_runner::TestCaseError;
 use super::*;
 use crate::engine::sim_fs::Crash;
 use crate::engine::sim_fs::SimFs;
+use crate::storage::Peek;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
 use crate::test_scale;

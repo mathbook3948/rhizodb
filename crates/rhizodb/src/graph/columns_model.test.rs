@@ -17,6 +17,7 @@ use crate::storage::Peek;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
 use crate::test_scale;
+use crate::value::PropertyValue;
 use crate::value::tests::same_bits;
 
 /// The property keys of the model. Indexes cover `a` (property), `c` (keyword), and `d`
