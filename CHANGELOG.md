@@ -4,6 +4,12 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+## 0.5.0
+
+Released on 2026-12-17.
+
+Unique indexes, statements that stream their rows, `EXPLAIN`, shortest paths, `FOREACH`, map projections, GQL quantifiers, filtered vector search with `SEARCH`, the `db.labels()` family of procedures, typed accessors and conversions for `Value`, creating nodes and relationships without a query, counts of relationships by type in constant time, faster writes, deletes, and searches, and fixes for opens of one file at once. The file format changes, so read Upgrading from 0.4.x before upgrading.
+
 ### Upgrading from 0.4.x
 
 - The file format changes, and the change cannot be undone. This release writes graph format 21, which can hold a unique index, whose column tables may keep the values of deleted nodes until they are erased, and which keeps the number of relationships of each type, so an older release refuses the file instead of reading a unique index it does not know or the values of a node it deleted. The upgrade counts the relationships of each type once, and only records the new format when this release first opens the file as its writer.
