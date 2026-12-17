@@ -67,6 +67,18 @@ impl<T: ReadTransaction> Env<'_, T> {
         check(self.limits, held.saturating_add(self.now.ledger.live()))
     }
 
+    /// Fails when the query could not also hold `bytes` that a step keeps only while it runs,
+    /// without counting them.
+    pub(crate) fn fits(&self, bytes: usize) -> Result<(), Error> {
+        check(
+            self.limits,
+            self.held
+                .get()
+                .saturating_add(bytes)
+                .saturating_add(self.now.ledger.live()),
+        )
+    }
+
     /// Counts `row`, which a clause adds to the rows it gives, as [`Env::charge`] does.
     pub(crate) fn hold(&self, row: &[Datum]) -> Result<(), Error> {
         self.charge(row_bytes(row, Holder::Row))

@@ -85,6 +85,7 @@ fn first_met(node: &NodePattern, own: &HashSet<Slot>) -> NodePattern {
 fn first_hop(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart {
     PatternPart {
         path: None,
+        selector: part.selector,
         start: first_met(node_at(part, at), own),
         steps: vec![Step {
             relationship: flipped(&part.steps[at - 1].relationship),
@@ -119,6 +120,7 @@ fn anchored(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart {
     }
     PatternPart {
         path: part.path,
+        selector: part.selector,
         start,
         steps,
         left: at,

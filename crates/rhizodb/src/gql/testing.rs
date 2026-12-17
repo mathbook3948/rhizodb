@@ -4,6 +4,7 @@ use super::ast::ComparisonOp;
 use super::ast::Expr;
 use super::ast::LabelExpr;
 use super::ast::Literal;
+use super::ast::MapProjectionItem;
 use super::ast::Name;
 use super::ast::PatternPart;
 use super::ast::ProjectionItems;
@@ -79,6 +80,17 @@ pub(super) fn sexp(expr: &Expr) -> String {
                 .map(|(Name(key), value)| format!("{key}:{}", sexp(value)))
                 .collect();
             format!("{{{}}}", entries.join(" "))
+        }
+        Expr::MapProjection(projection) => {
+            let items: Vec<String> = projection
+                .items
+                .iter()
+                .map(|item| match item {
+                    MapProjectionItem::Entry(Name(key), value) => format!("{key}:{}", sexp(value)),
+                    MapProjectionItem::All => "*".into(),
+                })
+                .collect();
+            format!("(project {} {})", sexp(&projection.base), items.join(" "))
         }
         Expr::Property {
             base,

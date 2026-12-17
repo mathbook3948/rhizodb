@@ -6,6 +6,7 @@ use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::Quantifier;
+use crate::gql::ast::Selector;
 use crate::gql::ast::SortDirection;
 use crate::gql::ast::TypeExpr;
 use crate::gql::ast::UnionKind;
@@ -224,6 +225,9 @@ pub(crate) struct MergeClause {
 #[derive(Clone, Debug)]
 pub(crate) struct PatternPart {
     pub(crate) path: Option<Slot>,
+    /// Set when the part keeps only the shortest of its matches between each two end nodes, in
+    /// which case it has one step, of a variable-length relationship.
+    pub(crate) selector: Option<Selector>,
     pub(crate) start: NodePattern,
     pub(crate) steps: Vec<Step>,
     pub(crate) left: usize,
@@ -400,6 +404,7 @@ pub(crate) enum Expr {
     Slot(Slot),
     List(Vec<Expr>),
     Map(Vec<(String, Expr)>),
+    MapProjection(Box<MapProjection>),
     Property(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
@@ -441,6 +446,21 @@ pub(crate) enum Expr {
     Normalized(Box<Expr>, NormalForm),
     /// `IS DISTINCT FROM`, which treats two nulls as the same and never gives null.
     Distinct(Box<Expr>, Box<Expr>),
+}
+
+/// `variable {...}`: null when `base` is null, and otherwise a map of the entries in order, where
+/// an entry without a key is `properties(base)`, whose entries all go in.
+#[derive(Clone, Debug)]
+pub(crate) struct MapProjection {
+    pub(crate) base: Expr,
+    pub(crate) items: Vec<(Option<String>, Expr)>,
+}
+
+impl MapProjection {
+    /// The values of the entries, which are evaluated only when the base is not null.
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Expr> {
+        self.items.iter().map(|(_, value)| value)
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -10,17 +10,48 @@ use crate::gql::ast::PatternPart;
 use crate::gql::ast::PatternStep;
 use crate::gql::ast::Properties;
 use crate::gql::ast::RelationshipPattern;
+use crate::gql::ast::Selector;
 use crate::gql::error::SyntaxError;
 use crate::gql::error::SyntaxErrorKind;
 use crate::gql::lexer::Punct;
 use crate::gql::lexer::TokenKind;
+use crate::gql::visit::any_expr;
 
 impl Parser {
     pub(super) fn pattern_parts(&mut self) -> ParseResult<Vec<PatternPart>> {
         self.comma_separated(Self::pattern_part)
     }
 
+    /// Pattern parts that a match reads, which may each select the shortest of their matches.
+    pub(super) fn matched_pattern_parts(&mut self) -> ParseResult<MatchedParts> {
+        let mut filtered_first = Vec::new();
+        let parts = self.comma_separated(|parser| {
+            let (part, wrapped) = parser.part(true)?;
+            if let Some(at) = wrapped {
+                let relationship = part.element.steps.first().map(|step| &step.relationship);
+                filtered_first.push(FilteredFirst {
+                    at,
+                    names: part
+                        .path_variable
+                        .iter()
+                        .chain(relationship.and_then(|relationship| relationship.variable.as_ref()))
+                        .cloned()
+                        .collect(),
+                });
+            }
+            Ok(part)
+        })?;
+        Ok(MatchedParts {
+            parts,
+            filtered_first,
+        })
+    }
+
     pub(super) fn pattern_part(&mut self) -> ParseResult<PatternPart> {
+        self.part(false).map(|(part, _)| part)
+    }
+
+    fn part(&mut self, selects: bool) -> ParseResult<(PatternPart, Option<usize>)> {
         let path_variable = if self.at_word() && self.punct_at(1, Punct::Eq) {
             let name = self.name()?;
             self.pos += 1;
@@ -28,14 +59,58 @@ impl Parser {
         } else {
             None
         };
-        if self.at_word() && self.punct_at(1, Punct::LParen) {
+        let at = self.offset();
+        let selector = self.selector();
+        let element = match selector {
+            Some(_) if !selects => {
+                return Err(SyntaxError::new(at, SyntaxErrorKind::UnexpectedToken));
+            }
+            Some((_, wrapped)) => self.selected_element(wrapped)?,
+            None if self.at_keyword("SHORTEST")
+                || self.at_word() && self.punct_at(1, Punct::LParen) =>
+            {
+                return Err(self.unsupported());
+            }
+            None => self.pattern_element()?,
+        };
+        if selector.is_some() && !selects_shortest(&element) {
+            return Err(SyntaxError::new(at, SyntaxErrorKind::UnsupportedFeature));
+        }
+        let wrapped = selector.and_then(|(_, wrapped)| wrapped.then_some(at));
+        let part = PatternPart {
+            path_variable,
+            selector: selector.map(|(selector, _)| selector),
+            element,
+        };
+        Ok((part, wrapped))
+    }
+
+    fn selector(&mut self) -> Option<(Selector, bool)> {
+        let (selector, length, wrapped) =
+            if self.keyword_at(1, "SHORTEST") && self.at_keyword("ANY") {
+                (Selector::AnyShortest, 2, false)
+            } else if self.keyword_at(1, "SHORTEST") && self.at_keyword("ALL") {
+                (Selector::AllShortest, 2, false)
+            } else if self.at_keyword("shortestPath") && self.punct_at(1, Punct::LParen) {
+                (Selector::AnyShortest, 2, true)
+            } else if self.at_keyword("allShortestPaths") && self.punct_at(1, Punct::LParen) {
+                (Selector::AllShortest, 2, true)
+            } else {
+                return None;
+            };
+        self.pos += length;
+        Some((selector, wrapped))
+    }
+
+    fn selected_element(&mut self, wrapped: bool) -> ParseResult<PatternElement> {
+        if self.at_word() {
             return Err(self.unsupported());
         }
         let element = self.pattern_element()?;
-        Ok(PatternPart {
-            path_variable,
-            element,
-        })
+        if wrapped {
+            self.expect_punct(Punct::RParen)?;
+        }
+        Ok(element)
     }
 
     pub(super) fn pattern_element(&mut self) -> ParseResult<PatternElement> {
@@ -266,3 +341,51 @@ impl Parser {
 #[cfg(test)]
 #[path = "pattern.test.rs"]
 mod tests;
+
+fn selects_shortest(element: &PatternElement) -> bool {
+    let [step] = element.steps.as_slice() else {
+        return false;
+    };
+    let Some(length) = step.relationship.length else {
+        return false;
+    };
+    let min = length.min.unwrap_or(1);
+    let returns = element.start.variable.is_some() && element.start.variable == step.node.variable;
+    min <= 1 && !(returns && min > 0)
+}
+
+/// The pattern parts of a match, with the names its `WHERE` may not read: the path and
+/// relationship variables of each part that selects with Cypher's `shortestPath` or
+/// `allShortestPaths`. Neo4j applies such a `WHERE` to the walks before it chooses the shortest,
+/// while this search chooses first, so a `WHERE` that reads the walk would quietly give other
+/// rows. `ANY SHORTEST` and `ALL SHORTEST` choose first in GQL too.
+pub(super) struct MatchedParts {
+    pub(super) parts: Vec<PatternPart>,
+    filtered_first: Vec<FilteredFirst>,
+}
+
+struct FilteredFirst {
+    at: usize,
+    names: Vec<Name>,
+}
+
+impl MatchedParts {
+    /// Fails at the selector of the first part whose path or relationships `filter` reads.
+    pub(super) fn check(&self, filter: Option<&Expr>) -> ParseResult<()> {
+        let Some(filter) = filter else {
+            return Ok(());
+        };
+        for part in &self.filtered_first {
+            if any_expr(
+                filter,
+                &mut |expr| matches!(expr, Expr::Variable(name) if part.names.contains(name)),
+            ) {
+                return Err(SyntaxError::new(
+                    part.at,
+                    SyntaxErrorKind::UnsupportedFeature,
+                ));
+            }
+        }
+        Ok(())
+    }
+}

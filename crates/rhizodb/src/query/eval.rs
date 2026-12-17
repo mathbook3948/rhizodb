@@ -56,6 +56,7 @@ use super::plan::Case;
 use super::plan::Expr;
 use super::plan::Holds;
 use super::plan::ListComprehension;
+use super::plan::MapProjection;
 use super::plan::PatternQuery;
 use super::plan::Quantified;
 use super::plan::ReadClause;
@@ -764,6 +765,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         match expr {
             Expr::Constant(_) | Expr::Parameter(_) | Expr::Slot(_) => self.leaf(expr, row),
             Expr::Map(entries) => self.map(entries, row),
+            Expr::MapProjection(projection) => self.map_projection(projection, row),
             Expr::HasLabels(operand, labels) => self.labels_test(operand, labels, row),
             Expr::Negate(operand) => self.negated(operand, row),
             Expr::UnaryPlus(operand) => self.plus(operand, row),
@@ -885,6 +887,63 @@ impl<T: ReadTransaction> Env<'_, T> {
                 taints.remove(key);
             }
             values.insert(Arc::from(key.as_str()), value);
+        }
+        Ok((self.limits.map(values)?, Taint::map(taints)))
+    }
+
+    #[inline(never)]
+    fn map_projection(
+        &self,
+        projection: &MapProjection,
+        row: &Row,
+    ) -> Result<(Datum, Taint), Error> {
+        let projected = |base: &Datum| match base {
+            Datum::Null => Ok(false),
+            Datum::Node(_) | Datum::Relationship(_) | Datum::Map(_) => Ok(true),
+            other => Err(type_error(format!(
+                "a map projection reads a node, a relationship, or a map, not {}",
+                other.type_phrase()
+            ))),
+        };
+        let (projects, taint) = match &projection.base {
+            Expr::Slot(slot) => (
+                projected(row.get(*slot).unwrap_or(&Datum::Null))?,
+                self.slot_taint(*slot),
+            ),
+            base => {
+                let (base, taint) = self.tracked(base, row)?;
+                (projected(&base)?, taint)
+            }
+        };
+        if !projects {
+            return Ok((Datum::Null, taint.flatten()));
+        }
+        let mut values = BTreeMap::new();
+        let mut taints = BTreeMap::new();
+        for (key, value) in &projection.items {
+            let (value, taint) = self.tracked(value, row)?;
+            match (key, value) {
+                (Some(key), value) => {
+                    if taint.is_tainted() {
+                        taints.insert(key.clone(), taint);
+                    } else {
+                        taints.remove(key);
+                    }
+                    values.insert(Arc::from(key.as_str()), value);
+                }
+                (None, Datum::Map(entries)) => {
+                    for (key, value) in entries.iter() {
+                        let entry = taint.entry(key);
+                        if entry.is_tainted() {
+                            taints.insert(key.to_string(), entry);
+                        } else {
+                            taints.remove(key.as_ref());
+                        }
+                        values.insert(key.clone(), value.clone());
+                    }
+                }
+                (None, _) => {}
+            }
         }
         Ok((self.limits.map(values)?, Taint::map(taints)))
     }
