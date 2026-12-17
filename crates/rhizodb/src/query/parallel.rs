@@ -540,7 +540,7 @@ fn split<'q, 'w, T: ReadTransaction>(
     streamed: Option<usize>,
     rows: &'q [Row],
 ) -> Option<Split<'q, 'w>> {
-    let [row] = rows else {
+    let ([row], Some(ReadClause::Match(_))) = (rows, clauses.first()) else {
         return None;
     };
     let Splittable {

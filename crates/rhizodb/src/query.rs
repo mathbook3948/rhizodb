@@ -146,11 +146,13 @@ impl Statements {
             Some(plan) => plan,
             None => {
                 let statement = parse_statement(query)?;
-                let plan = bind::bind(&statement.query, query, parameters, &procedures)?;
-                let plan = match statement.explain {
-                    true => Plan::Explain(Arc::new(plan)),
-                    false => plan,
-                };
+                let plan = bind::bind(
+                    &statement.query,
+                    query,
+                    parameters,
+                    &procedures,
+                    statement.explain,
+                )?;
                 self.plans.insert(query, plan.clone());
                 plan
             }
@@ -183,6 +185,16 @@ where
 {
     let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
+    if plan.explains() {
+        return explain::explain(
+            &graph.read()?,
+            &plan,
+            &values,
+            &Clocks::for_own_transaction().stopping(statements.stop()),
+            statements.limits,
+            Some(statements.parallelism),
+        );
+    }
     match &plan {
         Plan::ReadOnly(program) => parallel::run_read(
             &graph.read()?,
@@ -210,14 +222,6 @@ where
             tx.commit()?;
             Ok(result)
         }
-        Plan::Explain(_) => explain::explain(
-            &graph.read()?,
-            &plan,
-            &values,
-            &Clocks::for_own_transaction().stopping(statements.stop()),
-            statements.limits,
-            Some(statements.parallelism),
-        ),
     }
 }
 
@@ -234,6 +238,16 @@ where
 {
     let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
+    if plan.explains() {
+        return explain::explain(
+            tx,
+            &plan,
+            &values,
+            &Clocks::within(began).stopping(statements.stop()),
+            statements.limits,
+            Some(statements.parallelism),
+        );
+    }
     match &plan {
         Plan::ReadOnly(program) => parallel::run_read(
             tx,
@@ -243,14 +257,6 @@ where
             statements.limits,
             statements.parallelism,
             &statements.workers,
-        ),
-        Plan::Explain(_) => explain::explain(
-            tx,
-            &plan,
-            &values,
-            &Clocks::within(began).stopping(statements.stop()),
-            statements.limits,
-            Some(statements.parallelism),
         ),
         Plan::Updating(_) => Err(Error::new(
             ErrorKind::ReadOnlyTransaction,
@@ -266,13 +272,15 @@ pub(crate) fn prepare(
     parameters: &Parameters,
 ) -> Result<(Arc<Program<ReadClause>>, Vec<Datum>), Error> {
     let (plan, values) = statements.prepare(query, parameters)?;
+    if plan.explains() {
+        return Err(SyntaxError::new(0, SyntaxErrorKind::UnsupportedFeature).into());
+    }
     match plan {
         Plan::ReadOnly(program) => Ok((program, values)),
         Plan::Updating(_) => Err(Error::new(
             ErrorKind::UpdatingStatement,
             "a statement cannot run a query that updates the graph",
         )),
-        Plan::Explain(_) => Err(SyntaxError::new(0, SyntaxErrorKind::UnsupportedFeature).into()),
     }
 }
 
@@ -297,6 +305,17 @@ pub(crate) fn execute_write<W: WriteTransaction>(
     let (plan, values) = statements
         .prepare(query, parameters)
         .map_err(WriteFailure::Untouched)?;
+    if plan.explains() {
+        return explain::explain(
+            &*tx,
+            &plan,
+            &values,
+            &Clocks::within(began).stopping(statements.stop()),
+            statements.limits,
+            None,
+        )
+        .map_err(WriteFailure::Untouched);
+    }
     match &plan {
         Plan::ReadOnly(program) => exec::run_read(
             tx,
@@ -314,14 +333,5 @@ pub(crate) fn execute_write<W: WriteTransaction>(
             statements.limits,
         )
         .map_err(WriteFailure::Aborted),
-        Plan::Explain(_) => explain::explain(
-            &*tx,
-            &plan,
-            &values,
-            &Clocks::within(began).stopping(statements.stop()),
-            statements.limits,
-            None,
-        )
-        .map_err(WriteFailure::Untouched),
     }
 }

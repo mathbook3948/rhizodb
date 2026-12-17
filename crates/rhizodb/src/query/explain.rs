@@ -91,7 +91,6 @@ pub(crate) fn explain<T: ReadTransaction>(
             .with_holds(&program.holds);
             Explainer::new(&env, None).write_program(program)?
         }
-        Plan::Explain(plan) => return explain(tx, plan, parameters, now, limits, parallelism),
     };
     let rows = lines
         .into_iter()

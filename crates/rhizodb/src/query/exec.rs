@@ -759,8 +759,26 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     /// How [`Env::read_clauses_at`] applies the first of `clauses` and the clauses after it
     /// that it feeds without collecting rows, given what [`Env::streamed`] gives for `clauses`.
     /// `clauses` holds at least one clause.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn read_route<'q>(
+        &self,
+        clauses: &[&'q ReadClause],
+        streamed: Option<usize>,
+    ) -> Result<ReadRoute<'q>, Error> {
+        match clauses.first() {
+            Some(ReadClause::Match(_) | ReadClause::Unwind { .. }) => {
+                self.fused_route(clauses, streamed)
+            }
+            _ => Ok(match streamed.filter(|count| *count > 1) {
+                Some(count) => ReadRoute::Stream(count),
+                None => ReadRoute::Apply,
+            }),
+        }
+    }
+
+    /// [`Env::read_route`] when `clauses` begins with a match or an `UNWIND`, the only clauses
+    /// that begin a way of their own.
+    pub(crate) fn fused_route<'q>(
         &self,
         clauses: &[&'q ReadClause],
         streamed: Option<usize>,

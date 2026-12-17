@@ -13,12 +13,12 @@ fn closed_count(query: &str) -> usize {
         query,
         &Parameters::new(),
         &Procedures::new(),
+        false,
     )
     .unwrap()
     {
         Plan::ReadOnly(program) => program.closed.len(),
         Plan::Updating(program) => program.closed.len(),
-        Plan::Explain(_) => unreachable!("bind never gives EXPLAIN"),
     }
 }
 
@@ -55,6 +55,7 @@ fn delete_retains(query: &str) -> Vec<bool> {
         query,
         &Parameters::new(),
         &Procedures::new(),
+        false,
     )
     .unwrap() else {
         panic!("{query} is not an updating query");

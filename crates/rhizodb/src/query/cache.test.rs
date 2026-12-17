@@ -14,6 +14,7 @@ fn plan() -> Plan {
         query,
         &Parameters::new(),
         &Procedures::new(),
+        false,
     )
     .unwrap()
 }

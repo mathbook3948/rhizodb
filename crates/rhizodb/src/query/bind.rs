@@ -72,6 +72,7 @@ pub(crate) fn bind(
     source: &str,
     parameters: &Parameters,
     procedures: &Procedures,
+    explain: bool,
 ) -> Result<Plan, Error> {
     let mut binder = Binder {
         source,
@@ -131,6 +132,7 @@ pub(crate) fn bind(
             calls_host,
             holds,
             tokens: Tokens::default(),
+            explain,
         })));
     }
     let parts = parts
@@ -157,6 +159,7 @@ pub(crate) fn bind(
         calls_host,
         holds,
         tokens: Tokens::default(),
+        explain,
     })))
 }
 
