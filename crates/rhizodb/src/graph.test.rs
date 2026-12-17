@@ -1,4 +1,6 @@
 use super::records::Properties;
+use super::upgrade::OLDEST_FORMAT_VERSION;
+use super::upgrade::UpgradeStep;
 use super::*;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;

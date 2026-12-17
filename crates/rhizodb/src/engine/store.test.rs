@@ -4,6 +4,8 @@ use crate::engine::layout::physical_block;
 use crate::engine::mem_fs::MemFs;
 use crate::engine::sim_fs::Crash;
 use crate::engine::sim_fs::SimFs;
+use crate::engine::wal::segment_files;
+use crate::engine::wal::segment_name;
 use crate::storage::conformance;
 use crate::storage::conformance::Harness;
 use crate::storage::model;
