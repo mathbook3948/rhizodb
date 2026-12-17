@@ -1303,6 +1303,7 @@ impl Binder<'_> {
         };
         Ok(PatternPart {
             path,
+            selector: part.selector,
             start,
             steps,
             left: 0,
@@ -2561,6 +2562,7 @@ impl Binder<'_> {
         }
         let part = ast::PatternPart {
             path_variable: None,
+            selector: None,
             element: element.clone(),
         };
         Ok(Expr::Exists(Box::new(self.pattern_query(
@@ -2700,6 +2702,7 @@ impl Binder<'_> {
         }
         let part = ast::PatternPart {
             path_variable: comprehension.path_variable.clone(),
+            selector: None,
             element: comprehension.element.clone(),
         };
         let mut inner =

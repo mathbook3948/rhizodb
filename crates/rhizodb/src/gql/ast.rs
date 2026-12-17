@@ -240,7 +240,18 @@ pub(crate) enum RemoveItem {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PatternPart {
     pub path_variable: Option<Name>,
+    pub selector: Option<Selector>,
     pub element: PatternElement,
+}
+
+/// Which matches of a pattern part a match keeps, out of those that begin and end at the same
+/// two nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Selector {
+    /// One of the shortest, as `ANY SHORTEST` or Cypher's `shortestPath` asks.
+    AnyShortest,
+    /// Every one of the shortest, as `ALL SHORTEST` or Cypher's `allShortestPaths` asks.
+    AllShortest,
 }
 
 /// A node followed by zero or more relationship-and-node steps.

@@ -576,13 +576,17 @@ impl Parser {
         let body = if self.at_clause_start() {
             Subquery::Query(self.inner_query()?)
         } else {
-            let patterns = self.pattern_parts()?;
+            let matched = self.matched_pattern_parts()?;
             let filter = if self.eat_keyword("WHERE") {
                 Some(self.predicate()?)
             } else {
                 None
             };
-            Subquery::Pattern { patterns, filter }
+            matched.check(filter.as_ref())?;
+            Subquery::Pattern {
+                patterns: matched.parts,
+                filter,
+            }
         };
         self.expect_punct(Punct::RBrace)?;
         Ok(body)

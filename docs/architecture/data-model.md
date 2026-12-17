@@ -37,6 +37,11 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A write transaction loads a chunk the first time it changes it and writes the chunks it changed at commit, or all of them earlier once they hold more than 4 MiB of records.
 - A write transaction looks for the chunk of a relationship among its held chunks at the last one first, since it gives new relationships ascending IDs.
 - A read of a whole relationship record decodes it from the chunk's columns, as a read of one property does, without first encoding it as a record.
+- The metadata table keeps the number of relationships of each type under one key per type, and a type without relationships has no key.
+- A write transaction adds up its changes to each type's count in memory and writes each count it changed once, at commit, so a commit writes one key per type it touched however many relationships it creates or deletes.
+- Counting the relationships of one type, or of every type, reads only those keys, with the reading transaction's own changes.
+- The integrity check compares each type's count with the relationships of that type and flags a stored count of zero, over windows of a fixed number of types, as it does for label sets.
+- The upgrade to graph format 21 counts the relationships of each type chunk by chunk, adding each commit's counts to the stored ones, so it needs no memory beyond one count per type.
 - `DETACH DELETE` collects the relationships of all its nodes through one adjacency reader, so nodes whose adjacency shares a segment read it once.
 - A `DELETE` whose result no later clause reads decodes only the type and ends of each relationship it deletes, and the whole record only for a type an index covers, since only the index entries need its properties.
 - Deleting a node so reads only its labels and the properties its labels' indexes cover.

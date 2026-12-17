@@ -90,6 +90,12 @@ Node and relationship IDs, [`NodeId`] and [`RelationshipId`], only grow and are 
 after a delete, so a host may keep them as references. `id(n)` reads an ID in a query, and
 `MATCH (n) WHERE id(n) = $id` reads one node by ID without a scan, with the ID passed as is.
 
+`MATCH p = ANY SHORTEST (a)-[:KNOWS*]-(b)` keeps one shortest path between each two nodes the
+pattern matches, and `ALL SHORTEST` keeps every path of that length, by a breadth-first search
+from each start. Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean the same. A
+`WHERE` after the pattern filters the paths the selector kept, so a condition the path must meet
+on the way belongs in the pattern, such as a property map on the relationship.
+
 A map projection returns some properties of an element as a map:
 `MATCH (p:Person)-[:KNOWS]->(f) RETURN p {.name, .age, friends: collect(f.name)}` gives one map
 per person, with `.*` for every property.
@@ -287,7 +293,10 @@ its schema commits the indexes and its first data in one commit.
 
 [`Database::indexes`] lists every index with its kind, target, properties, and settings, so a
 host that sets up its schema on startup sees what already exists. Queries list them with
-`CALL db.indexes()`.
+`CALL db.indexes()`. The graph has no schema to declare, and `CALL db.labels()`,
+`CALL db.relationshipTypes()`, and `CALL db.propertyKeys()` list the names it holds: the labels
+some node carries, the types some relationship has, and every property key ever stored, each in
+order of its name.
 
 ```
 use rhizodb::Database;

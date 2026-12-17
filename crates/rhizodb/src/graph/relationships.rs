@@ -725,6 +725,12 @@ impl<'a> ChunkRef<'a> {
         }))
     }
 
+    /// The type of each relationship the chunk holds, in slot order.
+    pub(crate) fn rel_types(&self) -> impl Iterator<Item = Result<u32, GraphError>> + '_ {
+        (0..self.present.count_ones() as usize)
+            .map(|index| u32::try_from(self.rel_type.unsigned(index)?).map_err(|_| BAD_COLUMNS))
+    }
+
     /// The type of the relationship in `slot`, or `None` when the slot holds none.
     pub(crate) fn rel_type(&self, slot: usize) -> Result<Option<u32>, GraphError> {
         let Some(index) = self.index(slot) else {

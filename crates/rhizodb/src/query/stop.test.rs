@@ -195,7 +195,7 @@ fn every_kind_of_unbounded_loop_counts_its_steps() {
         ("MATCH (a:A)-[*1..2]->(b) RETURN a.k, b.k", 200),
         ("MATCH (a:A) WHERE a.k > 0 RETURN a.k", 100),
         ("MATCH (a:A)-->(b) WHERE b.k > 0 RETURN a.k, b.k", 100),
-        ("MATCH ()-[r:R]->() RETURN count(r)", 100),
+        ("MATCH (:A)-[r:R]->() RETURN count(r)", 100),
         ("UNWIND range(1, 1000) AS i RETURN count(*)", 1000),
         ("UNWIND [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] AS i RETURN i", 10),
         ("RETURN [x IN range(1, 1000) | x * 2] AS l", 1000),
@@ -504,6 +504,33 @@ fn an_interrupt_stops_a_pass_over_held_rows_within_a_step() {
     for (_, walked) in passes_over_held_rows() {
         stops_within_a_step_at_each_point(|| Database::in_memory().unwrap(), &walked, &none());
     }
+}
+
+#[test]
+fn a_shortest_path_search_counts_each_relationship_it_reads_and_each_node_it_reaches() {
+    let db = Database::in_memory().unwrap();
+    db.execute(
+        "CREATE (c:C {k: 0}), (:C {k: -1}) WITH c \
+         UNWIND range(1, 2000) AS k CREATE (c)-[:N]->(:C {k: k})",
+        &none(),
+    )
+    .unwrap();
+    let ends = "MATCH (a:C {k: 0}), (b:C {k: -1})";
+    let steps = |text: &str| {
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute(text, &none()).unwrap();
+        i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let plain = steps(&format!("{ends} RETURN a.k"));
+    let searched = steps(&format!(
+        "{ends} MATCH p = ANY SHORTEST (a)-[:N*]->(b) RETURN length(p)"
+    ));
+    assert!(
+        searched >= plain + 4000,
+        "the search took {} steps over the match of its ends",
+        searched - plain
+    );
+    db.interrupt_after(None);
 }
 
 #[test]
