@@ -8,6 +8,7 @@ use crate::gql::ast::NodePattern;
 use crate::gql::ast::PatternPart;
 use crate::gql::ast::Properties;
 use crate::gql::ast::RelationshipPattern;
+use crate::gql::ast::Selector;
 use crate::gql::error::SyntaxErrorKind;
 use crate::gql::testing::error;
 use crate::gql::testing::patterns;
@@ -236,10 +237,40 @@ fn comma_separated_patterns_and_named_paths() {
 }
 
 #[test]
-fn shortest_path_is_reported_as_unsupported() {
+fn gql_and_cypher_spellings_select_the_same_shortest_paths() {
+    for (source, selector) in [
+        ("p = ANY SHORTEST (a)-[*]-(b)", Selector::AnyShortest),
+        ("p = shortestPath((a)-[*]-(b))", Selector::AnyShortest),
+        ("p = all shortest (a)-[*]-(b)", Selector::AllShortest),
+        ("p = allShortestPaths((a)-[*]-(b))", Selector::AllShortest),
+        ("ANY SHORTEST (a)-[*]-(b)", Selector::AnyShortest),
+    ] {
+        let part = only_part(source);
+        assert_eq!(part.selector, Some(selector), "{source}");
+        assert_eq!(part.element.steps.len(), 1, "{source}");
+    }
+    assert_eq!(only_part("p = (a)-[*]-(b)").selector, None);
+}
+
+#[test]
+fn selectors_other_than_the_shortest_one_or_all_are_reported_as_unsupported() {
+    for (source, offset) in [
+        ("MATCH p = SHORTEST 2 (a)-[*]-(b) RETURN p", 10),
+        ("MATCH p = ANY (a)-[*]-(b) RETURN p", 10),
+        ("MATCH p = ALL SHORTEST TRAIL (a)-[*]-(b) RETURN p", 23),
+        ("MATCH p = shortestPath((a)-[*]-(b)-->(c)) RETURN p", 10),
+        ("MATCH p = ANY SHORTEST (a)-[*2..]-(b) RETURN p", 10),
+        ("MATCH p = ANY SHORTEST (a)-->(b) RETURN p", 10),
+    ] {
+        assert_eq!(
+            error(source),
+            (offset, SyntaxErrorKind::UnsupportedFeature),
+            "{source}"
+        );
+    }
     assert_eq!(
-        error("MATCH p = shortestPath((a)-[*]-(b)) RETURN p"),
-        (10, SyntaxErrorKind::UnsupportedFeature)
+        error("CREATE p = ANY SHORTEST (a)-[:T]->(b)"),
+        (11, SyntaxErrorKind::UnexpectedToken)
     );
 }
 

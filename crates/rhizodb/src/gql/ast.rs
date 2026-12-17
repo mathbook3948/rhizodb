@@ -244,7 +244,18 @@ pub(crate) enum RemoveItem {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PatternPart {
     pub path_variable: Option<Name>,
+    pub selector: Option<Selector>,
     pub element: PatternElement,
+}
+
+/// Which matches of a pattern part a match keeps, out of those that begin and end at the same
+/// two nodes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Selector {
+    /// One of the shortest, as `ANY SHORTEST` or Cypher's `shortestPath` asks.
+    AnyShortest,
+    /// Every one of the shortest, as `ALL SHORTEST` or Cypher's `allShortestPaths` asks.
+    AllShortest,
 }
 
 /// A node followed by zero or more relationship-and-node steps.
@@ -461,6 +472,35 @@ pub(crate) enum Expr {
     /// `CAST(operand AS target)`.
     Cast(Box<Cast>),
     Reduce(Box<Reduce>),
+    /// `variable {.key, .*, name, key: value}`: a map of the selected properties and entries of
+    /// the node, relationship, or map a variable holds.
+    MapProjection(Box<MapProjection>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MapProjection {
+    /// The variable projected, always an [`Expr::Variable`].
+    pub base: Expr,
+    pub items: Vec<MapProjectionItem>,
+}
+
+impl MapProjection {
+    /// The variable projected and the value of each entry, in order.
+    pub(crate) fn exprs(&self) -> impl Iterator<Item = &Expr> {
+        std::iter::once(&self.base).chain(self.items.iter().filter_map(|item| match item {
+            MapProjectionItem::Entry(_, value) => Some(value),
+            MapProjectionItem::All => None,
+        }))
+    }
+}
+
+/// An item of a map projection. `.key` is the entry `key: variable.key`, and a variable
+/// selector `name` is the entry `name: name`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum MapProjectionItem {
+    Entry(Name, Expr),
+    /// `.*`: every property of a node or relationship, or every entry of a map.
+    All,
 }
 
 #[derive(Clone, Debug, PartialEq)]

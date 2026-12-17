@@ -20,6 +20,7 @@ A match that always begins at the leftmost node reads every node of its label, o
 - The size of a later node's label does not choose the start.
 - A part keeps its leftmost start when a property map in it reads an element that the part itself binds.
 - A match walks from its start toward the leftmost node with each relationship's direction flipped, then from its start toward the rightmost node.
+- A part that keeps only its shortest matches runs a breadth-first search from each start node, and may begin at either end, since the shortest walks between two nodes are the same from both.
 - A path and a variable-length relationship list hold their elements in the order the pattern writes them, whatever the start.
 - Pattern predicates and `COUNT` patterns begin at a bound node the same way, while pattern comprehensions and `MERGE` and `INSERT` patterns keep their written order.
 - A match that begins right of its leftmost node does not split across threads, and a match that a later lookup may serve does not take the column hop aggregate, since both read the leftmost node's label.

@@ -290,6 +290,10 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
         | Expr::Truth(inner, _)
         | Expr::Normalized(inner, _) => reads_only(inner, readable),
         Expr::Distinct(left, right) => reads_only(left, readable) && reads_only(right, readable),
+        Expr::MapProjection(projection) => {
+            reads_only(&projection.base, readable)
+                && projection.values().all(|value| reads_only(value, readable))
+        }
         Expr::Index(left, right) | Expr::Binary(_, left, right) => {
             reads_only(left, readable) && reads_only(right, readable)
         }
