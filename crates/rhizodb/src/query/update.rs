@@ -40,6 +40,7 @@ use super::eval::type_error;
 use super::exec::branch_rows;
 use super::exec::extend_row;
 use super::exec::table_rows;
+use super::lookup::IdLookup;
 use super::lookup::id_lookups;
 use super::plan::Clause;
 use super::plan::Expr;
@@ -65,6 +66,71 @@ pub(crate) struct Graveyard {
 }
 
 const RECENT_TOKENS: usize = 8;
+
+/// How [`Writer::step`] applies the clauses at a point of a pipeline that updates.
+pub(crate) enum WriteStep<'c> {
+    /// `UNWIND`, the ID lookups after it, and the `CREATE` after them, read and created for
+    /// every item at once. When a value met is not of a form a lookup reads, the reads run on
+    /// their own.
+    LookupCreate(LookupCreate<'c>),
+    /// The reads up to the first update, as [`Env::read_run`] applies them.
+    Reads(Vec<&'c ReadClause>),
+    Update(&'c UpdateClause),
+    Done,
+}
+
+impl<'c> WriteStep<'c> {
+    /// The step for `clauses`, where `streams` says whether the environment reads rows one at a
+    /// time, which reading the lookups for every item at once needs.
+    pub(crate) fn of(clauses: &'c [Clause], streams: bool) -> Self {
+        match clauses {
+            [Clause::Read(ReadClause::Unwind { expr, slot }), ..] if streams => {
+                let lookups = id_lookups(clauses[1..].iter().map_while(read));
+                let at = lookups.len() + 1;
+                match clauses.get(at) {
+                    Some(Clause::Update(UpdateClause::Create(parts))) if !lookups.is_empty() => {
+                        Self::LookupCreate(LookupCreate {
+                            expr,
+                            slot: *slot,
+                            lookups,
+                            parts,
+                        })
+                    }
+                    _ => Self::Reads(reads(clauses)),
+                }
+            }
+            [Clause::Read(_), ..] => Self::Reads(reads(clauses)),
+            [Clause::Update(clause), ..] => Self::Update(clause),
+            [] => Self::Done,
+        }
+    }
+}
+
+/// `UNWIND expr AS slot`, the ID `lookups` after it, and the `CREATE` of `parts` after them.
+pub(crate) struct LookupCreate<'c> {
+    pub(crate) expr: &'c Expr,
+    pub(crate) slot: Slot,
+    pub(crate) lookups: Vec<IdLookup<'c>>,
+    pub(crate) parts: &'c [PatternPart],
+}
+
+impl LookupCreate<'_> {
+    /// How many clauses it applies.
+    pub(crate) fn applied(&self) -> usize {
+        self.lookups.len() + 2
+    }
+}
+
+fn reads(clauses: &[Clause]) -> Vec<&ReadClause> {
+    clauses.iter().map_while(read).collect()
+}
+
+fn read(clause: &Clause) -> Option<&ReadClause> {
+    match clause {
+        Clause::Read(clause) => Some(clause),
+        Clause::Update(_) => None,
+    }
+}
 
 /// Applies updating clauses to the rows of one query.
 pub(crate) struct Writer<'a, W> {
@@ -208,57 +274,45 @@ impl<W: WriteTransaction> Writer<'_, W> {
     /// Applies the first of `clauses`, with the one after it when a read can fuse the two, and
     /// says how many it applied.
     pub(crate) fn step(&mut self, clauses: &[Clause], rows: Rows) -> Result<(Rows, usize), Error> {
-        if let Some(applied) = self.create_from_lookups(clauses, &rows)? {
-            return Ok(applied);
-        }
-        match clauses {
-            [Clause::Read(_), ..] => {
-                let reads: Vec<&ReadClause> = clauses
-                    .iter()
-                    .map_while(|clause| match clause {
-                        Clause::Read(clause) => Some(clause),
-                        Clause::Update(_) => None,
-                    })
-                    .collect();
-                let env = self.env();
-                env.read_run(&reads, rows, |clauses, streamed, rows| {
-                    env.read_clauses_at(clauses, streamed, rows)
-                })
+        let reads = match WriteStep::of(clauses, self.env().streams()) {
+            WriteStep::LookupCreate(create) => {
+                if let Some(applied) = self.create_from_lookups(&create, clauses.len(), &rows)? {
+                    return Ok(applied);
+                }
+                reads(clauses)
             }
-            [Clause::Update(clause), ..] => Ok((self.apply(clause, rows)?, 1)),
-            [] => Ok((rows, 0)),
-        }
+            WriteStep::Reads(reads) => reads,
+            WriteStep::Update(clause) => return Ok((self.apply(clause, rows)?, 1)),
+            WriteStep::Done => return Ok((rows, 0)),
+        };
+        let env = self.env();
+        env.read_run(&reads, rows, |clauses, streamed, rows| {
+            env.read_clauses_at(clauses, streamed, rows)
+        })
     }
 
     fn create_from_lookups(
         &mut self,
-        clauses: &[Clause],
+        create: &LookupCreate<'_>,
+        count: usize,
         rows: &[Row],
     ) -> Result<Option<(Rows, usize)>, Error> {
-        let Some(Clause::Read(ReadClause::Unwind { expr, slot })) = clauses.first() else {
-            return Ok(None);
-        };
-        let lookups = id_lookups(clauses[1..].iter().map_while(|clause| match clause {
-            Clause::Read(clause) => Some(clause),
-            Clause::Update(_) => None,
-        }));
-        if lookups.is_empty() {
-            return Ok(None);
-        }
-        let applied = lookups.len() + 2;
-        let Some(Clause::Update(UpdateClause::Create(parts))) = clauses.get(applied - 1) else {
-            return Ok(None);
-        };
+        let LookupCreate {
+            expr,
+            slot,
+            lookups,
+            parts,
+        } = create;
+        let applied = create.applied();
         let seen = self.tx.node_deaths();
         let env = self.env();
-        if !env.streams() {
-            return Ok(None);
-        }
         let _input_held_while_looking_up = env.enter(rows);
-        let Some(mut found) = env.unwind_lookups(expr, *slot, &lookups, rows)? else {
+        let Some(mut found) = env.unwind_lookups(expr, *slot, lookups, rows)? else {
             return Ok(None);
         };
-        let later_clauses_read_rows = clauses.len() > applied;
+        #[cfg(test)]
+        super::explain::taken(super::explain::UNWIND_LOOKUP_CREATE);
+        let later_clauses_read_rows = count > applied;
         let mut out = Rows::new();
         let mut row = Row::new();
         let mut source = None;
@@ -268,7 +322,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 row.clone_from(&rows[found.source(at)]);
             }
             found.fill(at, &mut row);
-            for part in parts {
+            for part in *parts {
                 writer.create(part, &mut row, false, Some((seen, found.nodes())))?;
             }
             if later_clauses_read_rows {

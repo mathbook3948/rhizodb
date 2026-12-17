@@ -15,5 +15,5 @@ mod corpus_tests;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub fn parse_for_fuzzing(input: &str) -> bool {
-    parser::parse(input).is_ok()
+    parser::parse_statement(input).is_ok()
 }

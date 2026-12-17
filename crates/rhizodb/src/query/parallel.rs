@@ -67,6 +67,26 @@ pub(crate) struct Parallelism {
     pub(crate) threshold: usize,
 }
 
+impl Parallelism {
+    /// Whether [`run_read`] may split the work of `program` across threads.
+    pub(crate) fn splits(self, program: &Program<ReadClause>) -> bool {
+        self.threads >= 2 && !program.calls_host
+    }
+
+    /// How many start nodes a match must read before [`run_read`] splits it.
+    pub(crate) fn start_nodes(self) -> usize {
+        self.threshold.max(2)
+    }
+
+    /// How many relationship IDs the graph must have handed out before [`run_read`] splits the
+    /// relationship chunks a scan folds.
+    pub(crate) fn relationship_ids(self) -> u64 {
+        u64::try_from(self.start_nodes())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(RELATIONSHIPS_PER_START_NODE)
+    }
+}
+
 impl Default for Parallelism {
     fn default() -> Self {
         Self {
@@ -221,7 +241,7 @@ pub(crate) fn run_read<T: ReadTransaction>(
 where
     GraphTx<T>: Sync,
 {
-    if parallelism.threads < 2 || program.calls_host {
+    if !parallelism.splits(program) {
         return exec::run_read(tx, program, parameters, now, limits);
     }
     let _running = workers.enter();
@@ -286,10 +306,7 @@ where
     GraphTx<T>: Sync,
 {
     let (_, next) = tx.next_ids()?;
-    let threshold = u64::try_from(parallelism.threshold.max(2))
-        .unwrap_or(u64::MAX)
-        .saturating_mul(RELATIONSHIPS_PER_START_NODE);
-    if tx.holds_relationship_edits() || next < threshold {
+    if tx.holds_relationship_edits() || next < parallelism.relationship_ids() {
         return prepared.fold_all(tx, stop);
     }
     let helpers = workers.reserve(parallelism.threads - 1, parallelism.threads);
@@ -433,19 +450,19 @@ struct Split<'q, 'w> {
     pool: &'w ThreadPool,
 }
 
-fn split<'q, 'w, T: ReadTransaction>(
+/// A match that [`split`] may run across threads from one input row, given what
+/// [`Env::streamed`] gives for `clauses`, before it looks at how many start nodes the match
+/// reads and how many threads are idle.
+pub(crate) fn splittable<'q, T: ReadTransaction>(
     env: &Env<'_, T>,
-    parallelism: Parallelism,
-    workers: &'w Workers,
     clauses: &[&'q ReadClause],
     streamed: Option<usize>,
-    rows: &'q [Row],
-) -> Option<Split<'q, 'w>> {
+) -> Option<Splittable<'q>> {
     let (&clause, next) = (clauses.first()?, clauses.get(1).copied());
     let ReadClause::Match(found) = clause else {
         return None;
     };
-    let ([row], [part, ..]) = (rows, found.patterns.as_slice()) else {
+    let [part, ..] = found.patterns.as_slice() else {
         return None;
     };
     if found.optional
@@ -495,7 +512,45 @@ fn split<'q, 'w, T: ReadTransaction>(
         _ => None,
     };
     let stops = env.stops_early(clauses, streamed);
-    let threshold = parallelism.threshold.max(2);
+    Some(Splittable {
+        clause,
+        part,
+        job,
+        enough,
+        stops,
+    })
+}
+
+/// What [`splittable`] finds: the match, the part whose start nodes a split divides, the work
+/// each thread does, how many rows a thread needs before the others may stop, and whether the
+/// clauses stop early.
+pub(crate) struct Splittable<'q> {
+    clause: &'q ReadClause,
+    part: &'q PatternPart,
+    job: Job<'q>,
+    enough: Option<usize>,
+    pub(crate) stops: bool,
+}
+
+fn split<'q, 'w, T: ReadTransaction>(
+    env: &Env<'_, T>,
+    parallelism: Parallelism,
+    workers: &'w Workers,
+    clauses: &[&'q ReadClause],
+    streamed: Option<usize>,
+    rows: &'q [Row],
+) -> Option<Split<'q, 'w>> {
+    let ([row], Some(ReadClause::Match(_))) = (rows, clauses.first()) else {
+        return None;
+    };
+    let Splittable {
+        clause,
+        part,
+        job,
+        enough,
+        stops,
+    } = splittable(env, clauses, streamed)?;
+    let threshold = parallelism.start_nodes();
     let past = NodeId(u64::try_from(threshold).ok()?);
     if (stops && (enough.is_none() || !env.tx.may_hold_from(past).ok()?))
         || (!stops && env.scanned_count(&part.start).ok()? < u64::try_from(threshold).ok()?)

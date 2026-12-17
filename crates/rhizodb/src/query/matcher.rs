@@ -570,7 +570,8 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         Ok(self.others_served(part)? && self.scanned_count(&part.start)? > 1)
     }
 
-    fn others_served(&self, part: &PatternPart) -> Result<bool, Error> {
+    /// Whether a lookup serves another start of `part`.
+    pub(crate) fn others_served(&self, part: &PatternPart) -> Result<bool, Error> {
         for other in &part.others {
             if self.seek_served(other)? {
                 return Ok(true);

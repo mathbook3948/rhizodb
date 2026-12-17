@@ -1115,23 +1115,15 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         })))
     }
 
-    /// `MATCH` over `scan`, reading only the columns its filter tests. `None` when the filter has
-    /// another form.
-    pub(crate) fn scan_match(
-        &self,
-        scan: NodeScan<'_>,
-        found: &MatchClause,
-        rows: &[Row],
-    ) -> Result<Option<Rows>, Error> {
-        let Some(plan) = self.scan_plan(scan, found)? else {
-            return Ok(None);
-        };
+    /// The rows of `MATCH` from each of `rows` that `plan` scans for, reading only the columns
+    /// its filter tests.
+    pub(crate) fn scan_match(&self, plan: ScanPlan<'_>, rows: &[Row]) -> Result<Rows, Error> {
         let mut scanned = self.scan_rows(plan, Input::Many(rows))?;
         let mut out = Rows::new();
         while let Some(row) = scanned.next(self)? {
             out.push(row);
         }
-        Ok(Some(out))
+        Ok(out)
     }
 
     /// What a scan for the rows of [`Env::scan_match`] reads and tests. `None` when the filter
@@ -1172,33 +1164,73 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         })
     }
 
-    /// `MATCH` over `scan` fed straight into the plain projection after it, which reads only the
-    /// columns it needs from each node and builds a row only for each node it keeps. `None` when
-    /// the filter or the projection has another form.
-    pub(crate) fn scan_project(
+    /// How `MATCH` over `scan` feeds straight into the plain projection after it, reading only
+    /// the columns it needs from each node and building a row only for each node it keeps.
+    /// `None` when the filter or the projection has another form.
+    pub(crate) fn plain_scan<'q>(
         &self,
-        scan: NodeScan<'_>,
-        found: &MatchClause,
-        projection: &Projection,
-        rows: &[Row],
-    ) -> Result<Option<Rows>, Error> {
+        scan: NodeScan<'q>,
+        found: &'q MatchClause,
+        projection: &'q Projection,
+    ) -> Result<Option<PlainScan<'q>>, Error> {
         let mut compiler = Compiler::new(self, scan.slot);
         let Some(filter) = self.scan_filter(&mut compiler, &scan, found)? else {
             return Ok(None);
         };
-        self.scan_plain(scan, found, compiler, filter, projection, rows)
+        let Items::Plain(items) = &projection.items else {
+            return Ok(None);
+        };
+        compiler.forbidden = items.iter().map(|(_, slot)| *slot).collect();
+        let Some(item_values) = compiler.values(items.iter().map(|(expr, _)| expr))? else {
+            return Ok(None);
+        };
+        compiler.forbidden.clear();
+        compiler.aliases = items
+            .iter()
+            .map(|(_, slot)| *slot)
+            .zip(item_values.iter().cloned())
+            .collect();
+        let Some(sort_values) =
+            compiler.values(projection.order_by.iter().map(|(expr, _)| expr))?
+        else {
+            return Ok(None);
+        };
+        let outputs = if projection.distinct {
+            let slots: Vec<Expr> = projection
+                .outputs
+                .iter()
+                .map(|slot| Expr::Slot(*slot))
+                .collect();
+            match compiler.values(&slots)? {
+                Some(outputs) => Some(outputs),
+                None => return Ok(None),
+            }
+        } else {
+            None
+        };
+        Ok(Some(PlainScan {
+            scan,
+            found,
+            projection,
+            items,
+            tokens: compiler.tokens,
+            filter,
+            item_values,
+            sort_values,
+            outputs,
+        }))
     }
 
-    /// The groups of the aggregating projection after a `MATCH` over `scan`, which reads its keys
-    /// and arguments from the scan. `None` when the filter or the projection has another form.
-    pub(crate) fn scan_groups<'p>(
+    /// How a node scan answers `found` and the aggregating projection with `keys` and
+    /// `aggregates` after it, reading only the columns they test, or `None` when the filter or the
+    /// projection has another form.
+    pub(crate) fn group_scan<'p, 'q>(
         &self,
-        scan: NodeScan<'_>,
+        scan: NodeScan<'q>,
         found: &MatchClause,
         keys: &'p [(Expr, Slot)],
         aggregates: &'p [(Aggregate, Slot)],
-        rows: &[Row],
-    ) -> Result<Option<Groups<'p>>, Error> {
+    ) -> Result<Option<GroupScan<'p, 'q>>, Error> {
         let mut compiler = Compiler::new(self, scan.slot);
         let Some(filter) = self.scan_filter(&mut compiler, &scan, found)? else {
             return Ok(None);
@@ -1226,12 +1258,41 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             arguments.push(argument);
             extras.push(extra);
         }
-        let mut groups = self.groups(keys, aggregates);
         let counts_only = keys.is_empty()
             && aggregates
                 .iter()
                 .all(|(aggregate, _)| aggregate.counts_rows_binding(scan.slot));
-        let tokens = compiler.tokens;
+        Ok(Some(GroupScan {
+            scan,
+            keys,
+            aggregates,
+            tokens: compiler.tokens,
+            filter,
+            key_values,
+            arguments,
+            extras,
+            counts_only,
+        }))
+    }
+
+    /// The groups that `plan` gathers over the scan from each of `rows`.
+    pub(crate) fn scan_groups<'p>(
+        &self,
+        plan: GroupScan<'p, '_>,
+        rows: &[Row],
+    ) -> Result<Groups<'p>, Error> {
+        let GroupScan {
+            scan,
+            keys,
+            aggregates,
+            tokens,
+            filter,
+            key_values,
+            arguments,
+            extras,
+            counts_only,
+        } = plan;
+        let mut groups = self.groups(keys, aggregates);
         if counts_only {
             let mut count = 0usize;
             self.scan(&scan, rows, &tokens, filter.as_ref(), &mut |_, _| {
@@ -1259,7 +1320,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
                 Ok(true)
             })?;
         }
-        Ok(Some(groups))
+        Ok(groups)
     }
 
     /// `MATCH (a)-[r]->(b)`, one hop of fixed length with no property map on `r` or `b`, fed
@@ -1268,13 +1329,12 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
     /// matched row. A node `b` is tested against its pattern once, and when the keys read only
     /// `b` and values fixed for the input row, each `b` finds its group once. `None` when the
     /// clause or the projection has another form, or an index or ID lookup may serve `a`.
-    pub(crate) fn hop_groups<'p>(
+    pub(crate) fn hop_group_scan<'p, 'q>(
         &self,
-        found: &MatchClause,
+        found: &'q MatchClause,
         keys: &'p [(Expr, Slot)],
         aggregates: &'p [(Aggregate, Slot)],
-        rows: &[Row],
-    ) -> Result<Option<Groups<'p>>, Error> {
+    ) -> Result<Option<HopGroupScan<'p, 'q>>, Error> {
         let Some(hop) = HopScan::of(found) else {
             return Ok(None);
         };
@@ -1327,7 +1387,39 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             }
             HopValue::Row(_) => false,
         });
-        let tokens = compiler.tokens;
+        Ok(Some(HopGroupScan {
+            hop,
+            keys,
+            aggregates,
+            tokens: compiler.tokens,
+            filter,
+            key_values,
+            arguments,
+            extras,
+            by_far,
+        }))
+    }
+
+    /// The groups that `plan` gathers over the hops from the scan of each of `rows`.
+    pub(crate) fn hop_groups<'p>(
+        &self,
+        plan: HopGroupScan<'p, '_>,
+        rows: &[Row],
+    ) -> Result<Groups<'p>, Error> {
+        let HopGroupScan {
+            hop,
+            keys,
+            aggregates,
+            tokens,
+            filter,
+            key_values,
+            arguments,
+            extras,
+            by_far,
+        } = plan;
+        let start = hop.scan.slot;
+        let relationship = &hop.step.relationship;
+        let far = hop.step.node.slot;
         let mut groups = self.groups(keys, aggregates);
         let mut positions: ById<(usize, NodeId), usize> = ById::default();
         let mut fits: ById<NodeId, bool> = ById::default();
@@ -1336,7 +1428,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         let mut adjacent = Vec::new();
         let read = self.hop_read(relationship)?;
         if matches!(read, HopRead::Nothing) {
-            return Ok(Some(groups));
+            return Ok(groups);
         }
         self.scan(
             &hop.scan,
@@ -1418,54 +1510,27 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
                 Ok(true)
             },
         )?;
-        Ok(Some(groups))
+        Ok(groups)
     }
 
-    fn scan_plain(
-        &self,
-        scan: NodeScan<'_>,
-        found: &MatchClause,
-        mut compiler: Compiler<'_, '_, T>,
-        filter: Option<Pred>,
-        projection: &Projection,
-        rows: &[Row],
-    ) -> Result<Option<Rows>, Error> {
-        let Items::Plain(items) = &projection.items else {
-            return Ok(None);
-        };
-        compiler.forbidden = items.iter().map(|(_, slot)| *slot).collect();
-        let Some(item_values) = compiler.values(items.iter().map(|(expr, _)| expr))? else {
-            return Ok(None);
-        };
-        compiler.forbidden.clear();
-        compiler.aliases = items
-            .iter()
-            .map(|(_, slot)| *slot)
-            .zip(item_values.iter().cloned())
-            .collect();
-        let Some(sort_values) =
-            compiler.values(projection.order_by.iter().map(|(expr, _)| expr))?
-        else {
-            return Ok(None);
-        };
+    /// The rows that `plan` projects from the matches of each of `rows`.
+    pub(crate) fn scan_plain(&self, plan: PlainScan<'_>, rows: &[Row]) -> Result<Rows, Error> {
+        let PlainScan {
+            scan,
+            found,
+            projection,
+            items,
+            tokens,
+            filter,
+            item_values,
+            sort_values,
+            outputs,
+        } = plan;
         let directions: Vec<SortDirection> = projection
             .order_by
             .iter()
             .map(|(_, direction)| *direction)
             .collect();
-        let outputs = if projection.distinct {
-            let slots: Vec<Expr> = projection
-                .outputs
-                .iter()
-                .map(|slot| Expr::Slot(*slot))
-                .collect();
-            match compiler.values(&slots)? {
-                Some(outputs) => Some(outputs),
-                None => return Ok(None),
-            }
-        } else {
-            None
-        };
         let empty = vec![Datum::Null; self.slots];
         let window = || -> Result<_, Error> {
             let skip = match &projection.skip {
@@ -1481,21 +1546,14 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         let (skip, limit) = match window() {
             Ok(window) => window,
             Err(error) => {
-                self.scan(
-                    &scan,
-                    rows,
-                    &compiler.tokens,
-                    filter.as_ref(),
-                    &mut |_, _| Ok(true),
-                )?;
+                self.scan(&scan, rows, &tokens, filter.as_ref(), &mut |_, _| Ok(true))?;
                 return Err(error);
             }
         };
         let kept = limit.map(|limit| skip.saturating_add(limit));
         let ordered = !directions.is_empty();
         let early = kept.is_some();
-        let tokens: Vec<Option<Token<PropertyKey>>> = compiler
-            .tokens
+        let tokens: Vec<Option<Token<PropertyKey>>> = tokens
             .iter()
             .enumerate()
             .map(|(index, token)| {
@@ -1626,7 +1684,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             }
             out = kept;
         }
-        Ok(Some(out))
+        Ok(out)
     }
 }
 
@@ -1884,6 +1942,48 @@ impl<'a> Scanned<'_, 'a> {
         }
         Ok(true)
     }
+}
+
+/// The hops from a node scan that answer a one-hop match and the aggregating projection after
+/// it, with the columns the scan reads and the values it compiled.
+pub(crate) struct HopGroupScan<'p, 'q> {
+    hop: HopScan<'q>,
+    keys: &'p [(Expr, Slot)],
+    aggregates: &'p [(Aggregate, Slot)],
+    tokens: Vec<Option<Token<PropertyKey>>>,
+    filter: Option<Pred>,
+    key_values: Vec<HopValue<'p>>,
+    arguments: Vec<Option<HopValue<'p>>>,
+    extras: Vec<Option<HopValue<'p>>>,
+    by_far: bool,
+}
+
+/// A node scan that answers a match and the aggregating projection after it, with the columns
+/// it reads and the values it compiled for the filter, keys, and aggregates.
+pub(crate) struct GroupScan<'p, 'q> {
+    scan: NodeScan<'q>,
+    keys: &'p [(Expr, Slot)],
+    aggregates: &'p [(Aggregate, Slot)],
+    tokens: Vec<Option<Token<PropertyKey>>>,
+    filter: Option<Pred>,
+    key_values: Vec<Value>,
+    arguments: Vec<Option<Value>>,
+    extras: Vec<Option<Value>>,
+    counts_only: bool,
+}
+
+/// The node scan of a match fed into the plain projection after it, whose filter, items, sort
+/// keys, and distinct outputs compile to values read from columns.
+pub(crate) struct PlainScan<'q> {
+    scan: NodeScan<'q>,
+    found: &'q MatchClause,
+    projection: &'q Projection,
+    items: &'q [(Expr, Slot)],
+    tokens: Vec<Option<Token<PropertyKey>>>,
+    filter: Option<Pred>,
+    item_values: Vec<Value>,
+    sort_values: Vec<Value>,
+    outputs: Option<Vec<Value>>,
 }
 
 /// The node scan of a match whose filter compiles to tests on columns, with the columns it reads.

@@ -9,6 +9,7 @@ mod cursor;
 mod datum;
 mod eval;
 mod exec;
+mod explain;
 mod finish;
 mod functions;
 #[cfg(any(test, fuzzing))]
@@ -44,7 +45,9 @@ use std::sync::RwLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
-use crate::gql::parser::parse;
+use crate::gql::error::SyntaxError;
+use crate::gql::error::SyntaxErrorKind;
+use crate::gql::parser::parse_statement;
 use crate::graph::Graph;
 use crate::graph::GraphTx;
 use crate::procedure::Procedure;
@@ -142,7 +145,14 @@ impl Statements {
         let plan = match self.plans.get(query) {
             Some(plan) => plan,
             None => {
-                let plan = bind::bind(&parse(query)?, query, parameters, &procedures)?;
+                let statement = parse_statement(query)?;
+                let plan = bind::bind(
+                    &statement.query,
+                    query,
+                    parameters,
+                    &procedures,
+                    statement.explain,
+                )?;
                 self.plans.insert(query, plan.clone());
                 plan
             }
@@ -175,6 +185,16 @@ where
 {
     let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
+    if plan.explains() {
+        return explain::explain(
+            &graph.read()?,
+            &plan,
+            &values,
+            &Clocks::for_own_transaction().stopping(statements.stop()),
+            statements.limits,
+            Some(statements.parallelism),
+        );
+    }
     match &plan {
         Plan::ReadOnly(program) => parallel::run_read(
             &graph.read()?,
@@ -218,6 +238,16 @@ where
 {
     let _reaping = reap::Reaping::new();
     let (plan, values) = statements.prepare(query, parameters)?;
+    if plan.explains() {
+        return explain::explain(
+            tx,
+            &plan,
+            &values,
+            &Clocks::within(began).stopping(statements.stop()),
+            statements.limits,
+            Some(statements.parallelism),
+        );
+    }
     match &plan {
         Plan::ReadOnly(program) => parallel::run_read(
             tx,
@@ -242,6 +272,9 @@ pub(crate) fn prepare(
     parameters: &Parameters,
 ) -> Result<(Arc<Program<ReadClause>>, Vec<Datum>), Error> {
     let (plan, values) = statements.prepare(query, parameters)?;
+    if plan.explains() {
+        return Err(SyntaxError::new(0, SyntaxErrorKind::UnsupportedFeature).into());
+    }
     match plan {
         Plan::ReadOnly(program) => Ok((program, values)),
         Plan::Updating(_) => Err(Error::new(
@@ -272,6 +305,17 @@ pub(crate) fn execute_write<W: WriteTransaction>(
     let (plan, values) = statements
         .prepare(query, parameters)
         .map_err(WriteFailure::Untouched)?;
+    if plan.explains() {
+        return explain::explain(
+            &*tx,
+            &plan,
+            &values,
+            &Clocks::within(began).stopping(statements.stop()),
+            statements.limits,
+            None,
+        )
+        .map_err(WriteFailure::Untouched);
+    }
     match &plan {
         Plan::ReadOnly(program) => exec::run_read(
             tx,

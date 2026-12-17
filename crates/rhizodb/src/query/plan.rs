@@ -61,6 +61,8 @@ pub(crate) struct Program<C> {
     pub(crate) holds: Vec<Holds>,
     /// The committed tokens of the names the program reads, as its runs find them.
     pub(crate) tokens: Tokens,
+    /// Whether `EXPLAIN` asks to describe how the program runs instead of running it.
+    pub(crate) explain: bool,
 }
 
 /// What every value a slot holds is known to be, from the one binding that writes it. Every
@@ -510,4 +512,14 @@ pub(crate) struct Quantified {
 pub(crate) struct PatternQuery {
     pub(crate) patterns: Vec<PatternPart>,
     pub(crate) filter: Option<Expr>,
+}
+
+impl Plan {
+    /// Whether `EXPLAIN` asks to describe how the plan runs instead of running it.
+    pub(crate) fn explains(&self) -> bool {
+        match self {
+            Self::ReadOnly(program) => program.explain,
+            Self::Updating(program) => program.explain,
+        }
+    }
 }

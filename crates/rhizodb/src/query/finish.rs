@@ -138,7 +138,11 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             }
         });
         match ran {
-            Ok(()) => Ok(Ok(outputs)),
+            Ok(()) => {
+                #[cfg(test)]
+                super::explain::taken(super::explain::MATCH_PROJECT);
+                Ok(Ok(outputs))
+            }
             Err(error) if stopped(&error) => Err(error),
             Err(_) => {
                 self.held.set(held);
