@@ -152,6 +152,15 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     &self.caches.ticks.0,
                 )
             }
+            UpdateClause::CallSubquery(call) if call.outputs.is_empty() => {
+                self.each(&rows, |writer, row| {
+                    for branch in &call.branches {
+                        writer.run(&branch.clauses, Rows::one(row.clone()))?;
+                    }
+                    Ok(())
+                })?;
+                Ok(rows)
+            }
             UpdateClause::CallSubquery(call) => {
                 let mut out = Rows::new();
                 self.each(rows, |writer, row| {

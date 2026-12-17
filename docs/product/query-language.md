@@ -76,6 +76,10 @@ GQL is the reference language, but the only public conformance suite is the open
 - A query inside `EXISTS`, `COUNT`, or `COLLECT` cannot update the graph, even through a `CALL` inside it.
 - An element that a `CALL` query deletes is returned after the `CALL` as it was when deleted, under the rules for elements deleted earlier in the same query.
 - A `CALL` query may join single queries with `UNION` or `UNION ALL`, under the column rule of a top-level `UNION`.
+- `FOREACH (x IN list | clauses)` means `CALL (*) { UNWIND list AS x clauses }`: its updating clauses run once for each item, in order and each seeing the writes before it, with every outer variable in scope, and the row goes on once whatever the list holds.
+- `FOREACH` holds one or more of `CREATE`, `INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `FOREACH`, and nothing it binds, its own variable included, is visible after it.
+- The list of `FOREACH` is a list or null, which runs nothing, and a value the query shows to be of another type fails before the query runs, while any other value runs the clauses once, as `UNWIND` and Neo4j do.
+- `FOREACH` is an updating clause, so it may follow another updating clause, and a `MATCH`, `UNWIND`, or `CALL` after it needs a `WITH` between them.
 - A simple `CASE` branch takes a list of tests of the scrutinee, each a value it must equal, a comparison operator and a value, or `IS [NOT] NULL`, and the scrutinee is evaluated once.
 - `ORDER BY` takes `NULLS FIRST` and `NULLS LAST`, and without them nulls sort last ascending and first descending.
 - GQL's function names `upper`, `lower`, `char_length`, `character_length`, `byte_length`, `octet_length`, `cardinality`, `path_length`, `ln`, `power`, `mod`, `sinh`, `cosh`, `tanh`, `cot`, `nullif`, and two-argument `log(base, value)` exist next to the Cypher names.
