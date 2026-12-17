@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use super::datum::Datum;
-use super::eval::list_position;
 use super::functions::Function;
+use super::operators::list_position;
 
 /// Which parts of a value the check on the query text read as null in place of a value error.
 /// A list taint only goes with a list value of the same length, a map taint holds only the

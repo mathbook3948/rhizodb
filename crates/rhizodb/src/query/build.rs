@@ -10,9 +10,9 @@ use super::datum::Datum;
 use super::datum::Measure;
 use super::datum::Measured;
 use super::eval::Env;
-use super::eval::binary;
-use super::eval::number_text;
-use super::eval::slice_range;
+use super::operators::binary;
+use super::operators::number_text;
+use super::operators::slice_range;
 use super::string::COPIED_BYTES;
 use super::string::StringValue;
 
