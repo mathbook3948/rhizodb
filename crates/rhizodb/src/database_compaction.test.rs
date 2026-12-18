@@ -12,6 +12,7 @@ use super::*;
 use crate::engine::sim_fs::Crash;
 use crate::engine::sim_fs::Failure;
 use crate::engine::sim_fs::SimFs;
+use crate::graph::IndexTarget;
 use crate::result::Value;
 use crate::test_scale;
 
