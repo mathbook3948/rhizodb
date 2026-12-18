@@ -1,0 +1,918 @@
+use crate::error::Error;
+use crate::gql::ast::LabelExpr;
+use crate::gql::ast::Selector;
+use crate::graph::Adjacent;
+use crate::graph::Adjacents;
+use crate::graph::Label;
+use crate::graph::NodeId;
+use crate::graph::RelationshipId;
+use crate::graph::Token;
+use crate::query::datum::Datum;
+use crate::query::datum::PathIds;
+use crate::query::eval::Env;
+use crate::query::eval::Row;
+use crate::query::eval::set;
+use crate::query::plan::Hops;
+use crate::query::plan::PatternPart;
+use crate::query::plan::RelationshipPattern;
+use crate::query::plan::Step;
+use crate::query::shortest::Shortest;
+use crate::storage::ReadTransaction;
+
+use super::Candidates;
+use super::Fixed;
+use super::Known;
+use super::LastHops;
+use super::Sink;
+use super::complete;
+use super::row_free;
+
+#[cfg(test)]
+use super::tests;
+
+struct Search<'s> {
+    patterns: &'s [PatternPart],
+    used: Vec<RelationshipId>,
+    trails: Vec<Trail<'s>>,
+    fixed: Fixed<'s>,
+    spare_lists: Vec<Vec<Adjacent>>,
+    spare: Vec<Adjacents>,
+    spare_shortest: Option<Box<Shortest>>,
+    whole: bool,
+}
+
+/// A search for the extensions of a row that match a list of patterns, which gives them one at
+/// a time from a stack of frames on the heap.
+pub(crate) struct Matches<'s> {
+    search: Search<'s>,
+    row: Row,
+    frames: Vec<Frame>,
+    begun: bool,
+}
+
+struct Trail<'s> {
+    part: &'s PatternPart,
+    nodes: Vec<NodeId>,
+    relationships: Vec<RelationshipId>,
+    split: usize,
+}
+
+#[derive(Debug)]
+enum Hop {
+    Decoded { list: Vec<Adjacent>, tried: usize },
+    Read(Adjacents),
+}
+
+impl Hop {
+    #[inline]
+    fn next(&mut self) -> Result<Option<Adjacent>, Error> {
+        match self {
+            Self::Decoded { list, tried } => {
+                let next = list.get(*tried).copied();
+                *tried += usize::from(next.is_some());
+                Ok(next)
+            }
+            Self::Read(adjacents) => Ok(adjacents.next()?),
+        }
+    }
+
+    fn rest(&mut self) -> Result<&mut [Adjacent], Error> {
+        match self {
+            Self::Decoded { list, tried } => Ok(&mut list[*tried..]),
+            Self::Read(adjacents) => Ok(adjacents.rest()?),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Frame {
+    /// The start nodes of a pattern part not tried yet.
+    Part {
+        index: usize,
+        candidates: Candidates,
+        known: Known,
+    },
+    /// The relationships of a single-hop step not tried yet. `extended` is set while the trail
+    /// ends with the one tried last.
+    Hop {
+        index: usize,
+        step_index: usize,
+        adjacents: Hop,
+        extended: bool,
+    },
+    /// The relationships of the last single-hop step of the last pattern part not tried yet,
+    /// with the token of the end's label once looked up.
+    Last {
+        index: usize,
+        step_index: usize,
+        adjacents: Hop,
+        label: Option<Option<Token<Label>>>,
+    },
+    /// One node of a variable-length walk, which began where the trail had `base` relationships.
+    Walk {
+        index: usize,
+        step_index: usize,
+        hops: Hops,
+        base: usize,
+        node: NodeId,
+        state: WalkState,
+    },
+    /// The shortest walks of a variable-length relationship from a node, which began where the
+    /// trail had `base` relationships, and the trail now ends with the `walked` of the walk given
+    /// last.
+    Shortest {
+        index: usize,
+        step_index: usize,
+        base: usize,
+        walked: usize,
+        search: Box<Shortest>,
+    },
+}
+
+#[derive(Debug)]
+enum WalkState {
+    /// The walk ending at the node is yet to be matched against the rest of the pattern.
+    Arriving,
+    /// The walk ending at the node was matched, and the walks through it are yet to be tried.
+    Arrived,
+    /// The relationships that extend the walk not tried yet.
+    Expanding { adjacents: Hop, extended: bool },
+}
+
+impl<'e, T: ReadTransaction> Env<'e, T> {
+    /// The extensions of `row` that match all `patterns`, read one at a time.
+    pub(crate) fn matches<'s>(&self, patterns: &'s [PatternPart], row: Row) -> Matches<'s> {
+        Matches {
+            search: Search {
+                patterns,
+                used: Vec::new(),
+                trails: patterns
+                    .iter()
+                    .map(|part| Trail {
+                        part,
+                        nodes: Vec::new(),
+                        relationships: Vec::new(),
+                        split: 0,
+                    })
+                    .collect(),
+                fixed: Fixed::default(),
+                spare_lists: Vec::new(),
+                spare: Vec::new(),
+                spare_shortest: None,
+                whole: false,
+            },
+            row,
+            frames: Vec::new(),
+            begun: false,
+        }
+    }
+}
+
+impl Matches<'_> {
+    /// The next extension of the row that matches all the patterns and that `keep` keeps, or
+    /// `None` once there are no more.
+    pub(crate) fn next_kept<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        keep: &mut dyn FnMut(&Row) -> Result<bool, Error>,
+    ) -> Result<Option<&Row>, Error> {
+        if self.drive(env, &mut |matched: &Row| Ok(!keep(matched)?))? {
+            return Ok(Some(&self.row));
+        }
+        Ok(None)
+    }
+
+    /// Passes each extension of the row that matches all the patterns to `emit` until it
+    /// returns false, without a call to [`Matches::next_kept`] for each.
+    pub(crate) fn each<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        sink: &mut (impl Sink + ?Sized),
+    ) -> Result<(), Error> {
+        self.drive(env, sink)?;
+        Ok(())
+    }
+
+    /// Searches on, passing each match to `sink` until it says to stop, and says whether it
+    /// stopped at a match rather than at the end of the search.
+    pub(crate) fn drive<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        sink: &mut (impl Sink + ?Sized),
+    ) -> Result<bool, Error> {
+        let Self {
+            search,
+            row,
+            frames,
+            begun,
+        } = self;
+        search.whole = sink.whole().is_some();
+        if !std::mem::replace(begun, true)
+            && search.begin_part(env, 0, row, frames)?
+            && !sink.row(row)?
+        {
+            return Ok(true);
+        }
+        loop {
+            let Some(frame) = frames.last_mut() else {
+                return Ok(false);
+            };
+            if env.stops(1) {
+                return env.stopped();
+            }
+            let matched = match frame {
+                Frame::Part {
+                    index,
+                    candidates,
+                    known,
+                } => {
+                    let (index, known) = (*index, *known);
+                    match candidates.next(env)? {
+                        Some(id) => search.start(env, index, id, known, row, frames)?,
+                        None => {
+                            frames.pop();
+                            false
+                        }
+                    }
+                }
+                Frame::Hop {
+                    index,
+                    step_index,
+                    adjacents,
+                    extended,
+                } => {
+                    let (index, step_index) = (*index, *step_index);
+                    if std::mem::take(extended) {
+                        search.retract(index);
+                    }
+                    match search.next_hop(env, index, step_index, adjacents, row)? {
+                        Some(adjacent) => {
+                            *extended = true;
+                            search.extend(index, &adjacent);
+                            search.arrive(env, index, step_index, adjacent.other, row, frames)?
+                        }
+                        None => {
+                            search.recycle(frames.pop());
+                            false
+                        }
+                    }
+                }
+                Frame::Last {
+                    index,
+                    step_index,
+                    adjacents,
+                    label,
+                } => {
+                    let step = &search.trails[*index].part.steps[*step_index];
+                    let slots = (step.relationship.slot, step.node.slot);
+                    match sink.whole() {
+                        Some(whole) => {
+                            let (arrived, failure) =
+                                search.keep_arrivals(env, step, adjacents, label, row);
+                            #[cfg(test)]
+                            arrived
+                                .iter()
+                                .for_each(|_| crate::query::stream::produced());
+                            whole.take(LastHops {
+                                row,
+                                relationship: slots.0,
+                                node: slots.1,
+                                adjacents: arrived,
+                            })?;
+                            search.recycle(frames.pop());
+                            if let Some(failure) = failure {
+                                return Err(failure);
+                            }
+                            false
+                        }
+                        None => match search.next_arrival(env, step, adjacents, label, row)? {
+                            Some(adjacent) => {
+                                complete(row, slots, &adjacent);
+                                #[cfg(test)]
+                                crate::query::stream::produced();
+                                true
+                            }
+                            None => {
+                                search.recycle(frames.pop());
+                                false
+                            }
+                        },
+                    }
+                }
+                Frame::Walk {
+                    index,
+                    step_index,
+                    hops,
+                    base,
+                    node,
+                    state,
+                } => {
+                    let (index, step_index, hops, base, node) =
+                        (*index, *step_index, *hops, *base, *node);
+                    let depth = search.trails[index].relationships.len() - base;
+                    match state {
+                        WalkState::Arriving => {
+                            *state = WalkState::Arrived;
+                            (depth as u64) >= hops.min
+                                && search
+                                    .walk_end(env, index, step_index, base, node, row, frames)?
+                        }
+                        WalkState::Arrived => {
+                            if hops.max.is_some_and(|max| depth as u64 >= max) {
+                                frames.pop();
+                            } else {
+                                let part = search.trails[index].part;
+                                *state = WalkState::Expanding {
+                                    adjacents: search.expand(
+                                        env,
+                                        node,
+                                        &part.steps[step_index].relationship,
+                                        search.whole,
+                                    )?,
+                                    extended: false,
+                                };
+                            }
+                            false
+                        }
+                        WalkState::Expanding {
+                            adjacents,
+                            extended,
+                        } => {
+                            if std::mem::take(extended) {
+                                search.retract(index);
+                            }
+                            match search.next_walk(env, index, step_index, adjacents, row)? {
+                                Some(adjacent) => {
+                                    *extended = true;
+                                    search.extend(index, &adjacent);
+                                    frames.push(Frame::Walk {
+                                        index,
+                                        step_index,
+                                        hops,
+                                        base,
+                                        node: adjacent.other,
+                                        state: WalkState::Arriving,
+                                    });
+                                }
+                                None => search.recycle(frames.pop()),
+                            }
+                            false
+                        }
+                    }
+                }
+                Frame::Shortest {
+                    index,
+                    step_index,
+                    base,
+                    walked,
+                    search: shortest,
+                } => {
+                    let (index, step_index, base) = (*index, *step_index, *base);
+                    for _ in 0..std::mem::take(walked) {
+                        search.retract(index);
+                    }
+                    match search.next_shortest(env, index, step_index, shortest, row)? {
+                        Some(end) => {
+                            for (relationship, node) in shortest.walk() {
+                                search.extend_to(index, relationship, node);
+                                *walked += 1;
+                            }
+                            search.walk_end(env, index, step_index, base, end, row, frames)?
+                        }
+                        None => {
+                            search.recycle(frames.pop());
+                            false
+                        }
+                    }
+                }
+            };
+            if matched && !sink.row(row)? {
+                return Ok(true);
+            }
+        }
+    }
+}
+
+impl<'s> Search<'s> {
+    fn begin_part<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        let Some(part) = self.patterns.get(index) else {
+            #[cfg(test)]
+            crate::query::stream::produced();
+            return Ok(true);
+        };
+        let (walked, candidates, known) = env.start_candidates(part, row)?;
+        self.trails[index].part = walked;
+        frames.push(Frame::Part {
+            index,
+            candidates,
+            known,
+        });
+        Ok(false)
+    }
+
+    fn start<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        id: NodeId,
+        known: Known,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        let start = &self.trails[index].part.start;
+        if !env.node_matches(id, start, known, row, Some(&self.fixed))? {
+            return Ok(false);
+        }
+        set(row, start.slot, Datum::Node(id));
+        let trail = &mut self.trails[index];
+        trail.nodes.clear();
+        trail.nodes.push(id);
+        trail.relationships.clear();
+        self.begin_step(env, index, 0, id, row, frames)
+    }
+
+    fn begin_step<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        current: NodeId,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        let part = self.trails[index].part;
+        let current = if step_index == part.left && step_index > 0 {
+            self.trails[index].split = self.trails[index].relationships.len();
+            self.trails[index].nodes[0]
+        } else {
+            current
+        };
+        let Some(step) = part.steps.get(step_index) else {
+            if let Some(path) = part.path {
+                set(row, path, Datum::Path(self.path(index)));
+            }
+            return self.begin_part(env, index + 1, row, frames);
+        };
+        frames.push(match step.relationship.length {
+            None if self.ends(index, step_index) => Frame::Last {
+                index,
+                step_index,
+                adjacents: self.expand(env, current, &step.relationship, self.whole)?,
+                label: None,
+            },
+            None => Frame::Hop {
+                index,
+                step_index,
+                adjacents: self.expand(env, current, &step.relationship, self.whole)?,
+                extended: false,
+            },
+            Some(_) if let Some(selector) = part.selector => {
+                let mut shortest = self.spare_shortest.take().unwrap_or_default();
+                shortest.begin(selector, current);
+                Frame::Shortest {
+                    index,
+                    step_index,
+                    base: self.trails[index].relationships.len(),
+                    walked: 0,
+                    search: shortest,
+                }
+            }
+            Some(hops) => Frame::Walk {
+                index,
+                step_index,
+                hops,
+                base: self.trails[index].relationships.len(),
+                node: current,
+                state: WalkState::Arriving,
+            },
+        });
+        Ok(false)
+    }
+
+    fn next_hop<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        adjacents: &mut Hop,
+        row: &mut Row,
+    ) -> Result<Option<Adjacent>, Error> {
+        let part = self.trails[index].part;
+        let relationship = &part.steps[step_index].relationship;
+        while let Some(adjacent) = adjacents.next()? {
+            if self.used.contains(&adjacent.relationship) {
+                continue;
+            }
+            if relationship.bound
+                && row.get(relationship.slot) != Some(&Datum::Relationship(adjacent.relationship))
+            {
+                continue;
+            }
+            if !env.relationship_matches(adjacent.relationship, relationship, row, &self.fixed)? {
+                continue;
+            }
+            set(
+                row,
+                relationship.slot,
+                Datum::Relationship(adjacent.relationship),
+            );
+            return Ok(Some(adjacent));
+        }
+        Ok(None)
+    }
+
+    fn ends(&self, index: usize, step_index: usize) -> bool {
+        let part = self.trails[index].part;
+        let step = &part.steps[step_index];
+        index + 1 == self.patterns.len()
+            && step_index + 1 == part.steps.len()
+            && part.path.is_none()
+            && !step.node.bound
+            && step.node.properties.is_none()
+            && step.relationship.properties.as_ref().is_none_or(row_free)
+    }
+
+    fn keep_arrivals<'a, T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        step: &'s Step,
+        adjacents: &'a mut Hop,
+        label: &mut Option<Option<Token<Label>>>,
+        row: &Row,
+    ) -> (&'a [Adjacent], Option<Error>) {
+        let list = match adjacents.rest() {
+            Ok(list) => list,
+            Err(error) => return (&[], Some(error)),
+        };
+        let mut kept = 0;
+        for at in 0..list.len() {
+            let adjacent = list[at];
+            match self.arrives(env, step, &adjacent, label, row) {
+                Ok(false) => {}
+                Ok(true) => {
+                    list[kept] = adjacent;
+                    kept += 1;
+                }
+                Err(error) => return (&list[..kept], Some(error)),
+            }
+        }
+        (&list[..kept], None)
+    }
+
+    fn next_arrival<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        step: &'s Step,
+        adjacents: &mut Hop,
+        label: &mut Option<Option<Token<Label>>>,
+        row: &Row,
+    ) -> Result<Option<Adjacent>, Error> {
+        while let Some(adjacent) = adjacents.next()? {
+            if self.arrives(env, step, &adjacent, label, row)? {
+                return Ok(Some(adjacent));
+            }
+        }
+        Ok(None)
+    }
+
+    fn arrives<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        step: &'s Step,
+        adjacent: &Adjacent,
+        label: &mut Option<Option<Token<Label>>>,
+        row: &Row,
+    ) -> Result<bool, Error> {
+        #[cfg(test)]
+        tests::arrived();
+        if env.stops(1) {
+            return env.stopped();
+        }
+        let relationship = &step.relationship;
+        if self.used.contains(&adjacent.relationship)
+            || relationship.bound
+                && row.get(relationship.slot) != Some(&Datum::Relationship(adjacent.relationship))
+            || !env.relationship_matches(adjacent.relationship, relationship, row, &self.fixed)?
+        {
+            return Ok(false);
+        }
+        let node = adjacent.other;
+        let labelled = match &step.node.labels {
+            None => env.with_labels(node, |_| true)?,
+            Some(LabelExpr::Name(name)) => {
+                let token = match label {
+                    Some(token) => *token,
+                    None => *label.insert(env.label_token(&name.0)?),
+                };
+                env.with_labels(node, |found| {
+                    token.is_some_and(|token| found.binary_search(&token).is_ok())
+                })?
+            }
+            Some(labels) => env
+                .with_labels(node, |found| env.node_has_labels(found, labels))?
+                .transpose()?,
+        };
+        Ok(labelled == Some(true))
+    }
+
+    fn next_walk<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        adjacents: &mut Hop,
+        row: &Row,
+    ) -> Result<Option<Adjacent>, Error> {
+        let part = self.trails[index].part;
+        let relationship = &part.steps[step_index].relationship;
+        while let Some(adjacent) = adjacents.next()? {
+            if !self.used.contains(&adjacent.relationship)
+                && env.relationship_matches(
+                    adjacent.relationship,
+                    relationship,
+                    row,
+                    &self.fixed,
+                )?
+            {
+                return Ok(Some(adjacent));
+            }
+        }
+        Ok(None)
+    }
+
+    fn expand<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        node: NodeId,
+        pattern: &RelationshipPattern,
+        whole: bool,
+    ) -> Result<Hop, Error> {
+        let read = env.hop_read(pattern)?;
+        if whole {
+            let mut list = self.spare_lists.pop().unwrap_or_default();
+            env.hop_into(node, pattern, read, &mut list)?;
+            return Ok(Hop::Decoded { list, tried: 0 });
+        }
+        let mut adjacents = self.spare.pop().unwrap_or_default();
+        env.hop_into(node, pattern, read, &mut adjacents)?;
+        Ok(Hop::Read(adjacents))
+    }
+
+    fn recycle(&mut self, frame: Option<Frame>) {
+        match frame {
+            Some(
+                Frame::Hop { adjacents, .. }
+                | Frame::Last { adjacents, .. }
+                | Frame::Walk {
+                    state: WalkState::Expanding { adjacents, .. },
+                    ..
+                },
+            ) => self.recycle_hop(adjacents),
+            Some(Frame::Shortest { search, .. }) => self.spare_shortest = Some(search),
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn recycle_hop(&mut self, adjacents: Hop) {
+        match adjacents {
+            Hop::Decoded { mut list, .. } => {
+                list.clear();
+                self.spare_lists.push(list);
+            }
+            Hop::Read(mut adjacents) => {
+                adjacents.clear();
+                self.spare.push(adjacents);
+            }
+        }
+    }
+
+    fn path(&self, index: usize) -> PathIds {
+        let trail = &self.trails[index];
+        if trail.part.left == 0 {
+            return PathIds {
+                nodes: trail.nodes.clone(),
+                relationships: trail.relationships.clone(),
+            };
+        }
+        let split = trail.split;
+        let (left, right) = trail.nodes.split_at(split + 1);
+        let (left_relationships, right_relationships) = trail.relationships.split_at(split);
+        PathIds {
+            nodes: left[1..]
+                .iter()
+                .rev()
+                .chain(&left[..1])
+                .chain(right)
+                .copied()
+                .collect(),
+            relationships: left_relationships
+                .iter()
+                .rev()
+                .chain(right_relationships)
+                .copied()
+                .collect(),
+        }
+    }
+
+    fn extend(&mut self, index: usize, adjacent: &Adjacent) {
+        self.extend_to(index, adjacent.relationship, adjacent.other);
+    }
+
+    fn extend_to(&mut self, index: usize, relationship: RelationshipId, node: NodeId) {
+        self.used.push(relationship);
+        let trail = &mut self.trails[index];
+        trail.relationships.push(relationship);
+        trail.nodes.push(node);
+    }
+
+    fn next_shortest<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        shortest: &mut Shortest,
+        row: &Row,
+    ) -> Result<Option<NodeId>, Error> {
+        let step = &self.trails[index].part.steps[step_index];
+        let Some(hops) = step.relationship.length else {
+            return Ok(None);
+        };
+        let target = match (step.node.bound, row.get(step.node.slot)) {
+            (false, _) => None,
+            (true, Some(Datum::Node(id))) => Some(*id),
+            (true, _) => return Ok(None),
+        };
+        if hops.min > 0 && target == Some(shortest.start()) {
+            return Ok(None);
+        }
+        if shortest.end.is_some()
+            && shortest.selector == Selector::AllShortest
+            && shortest.next_walk()
+        {
+            return Ok(shortest.end);
+        }
+        if shortest.end.take().is_some() && target.is_some() {
+            return Ok(None);
+        }
+        loop {
+            if let Some(end) = shortest.next_end() {
+                if env.stops(1) {
+                    return env.stopped();
+                }
+                if shortest.depth() < hops.min || target.is_some_and(|target| target != end) {
+                    continue;
+                }
+                shortest.first_walk(end);
+                return Ok(Some(end));
+            }
+            if shortest.last_layer || hops.max.is_some_and(|max| shortest.depth() >= max) {
+                return Ok(None);
+            }
+            self.expand_layer(env, &step.relationship, shortest, target, row)?;
+            if !shortest.advance() {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn expand_layer<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        relationship: &'s RelationshipPattern,
+        shortest: &mut Shortest,
+        target: Option<NodeId>,
+        row: &Row,
+    ) -> Result<(), Error> {
+        let mut at = 0;
+        while let Some(node) = shortest.layer_node(at) {
+            at += 1;
+            let mut adjacents = self.expand(env, node, relationship, false)?;
+            let reached = self.reach_from(
+                env,
+                node,
+                relationship,
+                &mut adjacents,
+                shortest,
+                target,
+                row,
+            );
+            self.recycle_hop(adjacents);
+            if reached? && shortest.selector == Selector::AnyShortest {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a layer of the search needs both the search and the pattern state"
+    )]
+    fn reach_from<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        node: NodeId,
+        relationship: &'s RelationshipPattern,
+        adjacents: &mut Hop,
+        shortest: &mut Shortest,
+        target: Option<NodeId>,
+        row: &Row,
+    ) -> Result<bool, Error> {
+        let mut found = false;
+        while let Some(adjacent) = adjacents.next()? {
+            if env.stops(1) {
+                return env.stopped();
+            }
+            if self.used.contains(&adjacent.relationship)
+                || !env.relationship_matches(
+                    adjacent.relationship,
+                    relationship,
+                    row,
+                    &self.fixed,
+                )?
+            {
+                continue;
+            }
+            if shortest.reach(node, adjacent.relationship, adjacent.other) {
+                env.fits(shortest.bytes())?;
+            }
+            if target == Some(adjacent.other) {
+                shortest.last_layer = true;
+                found = true;
+            }
+        }
+        Ok(found)
+    }
+
+    fn retract(&mut self, index: usize) {
+        self.used.pop();
+        let trail = &mut self.trails[index];
+        trail.relationships.pop();
+        trail.nodes.pop();
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "ending a walk needs both the walk and the search state"
+    )]
+    fn walk_end<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        base: usize,
+        node: NodeId,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        let part = self.trails[index].part;
+        let relationship = &part.steps[step_index].relationship;
+        if !relationship.anonymous {
+            let walked = self.trails[index].relationships[base..]
+                .iter()
+                .copied()
+                .map(Datum::Relationship);
+            let value = Datum::list(if step_index < part.left {
+                walked.rev().collect()
+            } else {
+                walked.collect()
+            });
+            if relationship.bound && row.get(relationship.slot) != Some(&value) {
+                return Ok(false);
+            }
+            set(row, relationship.slot, value);
+        }
+        self.arrive(env, index, step_index, node, row, frames)
+    }
+
+    fn arrive<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        node: NodeId,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        let part = self.trails[index].part;
+        let pattern = &part.steps[step_index].node;
+        if pattern.bound {
+            if row.get(pattern.slot) != Some(&Datum::Node(node)) {
+                return Ok(false);
+            }
+        } else {
+            set(row, pattern.slot, Datum::Node(node));
+        }
+        if !env.node_matches(node, pattern, Known::NOTHING, row, Some(&self.fixed))? {
+            return Ok(false);
+        }
+        self.begin_step(env, index, step_index + 1, node, row, frames)
+    }
+}
