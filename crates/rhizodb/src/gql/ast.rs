@@ -296,34 +296,49 @@ pub(crate) struct RelationshipPattern {
     pub direction: Direction,
 }
 
-/// A label expression. Cypher's `:A:B` is the conjunction of `A` and `B`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum LabelExpr {
+/// A label expression. Cypher's `:A:B` is the conjunction of `A` and `B`. `E` is the expression
+/// a dynamic label holds: the parsed form in a query's syntax tree, the bound form in its plan.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum LabelExpr<E = Expr> {
     Name(Name),
     /// `%`, which an element with at least one label satisfies.
     Wildcard,
-    Not(Box<LabelExpr>),
+    Not(Box<LabelExpr<E>>),
     /// Two or more operands.
-    And(Vec<LabelExpr>),
+    And(Vec<LabelExpr<E>>),
     /// Two or more operands.
-    Or(Vec<LabelExpr>),
+    Or(Vec<LabelExpr<E>>),
+    /// `$(expr)`, `$all(expr)`, or `$any(expr)`: the labels or types that a string or a list of
+    /// strings names, read when the element is tested or created.
+    Dynamic(Box<E>, LabelQuantifier),
 }
 
-impl LabelExpr {
+/// Which of the labels a dynamic label names an element needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum LabelQuantifier {
+    /// Every one, as `$(expr)` and `$all(expr)` ask.
+    All,
+    /// At least one, as `$any(expr)` asks.
+    Any,
+}
+
+impl<E> LabelExpr<E> {
     /// Whether an element satisfies the expression, where `labeled` says whether it has any
-    /// label and `has` whether it has the named one.
-    pub(crate) fn matches<E>(
+    /// label, `has` whether it has the named one, and `dynamic` whether it has what a dynamic
+    /// label asks for.
+    pub(crate) fn matches<X>(
         &self,
         labeled: bool,
-        has: &mut impl FnMut(&str) -> Result<bool, E>,
-    ) -> Result<bool, E> {
+        has: &mut impl FnMut(&str) -> Result<bool, X>,
+        dynamic: &mut impl FnMut(&E, LabelQuantifier) -> Result<bool, X>,
+    ) -> Result<bool, X> {
         Ok(match self {
             Self::Name(name) => has(&name.0)?,
             Self::Wildcard => labeled,
-            Self::Not(operand) => !operand.matches(labeled, has)?,
+            Self::Not(operand) => !operand.matches(labeled, has, dynamic)?,
             Self::And(operands) => {
                 for operand in operands {
-                    if !operand.matches(labeled, has)? {
+                    if !operand.matches(labeled, has, dynamic)? {
                         return Ok(false);
                     }
                 }
@@ -331,20 +346,22 @@ impl LabelExpr {
             }
             Self::Or(operands) => {
                 for operand in operands {
-                    if operand.matches(labeled, has)? {
+                    if operand.matches(labeled, has, dynamic)? {
                         return Ok(true);
                     }
                 }
                 false
             }
+            Self::Dynamic(expr, quantifier) => dynamic(expr, *quantifier)?,
         })
     }
 
-    /// Every label the expression names, in source order and with repeats.
+    /// Every label the expression names, in source order and with repeats. A dynamic label
+    /// names none.
     pub(crate) fn names(&self) -> Vec<&Name> {
         match self {
             Self::Name(name) => vec![name],
-            Self::Wildcard => Vec::new(),
+            Self::Wildcard | Self::Dynamic(..) => Vec::new(),
             Self::Not(operand) => operand.names(),
             Self::And(operands) | Self::Or(operands) => {
                 operands.iter().flat_map(Self::names).collect()
@@ -352,29 +369,91 @@ impl LabelExpr {
         }
     }
 
-    /// A label that every element satisfying the expression has, if the expression requires one.
+    /// A label that every element satisfying the expression has, if the expression names one
+    /// that it requires.
     pub(crate) fn required(&self) -> Option<&Name> {
         match self {
             Self::Name(name) => Some(name),
             Self::And(operands) => operands.iter().find_map(Self::required),
-            Self::Wildcard | Self::Not(_) | Self::Or(_) => None,
+            Self::Wildcard | Self::Not(_) | Self::Or(_) | Self::Dynamic(..) => None,
+        }
+    }
+
+    /// The expressions of the expression's dynamic labels, in source order.
+    pub(crate) fn exprs(&self) -> Vec<&E> {
+        match self {
+            Self::Dynamic(expr, _) => vec![expr],
+            Self::Not(operand) => operand.exprs(),
+            Self::And(operands) | Self::Or(operands) => {
+                operands.iter().flat_map(Self::exprs).collect()
+            }
+            Self::Name(_) | Self::Wildcard => Vec::new(),
+        }
+    }
+
+    /// Whether the expression holds a dynamic label.
+    pub(crate) fn is_dynamic(&self) -> bool {
+        match self {
+            Self::Dynamic(..) => true,
+            Self::Not(operand) => operand.is_dynamic(),
+            Self::And(operands) | Self::Or(operands) => operands.iter().any(Self::is_dynamic),
+            Self::Name(_) | Self::Wildcard => false,
         }
     }
 
     /// The labels of a name or a conjunction of names, the only forms a pattern that creates
-    /// accepts.
-    pub(crate) fn label_set(&self) -> Option<Vec<&Name>> {
+    /// accepts, with the expressions of its dynamic labels. `$any(expr)` is not a set.
+    pub(crate) fn label_set(&self) -> Option<(Vec<&Name>, Vec<&E>)> {
+        let mut names = Vec::new();
+        let mut dynamic = Vec::new();
+        self.gather_set(&mut names, &mut dynamic)
+            .then_some((names, dynamic))
+    }
+
+    fn gather_set<'s>(&'s self, names: &mut Vec<&'s Name>, dynamic: &mut Vec<&'s E>) -> bool {
         match self {
-            Self::Name(name) => Some(vec![name]),
+            Self::Name(name) => names.push(name),
+            Self::Dynamic(expr, LabelQuantifier::All) => dynamic.push(expr),
             Self::And(operands) => {
-                let mut names = Vec::new();
-                for operand in operands {
-                    names.extend(operand.label_set()?);
-                }
-                Some(names)
+                return operands
+                    .iter()
+                    .all(|operand| operand.gather_set(names, dynamic));
             }
-            Self::Wildcard | Self::Not(_) | Self::Or(_) => None,
+            Self::Wildcard
+            | Self::Not(_)
+            | Self::Or(_)
+            | Self::Dynamic(_, LabelQuantifier::Any) => {
+                return false;
+            }
         }
+        true
+    }
+
+    /// The same expression with each dynamic label's expression mapped by `map`.
+    pub(crate) fn try_map<F, X>(
+        &self,
+        map: &mut impl FnMut(&E) -> Result<F, X>,
+    ) -> Result<LabelExpr<F>, X> {
+        Ok(match self {
+            Self::Name(name) => LabelExpr::Name(name.clone()),
+            Self::Wildcard => LabelExpr::Wildcard,
+            Self::Not(operand) => LabelExpr::Not(Box::new(operand.try_map(map)?)),
+            Self::And(operands) => LabelExpr::And(
+                operands
+                    .iter()
+                    .map(|operand| operand.try_map(map))
+                    .collect::<Result<_, X>>()?,
+            ),
+            Self::Or(operands) => LabelExpr::Or(
+                operands
+                    .iter()
+                    .map(|operand| operand.try_map(map))
+                    .collect::<Result<_, X>>()?,
+            ),
+            Self::Dynamic(expr, quantifier) => {
+                LabelExpr::Dynamic(Box::new(map(expr)?), *quantifier)
+            }
+        })
     }
 }
 

@@ -3,7 +3,6 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
-use std::convert::Infallible;
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::PoisonError;
@@ -13,7 +12,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::ComparisonOp;
-use crate::gql::ast::LabelExpr;
+
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::TypeExpr;
 use crate::gql::ast::ValueType;
@@ -43,6 +42,7 @@ use super::plan::AggregateFunction;
 use super::plan::Case;
 use super::plan::Expr;
 use super::plan::Holds;
+use super::plan::Labels;
 use super::plan::MapProjection;
 use super::plan::Slot;
 use super::regex::Patterns;
@@ -63,6 +63,9 @@ use super::operators::unary_plus;
 
 mod elements;
 mod subqueries;
+
+pub(crate) use elements::label_names;
+pub(crate) use elements::rel_type_matches;
 
 /// One row: a value for every slot of the query.
 pub(crate) type Row = Vec<Datum>;
@@ -774,13 +777,25 @@ impl<T: ReadTransaction> Env<'_, T> {
     fn labels_test(
         &self,
         operand: &Expr,
-        labels: &LabelExpr,
+        labels: &Labels,
         row: &Row,
     ) -> Result<(Datum, Taint), Error> {
-        let (operand, taint) = self.tracked(operand, row)?;
+        let (operand, mut taint) = self.tracked(operand, row)?;
+        let mut doubtful = taint.is_whole();
+        let mut dynamic = Vec::new();
+        if matches!(operand, Datum::Node(_) | Datum::Relationship(_)) {
+            for label in labels.exprs() {
+                let (value, label_taint) = self.tracked(label, row)?;
+                if label_taint.is_tainted() {
+                    doubtful = true;
+                    taint = Taint::Whole;
+                }
+                dynamic.push(value);
+            }
+        }
         settle(
-            self.has_labels(operand, labels),
-            taint.is_whole(),
+            self.has_labels(operand, labels, &dynamic),
+            doubtful,
             taint.flatten(),
         )
     }
@@ -1004,18 +1019,23 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
     }
 
-    fn has_labels(&self, operand: Datum, labels: &LabelExpr) -> Result<Datum, Error> {
+    fn has_labels(
+        &self,
+        operand: Datum,
+        labels: &Labels,
+        dynamic: &[Datum],
+    ) -> Result<Datum, Error> {
         match operand {
             Datum::Null => Ok(Datum::Null),
             Datum::Node(id) => Ok(Datum::Boolean(
-                self.with_labels(id, |found| self.node_has_labels(found, labels))?
+                self.with_labels(id, |found| self.node_has_labels(found, labels, dynamic))?
                     .ok_or_else(deleted)??,
             )),
             Datum::Relationship(id) => {
                 let rel_type = self.relationship_type(id)?;
-                let Ok(found) =
-                    labels.matches::<Infallible>(true, &mut |name| Ok(name == &*rel_type));
-                Ok(Datum::Boolean(found))
+                Ok(Datum::Boolean(rel_type_matches(
+                    &rel_type, labels, dynamic,
+                )?))
             }
             other => Err(type_error(format!(
                 "labels can only be tested on a node or a relationship, not {}",

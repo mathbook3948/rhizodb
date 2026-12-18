@@ -7,6 +7,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
+use crate::gql::ast::LabelQuantifier;
 use crate::graph::AdjacencyReader;
 use crate::graph::Direction as Adjacency;
 use crate::graph::GraphTx;
@@ -35,6 +36,7 @@ use super::eval::Caches;
 use super::eval::Env;
 use super::eval::Row;
 use super::eval::Tokens;
+use super::eval::label_names;
 use super::eval::set;
 use super::eval::type_error;
 use super::exec::branch_rows;
@@ -45,6 +47,7 @@ use super::lookup::id_lookups;
 use super::plan::Clause;
 use super::plan::Expr;
 use super::plan::Holds;
+use super::plan::LabelSet;
 use super::plan::MergeClause;
 use super::plan::NodePattern;
 use super::plan::PatternPart;
@@ -483,8 +486,16 @@ impl<W: WriteTransaction> Writer<'_, W> {
             properties: self.properties(pattern.properties.as_ref(), row, merging)?,
             ..NodeRecord::default()
         };
-        for label in pattern.labels.iter().flat_map(LabelExpr::names) {
-            record.labels.insert(self.token::<Label>(&label.0)?);
+        if let Some(labels) = &pattern.labels {
+            for label in labels.names() {
+                record.labels.insert(self.token::<Label>(&label.0)?);
+            }
+            for label in labels.exprs() {
+                let value = self.eval(label, row)?;
+                for name in label_names(&value)? {
+                    record.labels.insert(self.token::<Label>(name)?);
+                }
+            }
         }
         let id = self.tx.create_node(record)?;
         set(row, pattern.slot, Datum::Node(id));
@@ -517,6 +528,22 @@ impl<W: WriteTransaction> Writer<'_, W> {
             };
             let rel_type = match &relationship.labels {
                 Some(LabelExpr::Name(name)) => self.token::<RelationshipType>(&name.0)?,
+                Some(LabelExpr::Dynamic(label, LabelQuantifier::All)) => {
+                    let value = self.eval(label, row)?;
+                    match label_names(&value)?.as_slice() {
+                        [name] => self.token::<RelationshipType>(name)?,
+                        names => {
+                            return Err(Error::new(
+                                ErrorKind::NoSingleRelationshipType,
+                                format!(
+                                    "a relationship to create needs exactly one type, and its \
+                                     dynamic type gave {}",
+                                    names.len()
+                                ),
+                            ));
+                        }
+                    }
+                }
                 _ => return Err(type_error("a relationship to create needs one type")),
             };
             let record = RelationshipRecord {
@@ -611,8 +638,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
             SetAction::Labels { target, labels } => match row.get(*target) {
                 Some(Datum::Node(id)) => {
                     let mut tokens = Vec::new();
-                    for label in labels {
-                        tokens.push(self.token::<Label>(label)?);
+                    for label in self.label_set(labels, row)? {
+                        tokens.push(self.token::<Label>(&label)?);
                     }
                     self.tx.add_labels(*id, &tokens)?;
                     Ok(())
@@ -624,6 +651,15 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 ))),
             },
         }
+    }
+
+    fn label_set(&self, labels: &LabelSet, row: &Row) -> Result<Vec<String>, Error> {
+        let mut names = labels.names.clone();
+        for label in &labels.dynamic {
+            let value = self.eval(label, row)?;
+            names.extend(label_names(&value)?.into_iter().map(str::to_owned));
+        }
+        Ok(names)
     }
 
     fn property_token(
@@ -704,9 +740,10 @@ impl<W: WriteTransaction> Writer<'_, W> {
             RemoveAction::Labels { target, labels } => match row.get(*target) {
                 Some(Datum::Node(id)) => {
                     let mut tokens = Vec::new();
+                    let names = self.label_set(labels, row)?;
                     let env = self.env();
-                    for label in labels {
-                        if let Some(token) = env.label_token(label)? {
+                    for label in names {
+                        if let Some(token) = env.label_token(&label)? {
                             tokens.push(token);
                         }
                     }

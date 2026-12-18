@@ -973,10 +973,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             if seek.element != SeekElement::Start {
                 return Ok(true);
             }
-            let Some(label) = part.start.labels.as_ref().and_then(LabelExpr::required) else {
+            let Some(label) = self.start_label(&part.start, None) else {
                 continue;
             };
-            let Some(label) = self.label_token(&label.0)? else {
+            let Some(label) = self.label_token(&label)? else {
                 continue;
             };
             let Some(property) = self.property_key(key)? else {
@@ -1437,7 +1437,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             filter.as_ref(),
             &mut |at, input| {
                 adjacent.clear();
-                self.hop_into(at.node, relationship, read, &mut adjacent)?;
+                self.hop_into(at.node, relationship, read, at.row, &mut adjacent)?;
                 if adjacent.is_empty() {
                     return Ok(true);
                 }

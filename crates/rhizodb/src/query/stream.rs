@@ -31,6 +31,7 @@ use super::plan::Clause;
 use super::plan::Expr;
 use super::plan::Holds;
 use super::plan::Items;
+use super::plan::Labels;
 use super::plan::MatchClause;
 use super::plan::NodePattern;
 use super::plan::PatternPart;
@@ -1169,7 +1170,7 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
             Expr::Typed(operand, _) => value(operand),
             Expr::Distinct(a, b) => value(a) && value(b),
             Expr::Not(operand) => condition(operand),
-            Expr::HasLabels(operand, _) => self.element(operand),
+            Expr::HasLabels(operand, labels) => !labels.is_dynamic() && self.element(operand),
             Expr::Binary(BinaryOp::And | BinaryOp::Or | BinaryOp::Xor, lhs, rhs) => {
                 condition(lhs) && condition(rhs)
             }
@@ -1242,6 +1243,7 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
                 && part.steps.iter().all(|step| {
                     let single = step.relationship.length.is_none();
                     self.node(&step.node, once)
+                        && static_labels(step.relationship.labels.as_ref())
                         && step
                             .relationship
                             .properties
@@ -1253,15 +1255,20 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
     }
 
     fn node(&self, pattern: &NodePattern, once: bool) -> bool {
-        pattern
-            .properties
-            .as_ref()
-            .is_none_or(|properties| self.properties(properties, once))
+        static_labels(pattern.labels.as_ref())
+            && pattern
+                .properties
+                .as_ref()
+                .is_none_or(|properties| self.properties(properties, once))
     }
 
     fn properties(&self, properties: &Expr, once: bool) -> bool {
         (once && self.fixed(properties)) || self.map_like(properties)
     }
+}
+
+fn static_labels(labels: Option<&Labels>) -> bool {
+    labels.is_none_or(|labels| !labels.is_dynamic())
 }
 
 /// What the clauses of a plan bind slots to, which [`Bindings::holds`] turns into what each

@@ -32,6 +32,8 @@ pub(crate) enum Punct {
     Ge,
     PlusEq,
     RegexMatch,
+    /// `$` right before `(`, which opens a dynamic label.
+    Dollar,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -224,6 +226,9 @@ impl Lexer<'_> {
 
     fn parameter(&mut self, start: usize) -> Result<TokenKind, SyntaxError> {
         self.bump();
+        if self.peek() == Some('(') {
+            return Ok(TokenKind::Punct(Punct::Dollar));
+        }
         let name = self.take_while(is_word_continue);
         if name.is_empty() {
             return Err(Self::error(start, SyntaxErrorKind::UnexpectedCharacter));

@@ -63,10 +63,12 @@ reads the damage, since every page of the file carries a checksum.
 holds every row. Pass values as parameters, written `$name` in the query, rather than building
 query text, so a value is never read as syntax and a query text is bound once and reused for
 other values. A [`Value::Node`] or [`Value::Relationship`] passed as a parameter refers to the
-stored element by its ID. Rust values convert into parameters with `From`, such as an `Option`,
-a `Vec` or slice, a map, or a temporal value, and a result's values read back with
-[`Value::as_str`], [`Value::as_i64`], and the other `as_` methods, by row and column name with
-[`QueryResult::get`], or as one value with [`QueryResult::single`].
+stored element by its ID. A label or relationship type that the data decides is a parameter too:
+`MERGE (n:$($label) {id: $id})` and `CREATE (a)-[:$($type)]->(b)` take it as a string, and
+`$all($labels)` and `$any($labels)` in a match take a list. Rust values convert into
+parameters with `From`, such as an `Option`, a `Vec` or slice, a map, or a temporal value, and a
+result's values read back with [`Value::as_str`], [`Value::as_i64`], and the other `as_` methods,
+by row and column name with [`QueryResult::get`], or as one value with [`QueryResult::single`].
 
 To read a large result without holding it whole, prepare the query with
 [`ReadTransaction::prepare`], [`WriteTransaction::prepare`], or [`Database::prepare`] and read

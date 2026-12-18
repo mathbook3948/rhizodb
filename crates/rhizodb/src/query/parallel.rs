@@ -553,7 +553,7 @@ fn split<'q, 'w, T: ReadTransaction>(
     let threshold = parallelism.start_nodes();
     let past = NodeId(u64::try_from(threshold).ok()?);
     if (stops && (enough.is_none() || !env.tx.may_hold_from(past).ok()?))
-        || (!stops && env.scanned_count(&part.start).ok()? < u64::try_from(threshold).ok()?)
+        || (!stops && env.scanned_count(&part.start, None).ok()? < u64::try_from(threshold).ok()?)
         || !ptr::eq(env.oriented(part, row).ok()?.0, part)
     {
         return None;
@@ -565,11 +565,11 @@ fn split<'q, 'w, T: ReadTransaction>(
     let pool = workers.pool(parallelism.threads - 1)?;
     let (source, alone) = if stops {
         (
-            Source::RowGroups(env.scanned_label(&part.start).ok()??),
+            Source::RowGroups(env.scanned_label(&part.start, None).ok()??),
             threshold,
         )
     } else {
-        let ids = env.scanned_nodes(&part.start).ok()?;
+        let ids = env.scanned_nodes(&part.start, None).ok()?;
         let merged = match &job {
             Job::Groups { projection, .. } => {
                 matches!(&projection.items, Items::Aggregate { keys, .. } if !keys.is_empty())

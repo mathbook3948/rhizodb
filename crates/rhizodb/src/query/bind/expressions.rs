@@ -10,6 +10,7 @@ use crate::query::plan::AggregateFunction;
 use crate::query::plan::Case;
 use crate::query::plan::Clause;
 use crate::query::plan::Expr;
+use crate::query::plan::Labels;
 use crate::query::plan::ListComprehension;
 use crate::query::plan::MapProjection;
 use crate::query::plan::PatternQuery;
@@ -91,8 +92,22 @@ impl<'a> Parts<'a> {
                 )
                 .flatten()
         });
+        let labels = query.patterns.iter().flat_map(|part| {
+            std::iter::once(&part.start.labels)
+                .chain(
+                    part.steps
+                        .iter()
+                        .flat_map(|step| [&step.relationship.labels, &step.node.labels]),
+                )
+                .flatten()
+                .flat_map(Labels::exprs)
+        });
         Parts {
-            sometimes: properties.chain(&query.filter).chain(projection).collect(),
+            sometimes: properties
+                .chain(labels)
+                .chain(&query.filter)
+                .chain(projection)
+                .collect(),
             reads_graph: true,
             ..Parts::default()
         }
@@ -110,7 +125,6 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
         },
         Expr::Admit(_, operand)
         | Expr::Property(operand, _)
-        | Expr::HasLabels(operand, _)
         | Expr::Not(operand)
         | Expr::Negate(operand)
         | Expr::UnaryPlus(operand)
@@ -119,6 +133,11 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
         | Expr::Cast(operand, _)
         | Expr::Truth(operand, _)
         | Expr::Normalized(operand, _) => Parts::always(vec![operand]),
+        Expr::HasLabels(operand, labels) => Parts {
+            always: vec![operand],
+            sometimes: labels.exprs(),
+            ..Parts::default()
+        },
         Expr::Distinct(a, b) => Parts::always(vec![a, b]),
         Expr::Index(base, index) | Expr::Binary(_, base, index) => Parts::always(vec![base, index]),
         Expr::Slice(base, from, to) => Parts::always(
@@ -371,7 +390,9 @@ pub(super) fn children_outside_bodies(expr: &ast::Expr) -> Vec<&ast::Expr> {
             .chain(from.as_deref())
             .chain(to.as_deref())
             .collect(),
-        ast::Expr::HasLabels { operand, .. } => vec![operand],
+        ast::Expr::HasLabels { operand, labels } => std::iter::once(operand.as_ref())
+            .chain(labels.exprs())
+            .collect(),
         ast::Expr::Unary { operand, .. } => vec![operand],
         ast::Expr::Binary { lhs, rhs, .. } => vec![lhs, rhs],
         ast::Expr::Chain { first, rest } => std::iter::once(first.as_ref())
@@ -832,7 +853,8 @@ impl Binder<'_> {
                 format!("labels cannot be tested on {}", shape.phrase())
             });
         }
-        Ok(Expr::HasLabels(bound, labels.clone()))
+        let labels = self.labels(labels, scope, mode)?;
+        Ok(Expr::HasLabels(bound, labels))
     }
 
     fn unary(

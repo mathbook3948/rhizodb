@@ -287,7 +287,7 @@ pub(crate) struct NodePattern {
     pub(crate) slot: Slot,
     pub(crate) bound: bool,
     /// In a pattern that creates, `None` or a label set.
-    pub(crate) labels: Option<LabelExpr>,
+    pub(crate) labels: Option<Labels>,
     pub(crate) properties: Option<Expr>,
 }
 
@@ -297,8 +297,8 @@ pub(crate) struct RelationshipPattern {
     pub(crate) bound: bool,
     /// Set when no variable names the relationship, so nothing reads its slot.
     pub(crate) anonymous: bool,
-    /// In a pattern that creates, a single name.
-    pub(crate) labels: Option<LabelExpr>,
+    /// In a pattern that creates, a single name or dynamic label.
+    pub(crate) labels: Option<Labels>,
     pub(crate) direction: Direction,
     pub(crate) length: Option<Hops>,
     pub(crate) properties: Option<Expr>,
@@ -325,14 +325,25 @@ pub(crate) enum SetAction {
     },
     Labels {
         target: Slot,
-        labels: Vec<String>,
+        labels: LabelSet,
     },
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum RemoveAction {
     Property { target: Expr, key: String },
-    Labels { target: Slot, labels: Vec<String> },
+    Labels { target: Slot, labels: LabelSet },
+}
+
+/// A label expression of a query's plan, whose dynamic labels hold bound expressions.
+pub(crate) type Labels = LabelExpr<Expr>;
+
+/// The labels a node is created with, or that `SET` or `REMOVE` give or take: those the query
+/// names, and those the strings or lists of strings that its dynamic labels give.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LabelSet {
+    pub(crate) names: Vec<String>,
+    pub(crate) dynamic: Vec<Expr>,
 }
 
 #[derive(Clone, Debug)]
@@ -410,7 +421,7 @@ pub(crate) enum Expr {
     Property(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
-    HasLabels(Box<Expr>, LabelExpr),
+    HasLabels(Box<Expr>, Labels),
     Not(Box<Expr>),
     Negate(Box<Expr>),
     UnaryPlus(Box<Expr>),

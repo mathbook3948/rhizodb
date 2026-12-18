@@ -5,7 +5,7 @@ use std::sync::RwLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
-use crate::gql::ast::LabelExpr;
+use crate::gql::ast::LabelQuantifier;
 use crate::graph::ChunkReader;
 use crate::graph::ColumnReader;
 use crate::graph::GraphError;
@@ -21,14 +21,18 @@ use crate::graph::Target;
 use crate::graph::Token;
 use crate::graph::TokenKind;
 use crate::query::datum::Datum;
+use crate::query::plan::Expr;
+use crate::query::plan::Labels;
 use crate::query::temporals;
 use crate::storage::ReadTransaction;
 
 use super::Env;
 use super::Names;
+use super::Row;
 use super::deleted;
 use super::keep_token;
 use super::kept_token;
+use super::type_error;
 
 impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn node(&self, id: NodeId) -> Result<NodeRecord, Error> {
@@ -292,15 +296,96 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
     }
 
+    /// Whether a node with labels `found` satisfies `labels`, whose dynamic labels gave
+    /// `dynamic`, as [`Env::dynamic_labels`] reads them.
     pub(crate) fn node_has_labels(
         &self,
         found: &[Token<Label>],
-        labels: &LabelExpr,
+        labels: &Labels,
+        dynamic: &[Datum],
     ) -> Result<bool, Error> {
-        labels.matches(!found.is_empty(), &mut |name| {
+        let has = |name: &str| -> Result<bool, Error> {
             Ok(self
                 .label_token(name)?
                 .is_some_and(|token| found.binary_search(&token).is_ok()))
-        })
+        };
+        labels.matches(
+            !found.is_empty(),
+            &mut |name| has(name),
+            &mut |label, quantifier| quantified(labels, dynamic, label, quantifier, &has),
+        )
     }
+
+    /// The values the dynamic labels of `labels` give on `row`, in the order of
+    /// [`Labels::exprs`]. Each is a string or a list of strings. A test reads every dynamic
+    /// label of the element it tests, so a value of another type fails the test whatever the
+    /// rest of the expression decides.
+    pub(crate) fn dynamic_labels(&self, labels: &Labels, row: &Row) -> Result<Vec<Datum>, Error> {
+        labels
+            .exprs()
+            .into_iter()
+            .map(|label| {
+                let value = self.eval(label, row)?;
+                label_names(&value)?;
+                Ok(value)
+            })
+            .collect()
+    }
+}
+
+/// Whether a relationship of type `rel_type` satisfies `labels`, whose dynamic labels gave
+/// `dynamic`.
+pub(crate) fn rel_type_matches(
+    rel_type: &str,
+    labels: &Labels,
+    dynamic: &[Datum],
+) -> Result<bool, Error> {
+    let has = |name: &str| -> Result<bool, Error> { Ok(name == rel_type) };
+    labels.matches(true, &mut |name| has(name), &mut |label, quantifier| {
+        quantified(labels, dynamic, label, quantifier, &has)
+    })
+}
+
+fn quantified(
+    labels: &Labels,
+    dynamic: &[Datum],
+    label: &Expr,
+    quantifier: LabelQuantifier,
+    has: &impl Fn(&str) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    let value = labels
+        .exprs()
+        .into_iter()
+        .position(|held| std::ptr::eq(held, label))
+        .and_then(|position| dynamic.get(position))
+        .ok_or_else(|| type_error("a dynamic label has no value"))?;
+    for name in label_names(value)? {
+        match (quantifier, has(name)?) {
+            (LabelQuantifier::All, false) => return Ok(false),
+            (LabelQuantifier::Any, true) => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(quantifier == LabelQuantifier::All)
+}
+
+/// The labels or types a dynamic label's value names: the string it is, or each string of the
+/// list it is.
+pub(crate) fn label_names(value: &Datum) -> Result<Vec<&str>, Error> {
+    if let Some(text) = value.text() {
+        return Ok(vec![text]);
+    }
+    let not_names = || {
+        type_error(format!(
+            "a dynamic label or type must be a string or a list of strings, not {}",
+            value.type_phrase()
+        ))
+    };
+    let Datum::List(items) = value else {
+        return Err(not_names());
+    };
+    items
+        .iter()
+        .map(|item| item.text().ok_or_else(not_names))
+        .collect()
 }

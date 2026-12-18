@@ -1,5 +1,6 @@
 use super::ast::Clause;
 use super::ast::Expr;
+use super::ast::LabelExpr;
 use super::ast::PatternElement;
 use super::ast::PatternPart;
 use super::ast::Projection;
@@ -30,9 +31,10 @@ pub(crate) fn any_expr(expr: &Expr, found: &mut dyn FnMut(&Expr) -> bool) -> boo
         Expr::Slice { base, from, to } => {
             any_expr(base, found) || from.iter().chain(to).any(|bound| any_expr(bound, found))
         }
-        Expr::HasLabels { operand, .. }
-        | Expr::Unary { operand, .. }
-        | Expr::IsNull { operand, .. } => any_expr(operand, found),
+        Expr::HasLabels { operand, labels } => {
+            any_expr(operand, found) || any_in_labels(Some(labels), found)
+        }
+        Expr::Unary { operand, .. } | Expr::IsNull { operand, .. } => any_expr(operand, found),
         Expr::Binary { lhs, rhs, .. } => any_expr(lhs, found) || any_expr(rhs, found),
         Expr::Comparison { first, rest } => {
             any_expr(first, found) || rest.iter().any(|(_, operand)| any_expr(operand, found))
@@ -139,7 +141,7 @@ fn any_in_clause(clause: &Clause, found: &mut dyn FnMut(&Expr) -> bool) -> bool 
         Clause::Set(items) => items.iter().any(|item| any_in_set_item(item, found)),
         Clause::Remove(items) => items.iter().any(|item| match item {
             RemoveItem::Property { base, .. } => any_expr(base, found),
-            RemoveItem::Labels { .. } => false,
+            RemoveItem::Labels { labels, .. } => any_in_labels(Some(labels), found),
         }),
         Clause::Delete(delete) => delete.targets.iter().any(|target| any_expr(target, found)),
         Clause::Call(call) => {
@@ -175,7 +177,7 @@ fn any_in_set_item(item: &SetItem, found: &mut dyn FnMut(&Expr) -> bool) -> bool
         SetItem::ReplaceProperties { value, .. } | SetItem::MergeProperties { value, .. } => {
             any_expr(value, found)
         }
-        SetItem::Labels { .. } => false,
+        SetItem::Labels { labels, .. } => any_in_labels(Some(labels), found),
     }
 }
 
@@ -185,7 +187,22 @@ fn any_in_patterns(patterns: &[PatternPart], found: &mut dyn FnMut(&Expr) -> boo
         .any(|part| any_in_pattern(&part.element, found))
 }
 
+fn any_in_labels(labels: Option<&LabelExpr>, found: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    labels.is_some_and(|labels| labels.exprs().into_iter().any(|expr| any_expr(expr, found)))
+}
+
 fn any_in_pattern(element: &PatternElement, found: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    let labels = std::iter::once(element.start.labels.as_ref()).chain(
+        element
+            .steps
+            .iter()
+            .flat_map(|step| [step.relationship.labels.as_ref(), step.node.labels.as_ref()]),
+    );
+    for labels in labels {
+        if any_in_labels(labels, found) {
+            return true;
+        }
+    }
     std::iter::once(&element.start.properties)
         .chain(
             element

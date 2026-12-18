@@ -1,6 +1,7 @@
 use super::ParseResult;
 use super::Parser;
 use crate::gql::ast::LabelExpr;
+use crate::gql::ast::LabelQuantifier;
 use crate::gql::error::SyntaxError;
 use crate::gql::error::SyntaxErrorKind;
 use crate::gql::lexer::Punct;
@@ -34,7 +35,7 @@ impl Parser {
             operands.push(self.label_expression(pipe)?);
             if !operands
                 .iter()
-                .all(|operand| matches!(operand, LabelExpr::Name(_)))
+                .all(|operand| matches!(operand, LabelExpr::Name(_) | LabelExpr::Dynamic(..)))
             {
                 return Err(SyntaxError::new(colon, SyntaxErrorKind::UnexpectedToken));
             }
@@ -45,9 +46,26 @@ impl Parser {
     /// Whether the token `ahead` can start a label expression.
     pub(super) fn label_starts_at(&self, ahead: usize) -> bool {
         matches!(self.kind_at(ahead), Some(TokenKind::Word { .. }))
-            || [Punct::Bang, Punct::Percent, Punct::LParen]
+            || [Punct::Bang, Punct::Percent, Punct::LParen, Punct::Dollar]
                 .iter()
                 .any(|punct| self.punct_at(ahead, *punct))
+            || self.quantifier_at(ahead).is_some()
+    }
+
+    fn quantifier_at(&self, ahead: usize) -> Option<LabelQuantifier> {
+        let Some(TokenKind::Parameter(name)) = self.kind_at(ahead) else {
+            return None;
+        };
+        if !self.punct_at(ahead + 1, Punct::LParen) {
+            return None;
+        }
+        if name.eq_ignore_ascii_case("all") {
+            Some(LabelQuantifier::All)
+        } else if name.eq_ignore_ascii_case("any") {
+            Some(LabelQuantifier::Any)
+        } else {
+            None
+        }
     }
 
     /// A label expression. `|` joins the weakest, then `&`, then `!`.
@@ -84,7 +102,18 @@ impl Parser {
             self.expect_punct(Punct::RParen)?;
             return Ok(inner);
         }
-        Ok(LabelExpr::Name(self.name()?))
+        let quantifier = if self.eat_punct(Punct::Dollar) {
+            LabelQuantifier::All
+        } else if let Some(quantifier) = self.quantifier_at(0) {
+            self.pos += 1;
+            quantifier
+        } else {
+            return Ok(LabelExpr::Name(self.name()?));
+        };
+        self.expect_punct(Punct::LParen)?;
+        let expr = self.nested(Self::expression)?;
+        self.expect_punct(Punct::RParen)?;
+        Ok(LabelExpr::Dynamic(Box::new(expr), quantifier))
     }
 }
 

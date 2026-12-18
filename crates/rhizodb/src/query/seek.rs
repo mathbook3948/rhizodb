@@ -283,12 +283,18 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
         | Expr::Not(inner)
         | Expr::Negate(inner)
         | Expr::UnaryPlus(inner)
-        | Expr::HasLabels(inner, _)
         | Expr::IsNull { operand: inner, .. }
         | Expr::Typed(inner, _)
         | Expr::Cast(inner, _)
         | Expr::Truth(inner, _)
         | Expr::Normalized(inner, _) => reads_only(inner, readable),
+        Expr::HasLabels(inner, labels) => {
+            reads_only(inner, readable)
+                && labels
+                    .exprs()
+                    .into_iter()
+                    .all(|label| reads_only(label, readable))
+        }
         Expr::Distinct(left, right) => reads_only(left, readable) && reads_only(right, readable),
         Expr::MapProjection(projection) => {
             reads_only(&projection.base, readable)
@@ -437,7 +443,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             let served = match &seek.key {
                 SeekKey::Id => true,
                 SeekKey::Property(key) => {
-                    !matches!(self.seek_index(part, seek, key)?, Indexed::Unserved)
+                    !matches!(self.seek_index(part, seek, key, None)?, Indexed::Unserved)
                 }
             };
             if served {
@@ -447,13 +453,19 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(None)
     }
 
-    fn seek_index(&self, part: &PatternPart, seek: &Seek, key: &str) -> Result<Indexed, Error> {
+    fn seek_index(
+        &self,
+        part: &PatternPart,
+        seek: &Seek,
+        key: &str,
+        row: Option<&Row>,
+    ) -> Result<Indexed, Error> {
         let target = match seek.element {
             SeekElement::Start => {
-                let Some(label) = part.start.labels.as_ref().and_then(LabelExpr::required) else {
+                let Some(label) = self.start_label(&part.start, row) else {
                     return Ok(Indexed::Unserved);
                 };
-                match self.label_token(&label.0)? {
+                match self.label_token(&label)? {
                     Some(token) => Target::Label(token),
                     None => return Ok(Indexed::Nothing),
                 }
@@ -516,7 +528,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         row: &Row,
         limit: usize,
     ) -> Result<Lookup, Error> {
-        let (index, property) = match self.seek_index(part, seek, key)? {
+        let (index, property) = match self.seek_index(part, seek, key, Some(row))? {
             Indexed::Unserved => return Ok(Lookup::Unserved),
             Indexed::Nothing => return Ok(Lookup::Found(Vec::new(), None)),
             Indexed::Index(index, property) => (index, property),

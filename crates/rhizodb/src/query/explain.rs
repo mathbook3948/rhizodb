@@ -2,7 +2,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::error::Error;
-use crate::gql::ast::LabelExpr;
 use crate::gql::ast::UnionKind;
 use crate::graph::GraphTx;
 use crate::result::QueryResult;
@@ -16,6 +15,7 @@ use super::eval::Env;
 use super::exec::GroupRoute;
 use super::exec::ReadRoute;
 use super::exec::run;
+use super::matcher::labelled_by_row;
 use super::parallel::Parallelism;
 use super::parallel::splittable;
 use super::plan::Aggregate;
@@ -23,6 +23,7 @@ use super::plan::CallSubquery;
 use super::plan::Clause;
 use super::plan::Expr;
 use super::plan::Items;
+use super::plan::Labels;
 use super::plan::MatchClause;
 use super::plan::PatternPart;
 use super::plan::Plan;
@@ -599,7 +600,10 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
                     (SeekElement::Start, SeekKey::Id) => "node by ID".to_owned(),
                     (SeekElement::Start, SeekKey::Property(key)) => format!(
                         "index seek {}({key})",
-                        label_text(part.start.labels.as_ref())
+                        match self.env.start_label(&part.start, None) {
+                            Some(label) => format!(":{label}"),
+                            None => String::new(),
+                        }
                     ),
                     (SeekElement::FirstRelationship, SeekKey::Id) => {
                         "relationship by ID".to_owned()
@@ -613,9 +617,17 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
                         )
                     ),
                 },
-                None => scan_text(part),
+                None => match self.env.start_label(&part.start, None) {
+                    Some(label) => format!("label scan :{label}"),
+                    None => "all nodes scan".to_owned(),
+                },
             }
         };
+        if !part.start.bound && labelled_by_row(&part.start) {
+            details.push_str(
+                ", or the label scan or index seek of the label a dynamic label reads from each row",
+            );
+        }
         if !part.start.bound && self.env.others_served(part)? {
             details.push_str(
                 " or another node of the pattern that a lookup serves, whichever finds fewer",
@@ -674,7 +686,7 @@ fn scan_details(found: &MatchClause) -> String {
 }
 
 fn scan_text(part: &PatternPart) -> String {
-    match part.start.labels.as_ref().and_then(LabelExpr::required) {
+    match part.start.labels.as_ref().and_then(Labels::required) {
         Some(label) => format!("label scan :{}", label.0),
         None => "all nodes scan".to_owned(),
     }
@@ -686,14 +698,14 @@ fn relationship_details(found: &MatchClause) -> String {
         .first()
         .and_then(|part| part.steps.first())
         .and_then(|step| step.relationship.labels.as_ref());
-    match relationship.and_then(LabelExpr::required) {
+    match relationship.and_then(Labels::required) {
         Some(name) => format!("relationships of type :{}", name.0),
         None => "all relationships".to_owned(),
     }
 }
 
-fn label_text(labels: Option<&LabelExpr>) -> String {
-    match labels.and_then(LabelExpr::required) {
+fn label_text(labels: Option<&Labels>) -> String {
+    match labels.and_then(Labels::required) {
         Some(name) => format!(":{}", name.0),
         None => String::new(),
     }

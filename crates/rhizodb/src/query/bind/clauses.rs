@@ -41,7 +41,6 @@ use super::expressions::kind_of;
 use super::free::collect_clauses_free;
 use super::free::free_variables;
 use super::imported_scope;
-use super::label_set;
 use super::names;
 use super::patterns::pattern_variables;
 use super::projection::reads_variables;
@@ -705,7 +704,7 @@ impl Binder<'_> {
                 },
                 ast::RemoveItem::Labels { variable, labels } => RemoveAction::Labels {
                     target: self.lookup(&variable.0, scope)?.slot,
-                    labels: label_set(labels)?,
+                    labels: self.label_set(labels, scope)?,
                 },
             });
         }
@@ -862,7 +861,7 @@ impl Binder<'_> {
                 },
                 ast::SetItem::Labels { variable, labels } => SetAction::Labels {
                     target: self.lookup(&variable.0, scope)?.slot,
-                    labels: label_set(labels)?,
+                    labels: self.label_set(labels, scope)?,
                 },
             });
         }

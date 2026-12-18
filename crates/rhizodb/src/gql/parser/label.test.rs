@@ -311,3 +311,51 @@ fn deeply_parenthesized_labels_are_an_error_not_a_stack_overflow() {
     );
     assert_eq!(error(&source).1, SyntaxErrorKind::NestingTooDeep);
 }
+
+#[test]
+fn a_dollar_with_parentheses_reads_a_dynamic_label() {
+    for (source, expected) in [
+        ("(n:$($l))", "($all $l)"),
+        ("(n:$all($l))", "($all $l)"),
+        ("(n:$ALL($l))", "($all $l)"),
+        ("(n:$any(['A', x]))", "($any ['A' x])"),
+        ("(n:A:$(x.k))", "(& A ($all (. x k)))"),
+        ("(n:!$($l)&%)", "(& (! ($all $l)) %)"),
+        ("(n:$any($l)|B)", "(| ($any $l) B)"),
+        ("(n IS $( $a + 'b' ))", "($all (+ $a 'b'))"),
+    ] {
+        assert_eq!(node_labels(source), expected, "{source}");
+    }
+    assert_eq!(relationship_labels("()-[:$($t)]->()"), "($all $t)");
+    assert_eq!(
+        relationship_labels("()-[r:$any($t)|T]->()"),
+        "(| ($any $t) T)"
+    );
+}
+
+#[test]
+fn a_parameter_named_all_or_any_stays_a_parameter() {
+    assert_eq!(sexp(&expr("$all")), "$all");
+    assert_eq!(sexp(&expr("$any + 1")), "(+ $any 1)");
+    assert_eq!(node_labels("(n {k: $all})"), "_");
+}
+
+#[test]
+fn a_dynamic_label_needs_an_expression_in_parentheses() {
+    for (source, expected) in [
+        (
+            "MATCH (n:$()) RETURN n",
+            (11, SyntaxErrorKind::UnexpectedToken),
+        ),
+        (
+            "MATCH (n:$(x RETURN n",
+            (13, SyntaxErrorKind::UnexpectedToken),
+        ),
+        (
+            "MATCH (n:$some(x)) RETURN n",
+            (9, SyntaxErrorKind::UnexpectedToken),
+        ),
+    ] {
+        assert_eq!(error(source), expected, "{source:?}");
+    }
+}
