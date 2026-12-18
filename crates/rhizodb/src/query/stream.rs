@@ -1349,7 +1349,10 @@ impl Bindings {
                     }
                 }
             }
-            UpdateClause::Set(_) | UpdateClause::Remove(_) | UpdateClause::Delete { .. } => {}
+            UpdateClause::Set(_)
+            | UpdateClause::Remove(_)
+            | UpdateClause::Delete { .. }
+            | UpdateClause::Schema(_) => {}
         }
     }
 

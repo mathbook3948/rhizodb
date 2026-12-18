@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::error::Error;
+use crate::gql::ast::SchemaIndex;
 use crate::gql::ast::UnionKind;
 use crate::graph::GraphTx;
 use crate::result::QueryResult;
@@ -30,6 +31,7 @@ use super::plan::Plan;
 use super::plan::Program;
 use super::plan::Projection;
 use super::plan::ReadClause;
+use super::plan::SchemaAction;
 use super::plan::SeekElement;
 use super::plan::SeekKey;
 use super::plan::Slot;
@@ -273,6 +275,34 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
                 ),
             ),
             UpdateClause::Merge(_) => self.push("Merge", String::new()),
+            UpdateClause::Schema(action) => match &**action {
+                SchemaAction::Create {
+                    kind,
+                    relationship,
+                    target,
+                    ..
+                } => self.push(
+                    "CreateIndex",
+                    format!(
+                        "{} index over {}",
+                        match kind {
+                            SchemaIndex::Property => "property",
+                            SchemaIndex::Unique => "unique",
+                            SchemaIndex::Keyword => "keyword",
+                            SchemaIndex::Vector => "vector",
+                        },
+                        if *relationship {
+                            format!("()-[:{target}]-()")
+                        } else {
+                            format!("(:{target})")
+                        }
+                    ),
+                ),
+                SchemaAction::Drop { constraint, .. } => self.push(
+                    "DropIndex",
+                    if *constraint { "constraint" } else { "index" }.to_owned(),
+                ),
+            },
             UpdateClause::Set(actions) => self.push(
                 "Set",
                 format!(

@@ -93,6 +93,9 @@ pub(crate) enum Clause {
     /// means, which is an updating clause like the clauses inside it. Its list must be a list
     /// where the query shows its type.
     Foreach(Box<CallSubquery>),
+    /// `CREATE ... INDEX`, `CREATE CONSTRAINT`, `DROP INDEX`, or `DROP CONSTRAINT`, which is a
+    /// whole query on its own.
+    Schema(Box<Schema>),
 }
 
 /// `[OPTIONAL] CALL [(variables)] { query }`.
@@ -221,6 +224,48 @@ pub(crate) enum SortDirection {
 pub(crate) struct Unwind {
     pub expr: Expr,
     pub variable: Name,
+}
+
+/// A command that creates or drops an index, as Neo4j writes it. `name` is a string literal or
+/// a parameter.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Schema {
+    Create(CreateIndex),
+    /// `DROP INDEX name` or, with `constraint`, `DROP CONSTRAINT name`.
+    Drop {
+        name: Expr,
+        constraint: bool,
+        if_exists: bool,
+    },
+}
+
+/// `CREATE [RANGE | FULLTEXT | VECTOR] INDEX name [IF NOT EXISTS] FOR pattern ON properties
+/// [OPTIONS map]` or `CREATE CONSTRAINT name [IF NOT EXISTS] FOR pattern REQUIRE property IS
+/// UNIQUE`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct CreateIndex {
+    pub name: Expr,
+    pub if_not_exists: bool,
+    pub kind: SchemaIndex,
+    /// Whether the pattern is a relationship's, so `target` is a relationship type.
+    pub relationship: bool,
+    pub target: Name,
+    /// Never empty.
+    pub properties: Vec<Name>,
+    pub options: Option<Expr>,
+}
+
+/// The kind of index a schema command creates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum SchemaIndex {
+    /// `CREATE [RANGE] INDEX`.
+    Property,
+    /// `CREATE CONSTRAINT ... IS UNIQUE`.
+    Unique,
+    /// `CREATE FULLTEXT INDEX`.
+    Keyword,
+    /// `CREATE VECTOR INDEX`.
+    Vector,
 }
 
 #[derive(Clone, Debug, PartialEq)]

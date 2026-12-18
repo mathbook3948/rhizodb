@@ -113,6 +113,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - Queries look values up through a unique index as through any property index, and a pattern part uses either when both cover its property.
 - The integrity check reports two stored entries of one value in a unique index, read from the entries in key order.
 - A write transaction creates indexes of every kind too, so they commit with its other writes or roll back with them, and a failed creation rolls back the whole transaction as a failed query does.
+- A query's schema command, such as `CREATE INDEX` or `DROP CONSTRAINT`, is an updating clause that calls the same creation and drop of its write transaction, so it commits or rolls back with the transaction, and a read transaction refuses it.
 - A property index entry is keyed by the index ID, the key of the property value, and the element ID.
 - Two property values have the same key exactly when `=` holds between them.
 - An integer and a float of the same number have the same key.

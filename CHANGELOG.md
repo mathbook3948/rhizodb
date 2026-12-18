@@ -7,6 +7,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Added
 
 - Dynamic labels and relationship types, as in Neo4j: `MERGE (n:$($label) {id: $id})`, `CREATE (a)-[:$(row.type)]->(b)`, `MATCH (n:$any($labels))`, `SET n:$(n.kind)`, and `WHERE n:$($label)` name labels and types with a string or a list of strings that a parameter or the row gives. A host that loads data whose labels or types it does not know in advance passes them as values, rather than building query text that a label could break out of and that binds a new plan for every label.
+- Neo4j's schema commands create and drop indexes from a query: `CREATE [RANGE] INDEX`, `CREATE CONSTRAINT ... REQUIRE n.p IS UNIQUE`, `CREATE FULLTEXT INDEX ... ON EACH [...]`, `CREATE VECTOR INDEX ... OPTIONS {indexConfig: {...}}`, `DROP INDEX`, and `DROP CONSTRAINT`, with `IF NOT EXISTS` and `IF EXISTS`, over a label or a relationship type. They make the same indexes as `Database::create_property_index`, `create_unique_index`, `create_keyword_index`, and `create_vector_index`, so a host or tool that sets up its schema in Cypher needs no Rust code for it.
 
 ## 0.5.0
 

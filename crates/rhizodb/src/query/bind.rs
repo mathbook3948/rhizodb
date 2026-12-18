@@ -144,7 +144,7 @@ fn clause_updates(clause: &ast::Clause) -> bool {
         | ast::Clause::Remove(_)
         | ast::Clause::Delete(_) => true,
         ast::Clause::CallSubquery(call) => query_updates(&call.body),
-        ast::Clause::Foreach(_) => true,
+        ast::Clause::Foreach(_) | ast::Clause::Schema(_) => true,
         ast::Clause::Match(_)
         | ast::Clause::With(_)
         | ast::Clause::Return(_)

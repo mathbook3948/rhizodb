@@ -89,7 +89,17 @@ GQL is the reference language, but the only public conformance suite is the open
 - `timestamp()` gives the statement clock in milliseconds since the Unix epoch.
 - `ceiling` is another name for `ceil`.
 - `toBooleanList`, `toIntegerList`, `toFloatList`, and `toStringList` convert each item of a list as the `OrNull` conversions do.
-- `MATCH` takes Neo4j's `SEARCH` subclause for vector indexes, and `SEARCH`, `VECTOR`, `INDEX`, `FOR`, and `SCORE` are keywords only there, so they still work as names.
+- A query that is one schema command creates or drops an index as Neo4j writes it: `CREATE [RANGE] INDEX` makes a property index, `CREATE CONSTRAINT` with `REQUIRE x.p IS [NODE | RELATIONSHIP | REL] UNIQUE` a unique index, `CREATE FULLTEXT INDEX` with `ON EACH [x.p, x.q]` a keyword index, and `CREATE VECTOR INDEX` a vector index, over one label or relationship type, and `DROP INDEX` and `DROP CONSTRAINT` drop one.
+- A schema command shares its query with no other clause.
+- A schema command needs the index name, written as a name or a string parameter, since every index of rhizodb has one, and a name that holds another value fails with `ErrorKind::TypeMismatch`.
+- Creating an index whose name another index holds fails with `ErrorKind::IndexAlreadyExists` even with the same definition, and with `IF NOT EXISTS` does nothing.
+- An index or unique constraint of another name over the same label and property is still created, as `Database::create_property_index` and `Database::create_unique_index` allow.
+- `DROP CONSTRAINT` drops only a unique index and `DROP INDEX` only another kind, and either fails with `ErrorKind::IndexNotFound` when there is none of its kind under the name, or does nothing with `IF EXISTS`.
+- A vector index reads `vector.dimensions`, which it needs, and `vector.similarity_function`, cosine by default and also `euclidean` or `dot_product`, from the `indexConfig` map of `OPTIONS`.
+- `indexProvider` and the Neo4j settings `fulltext.eventually_consistent`, `vector.quantization.enabled`, `vector.hnsw.m`, and `vector.hnsw.ef_construction` change nothing, so the scripts Neo4j exports run unchanged.
+- Any other index option, or a vector setting on another kind of index, fails with `ErrorKind::InvalidIndexDefinition`.
+- An unnamed index, `TEXT`, `POINT`, and `LOOKUP` indexes, composite indexes, a full-text index over several labels, and constraints other than `IS UNIQUE` are syntax errors of kind unsupported feature.
+- `MATCH` takes Neo4j's `SEARCH` subclause for vector indexes, and `SEARCH`, `VECTOR`, `INDEX`, `FOR`, and `SCORE` are keywords only there and in schema commands, so they still work as names.
 - `vector.similarity.cosine` and `vector.similarity.euclidean` follow Neo4j: `(1 + cosine) / 2` and `1 / (1 + d²)`, null when an item is null or a cosine vector is zero, and an error for vectors of different lengths.
 - `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `LOCAL_TIME`, `LOCAL_TIMESTAMP`, and `LOCAL_DATETIME` without parentheses read the statement clock, unless a variable of that name is in scope.
 - `trim([LEADING | TRAILING | BOTH] [characters] FROM text)` and two-argument `ltrim`, `rtrim`, and `btrim` strip any character of `characters` rather than one character string.

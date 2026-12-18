@@ -347,6 +347,7 @@ fn clauses_keep_their_source_order() {
             Clause::Let(_) => "let",
             Clause::CallSubquery(_) => "call subquery",
             Clause::Foreach(_) => "foreach",
+            Clause::Schema(_) => "schema",
         })
         .collect();
     assert_eq!(

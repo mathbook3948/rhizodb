@@ -282,7 +282,9 @@ so a search never disagrees with committed data. An index covers the nodes of on
 relationships of one type, named by an [`IndexTarget`]. Creating an index fills it from the data
 already there, and creating one that exists with the same definition changes nothing. A
 [`WriteTransaction`] creates indexes too, with methods of the same names, so a host that sets up
-its schema commits the indexes and its first data in one commit.
+its schema commits the indexes and its first data in one commit. Queries create and drop them
+with Neo4j's commands as well, such as `CREATE INDEX person_id IF NOT EXISTS FOR (p:Person) ON
+(p.id)` and `DROP INDEX person_id`.
 
 - [`Database::create_property_index`] indexes one property for lookups by value. Queries never
   name it: `MATCH (p:Person {id: $id})` and `WHERE p.age >= 18` use it whenever they can.

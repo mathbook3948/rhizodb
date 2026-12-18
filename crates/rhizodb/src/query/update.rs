@@ -202,6 +202,10 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 self.delete(*detach, *retain, targets, &rows)?;
                 Ok(rows)
             }
+            UpdateClause::Schema(action) => {
+                self.each(&rows, |writer, row| writer.schema(action, row))?;
+                Ok(rows)
+            }
             UpdateClause::CallSubquery(call) if call.table => {
                 let mut parts = Vec::new();
                 for branch in &call.branches {
@@ -346,7 +350,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(rows)
     }
 
-    fn env(&self) -> Env<'_, W> {
+    pub(super) fn env(&self) -> Env<'_, W> {
         Env::sharing(
             &*self.tx,
             self.slots,

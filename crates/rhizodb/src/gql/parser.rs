@@ -2,6 +2,7 @@ mod clause;
 mod expression;
 mod label;
 mod pattern;
+mod schema;
 mod types;
 
 use super::ast::Block;
@@ -81,7 +82,14 @@ struct Parser {
 
 impl Parser {
     fn query(&mut self) -> ParseResult<Query> {
-        let query = self.next_query()?;
+        let query = if self.at_schema_command() {
+            let schema = self.schema_command()?;
+            Query::Single(SingleQuery {
+                clauses: vec![Clause::Schema(Box::new(schema))],
+            })
+        } else {
+            self.next_query()?
+        };
         self.eat_punct(Punct::Semicolon);
         if self.peek().is_some() {
             return Err(self.unexpected());
