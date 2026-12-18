@@ -18,6 +18,7 @@ use crate::query::plan::MergeClause;
 use crate::query::plan::Pipeline;
 use crate::query::plan::ReadClause;
 use crate::query::plan::RemoveAction;
+use crate::query::plan::SchemaAction;
 use crate::query::plan::SetAction;
 use crate::query::plan::Slot;
 use crate::query::plan::UpdateClause;
@@ -203,6 +204,7 @@ impl Binder<'_> {
             ast::Clause::Set(items) => self.set_clause(items, scope),
             ast::Clause::Remove(items) => self.remove_clause(items, scope),
             ast::Clause::Delete(delete) => self.delete_clause(delete, later, scope),
+            ast::Clause::Schema(schema) => self.schema_clause(schema, scope),
         }
     }
 
@@ -363,6 +365,45 @@ impl Binder<'_> {
         *reads = reads_variables(returned, scope) || self.parameter_reads > reads_before;
         *output = Some((projection.outputs.clone(), columns));
         Ok(Clause::Read(ReadClause::Project(Box::new(projection))))
+    }
+
+    #[inline(never)]
+    fn schema_clause(&mut self, schema: &ast::Schema, scope: &mut Scope) -> Result<Clause, Error> {
+        let name = |binder: &mut Self, name: &ast::Expr| {
+            binder.expect_shape(name, scope, &[Shape::String]);
+            binder.expr(name, scope, &mut Mode::Plain)
+        };
+        let action = match schema {
+            ast::Schema::Create(create) => SchemaAction::Create {
+                name: name(self, &create.name)?,
+                if_not_exists: create.if_not_exists,
+                kind: create.kind,
+                relationship: create.relationship,
+                target: create.target.0.clone(),
+                properties: create
+                    .properties
+                    .iter()
+                    .map(|name| name.0.clone())
+                    .collect(),
+                options: match &create.options {
+                    Some(options) => {
+                        self.expect_shape(options, scope, &[Shape::Map]);
+                        Some(self.expr(options, scope, &mut Mode::Plain)?)
+                    }
+                    None => None,
+                },
+            },
+            ast::Schema::Drop {
+                name: dropped,
+                constraint,
+                if_exists,
+            } => SchemaAction::Drop {
+                name: name(self, dropped)?,
+                constraint: *constraint,
+                if_exists: *if_exists,
+            },
+        };
+        Ok(Clause::Update(UpdateClause::Schema(Box::new(action))))
     }
 
     #[inline(never)]

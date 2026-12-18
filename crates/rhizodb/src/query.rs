@@ -28,6 +28,7 @@ mod relationship_scan;
 mod rows;
 mod scalars;
 mod scan;
+mod schema;
 mod seek;
 mod shape;
 mod shortest;

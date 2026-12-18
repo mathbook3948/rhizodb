@@ -162,6 +162,7 @@ pub(super) fn collect_clauses_free<'a>(
                 bound.push(&unwind.variable.0);
             }
             ast::Clause::Filter(condition) => collect_free(condition, bound, free),
+            ast::Clause::Schema(_) => {}
             ast::Clause::CallSubquery(call) | ast::Clause::Foreach(call) => {
                 let (singles, _) = union_parts(&call.body);
                 match &call.imports {

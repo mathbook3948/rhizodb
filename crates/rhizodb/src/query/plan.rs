@@ -6,6 +6,7 @@ use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::Quantifier;
+use crate::gql::ast::SchemaIndex;
 use crate::gql::ast::Selector;
 use crate::gql::ast::SortDirection;
 use crate::gql::ast::TypeExpr;
@@ -136,6 +137,27 @@ pub(crate) enum UpdateClause {
     },
     /// A `CALL { ... }` whose query updates the graph.
     CallSubquery(Box<CallSubquery<Clause>>),
+    /// A command that creates or drops an index, the whole query on its own.
+    Schema(Box<SchemaAction>),
+}
+
+/// What a schema command does. `name` gives a string, and `options` a map or null.
+#[derive(Clone, Debug)]
+pub(crate) enum SchemaAction {
+    Create {
+        name: Expr,
+        if_not_exists: bool,
+        kind: SchemaIndex,
+        relationship: bool,
+        target: String,
+        properties: Vec<String>,
+        options: Option<Expr>,
+    },
+    Drop {
+        name: Expr,
+        constraint: bool,
+        if_exists: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
