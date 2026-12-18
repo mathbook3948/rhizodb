@@ -9,6 +9,7 @@ use crate::engine::sim_fs::Failure;
 use crate::engine::sim_fs::SimFs;
 use crate::engine::store::Engine;
 use crate::engine::store::EngineOptions;
+use crate::graph::IndexTarget;
 use crate::replication::Position;
 use crate::replication::Role;
 use crate::result::Value;

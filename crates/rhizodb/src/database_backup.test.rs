@@ -4,6 +4,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use super::*;
+use crate::graph::IndexTarget;
+use crate::graph::VectorMetric;
 use crate::result::Value;
 use crate::storage::ReadTransaction as _;
 use crate::storage::Storage as _;

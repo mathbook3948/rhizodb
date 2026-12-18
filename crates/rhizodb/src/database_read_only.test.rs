@@ -13,6 +13,7 @@ use crate::engine::sim_fs::SimFs;
 use crate::engine::store::CheckpointMode;
 use crate::engine::store::staging_name;
 use crate::engine::wal::segment_name;
+use crate::graph::IndexTarget;
 use crate::result::Value;
 
 const NAME: &str = "graph.rhizodb";
