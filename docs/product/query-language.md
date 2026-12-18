@@ -146,6 +146,11 @@ GQL is the reference language, but the only public conformance suite is the open
 - `IS LABELED` and `IS NOT LABELED` bind like `IS NULL`.
 - Inside the `WHERE` of a list or pattern comprehension, a `|` that no parenthesis, bracket, brace, `CASE`, or the angle brackets of a type within the filter encloses starts the projection, so only a label disjunction at the top of the filter needs parentheses.
 - A node in a pattern that creates takes only a label or a conjunction of labels, and anything else fails with its own error kind.
+- A dynamic label `$(expr)`, `$all(expr)`, or `$any(expr)`, as in Neo4j, stands wherever a label or relationship type may, and names the labels or types of the string or list of strings that `expr` gives: `$(expr)` and `$all(expr)` ask for every one, and `$any(expr)` for at least one.
+- An element's test reads every dynamic label of its expression, whatever the rest decides, and a value that is not a string or a list of strings, null included, fails with `ErrorKind::TypeMismatch`, or with `ErrorKind::InvalidArgumentType` when the query text shows it.
+- `$all` of an empty list is true of every element and `$any` of one is true of none, and `$all` of two or more distinct types is true of no relationship.
+- A dynamic label in a pattern that matches reads only variables bound before the pattern's clause, since the match may reach the element before another element of its clause, and reading one that the clause binds fails as an undefined variable.
+- A pattern that creates, `SET`, and `REMOVE` take `$(expr)` and `$all(expr)` among the labels they join, and a relationship to create takes one whose value names exactly one type, or fails with `ErrorKind::NoSingleRelationshipType` when it runs.
 - `SET` and `REMOVE` take labels after `:` or `IS` in the same forms, so `n:A:B`, `n:A&B`, and `n IS A&B` name the same labels, and a label expression with `|`, `!`, or `%` fails with the same error kind.
 - A `DELETE` target that is a label test, alone or under `NOT`, `AND`, `OR`, or `XOR`, fails as an invalid delete rather than as an argument of the wrong type.
 - Inside an expression, a single `-` between parenthesized terms is always subtraction.

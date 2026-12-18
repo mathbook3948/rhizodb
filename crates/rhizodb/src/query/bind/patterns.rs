@@ -2,10 +2,12 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast;
 use crate::gql::ast::Direction;
+use crate::gql::ast::LabelQuantifier;
 use crate::query::orient;
 use crate::query::plan::Expr;
 use crate::query::plan::Hops;
 use crate::query::plan::IdStart;
+use crate::query::plan::Labels;
 use crate::query::plan::MatchClause;
 use crate::query::plan::NodePattern;
 use crate::query::plan::PatternPart;
@@ -197,7 +199,7 @@ impl Binder<'_> {
         introduced: &mut Vec<Slot>,
     ) -> Result<NodePattern, Error> {
         let properties = self.pattern_properties(node.properties.as_ref(), scope, usage)?;
-        let labels = node.labels.clone();
+        let labels = self.pattern_labels(node.labels.as_ref(), scope, usage, introduced)?;
         if matches!(usage, PatternUse::Create | PatternUse::Merge)
             && labels
                 .as_ref()
@@ -271,7 +273,10 @@ impl Binder<'_> {
                     "a variable-length relationship cannot be created",
                 ));
             }
-            if !matches!(relationship.labels, Some(ast::LabelExpr::Name(_))) {
+            if !matches!(
+                relationship.labels,
+                Some(ast::LabelExpr::Name(_) | ast::LabelExpr::Dynamic(_, LabelQuantifier::All))
+            ) {
                 return Err(error(
                     ErrorKind::NoSingleRelationshipType,
                     "a relationship to create needs exactly one type",
@@ -295,6 +300,7 @@ impl Binder<'_> {
             }
         }
         let properties = self.pattern_properties(relationship.properties.as_ref(), scope, usage)?;
+        let labels = self.pattern_labels(relationship.labels.as_ref(), scope, usage, introduced)?;
         let length = relationship.length.map(|length| Hops {
             min: length.min.unwrap_or(1),
             max: length.max,
@@ -343,11 +349,36 @@ impl Binder<'_> {
             slot,
             bound,
             anonymous: relationship.variable.is_none(),
-            labels: relationship.labels.clone(),
+            labels,
             direction: relationship.direction,
             length,
             properties,
         })
+    }
+
+    fn pattern_labels(
+        &mut self,
+        labels: Option<&ast::LabelExpr>,
+        scope: &Scope,
+        usage: PatternUse,
+        introduced: &[Slot],
+    ) -> Result<Option<Labels>, Error> {
+        let Some(labels) = labels else {
+            return Ok(None);
+        };
+        let bound = self.labels(labels, scope, &mut Mode::Plain)?;
+        if usage != PatternUse::Create
+            && bound
+                .exprs()
+                .into_iter()
+                .any(|label| !seek::independent(label, introduced))
+        {
+            return Err(error(
+                ErrorKind::UndefinedVariable,
+                "a dynamic label or type reads a variable that its own pattern binds",
+            ));
+        }
+        Ok(Some(bound))
     }
 
     pub(super) fn filter(

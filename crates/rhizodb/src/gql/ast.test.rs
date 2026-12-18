@@ -1,6 +1,8 @@
 use std::convert::Infallible;
 
+use super::Expr;
 use super::LabelExpr;
+use super::LabelQuantifier;
 use super::Name;
 
 fn label(text: &str) -> LabelExpr {
@@ -12,8 +14,11 @@ fn not(operand: LabelExpr) -> LabelExpr {
 }
 
 fn matches(expr: &LabelExpr, labels: &[&str]) -> bool {
-    let result: Result<bool, Infallible> =
-        expr.matches(!labels.is_empty(), &mut |name| Ok(labels.contains(&name)));
+    let result: Result<bool, Infallible> = expr.matches(
+        !labels.is_empty(),
+        &mut |name| Ok(labels.contains(&name)),
+        &mut |_, _| unreachable!("no dynamic labels here"),
+    );
     result.unwrap_or_else(|never| match never {})
 }
 
@@ -44,10 +49,14 @@ fn the_wildcard_needs_some_label() {
 fn an_error_from_the_label_test_stops_the_match() {
     let expr = LabelExpr::Or(vec![label("A"), label("B")]);
     let mut asked = Vec::new();
-    let result = expr.matches(true, &mut |name| {
-        asked.push(name.to_owned());
-        Err(())
-    });
+    let result = expr.matches(
+        true,
+        &mut |name| {
+            asked.push(name.to_owned());
+            Err(())
+        },
+        &mut |_, _| Ok(true),
+    );
     assert_eq!(result, Err(()));
     assert_eq!(asked, ["A"]);
 }
@@ -75,10 +84,10 @@ fn a_conjunction_requires_its_first_plain_label() {
 fn only_names_and_their_conjunctions_form_a_label_set() {
     let a = Name::new("A");
     let b = Name::new("B");
-    assert_eq!(label("A").label_set(), Some(vec![&a]));
+    assert_eq!(label("A").label_set(), Some((vec![&a], vec![])));
     assert_eq!(
         LabelExpr::And(vec![label("A"), label("B")]).label_set(),
-        Some(vec![&a, &b])
+        Some((vec![&a, &b], vec![]))
     );
     let c = Name::new("C");
     assert_eq!(
@@ -87,7 +96,7 @@ fn only_names_and_their_conjunctions_form_a_label_set() {
             label("C")
         ])
         .label_set(),
-        Some(vec![&a, &b, &c])
+        Some((vec![&a, &b, &c], vec![]))
     );
     for expr in [
         LabelExpr::Wildcard,
@@ -98,7 +107,44 @@ fn only_names_and_their_conjunctions_form_a_label_set() {
             LabelExpr::Or(vec![label("A"), label("B")]),
             label("C"),
         ]),
+        dynamic(LabelQuantifier::Any),
+        LabelExpr::And(vec![label("A"), dynamic(LabelQuantifier::Any)]),
     ] {
         assert_eq!(expr.label_set(), None, "{expr:?}");
     }
+}
+
+fn dynamic(quantifier: LabelQuantifier) -> LabelExpr {
+    LabelExpr::Dynamic(Box::new(Expr::Variable(Name::new("x"))), quantifier)
+}
+
+#[test]
+fn a_dynamic_label_is_asked_with_its_quantifier_in_source_order() {
+    let expr = LabelExpr::Or(vec![
+        LabelExpr::And(vec![label("A"), dynamic(LabelQuantifier::All)]),
+        not(dynamic(LabelQuantifier::Any)),
+    ]);
+    let mut asked = Vec::new();
+    let result: Result<bool, Infallible> =
+        expr.matches(true, &mut |name| Ok(name == "A"), &mut |_, quantifier| {
+            asked.push(quantifier);
+            Ok(false)
+        });
+    assert_eq!(result, Ok(true));
+    assert_eq!(asked, [LabelQuantifier::All, LabelQuantifier::Any]);
+    assert_eq!(expr.exprs().len(), 2);
+    assert!(expr.is_dynamic());
+    assert!(!label("A").is_dynamic());
+    assert!(expr.names().iter().all(|name| name.0 == "A"));
+}
+
+#[test]
+fn a_dynamic_label_names_no_required_label_but_joins_a_label_set() {
+    let a = Name::new("A");
+    let all = LabelExpr::And(vec![label("A"), dynamic(LabelQuantifier::All)]);
+    assert_eq!(all.required(), Some(&a));
+    assert_eq!(dynamic(LabelQuantifier::All).required(), None);
+    let (names, exprs) = all.label_set().unwrap();
+    assert_eq!(names, [&a]);
+    assert_eq!(exprs.len(), 1);
 }

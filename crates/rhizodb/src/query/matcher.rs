@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -5,6 +6,7 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
+use crate::gql::ast::LabelQuantifier;
 use crate::graph;
 use crate::graph::Adjacent;
 use crate::graph::FoundAdjacent;
@@ -21,9 +23,11 @@ use super::compare::equals;
 use super::datum::Datum;
 use super::eval::Env;
 use super::eval::Row;
+use super::eval::label_names;
 use super::eval::set;
 use super::eval::type_error;
 use super::plan::Expr;
+use super::plan::Labels;
 use super::plan::MatchClause;
 use super::plan::NodePattern;
 use super::plan::PatternPart;
@@ -31,6 +35,7 @@ use super::plan::PatternQuery;
 use super::plan::RelationshipPattern;
 use super::plan::Slot;
 use super::seek::Sought;
+use super::seek::fixed;
 
 pub(crate) use search::Matches;
 
@@ -283,7 +288,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         test(&fixed.0.borrow()[index].1)
     }
 
-    fn node_labelled(&self, id: NodeId, labels: &LabelExpr) -> Result<Option<bool>, Error> {
+    fn node_labelled(&self, id: NodeId, labels: &Labels, row: &Row) -> Result<Option<bool>, Error> {
         match labels {
             LabelExpr::Name(name) => {
                 let label = self.label_token(&name.0)?;
@@ -291,9 +296,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     label.is_some_and(|label| found.binary_search(&label).is_ok())
                 })
             }
-            labels => self
-                .with_labels(id, |found| self.node_has_labels(found, labels))?
-                .transpose(),
+            labels => self.node_labelled_by(id, labels, row),
         }
     }
 
@@ -310,7 +313,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
         if !known.labels {
             let labelled = match &pattern.labels {
-                Some(labels) => self.node_labelled(id, labels)?,
+                Some(labels) => self.node_labelled(id, labels, row)?,
                 None => self.with_labels(id, |_| true)?,
             };
             if labelled != Some(true) {
@@ -384,7 +387,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             labels: labels_known,
             served: None,
         };
-        let candidates = match self.scanned_label(pattern)? {
+        let candidates = match self.scanned_label(pattern, Some(row))? {
             Some(label) => Candidates::Scanned {
                 label,
                 group: Vec::new().into_iter(),
@@ -411,7 +414,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
         let mut fewest = match &sought {
             Some(sought) => sought.nodes.len(),
-            None => usize::try_from(self.scanned_count(&part.start)?).unwrap_or(usize::MAX),
+            None => {
+                usize::try_from(self.scanned_count(&part.start, Some(row))?).unwrap_or(usize::MAX)
+            }
         };
         let mut chosen = (part, sought);
         for other in &part.others {
@@ -429,7 +434,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     /// Whether [`Env::oriented`] may begin `part`, whose leftmost start no lookup serves, at
     /// another of its starts.
     pub(crate) fn may_move(&self, part: &PatternPart) -> Result<bool, Error> {
-        Ok(self.others_served(part)? && self.scanned_count(&part.start)? > 1)
+        Ok(self.others_served(part)? && self.scanned_count(&part.start, None)? > 1)
     }
 
     /// Whether a lookup serves another start of `part`.
@@ -444,9 +449,13 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     /// How many nodes [`Env::scanned_nodes`] gives, read from the node counts once per
     /// statement.
-    pub(crate) fn scanned_count(&self, pattern: &NodePattern) -> Result<u64, Error> {
-        let label = match pattern.labels.as_ref().and_then(LabelExpr::required) {
-            Some(label) => match self.label_token(&label.0)? {
+    pub(crate) fn scanned_count(
+        &self,
+        pattern: &NodePattern,
+        row: Option<&Row>,
+    ) -> Result<u64, Error> {
+        let label = match self.start_label(pattern, row) {
+            Some(label) => match self.label_token(&label)? {
                 Some(token) => Some(token),
                 None => return Ok(0),
             },
@@ -470,9 +479,13 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     /// The nodes a pattern starts from when no seek serves it: those of its required label, or
     /// every node, in ascending ID order.
-    pub(crate) fn scanned_nodes(&self, pattern: &NodePattern) -> Result<Vec<NodeId>, Error> {
-        let expected = usize::try_from(self.scanned_count(pattern)?).unwrap_or(0);
-        Ok(match self.scanned_label(pattern)? {
+    pub(crate) fn scanned_nodes(
+        &self,
+        pattern: &NodePattern,
+        row: Option<&Row>,
+    ) -> Result<Vec<NodeId>, Error> {
+        let expected = usize::try_from(self.scanned_count(pattern, row)?).unwrap_or(0);
+        Ok(match self.scanned_label(pattern, row)? {
             Some(label) => self.tx.node_ids_reserving(label, expected)?,
             None => Vec::new(),
         })
@@ -483,13 +496,44 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     pub(crate) fn scanned_label(
         &self,
         pattern: &NodePattern,
+        row: Option<&Row>,
     ) -> Result<Option<Option<Token<Label>>>, Error> {
-        Ok(
-            match pattern.labels.as_ref().and_then(LabelExpr::required) {
-                Some(label) => self.label_token(&label.0)?.map(Some),
-                None => Some(None),
-            },
-        )
+        Ok(match self.start_label(pattern, row) {
+            Some(label) => self.label_token(&label)?.map(Some),
+            None => Some(None),
+        })
+    }
+
+    /// A label that every node `pattern` matches carries: one the pattern names, or else the
+    /// first that a dynamic label among the conjuncts of its label expression gives. A dynamic
+    /// label that reads the row gives one only when `row` is at hand, and one whose value is
+    /// not a string or a list of strings gives none, so the test of each node raises the error
+    /// where it would have.
+    #[inline(always)]
+    pub(crate) fn start_label<'p>(
+        &self,
+        pattern: &'p NodePattern,
+        row: Option<&Row>,
+    ) -> Option<Cow<'p, str>> {
+        let labels = pattern.labels.as_ref()?;
+        match labels.required() {
+            Some(label) => Some(Cow::Borrowed(&label.0)),
+            None => self.dynamic_start_label(labels, row),
+        }
+    }
+
+    #[cold]
+    fn dynamic_start_label(&self, labels: &Labels, row: Option<&Row>) -> Option<Cow<'static, str>> {
+        let dynamic = required_dynamic(labels)?;
+        let empty = Row::new();
+        let row = match row {
+            _ if fixed(dynamic) => &empty,
+            Some(row) => row,
+            None => return None,
+        };
+        let value = self.eval(dynamic, row).ok()?;
+        let names = label_names(&value).ok()?;
+        names.first().map(|name| Cow::Owned((*name).to_owned()))
     }
 
     /// Whether node `id` has what `pattern` asks for, its labels and properties read in full.
@@ -521,11 +565,13 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     }
 
     /// Appends the relationships at `node` that match `pattern`, read as `read` says, to `found`.
+    /// A dynamic type of the pattern reads `row`.
     pub(crate) fn hop_into(
         &self,
         node: NodeId,
         pattern: &RelationshipPattern,
         read: HopRead,
+        row: &Row,
         found: &mut impl FoundAdjacent,
     ) -> Result<(), Error> {
         let direction = match read {
@@ -544,6 +590,26 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let Some(labels) = &pattern.labels else {
             return Ok(());
         };
+        if !labels.is_dynamic() {
+            return self.typed_hop(node, direction, labels, |_| &[], found);
+        }
+        let typed = labels.try_map(&mut |label| {
+            label_names(&self.eval(label, row)?)?
+                .into_iter()
+                .map(|name| self.rel_type_token(name))
+                .collect::<Result<Vec<_>, Error>>()
+        })?;
+        self.typed_hop(node, direction, &typed, Vec::as_slice, found)
+    }
+
+    fn typed_hop<E>(
+        &self,
+        node: NodeId,
+        direction: graph::Direction,
+        labels: &LabelExpr<E>,
+        named: impl Fn(&E) -> &[Option<Token<graph::RelationshipType>>],
+        found: &mut impl FoundAdjacent,
+    ) -> Result<(), Error> {
         let mut tokens = Vec::new();
         for name in labels.names() {
             tokens.push((name.0.as_str(), self.rel_type_token(&name.0)?));
@@ -555,11 +621,23 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             None,
         )?;
         for adjacent in adjacent {
-            let Ok(matched) = labels.matches::<Infallible>(true, &mut |name| {
-                Ok(tokens
-                    .iter()
-                    .any(|(known, token)| *known == name && *token == Some(adjacent.rel_type)))
-            });
+            let is =
+                |token: &Option<Token<graph::RelationshipType>>| *token == Some(adjacent.rel_type);
+            let Ok(matched) = labels.matches::<Infallible>(
+                true,
+                &mut |name| {
+                    Ok(tokens
+                        .iter()
+                        .any(|(known, token)| *known == name && is(token)))
+                },
+                &mut |label, quantifier| {
+                    let named = named(label);
+                    Ok(match quantifier {
+                        LabelQuantifier::All => named.iter().all(is),
+                        LabelQuantifier::Any => named.iter().any(is),
+                    })
+                },
+            );
             if matched {
                 found.adjacent(adjacent);
             }
@@ -608,6 +686,22 @@ pub(crate) fn counted_nodes(found: &MatchClause) -> Option<(Slot, Option<&str>)>
         Some(LabelExpr::Name(name)) => Some((start.slot, Some(&name.0))),
         Some(_) => None,
     }
+}
+
+fn required_dynamic(labels: &Labels) -> Option<&Expr> {
+    match labels {
+        LabelExpr::Dynamic(label, LabelQuantifier::All) => Some(label),
+        LabelExpr::And(operands) => operands.iter().find_map(required_dynamic),
+        _ => None,
+    }
+}
+
+/// Whether the label a match of `pattern` starts from comes from a dynamic label that reads
+/// the row, so the scan or seek it starts with differs from row to row.
+pub(crate) fn labelled_by_row(pattern: &NodePattern) -> bool {
+    pattern.labels.as_ref().is_some_and(|labels| {
+        labels.required().is_none() && required_dynamic(labels).is_some_and(|label| !fixed(label))
+    })
 }
 
 fn label_scan_decides(pattern: &NodePattern) -> bool {

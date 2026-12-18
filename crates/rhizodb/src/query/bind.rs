@@ -13,6 +13,8 @@ use super::plan::Aggregate;
 use super::plan::Clause;
 use super::plan::Expr;
 use super::plan::Items;
+use super::plan::LabelSet;
+use super::plan::Labels;
 use super::plan::Pipeline;
 use super::plan::Plan;
 use super::plan::Program;
@@ -515,13 +517,32 @@ fn names(names: &[ast::Name]) -> Vec<String> {
     names.iter().map(|name| name.0.clone()).collect()
 }
 
-fn label_set(labels: &ast::LabelExpr) -> Result<Vec<String>, Error> {
-    match labels.label_set() {
-        Some(names) => Ok(names.into_iter().map(|name| name.0.clone()).collect()),
-        None => Err(error(
-            ErrorKind::NoLabelSet,
-            "SET and REMOVE take labels joined by `&` or `:` only",
-        )),
+impl Binder<'_> {
+    fn labels(
+        &mut self,
+        labels: &ast::LabelExpr,
+        scope: &Scope,
+        mode: &mut Mode<'_>,
+    ) -> Result<Labels, Error> {
+        labels.try_map(&mut |label| {
+            let bound = self.expr(label, scope, mode)?;
+            self.expect_shape(label, scope, &[Shape::String, Shape::List]);
+            Ok(bound)
+        })
+    }
+
+    fn label_set(&mut self, labels: &ast::LabelExpr, scope: &Scope) -> Result<LabelSet, Error> {
+        let bound = self.labels(labels, scope, &mut Mode::Plain)?;
+        let Some((names, dynamic)) = bound.label_set() else {
+            return Err(error(
+                ErrorKind::NoLabelSet,
+                "SET and REMOVE take labels joined by `&` or `:` only",
+            ));
+        };
+        Ok(LabelSet {
+            names: names.into_iter().map(|name| name.0.clone()).collect(),
+            dynamic: dynamic.into_iter().cloned().collect(),
+        })
     }
 }
 

@@ -3,6 +3,7 @@ use super::ast::Clause;
 use super::ast::ComparisonOp;
 use super::ast::Expr;
 use super::ast::LabelExpr;
+use super::ast::LabelQuantifier;
 use super::ast::Literal;
 use super::ast::MapProjectionItem;
 use super::ast::Name;
@@ -181,6 +182,8 @@ pub(super) fn label_sexp(labels: &LabelExpr) -> String {
         LabelExpr::Not(operand) => format!("(! {})", label_sexp(operand)),
         LabelExpr::And(operands) => format!("(& {})", all(operands)),
         LabelExpr::Or(operands) => format!("(| {})", all(operands)),
+        LabelExpr::Dynamic(expr, LabelQuantifier::All) => format!("($all {})", sexp(expr)),
+        LabelExpr::Dynamic(expr, LabelQuantifier::Any) => format!("($any {})", sexp(expr)),
     }
 }
 

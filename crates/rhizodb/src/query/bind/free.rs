@@ -143,8 +143,11 @@ pub(super) fn collect_clauses_free<'a>(
                 for item in items {
                     match item {
                         ast::RemoveItem::Property { base, .. } => collect_free(base, bound, free),
-                        ast::RemoveItem::Labels { variable, .. } => {
+                        ast::RemoveItem::Labels { variable, labels } => {
                             collect_free_name(variable, bound, free);
+                            for label in labels.exprs() {
+                                collect_free(label, bound, free);
+                            }
                         }
                     }
                 }
@@ -258,7 +261,12 @@ fn collect_set_item_free<'a>(
             collect_free_name(variable, bound, free);
             collect_free(value, bound, free);
         }
-        ast::SetItem::Labels { variable, .. } => collect_free_name(variable, bound, free),
+        ast::SetItem::Labels { variable, labels } => {
+            collect_free_name(variable, bound, free);
+            for label in labels.exprs() {
+                collect_free(label, bound, free);
+            }
+        }
     }
 }
 
@@ -319,6 +327,17 @@ fn collect_pattern_free<'a>(
         .steps
         .iter()
         .map(|step| &step.relationship.properties);
+    let labels = std::iter::once(&element.start.labels)
+        .chain(
+            element
+                .steps
+                .iter()
+                .flat_map(|step| [&step.relationship.labels, &step.node.labels]),
+        )
+        .flatten();
+    for label in labels.flat_map(ast::LabelExpr::exprs) {
+        collect_free(label, bound, free);
+    }
     for properties in nodes.chain(relationships) {
         if let Some(ast::Properties::Map(entries)) = properties {
             for (_, value) in entries {

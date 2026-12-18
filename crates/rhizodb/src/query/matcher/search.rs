@@ -328,6 +328,7 @@ impl Matches<'_> {
                                         node,
                                         &part.steps[step_index].relationship,
                                         search.whole,
+                                        row,
                                     )?,
                                     extended: false,
                                 };
@@ -463,13 +464,13 @@ impl<'s> Search<'s> {
             None if self.ends(index, step_index) => Frame::Last {
                 index,
                 step_index,
-                adjacents: self.expand(env, current, &step.relationship, self.whole)?,
+                adjacents: self.expand(env, current, &step.relationship, self.whole, row)?,
                 label: None,
             },
             None => Frame::Hop {
                 index,
                 step_index,
-                adjacents: self.expand(env, current, &step.relationship, self.whole)?,
+                adjacents: self.expand(env, current, &step.relationship, self.whole, row)?,
                 extended: false,
             },
             Some(_) if let Some(selector) = part.selector => {
@@ -614,9 +615,7 @@ impl<'s> Search<'s> {
                     token.is_some_and(|token| found.binary_search(&token).is_ok())
                 })?
             }
-            Some(labels) => env
-                .with_labels(node, |found| env.node_has_labels(found, labels))?
-                .transpose()?,
+            Some(labels) => env.node_labelled_by(node, labels, row)?,
         };
         Ok(labelled == Some(true))
     }
@@ -652,15 +651,16 @@ impl<'s> Search<'s> {
         node: NodeId,
         pattern: &RelationshipPattern,
         whole: bool,
+        row: &Row,
     ) -> Result<Hop, Error> {
         let read = env.hop_read(pattern)?;
         if whole {
             let mut list = self.spare_lists.pop().unwrap_or_default();
-            env.hop_into(node, pattern, read, &mut list)?;
+            env.hop_into(node, pattern, read, row, &mut list)?;
             return Ok(Hop::Decoded { list, tried: 0 });
         }
         let mut adjacents = self.spare.pop().unwrap_or_default();
-        env.hop_into(node, pattern, read, &mut adjacents)?;
+        env.hop_into(node, pattern, read, row, &mut adjacents)?;
         Ok(Hop::Read(adjacents))
     }
 
@@ -793,7 +793,7 @@ impl<'s> Search<'s> {
         let mut at = 0;
         while let Some(node) = shortest.layer_node(at) {
             at += 1;
-            let mut adjacents = self.expand(env, node, relationship, false)?;
+            let mut adjacents = self.expand(env, node, relationship, false, row)?;
             let reached = self.reach_from(
                 env,
                 node,

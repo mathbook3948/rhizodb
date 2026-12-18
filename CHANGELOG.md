@@ -4,6 +4,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Added
+
+- Dynamic labels and relationship types, as in Neo4j: `MERGE (n:$($label) {id: $id})`, `CREATE (a)-[:$(row.type)]->(b)`, `MATCH (n:$any($labels))`, `SET n:$(n.kind)`, and `WHERE n:$($label)` name labels and types with a string or a list of strings that a parameter or the row gives. A host that loads data whose labels or types it does not know in advance passes them as values, rather than building query text that a label could break out of and that binds a new plan for every label.
+
 ## 0.5.0
 
 Released on 2026-12-17.

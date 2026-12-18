@@ -54,6 +54,7 @@ use super::plan::SeekKey;
 use super::plan::Slot;
 use super::plan::Step;
 use super::rows::Rows;
+use super::seek::fixed;
 use super::stop::Stop;
 use super::stream::Sure;
 
@@ -973,10 +974,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             if seek.element != SeekElement::Start {
                 return Ok(true);
             }
-            let Some(label) = part.start.labels.as_ref().and_then(LabelExpr::required) else {
+            let Some(label) = self.start_label(&part.start, None) else {
                 continue;
             };
-            let Some(label) = self.label_token(&label.0)? else {
+            let Some(label) = self.label_token(&label)? else {
                 continue;
             };
             let Some(property) = self.property_key(key)? else {
@@ -1423,6 +1424,12 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         let mut groups = self.groups(keys, aggregates);
         let mut positions: ById<(usize, NodeId), usize> = ById::default();
         let mut fits: ById<NodeId, bool> = ById::default();
+        let fits_by_row = hop
+            .step
+            .node
+            .labels
+            .as_ref()
+            .is_some_and(|labels| labels.exprs().into_iter().any(|label| !fixed(label)));
         let mut row = Vec::new();
         let mut row_of = None;
         let mut adjacent = Vec::new();
@@ -1437,13 +1444,16 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             filter.as_ref(),
             &mut |at, input| {
                 adjacent.clear();
-                self.hop_into(at.node, relationship, read, &mut adjacent)?;
+                self.hop_into(at.node, relationship, read, at.row, &mut adjacent)?;
                 if adjacent.is_empty() {
                     return Ok(true);
                 }
                 if row_of != Some(input) {
                     row.clone_from(at.row);
                     row_of = Some(input);
+                    if fits_by_row {
+                        fits.clear();
+                    }
                 }
                 set(&mut row, start, Datum::Node(at.node));
                 for adjacent in &adjacent {

@@ -129,6 +129,7 @@ const CONDITIONS: &[&str] = &[
     "a.a = b.a",
     "a.b STARTS WITH 'a'",
     "a:A",
+    "b:$all(['A', 'B']) OR a:!$('B')",
     "b.k IN [1, 2, 3, 5, 8]",
     "a.k % 3 = 0 OR b IS NULL",
     "1 / (a.k - 4) > 0",
@@ -162,7 +163,7 @@ const AGGREGATES: &[&str] = &[
 
 fn query(rng: &mut Rng) -> String {
     let mut parts = Vec::new();
-    match rng.below(7) {
+    match rng.below(9) {
         0 => parts.push("MATCH (a)-[:R]->(b)".to_owned()),
         1 => parts.push("MATCH (a:A)-[:R]->(b)-[:S]->(c)".to_owned()),
         2 => parts.push("MATCH (a) OPTIONAL MATCH (a)-[:S]->(b)".to_owned()),
@@ -178,6 +179,11 @@ fn query(rng: &mut Rng) -> String {
             "MATCH (a)-->(b)-[:R]->(c) WHERE id(a) = {}",
             rng.below(12)
         )),
+        6 => parts.push("UNWIND ['A', 'B', 'A'] AS l MATCH (a)-[:R]->(b:$(l))".to_owned()),
+        7 => parts.push(
+            "UNWIND [['R'], ['S', 'R'], []] AS t MATCH (a:$any(['A', 'B']))-[:$any(t)]->(b)"
+                .to_owned(),
+        ),
         _ => parts.push("MATCH (a:B) MATCH (b) WHERE b.k = a.k + 1".to_owned()),
     }
     if rng.below(2) == 0 {
@@ -941,5 +947,29 @@ fn an_aggregate_right_after_a_match_raises_the_error_the_match_raises_on_a_later
             let (outcome, _) = counted(batch, || db.execute(&text, &none()));
             assert_eq!(outcome, Err(ErrorKind::InvalidArgumentValue), "{text}");
         }
+    }
+}
+
+#[test]
+fn a_far_label_that_reads_the_row_is_tested_again_for_each_row() {
+    let writes = ["CREATE (x:X)-[:R]->(:A), (x)-[:R]->(:A), (x)-[:R]->(:B)".to_owned()];
+    let serial = build(&writes, OpenOptions::new().threads(1));
+    for text in [
+        "UNWIND ['A', 'B'] AS l MATCH (x:X)-->(y:$(l)) RETURN l, count(*)",
+        "UNWIND ['B', 'A'] AS l MATCH (x:X)-[:$(['R'])]->(y:$(l)) RETURN l, count(*)",
+    ] {
+        let (streamed, _) = counted(false, || serial.execute(text, &none()));
+        let (in_turn, _) = counted(true, || serial.execute(text, &none()));
+        assert_eq!(in_turn, streamed, "{text}");
+        let mut counts = streamed.unwrap();
+        counts.sort();
+        assert_eq!(
+            counts,
+            [
+                format!("{:?}", [Value::from("A"), Value::Integer(2)]),
+                format!("{:?}", [Value::from("B"), Value::Integer(1)]),
+            ],
+            "{text}"
+        );
     }
 }

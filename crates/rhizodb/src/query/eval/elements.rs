@@ -6,6 +6,7 @@ use std::sync::RwLock;
 use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::LabelExpr;
+use crate::gql::ast::LabelQuantifier;
 use crate::graph::ChunkReader;
 use crate::graph::ColumnReader;
 use crate::graph::GraphError;
@@ -21,14 +22,17 @@ use crate::graph::Target;
 use crate::graph::Token;
 use crate::graph::TokenKind;
 use crate::query::datum::Datum;
+use crate::query::plan::Labels;
 use crate::query::temporals;
 use crate::storage::ReadTransaction;
 
 use super::Env;
 use super::Names;
+use super::Row;
 use super::deleted;
 use super::keep_token;
 use super::kept_token;
+use super::type_error;
 
 impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn node(&self, id: NodeId) -> Result<NodeRecord, Error> {
@@ -292,15 +296,111 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
     }
 
-    pub(crate) fn node_has_labels(
+    /// Whether a node with labels `found` satisfies `labels`, where `names` gives the names
+    /// that each dynamic label holds.
+    pub(crate) fn node_has_labels<E>(
         &self,
         found: &[Token<Label>],
-        labels: &LabelExpr,
+        labels: &LabelExpr<E>,
+        names: impl Fn(&E) -> &[String],
     ) -> Result<bool, Error> {
-        labels.matches(!found.is_empty(), &mut |name| {
+        let has = |name: &str| -> Result<bool, Error> {
             Ok(self
                 .label_token(name)?
                 .is_some_and(|token| found.binary_search(&token).is_ok()))
-        })
+        };
+        labels.matches(
+            !found.is_empty(),
+            &mut |name| has(name),
+            &mut |label, quantifier| quantified(names(label), quantifier, &has),
+        )
     }
+
+    /// `labels` with each dynamic label replaced by the names its value on `row` gives. A test
+    /// reads every dynamic label of the element it tests, so a value that is not a string or a
+    /// list of strings fails the test whatever the rest of the expression decides.
+    pub(crate) fn named_labels(&self, labels: &Labels, row: &Row) -> Result<Named, Error> {
+        labels.try_map(&mut |label| owned_names(&self.eval(label, row)?))
+    }
+
+    /// Whether node `id` satisfies `labels` on `row`, or `None` when the node is gone.
+    pub(crate) fn node_labelled_by(
+        &self,
+        id: NodeId,
+        labels: &Labels,
+        row: &Row,
+    ) -> Result<Option<bool>, Error> {
+        if labels.is_dynamic() {
+            let named = self.named_labels(labels, row)?;
+            self.with_labels(id, |found| {
+                self.node_has_labels(found, &named, Vec::as_slice)
+            })?
+            .transpose()
+        } else {
+            self.with_labels(id, |found| self.node_has_labels(found, labels, no_names))?
+                .transpose()
+        }
+    }
+}
+
+/// Labels whose dynamic labels hold the names their values gave.
+pub(crate) type Named = LabelExpr<Vec<String>>;
+
+/// The names of a dynamic label in labels that have none.
+pub(crate) fn no_names<E>(_: &E) -> &[String] {
+    &[]
+}
+
+/// Whether a relationship of type `rel_type` satisfies `labels`, where `names` gives the names
+/// that each dynamic label holds.
+pub(crate) fn rel_type_matches<E>(
+    rel_type: &str,
+    labels: &LabelExpr<E>,
+    names: impl Fn(&E) -> &[String],
+) -> Result<bool, Error> {
+    let has = |name: &str| -> Result<bool, Error> { Ok(name == rel_type) };
+    labels.matches(true, &mut |name| has(name), &mut |label, quantifier| {
+        quantified(names(label), quantifier, &has)
+    })
+}
+
+fn quantified(
+    names: &[String],
+    quantifier: LabelQuantifier,
+    has: &impl Fn(&str) -> Result<bool, Error>,
+) -> Result<bool, Error> {
+    for name in names {
+        match (quantifier, has(name)?) {
+            (LabelQuantifier::All, false) => return Ok(false),
+            (LabelQuantifier::Any, true) => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(quantifier == LabelQuantifier::All)
+}
+
+/// The names that `value`, as a dynamic label, gives, as [`label_names`] reads them.
+pub(crate) fn owned_names(value: &Datum) -> Result<Vec<String>, Error> {
+    Ok(label_names(value)?.into_iter().map(str::to_owned).collect())
+}
+
+/// The labels or types a dynamic label's value names: the string it is, or each string of the
+/// list it is.
+pub(crate) fn label_names(value: &Datum) -> Result<Vec<&str>, Error> {
+    if let Some(text) = value.text() {
+        return Ok(vec![text]);
+    }
+    let not_names = || {
+        type_error(format!(
+            "a dynamic label or type must be a string or a list of strings, not {}",
+            value.type_phrase()
+        ))
+    };
+    let Datum::List(items) = value else {
+        return Err(not_names());
+    };
+    items
+        .iter()
+        .map(|item| item.text().ok_or_else(not_names))
+        .collect()
 }
