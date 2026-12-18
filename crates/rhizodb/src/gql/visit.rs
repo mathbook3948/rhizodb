@@ -6,6 +6,7 @@ use super::ast::PatternPart;
 use super::ast::Projection;
 use super::ast::ProjectionItems;
 use super::ast::Properties;
+use super::ast::PropertyName;
 use super::ast::Query;
 use super::ast::RemoveItem;
 use super::ast::Schema;
@@ -141,7 +142,7 @@ fn any_in_clause(clause: &Clause, found: &mut dyn FnMut(&Expr) -> bool) -> bool 
         Clause::Unwind(unwind) => any_expr(&unwind.expr, found),
         Clause::Set(items) => items.iter().any(|item| any_in_set_item(item, found)),
         Clause::Remove(items) => items.iter().any(|item| match item {
-            RemoveItem::Property { base, .. } => any_expr(base, found),
+            RemoveItem::Property { base, key } => any_expr(base, found) || any_in_key(key, found),
             RemoveItem::Labels { labels, .. } => any_in_labels(Some(labels), found),
         }),
         Clause::Delete(delete) => delete.targets.iter().any(|target| any_expr(target, found)),
@@ -182,9 +183,18 @@ fn any_in_projection(projection: &Projection, found: &mut dyn FnMut(&Expr) -> bo
         .any(|expr| any_expr(expr, found))
 }
 
+fn any_in_key(key: &PropertyName, found: &mut dyn FnMut(&Expr) -> bool) -> bool {
+    match key {
+        PropertyName::Name(_) => false,
+        PropertyName::Dynamic(key) => any_expr(key, found),
+    }
+}
+
 fn any_in_set_item(item: &SetItem, found: &mut dyn FnMut(&Expr) -> bool) -> bool {
     match item {
-        SetItem::Property { base, value, .. } => any_expr(base, found) || any_expr(value, found),
+        SetItem::Property { base, key, value } => {
+            any_expr(base, found) || any_in_key(key, found) || any_expr(value, found)
+        }
         SetItem::ReplaceProperties { value, .. } | SetItem::MergeProperties { value, .. } => {
             any_expr(value, found)
         }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast;
+use crate::gql::ast::PropertyName;
 use crate::procedure::Procedure;
 use crate::query::builtin::Builtin;
 use crate::query::builtin::Search;
@@ -734,6 +735,20 @@ impl Binder<'_> {
         }))))
     }
 
+    fn property_key(
+        &mut self,
+        key: &ast::PropertyName,
+        scope: &Scope,
+    ) -> Result<PropertyName<Expr>, Error> {
+        Ok(match key {
+            ast::PropertyName::Name(name) => PropertyName::Name(name.clone()),
+            ast::PropertyName::Dynamic(key) => {
+                self.expect_shape(key, scope, &[Shape::String]);
+                PropertyName::Dynamic(self.expr(key, scope, &mut Mode::Plain)?)
+            }
+        })
+    }
+
     #[inline(never)]
     fn remove_clause(&mut self, items: &[ast::RemoveItem], scope: &Scope) -> Result<Clause, Error> {
         let mut actions = Vec::new();
@@ -741,7 +756,7 @@ impl Binder<'_> {
             actions.push(match item {
                 ast::RemoveItem::Property { base, key } => RemoveAction::Property {
                     target: self.expr(base, scope, &mut Mode::Plain)?,
-                    key: key.0.clone(),
+                    key: self.property_key(key, scope)?,
                 },
                 ast::RemoveItem::Labels { variable, labels } => RemoveAction::Labels {
                     target: self.lookup(&variable.0, scope)?.slot,
@@ -887,7 +902,7 @@ impl Binder<'_> {
             actions.push(match item {
                 ast::SetItem::Property { base, key, value } => SetAction::Property {
                     target: self.expr(base, scope, &mut Mode::Plain)?,
-                    key: key.0.clone(),
+                    key: self.property_key(key, scope)?,
                     value: self.expr(value, scope, &mut Mode::Plain)?,
                 },
                 ast::SetItem::ReplaceProperties { variable, value } => SetAction::Properties {

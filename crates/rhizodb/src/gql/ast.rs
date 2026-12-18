@@ -276,8 +276,12 @@ pub(crate) struct Delete {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SetItem {
-    /// `base.key = value`
-    Property { base: Expr, key: Name, value: Expr },
+    /// `base.key = value` or `base[key] = value`
+    Property {
+        base: Expr,
+        key: PropertyName,
+        value: Expr,
+    },
     /// `variable = map`
     ReplaceProperties { variable: Name, value: Expr },
     /// `variable += map`
@@ -288,8 +292,16 @@ pub(crate) enum SetItem {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum RemoveItem {
-    Property { base: Expr, key: Name },
+    Property { base: Expr, key: PropertyName },
     Labels { variable: Name, labels: LabelExpr },
+}
+
+/// The property that `SET` or `REMOVE` writes: one the query names after `.`, or the one whose
+/// name a string in brackets gives, as Neo4j's `n[key]` does.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum PropertyName<E = Expr> {
+    Name(Name),
+    Dynamic(E),
 }
 
 /// A comma-separated pattern, optionally bound to a path variable.

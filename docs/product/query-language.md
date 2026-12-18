@@ -162,6 +162,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - A dynamic label in a pattern that matches reads only variables bound before the pattern's clause, since the match may reach the element before another element of its clause, and reading one that the clause binds fails as an undefined variable.
 - A pattern that creates, `SET`, and `REMOVE` take `$(expr)` and `$all(expr)` among the labels they join, and a relationship to create takes one whose value names exactly one type, or fails with `ErrorKind::NoSingleRelationshipType` when it runs.
 - `SET` and `REMOVE` take labels after `:` or `IS` in the same forms, so `n:A:B`, `n:A&B`, and `n IS A&B` name the same labels, and a label expression with `|`, `!`, or `%` fails with the same error kind.
+- `SET x[key] = value` and `REMOVE x[key]`, as in Neo4j, write the property whose name the string `key` gives, and a key that is not a string, null included, fails with `ErrorKind::TypeMismatch`, or with `ErrorKind::InvalidArgumentType` when the query text shows it.
 - A `DELETE` target that is a label test, alone or under `NOT`, `AND`, `OR`, or `XOR`, fails as an invalid delete rather than as an argument of the wrong type.
 - Inside an expression, a single `-` between parenthesized terms is always subtraction.
 - A malformed number literal is an invalid number where a value is expected, and an unexpected token anywhere else.

@@ -13,6 +13,7 @@ use crate::gql::ast::Name;
 use crate::gql::ast::Projection;
 use crate::gql::ast::ProjectionItem;
 use crate::gql::ast::ProjectionItems;
+use crate::gql::ast::PropertyName;
 use crate::gql::ast::Query;
 use crate::gql::ast::RemoveItem;
 use crate::gql::ast::Search;
@@ -458,10 +459,11 @@ impl Parser {
         Ok(RemoveItem::Property { base, key })
     }
 
-    fn property_target(&mut self) -> ParseResult<(Expr, Name)> {
+    fn property_target(&mut self) -> ParseResult<(Expr, PropertyName)> {
         let start = self.offset();
         match self.postfix_expression()? {
-            Expr::Property { base, key } => Ok((*base, key)),
+            Expr::Property { base, key } => Ok((*base, PropertyName::Name(key))),
+            Expr::Index { base, index } => Ok((*base, PropertyName::Dynamic(*index))),
             _ => Err(SyntaxError::new(start, SyntaxErrorKind::UnexpectedToken)),
         }
     }

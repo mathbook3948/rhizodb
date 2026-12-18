@@ -5,6 +5,7 @@ use crate::gql::ast::ComparisonOp;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::NormalForm;
+use crate::gql::ast::PropertyName;
 use crate::gql::ast::Quantifier;
 use crate::gql::ast::SchemaIndex;
 use crate::gql::ast::Selector;
@@ -337,7 +338,7 @@ pub(crate) struct Hops {
 pub(crate) enum SetAction {
     Property {
         target: Expr,
-        key: String,
+        key: PropertyName<Expr>,
         value: Expr,
     },
     Properties {
@@ -353,8 +354,14 @@ pub(crate) enum SetAction {
 
 #[derive(Clone, Debug)]
 pub(crate) enum RemoveAction {
-    Property { target: Expr, key: String },
-    Labels { target: Slot, labels: LabelSet },
+    Property {
+        target: Expr,
+        key: PropertyName<Expr>,
+    },
+    Labels {
+        target: Slot,
+        labels: LabelSet,
+    },
 }
 
 /// A label expression of a query's plan, whose dynamic labels hold bound expressions.
