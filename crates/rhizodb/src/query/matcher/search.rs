@@ -615,11 +615,7 @@ impl<'s> Search<'s> {
                     token.is_some_and(|token| found.binary_search(&token).is_ok())
                 })?
             }
-            Some(labels) => {
-                let dynamic = env.dynamic_labels(labels, row)?;
-                env.with_labels(node, |found| env.node_has_labels(found, labels, &dynamic))?
-                    .transpose()?
-            }
+            Some(labels) => env.node_labelled_by(node, labels, row)?,
         };
         Ok(labelled == Some(true))
     }

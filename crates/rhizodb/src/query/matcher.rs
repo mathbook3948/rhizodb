@@ -296,11 +296,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                     label.is_some_and(|label| found.binary_search(&label).is_ok())
                 })
             }
-            labels => {
-                let dynamic = self.dynamic_labels(labels, row)?;
-                self.with_labels(id, |found| self.node_has_labels(found, labels, &dynamic))?
-                    .transpose()
-            }
+            labels => self.node_labelled_by(id, labels, row),
         }
     }
 
@@ -594,19 +590,30 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let Some(labels) = &pattern.labels else {
             return Ok(());
         };
+        if !labels.is_dynamic() {
+            return self.typed_hop(node, direction, labels, |_| &[], found);
+        }
+        let typed = labels.try_map(&mut |label| {
+            label_names(&self.eval(label, row)?)?
+                .into_iter()
+                .map(|name| self.rel_type_token(name))
+                .collect::<Result<Vec<_>, Error>>()
+        })?;
+        self.typed_hop(node, direction, &typed, Vec::as_slice, found)
+    }
+
+    fn typed_hop<E>(
+        &self,
+        node: NodeId,
+        direction: graph::Direction,
+        labels: &LabelExpr<E>,
+        named: impl Fn(&E) -> &[Option<Token<graph::RelationshipType>>],
+        found: &mut impl FoundAdjacent,
+    ) -> Result<(), Error> {
         let mut tokens = Vec::new();
         for name in labels.names() {
             tokens.push((name.0.as_str(), self.rel_type_token(&name.0)?));
         }
-        let mut dynamic = Vec::new();
-        for value in self.dynamic_labels(labels, row)? {
-            let mut named = Vec::new();
-            for name in label_names(&value)? {
-                named.push(self.rel_type_token(name)?);
-            }
-            dynamic.push(named);
-        }
-        let exprs = labels.exprs();
         let adjacent = self.tx.adjacent_with(
             &mut self.caches.adjacency.borrow_mut(),
             node,
@@ -624,11 +631,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                         .any(|(known, token)| *known == name && is(token)))
                 },
                 &mut |label, quantifier| {
-                    let named = exprs
-                        .iter()
-                        .position(|held| std::ptr::eq(*held, label))
-                        .and_then(|position| dynamic.get(position))
-                        .map_or(&[][..], Vec::as_slice);
+                    let named = named(label);
                     Ok(match quantifier {
                         LabelQuantifier::All => named.iter().all(is),
                         LabelQuantifier::Any => named.iter().any(is),

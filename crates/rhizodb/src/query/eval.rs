@@ -12,6 +12,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::ComparisonOp;
+use crate::gql::ast::LabelExpr;
 
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::TypeExpr;
@@ -65,6 +66,8 @@ mod elements;
 mod subqueries;
 
 pub(crate) use elements::label_names;
+use elements::no_names;
+use elements::owned_names;
 pub(crate) use elements::rel_type_matches;
 
 /// One row: a value for every slot of the query.
@@ -782,22 +785,25 @@ impl<T: ReadTransaction> Env<'_, T> {
     ) -> Result<(Datum, Taint), Error> {
         let (operand, mut taint) = self.tracked(operand, row)?;
         let mut doubtful = taint.is_whole();
-        let mut dynamic = Vec::new();
-        if matches!(operand, Datum::Node(_) | Datum::Relationship(_)) {
-            for label in labels.exprs() {
-                let (value, label_taint) = self.tracked(label, row)?;
-                if label_taint.is_tainted() {
-                    doubtful = true;
-                    taint = Taint::Whole;
-                }
-                dynamic.push(value);
-            }
+        if !labels.is_dynamic() || !matches!(operand, Datum::Node(_) | Datum::Relationship(_)) {
+            return settle(
+                self.has_labels(operand, labels, no_names),
+                doubtful,
+                taint.flatten(),
+            );
         }
-        settle(
-            self.has_labels(operand, labels, &dynamic),
-            doubtful,
-            taint.flatten(),
-        )
+        let values = labels.try_map(&mut |label| {
+            let (value, label_taint) = self.tracked(label, row)?;
+            if label_taint.is_tainted() {
+                doubtful = true;
+                taint = Taint::Whole;
+            }
+            Ok::<_, Error>(value)
+        })?;
+        let tested = values
+            .try_map(&mut owned_names)
+            .and_then(|named| self.has_labels(operand, &named, Vec::as_slice));
+        settle(tested, doubtful, taint.flatten())
     }
 
     #[inline(never)]
@@ -1019,23 +1025,21 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
     }
 
-    fn has_labels(
+    fn has_labels<E>(
         &self,
         operand: Datum,
-        labels: &Labels,
-        dynamic: &[Datum],
+        labels: &LabelExpr<E>,
+        names: impl Fn(&E) -> &[String],
     ) -> Result<Datum, Error> {
         match operand {
             Datum::Null => Ok(Datum::Null),
             Datum::Node(id) => Ok(Datum::Boolean(
-                self.with_labels(id, |found| self.node_has_labels(found, labels, dynamic))?
+                self.with_labels(id, |found| self.node_has_labels(found, labels, names))?
                     .ok_or_else(deleted)??,
             )),
             Datum::Relationship(id) => {
                 let rel_type = self.relationship_type(id)?;
-                Ok(Datum::Boolean(rel_type_matches(
-                    &rel_type, labels, dynamic,
-                )?))
+                Ok(Datum::Boolean(rel_type_matches(&rel_type, labels, names)?))
             }
             other => Err(type_error(format!(
                 "labels can only be tested on a node or a relationship, not {}",

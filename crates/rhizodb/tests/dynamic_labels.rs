@@ -282,6 +282,7 @@ fn a_dynamic_label_that_is_not_a_string_or_a_list_of_strings_fails() {
             "MATCH (n:$($label)) RETURN n",
             "MATCH (n) WHERE n:$any($label) RETURN n",
             "MATCH (n:A|$($label)) RETURN n",
+            "MATCH (n:A) WHERE n:A|$($label) RETURN n",
             "MATCH (n:C) SET n:$($label)",
             "CREATE (:$($label))",
         ] {
