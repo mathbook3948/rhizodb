@@ -94,12 +94,83 @@ fn a_key_that_is_not_a_string_fails() {
 }
 
 #[test]
-fn a_null_target_writes_nothing_whatever_its_key() {
+fn a_null_target_writes_nothing_but_still_checks_its_key() {
     let db = db();
-    let parameters = Parameters::new().with("key", "a");
-    with(
+    let query = "OPTIONAL MATCH (n:Missing) SET n[$key] = 1 REMOVE n[$key] RETURN n";
+    with(&db, query, &Parameters::new().with("key", "a"));
+    assert_eq!(
+        db.execute(query, &Parameters::new().with("key", 1))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TypeMismatch
+    );
+}
+
+#[test]
+fn the_key_is_read_after_the_target_and_before_the_value() {
+    let db = db();
+    run(&db, "CREATE (:A)");
+    let query = "MATCH (n:A) SET n[$key] = 1 / 0";
+    assert_eq!(
+        db.execute(query, &Parameters::new().with("key", 1))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::TypeMismatch
+    );
+    assert_eq!(
+        db.execute(query, &Parameters::new().with("key", "a"))
+            .unwrap_err()
+            .kind(),
+        ErrorKind::DivisionByZero
+    );
+    assert_eq!(
+        error_kind(&db, "MATCH (n:A) REMOVE n[1]"),
+        ErrorKind::InvalidArgumentType
+    );
+}
+
+#[test]
+fn one_plan_writes_each_key_it_is_given() {
+    let db = db();
+    run(&db, "CREATE (:A)");
+    let query = "MATCH (n:A) SET n[$key] = $key";
+    for (key, fails) in [
+        (string("c1"), false),
+        (int(5), true),
+        (string("c2"), false),
+        (Value::Null, true),
+    ] {
+        let result = db.execute(query, &Parameters::new().with("key", key.clone()));
+        assert_eq!(result.is_err(), fails, "{key:?}");
+    }
+    assert_eq!(
+        single(&db, "MATCH (n:A) RETURN properties(n)"),
+        map(&[("c1", string("c1")), ("c2", string("c2"))])
+    );
+}
+
+#[test]
+fn foreach_and_call_subqueries_take_dynamic_keys() {
+    let db = db();
+    run(&db, "CREATE (:A)");
+    run(
         &db,
-        "OPTIONAL MATCH (n:Missing) SET n[$key] = 1 REMOVE n[$key] RETURN n",
-        &parameters,
+        "MATCH (n:A) FOREACH (key IN ['a', 'b'] | SET n[key] = key)",
+    );
+    run(
+        &db,
+        "MATCH (n:A) UNWIND ['c'] AS key CALL (n, key) { SET n[key] = 1 }",
+    );
+    assert_eq!(
+        single(&db, "MATCH (n:A) RETURN properties(n)"),
+        map(&[("a", string("a")), ("b", string("b")), ("c", int(1))])
+    );
+    run(
+        &db,
+        "MATCH (n:A) FOREACH (key IN ['a', 'c'] | REMOVE n[key])",
+    );
+    assert_eq!(
+        single(&db, "MATCH (n:A) RETURN properties(n)"),
+        map(&[("b", string("b"))])
     );
 }
