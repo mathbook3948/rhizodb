@@ -1,28 +1,27 @@
 use crate::error::Error;
+use crate::query::aggregate::Groups;
+use crate::query::eval::Env;
+use crate::query::eval::Row;
+use crate::query::lookup::IdLookup;
+use crate::query::lookup::id_lookups;
+use crate::query::matcher::EachMatch;
+use crate::query::matcher::counted_nodes;
+use crate::query::plan::Aggregate;
+use crate::query::plan::Expr;
+use crate::query::plan::Items;
+use crate::query::plan::MatchClause;
+use crate::query::plan::Projection;
+use crate::query::plan::ReadClause;
+use crate::query::plan::Slot;
+use crate::query::relationship_scan::Partial;
+use crate::query::relationship_scan::Prepared;
+use crate::query::relationship_scan::RelationshipScan;
+use crate::query::rows::Rows;
+use crate::query::scan::GroupScan;
+use crate::query::scan::HopGroupScan;
+use crate::query::scan::PlainScan;
+use crate::query::scan::ScanPlan;
 use crate::storage::ReadTransaction;
-
-use super::super::aggregate::Groups;
-use super::super::eval::Env;
-use super::super::eval::Row;
-use super::super::lookup::IdLookup;
-use super::super::lookup::id_lookups;
-use super::super::matcher::EachMatch;
-use super::super::matcher::counted_nodes;
-use super::super::plan::Aggregate;
-use super::super::plan::Expr;
-use super::super::plan::Items;
-use super::super::plan::MatchClause;
-use super::super::plan::Projection;
-use super::super::plan::ReadClause;
-use super::super::plan::Slot;
-use super::super::relationship_scan::Partial;
-use super::super::relationship_scan::Prepared;
-use super::super::relationship_scan::RelationshipScan;
-use super::super::rows::Rows;
-use super::super::scan::GroupScan;
-use super::super::scan::HopGroupScan;
-use super::super::scan::PlainScan;
-use super::super::scan::ScanPlan;
 
 /// The label whose nodes `found` counts, or none for every node, when the aggregates only count
 /// the rows of a match that reads nothing but the count of those nodes.
@@ -284,13 +283,13 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 prepared.fold_all(self.tx, &self.now.stop)
             })? {
                 #[cfg(test)]
-                super::super::explain::taken(chosen);
+                crate::query::explain::taken(chosen);
                 return Ok(groups);
             }
             route = self.scanned_group_route(found, keys, aggregates)?;
         }
         #[cfg(test)]
-        super::super::explain::taken(route.operator());
+        crate::query::explain::taken(route.operator());
         match route {
             GroupRoute::CountedNodes(label) => {
                 let mut groups = self.groups(keys, aggregates);

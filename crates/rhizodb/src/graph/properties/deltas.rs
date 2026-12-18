@@ -1,20 +1,20 @@
+use crate::graph::GraphError;
+use crate::graph::GraphTx;
+use crate::graph::columns;
+use crate::graph::columns::CachedDeltas;
+use crate::graph::columns::ColumnKey;
+use crate::graph::columns::ColumnReader;
+use crate::graph::columns::Delta;
+use crate::graph::columns::DeltaRef;
+use crate::graph::columns::Deltas;
+use crate::graph::columns::Mark;
+use crate::graph::columns::PART_BYTES;
+use crate::graph::upgrade;
+use crate::graph::upgrade::UpgradeBudget;
 use crate::storage::Peek;
 use crate::storage::ReadTransaction;
 use crate::storage::Table;
 
-use super::super::GraphError;
-use super::super::GraphTx;
-use super::super::columns;
-use super::super::columns::CachedDeltas;
-use super::super::columns::ColumnKey;
-use super::super::columns::ColumnReader;
-use super::super::columns::Delta;
-use super::super::columns::DeltaRef;
-use super::super::columns::Deltas;
-use super::super::columns::Mark;
-use super::super::columns::PART_BYTES;
-use super::super::upgrade;
-use super::super::upgrade::UpgradeBudget;
 use super::Folding;
 use super::fold::holds_alone;
 
@@ -136,7 +136,7 @@ impl<T: ReadTransaction> GraphTx<T> {
             .get_with(Table::NodeColumns, &key, |bytes| Delta::load(&key, bytes))
     }
 
-    pub(crate) fn committed_groups(&self) -> Option<(u64, &super::super::SharedGroupStates)> {
+    pub(crate) fn committed_groups(&self) -> Option<(u64, &crate::graph::SharedGroupStates)> {
         if !T::SEES_ONLY_COMMITTED {
             return None;
         }

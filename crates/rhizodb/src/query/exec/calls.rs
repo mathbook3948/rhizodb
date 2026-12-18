@@ -2,23 +2,23 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::procedure::Procedure;
 use crate::procedure::ValueType;
+use crate::query::datum::Datum;
+use crate::query::datum::Paced;
+use crate::query::datum::dismantle;
+use crate::query::datum::from_parameter_until;
+use crate::query::eval::Env;
+use crate::query::eval::Row;
+use crate::query::eval::set;
+use crate::query::plan::CallClause;
+use crate::query::plan::CallSubquery;
+use crate::query::plan::Callee;
+use crate::query::plan::ReadClause;
+use crate::query::rows::Rows;
+use crate::query::shape::Shape;
+use crate::query::shape::admits;
+use crate::query::shape::procedure_parameter;
 use crate::storage::ReadTransaction;
 
-use super::super::datum::Datum;
-use super::super::datum::Paced;
-use super::super::datum::dismantle;
-use super::super::datum::from_parameter_until;
-use super::super::eval::Env;
-use super::super::eval::Row;
-use super::super::eval::set;
-use super::super::plan::CallClause;
-use super::super::plan::CallSubquery;
-use super::super::plan::Callee;
-use super::super::plan::ReadClause;
-use super::super::rows::Rows;
-use super::super::shape::Shape;
-use super::super::shape::admits;
-use super::super::shape::procedure_parameter;
 use super::branch_rows;
 use super::extend_row;
 use super::table_rows;
@@ -30,7 +30,7 @@ pub(crate) struct CallRows<'s> {
     pub(crate) whole: bool,
     /// The row the call extends, until the call gives no more rows.
     pub(crate) row: Option<Row>,
-    results: super::super::rows::Taken,
+    results: crate::query::rows::Taken,
 }
 
 impl CallRows<'_> {

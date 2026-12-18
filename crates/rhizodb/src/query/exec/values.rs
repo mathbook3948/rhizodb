@@ -2,17 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use crate::error::Error;
+use crate::query::datum::Datum;
+use crate::query::datum::PathIds;
+use crate::query::datum::owned;
+use crate::query::eval::Env;
+use crate::query::string::Counted;
+use crate::query::string::StringValue;
+use crate::query::update::Graveyard;
 use crate::result;
 use crate::result::Value;
 use crate::storage::ReadTransaction;
-
-use super::super::datum::Datum;
-use super::super::datum::PathIds;
-use super::super::datum::owned;
-use super::super::eval::Env;
-use super::super::string::Counted;
-use super::super::string::StringValue;
-use super::super::update::Graveyard;
 
 impl<'e, T: ReadTransaction> Env<'e, T> {
     /// Turns a runtime value into a public value, reading graph elements as they are now and

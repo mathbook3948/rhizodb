@@ -1,23 +1,23 @@
 use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::SortDirection;
+use crate::query::budget::row_bytes;
+use crate::query::budget::rows_bytes;
+use crate::query::datum::Datum;
+use crate::query::datum::Holder;
+use crate::query::datum::heap_bytes;
+use crate::query::eval::Check;
+use crate::query::eval::Env;
+use crate::query::eval::Row;
+use crate::query::eval::set;
+use crate::query::keys::KeySet;
+use crate::query::packed::Packed;
+use crate::query::plan::Expr;
+use crate::query::plan::Items;
+use crate::query::plan::Projection;
+use crate::query::rows::Rows;
 use crate::storage::ReadTransaction;
 
-use super::super::budget::row_bytes;
-use super::super::budget::rows_bytes;
-use super::super::datum::Datum;
-use super::super::datum::Holder;
-use super::super::datum::heap_bytes;
-use super::super::eval::Check;
-use super::super::eval::Env;
-use super::super::eval::Row;
-use super::super::eval::set;
-use super::super::keys::KeySet;
-use super::super::packed::Packed;
-use super::super::plan::Expr;
-use super::super::plan::Items;
-use super::super::plan::Projection;
-use super::super::rows::Rows;
 use super::rank;
 
 impl<'e, T: ReadTransaction> Env<'e, T> {
