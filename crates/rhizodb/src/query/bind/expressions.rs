@@ -1199,7 +1199,7 @@ impl Binder<'_> {
                 } else {
                     SubqueryKind::Exists
                 };
-                let (clauses, _) = self.subquery_clauses(query, scope, mode)?;
+                let (clauses, _) = self.subquery_clauses(query, true, scope, mode)?;
                 Ok(Expr::Subquery(kind, clauses))
             }
         }
@@ -1212,7 +1212,7 @@ impl Binder<'_> {
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<Expr, Error> {
-        let (clauses, output) = self.subquery_clauses(query, scope, mode)?;
+        let (clauses, output) = self.subquery_clauses(query, false, scope, mode)?;
         match (output.as_slice(), value) {
             ([slot], false) => Ok(Expr::Subquery(SubqueryKind::Collect(*slot), clauses)),
             ([slot], true) => Ok(Expr::Subquery(SubqueryKind::Value(*slot), clauses)),
@@ -1230,11 +1230,12 @@ impl Binder<'_> {
     fn subquery_clauses(
         &mut self,
         query: &ast::Query,
+        rows_only: bool,
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<(Vec<ReadClause>, Vec<Slot>), Error> {
         let ast::Query::Single(query) = query else {
-            return self.combined_subquery(query, scope, mode);
+            return self.combined_subquery(query, rows_only, scope, mode);
         };
         let mut free = Vec::new();
         collect_clauses_free(&query.clauses, &mut Vec::new(), &mut free);
@@ -1261,6 +1262,7 @@ impl Binder<'_> {
     fn combined_subquery(
         &mut self,
         query: &ast::Query,
+        rows_only: bool,
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<(Vec<ReadClause>, Vec<Slot>), Error> {
@@ -1272,11 +1274,11 @@ impl Binder<'_> {
             .root(|binder| binder.query_parts(query, Some(&IMPORT_ALL), &scope, Body::Expression));
         self.updates_allowed = updates_allowed;
         let mut bound = bound?;
-        if bound.columns.is_empty() {
+        if rows_only && bound.columns.is_empty() {
             if bound.combine != ast::UnionKind::All {
                 return Err(error(
                     ErrorKind::InvalidClauseComposition,
-                    "each part of a UNION in a subquery must end with RETURN, unless it is UNION ALL",
+                    "each part of a subquery combined by anything but UNION ALL must end with RETURN",
                 ));
             }
             let unit = self.slot();

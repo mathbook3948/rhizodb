@@ -130,3 +130,19 @@ fn collect_gathers_every_part() {
         [[rhizodb::Value::List(vec![string("Andy")])]]
     );
 }
+
+#[test]
+fn collect_and_value_still_need_a_return() {
+    let db = pets();
+    for query in [
+        "MATCH (p:Person {name: 'Peter'}) RETURN COLLECT { MATCH (p)-[:HAS_DOG]->() \
+         UNION ALL MATCH (p)-[:HAS_CAT]->() } AS x",
+        "MATCH (p:Person {name: 'Andy'}) RETURN VALUE { WHEN true THEN MATCH (p)-[:HAS_DOG]->() } AS x",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidClauseComposition,
+            "{query}"
+        );
+    }
+}

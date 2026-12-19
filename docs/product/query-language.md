@@ -21,6 +21,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - A query inside `EXISTS` may end without `RETURN`.
 - The query inside `EXISTS`, `COUNT`, `COLLECT`, or `VALUE` may combine parts with `UNION`, `EXCEPT`, `INTERSECT`, or `OTHERWISE`, or choose one with `WHEN`, and gives the rows the combined query gives.
 - Inside `EXISTS` or `COUNT`, parts combined by `UNION ALL` and branches of `WHEN` may end without `RETURN` when none of them returns, and parts combined any other way end with `RETURN`.
+- A combined or conditional query inside a subquery gives all its rows for an outer row before the subquery reads them, as a `CALL` does, so `EXISTS` over it does not stop at the first row.
 - A query inside `EXISTS` cannot update the graph.
 - A query inside `EXISTS` keeps the variables it binds to itself.
 - A variable that a projection hides from the expressions next to it is hidden inside both forms of `EXISTS` there.
