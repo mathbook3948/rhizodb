@@ -98,7 +98,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - `IN TRANSACTIONS` cannot follow an updating clause that is outside such a call.
 - `IN [n] CONCURRENT TRANSACTIONS` runs its transactions one after another, in the order of their rows, since a database commits one write transaction at a time, and gives what `IN TRANSACTIONS` gives.
 - The `n` of `CONCURRENT` is an integer, evaluated once before the first batch, that reads no variable of the query, and a zero or negative one, which Neo4j reads against the processors it has, is accepted too.
-- `ON ERROR RETRY [FOR] [s SECONDS] [THEN CONTINUE | BREAK | FAIL]` retries a batch of `IN TRANSACTIONS` that fails with `TransactionAborted`, `Io`, `Storage`, or `WriterBusy`, with a delay that doubles from 10 milliseconds up to one second, and then handles the failure as its `THEN` option says, `FAIL` when it is left out.
+- `ON ERROR RETRY [FOR] [s SECONDS] [THEN CONTINUE | BREAK | FAIL]` retries a batch of `IN TRANSACTIONS` that fails with `TransactionAborted`, `Io`, or `WriterBusy`, with a delay that doubles between retries, and then handles the failure as its `THEN` option says, `FAIL` when it is left out.
+- `ON ERROR RETRY` does not retry a `Storage` failure, since a database refuses writes after one until it is opened again.
 - The retry time of `ON ERROR RETRY` starts at the first failure, is 30 seconds when `s` is left out, and allows at least one retry even when it is zero.
 - The `s` of `ON ERROR RETRY` is a number of seconds, zero or more, evaluated once before the first batch, that reads no variable of the query.
 - A failure of any other kind under `ON ERROR RETRY` is not retried and is handled as its `THEN` option says at once.

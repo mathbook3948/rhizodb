@@ -33,6 +33,34 @@ fn a_transient_failure_is_retried_until_the_work_succeeds() {
 }
 
 #[test]
+fn a_time_past_any_instant_retries_without_a_deadline() {
+    let runs = retried(
+        super::retry_time(crate::query::datum::Datum::Float(1e300)).unwrap(),
+        &Stop::default(),
+        &mut Graveyard::default(),
+        failing(ErrorKind::WriterBusy, 2),
+    )
+    .unwrap();
+    assert_eq!(runs, 3);
+}
+
+#[test]
+fn a_storage_failure_is_not_retried() {
+    let mut runs = 0;
+    let error = retried(
+        Duration::from_secs(5),
+        &Stop::default(),
+        &mut Graveyard::default(),
+        |_| -> Result<(), Error> {
+            runs += 1;
+            Err(Error::new(ErrorKind::Storage, "a failure the test put in"))
+        },
+    )
+    .unwrap_err();
+    assert_eq!((error.kind(), runs), (ErrorKind::Storage, 1));
+}
+
+#[test]
 fn another_failure_is_not_retried() {
     let mut runs = 0;
     let error = retried(
@@ -61,11 +89,14 @@ fn a_zero_time_still_retries_once() {
         &mut Graveyard::default(),
         |_| -> Result<(), Error> {
             runs += 1;
-            Err(Error::new(ErrorKind::Io, "a failure the test put in"))
+            Err(Error::new(
+                ErrorKind::TransactionAborted,
+                "a failure the test put in",
+            ))
         },
     )
     .unwrap_err();
-    assert_eq!((error.kind(), runs), (ErrorKind::Io, 2));
+    assert_eq!((error.kind(), runs), (ErrorKind::TransactionAborted, 2));
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 

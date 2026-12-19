@@ -179,12 +179,14 @@ fn retried<R>(
             Err(error) => error,
         };
         let now = Instant::now();
-        let deadline = *deadline.get_or_insert(now + time);
-        if !transient(&error) || (now > deadline && delay > FIRST_RETRY_DELAY) {
+        let deadline = *deadline.get_or_insert_with(|| now.checked_add(time));
+        let retried = delay > FIRST_RETRY_DELAY;
+        if !transient(&error) || (retried && deadline.is_some_and(|deadline| now > deadline)) {
             return Err(error);
         }
         deleted.forget();
-        let wake = (now + delay).min(deadline.max(now));
+        let wake = now.checked_add(delay).unwrap_or(now);
+        let wake = deadline.map_or(wake, |deadline| wake.min(deadline.max(now)));
         while Instant::now() < wake {
             stop.check()?;
             std::thread::sleep(
@@ -200,7 +202,7 @@ fn retried<R>(
 fn transient(error: &Error) -> bool {
     matches!(
         error.kind(),
-        ErrorKind::TransactionAborted | ErrorKind::Io | ErrorKind::Storage | ErrorKind::WriterBusy
+        ErrorKind::TransactionAborted | ErrorKind::Io | ErrorKind::WriterBusy
     )
 }
 
@@ -218,12 +220,13 @@ fn retry_time(seconds: Datum) -> Result<Duration, Error> {
             ));
         }
     };
-    Duration::try_from_secs_f64(seconds).map_err(|_| {
-        Error::new(
+    if seconds.is_nan() || seconds < 0.0 {
+        return Err(Error::new(
             ErrorKind::InvalidArgumentValue,
             "the seconds of ON ERROR RETRY must be zero or more",
-        )
-    })
+        ));
+    }
+    Ok(Duration::try_from_secs_f64(seconds).unwrap_or(Duration::MAX))
 }
 
 fn batched(clause: &Clause) -> bool {
