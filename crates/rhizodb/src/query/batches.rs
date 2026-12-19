@@ -11,6 +11,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
@@ -36,6 +38,7 @@ use super::plan::UpdateClause;
 use super::reap;
 use super::regex::Patterns;
 use super::rows::Rows;
+use super::stop::Stop;
 use super::string::Ledger;
 use super::update::Graveyard;
 
@@ -82,7 +85,7 @@ pub(crate) fn run<S: Storage>(
         let Some(batch) = &call.batch else {
             return Ok(QueryResult::new(program.columns.clone(), Vec::new()));
         };
-        let (input, size) = committed(graph, |tx| {
+        let (input, size, retry) = committed(graph, |tx| {
             let input = run_of.rows(tx, &mut deleted, |writer| writer.run(before, rows))?;
             let size = constant(&run_of, &*tx, &deleted, |env, row| {
                 match env.count(&batch.rows, row, "the rows of a transaction")? {
@@ -107,7 +110,13 @@ pub(crate) fn run<S: Storage>(
                     }
                 })?;
             }
-            Ok((input, size))
+            let retry = match &batch.retry {
+                Some(seconds) => Some(constant(&run_of, &*tx, &deleted, |env, row| {
+                    retry_time(env.eval(seconds, row)?)
+                })?),
+                None => None,
+            };
+            Ok((input, size, retry))
         })?;
         deleted.settle();
         let mut output = Rows::new();
@@ -124,9 +133,16 @@ pub(crate) fn run<S: Storage>(
                 break;
             }
             let kept = (batch.on_error != OnError::Fail).then(|| rows.clone());
-            let ran = committed(graph, |tx| {
-                run_of.rows(tx, &mut deleted, |writer| writer.apply(clause, rows))
-            });
+            let ran = match retry {
+                None => committed(graph, |tx| {
+                    run_of.rows(tx, &mut deleted, |writer| writer.apply(clause, rows))
+                }),
+                Some(time) => retried(time, &now.stop, &mut deleted, |deleted| {
+                    committed(graph, |tx| {
+                        run_of.rows(tx, deleted, |writer| writer.apply(clause, rows.clone()))
+                    })
+                }),
+            };
             match (ran, kept) {
                 (Ok(rows), _) => {
                     deleted.settle();
@@ -143,6 +159,71 @@ pub(crate) fn run<S: Storage>(
         rows = output;
         clauses = after;
     }
+}
+
+const FIRST_RETRY_DELAY: Duration = Duration::from_millis(10);
+const LONGEST_RETRY_DELAY: Duration = Duration::from_secs(1);
+const RETRY_STOP_CHECK: Duration = Duration::from_millis(50);
+
+fn retried<R>(
+    time: Duration,
+    stop: &Stop,
+    deleted: &mut Graveyard,
+    mut run: impl FnMut(&mut Graveyard) -> Result<R, Error>,
+) -> Result<R, Error> {
+    let mut deadline = None;
+    let mut delay = FIRST_RETRY_DELAY;
+    loop {
+        let error = match run(deleted) {
+            Ok(done) => return Ok(done),
+            Err(error) => error,
+        };
+        let now = Instant::now();
+        let deadline = *deadline.get_or_insert(now + time);
+        if !transient(&error) || (now > deadline && delay > FIRST_RETRY_DELAY) {
+            return Err(error);
+        }
+        deleted.forget();
+        let wake = (now + delay).min(deadline.max(now));
+        while Instant::now() < wake {
+            stop.check()?;
+            std::thread::sleep(
+                wake.saturating_duration_since(Instant::now())
+                    .min(RETRY_STOP_CHECK),
+            );
+        }
+        stop.check()?;
+        delay = (delay * 2).min(LONGEST_RETRY_DELAY);
+    }
+}
+
+fn transient(error: &Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::TransactionAborted | ErrorKind::Io | ErrorKind::Storage | ErrorKind::WriterBusy
+    )
+}
+
+fn retry_time(seconds: Datum) -> Result<Duration, Error> {
+    let seconds = match seconds {
+        Datum::Integer(seconds) => seconds as f64,
+        Datum::Float(seconds) => seconds,
+        other => {
+            return Err(Error::new(
+                ErrorKind::InvalidArgumentType,
+                format!(
+                    "the seconds of ON ERROR RETRY must be a number, not {}",
+                    other.type_phrase()
+                ),
+            ));
+        }
+    };
+    Duration::try_from_secs_f64(seconds).map_err(|_| {
+        Error::new(
+            ErrorKind::InvalidArgumentValue,
+            "the seconds of ON ERROR RETRY must be zero or more",
+        )
+    })
 }
 
 fn batched(clause: &Clause) -> bool {
@@ -224,3 +305,7 @@ fn caught(error: &Error) -> bool {
             | ErrorKind::Fenced
     )
 }
+
+#[cfg(test)]
+#[path = "batches.test.rs"]
+mod tests;
