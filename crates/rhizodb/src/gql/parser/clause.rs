@@ -405,6 +405,17 @@ impl Parser {
         } else {
             ProjectionItems::Items(self.comma_separated(Self::projection_item)?)
         };
+        let (order_by, skip, limit) = self.paging()?;
+        Ok(Projection {
+            distinct,
+            items,
+            order_by,
+            skip,
+            limit,
+        })
+    }
+
+    pub(super) fn paging(&mut self) -> ParseResult<(Vec<SortItem>, Option<Expr>, Option<Expr>)> {
         let order_by = if self.at_keyword("ORDER") {
             self.pos += 1;
             self.expect_keyword("BY")?;
@@ -422,13 +433,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(Projection {
-            distinct,
-            items,
-            order_by,
-            skip,
-            limit,
-        })
+        Ok((order_by, skip, limit))
     }
 
     fn projection_item(&mut self) -> ParseResult<ProjectionItem> {

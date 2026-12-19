@@ -29,7 +29,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - A listed index keeps its fields behind accessors, and its kind is a non-exhaustive enum whose variants are non-exhaustive, so a later kind or setting adds to the API instead of breaking it.
 - A keyword index lists its properties once each, in byte order.
 - Queries list the indexes their transaction sees with the built-in procedure `db.indexes()`, which yields `name`, `kind`, `label`, `relationshipType`, `properties`, `dimension`, and `metric`, with null for the target and settings an index does not have, and spells the metric as dumps do.
-- `SHOW INDEXES` and `SHOW CONSTRAINTS` are built-in procedures that no `CALL` can name, over the same list of indexes, so they see the same indexes as `db.indexes()`.
+- `SHOW INDEXES` and `SHOW CONSTRAINTS` are built-in procedures that no `CALL` can name, over the same list of indexes as `db.indexes()`.
 - Each index has an internal ID that keys its entries, so a dropped index's name can be reused at once.
 - Queries search an index over a label with the built-in procedures `db.index.keyword.queryNodes(index, query, limit)` and `db.index.vector.queryNodes(index, vector, limit)`.
 - Queries search an index over a relationship type with `db.index.keyword.queryRelationships` and `db.index.vector.queryRelationships`, which take the same arguments.

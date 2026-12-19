@@ -1,5 +1,4 @@
 use crate::gql::ast;
-use crate::query::show;
 
 use super::expressions::children_outside_bodies;
 use super::patterns::pattern_variables;
@@ -183,16 +182,9 @@ pub(super) fn collect_clauses_free<'a>(
             ast::Clause::Filter(condition) => collect_free(condition, bound, free),
             ast::Clause::Schema(_) => {}
             ast::Clause::Show(show) => {
-                let signature = show::signature_of(show.listing);
                 match &show.columns {
-                    ast::ShowColumns::Default => bound.extend(
-                        signature.outputs[..show::default_columns(show.listing)]
-                            .iter()
-                            .map(String::as_str),
-                    ),
-                    ast::ShowColumns::All => {
-                        bound.extend(signature.outputs.iter().map(String::as_str));
-                    }
+                    ast::ShowColumns::Default => bound.extend(show.listing.default_columns()),
+                    ast::ShowColumns::All => bound.extend(show.listing.columns()),
                     ast::ShowColumns::Items(items) => bound.extend(
                         items
                             .iter()

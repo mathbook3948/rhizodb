@@ -89,8 +89,6 @@ impl Parser {
             Query::Single(SingleQuery {
                 clauses: vec![Clause::Schema(Box::new(schema))],
             })
-        } else if self.at_show_command() {
-            self.show_query()?
         } else {
             self.next_query()?
         };
@@ -219,6 +217,12 @@ impl Parser {
             )
         };
         let mut clauses = Vec::new();
+        if self.at_show_command() {
+            let yielded = self.show_clauses(&mut clauses)?;
+            if !yielded {
+                return Ok(SingleQuery { clauses });
+            }
+        }
         let mut star = false;
         while clauses.is_empty() || self.at_clause_start() {
             if star {

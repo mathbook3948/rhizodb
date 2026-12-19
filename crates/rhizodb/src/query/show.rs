@@ -15,69 +15,33 @@ use crate::procedure::Signature;
 use super::datum::Datum;
 use super::rows::Rows;
 
-const INDEX_COLUMNS: [&str; 16] = [
-    "id",
-    "name",
-    "state",
-    "populationPercent",
-    "type",
-    "entityType",
-    "labelsOrTypes",
-    "properties",
-    "indexProvider",
-    "owningConstraint",
-    "lastRead",
-    "readCount",
-    "trackedSince",
-    "options",
-    "failureMessage",
-    "createStatement",
-];
-
-const DEFAULT_INDEX_COLUMNS: usize = 12;
-
-const CONSTRAINT_COLUMNS: [&str; 10] = [
-    "id",
-    "name",
-    "type",
-    "entityType",
-    "labelsOrTypes",
-    "properties",
-    "ownedIndex",
-    "propertyType",
-    "options",
-    "createStatement",
-];
-
-const DEFAULT_CONSTRAINT_COLUMNS: usize = 8;
-
 static SHOW_INDEXES: LazyLock<Signature> =
-    LazyLock::new(|| signature("SHOW INDEXES", &INDEX_COLUMNS));
+    LazyLock::new(|| signature(Listing::Indexes(IndexListing::All)));
 
 static SHOW_CONSTRAINTS: LazyLock<Signature> =
-    LazyLock::new(|| signature("SHOW CONSTRAINTS", &CONSTRAINT_COLUMNS));
+    LazyLock::new(|| signature(Listing::Constraints(ConstraintListing::All)));
 
-fn signature(name: &str, columns: &[&str]) -> Signature {
+fn signature(listing: Listing) -> Signature {
+    let name = match listing {
+        Listing::Indexes(_) => "SHOW INDEXES",
+        Listing::Constraints(_) => "SHOW CONSTRAINTS",
+    };
     Signature {
         name: name.to_owned(),
         parameters: Vec::new(),
-        outputs: columns.iter().map(|&column| column.to_owned()).collect(),
+        outputs: listing
+            .columns()
+            .iter()
+            .map(|&column| column.to_owned())
+            .collect(),
     }
 }
 
-/// Every column of `listing`, its default columns first.
+/// The procedure of `listing`, whose outputs are its columns.
 pub(crate) fn signature_of(listing: Listing) -> &'static Signature {
     match listing {
         Listing::Indexes(_) => &SHOW_INDEXES,
         Listing::Constraints(_) => &SHOW_CONSTRAINTS,
-    }
-}
-
-/// How many of the columns of `listing` a `SHOW` without `YIELD` gives.
-pub(crate) fn default_columns(listing: Listing) -> usize {
-    match listing {
-        Listing::Indexes(_) => DEFAULT_INDEX_COLUMNS,
-        Listing::Constraints(_) => DEFAULT_CONSTRAINT_COLUMNS,
     }
 }
 

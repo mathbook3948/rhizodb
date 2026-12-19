@@ -995,7 +995,11 @@ impl Binder<'_> {
             None if standalone => (all_outputs(), None),
             None => (Vec::new(), None),
         };
-        let (yields, columns, filter) = self.yields(
+        let Yields {
+            yields,
+            columns,
+            filter,
+        } = self.yields(
             &format!("procedure `{name}`"),
             signature,
             &items,
@@ -1020,7 +1024,7 @@ impl Binder<'_> {
         items: &[ast::YieldItem],
         filter: Option<&ast::Expr>,
         scope: &mut Scope,
-    ) -> Result<(Vec<(usize, Slot)>, Vec<String>, Option<Expr>), Error> {
+    ) -> Result<Yields, Error> {
         let mut yields = Vec::new();
         let mut columns: Vec<String> = Vec::new();
         for item in items {
@@ -1051,7 +1055,11 @@ impl Binder<'_> {
         let filter = filter
             .map(|filter| self.filter(filter, scope, &mut Mode::Plain))
             .transpose()?;
-        Ok((yields, columns, filter))
+        Ok(Yields {
+            yields,
+            columns,
+            filter,
+        })
     }
 
     #[inline(never)]
@@ -1064,23 +1072,12 @@ impl Binder<'_> {
         reads: &mut bool,
     ) -> Result<Clause, Error> {
         let signature = show::signature_of(show.listing);
-        let named = |outputs: &[String]| {
-            outputs
-                .iter()
-                .map(|output| ast::YieldItem {
-                    output: ast::Name::new(output.as_str()),
-                    alias: None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let items = match &show.columns {
-            ast::ShowColumns::Default => {
-                named(&signature.outputs[..show::default_columns(show.listing)])
-            }
-            ast::ShowColumns::All => named(&signature.outputs),
-            ast::ShowColumns::Items(items) => items.clone(),
-        };
-        let (yields, columns, filter) = self.yields(
+        let items = show.listing.shown(&show.columns);
+        let Yields {
+            yields,
+            columns,
+            filter,
+        } = self.yields(
             &format!("`{}`", signature.name),
             signature,
             &items,
@@ -1148,4 +1145,10 @@ impl Binder<'_> {
         let bound = self.match_patterns(&found.patterns, scope)?;
         self.matched(found.optional, bound, found.filter.as_ref(), scope)
     }
+}
+
+struct Yields {
+    yields: Vec<(usize, Slot)>,
+    columns: Vec<String>,
+    filter: Option<Expr>,
 }

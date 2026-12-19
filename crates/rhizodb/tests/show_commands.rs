@@ -286,11 +286,11 @@ fn misused_show_commands_are_refused() {
     for query in [
         "SHOW INDEXES RETURN name",
         "MATCH (n) SHOW INDEXES",
-        "RETURN 1 UNION SHOW INDEXES",
         "CALL { SHOW INDEXES YIELD name RETURN name } RETURN name",
         "SHOW NODE CONSTRAINTS",
         "SHOW ALL",
-        "SHOW INDEXES YIELD name UNION SHOW INDEXES YIELD name",
+        "SHOW INDEXES YIELD name NEXT SHOW INDEXES YIELD name",
+        "SHOW INDEXES YIELD name WHERE name = 'bios' ORDER BY name",
     ] {
         assert!(
             matches!(error_kind(&db, query), ErrorKind::Syntax(_)),
@@ -301,5 +301,53 @@ fn misused_show_commands_are_refused() {
     assert_eq!(
         error_kind(&db, "SHOW INDEXES YIELD name, type AS name"),
         ErrorKind::VariableAlreadyBound
+    );
+}
+
+#[test]
+fn order_by_skip_and_limit_after_yield_page_the_rows_before_where() {
+    let db = schema();
+    let rows = |query: &str| run(&db, query);
+    assert_eq!(
+        rows("SHOW INDEXES YIELD name, type ORDER BY name DESC SKIP 1 LIMIT 2"),
+        [
+            vec![string("link key"), string("RANGE")],
+            vec![string("faces"), string("VECTOR")],
+        ]
+    );
+    assert_eq!(
+        columns(&db, "SHOW INDEXES YIELD type AS kind, name ORDER BY name"),
+        ["kind", "name"]
+    );
+    assert_eq!(
+        rows("SHOW INDEXES YIELD name ORDER BY name LIMIT 3 WHERE name <> 'bios'"),
+        [vec![string("email")], vec![string("faces")]],
+        "WHERE filters the rows LIMIT kept"
+    );
+    assert_eq!(
+        rows("SHOW CONSTRAINTS YIELD * ORDER BY name DESC LIMIT 1 RETURN name, type"),
+        [vec![
+            string("link key"),
+            string("RELATIONSHIP_PROPERTY_UNIQUENESS")
+        ]]
+    );
+    assert_eq!(columns(&db, "SHOW CONSTRAINTS YIELD * LIMIT 1").len(), 10);
+}
+
+#[test]
+fn show_commands_join_other_queries_with_union() {
+    let db = schema();
+    assert_eq!(
+        run(
+            &db,
+            "SHOW FULLTEXT INDEXES YIELD name RETURN name, 'index' AS kind \
+             UNION ALL SHOW CONSTRAINTS YIELD name WHERE name = 'email' RETURN name, 'constraint' AS kind \
+             UNION ALL RETURN 'none' AS name, 'other' AS kind"
+        ),
+        [
+            vec![string("bios"), string("index")],
+            vec![string("email"), string("constraint")],
+            vec![string("none"), string("other")],
+        ]
     );
 }
