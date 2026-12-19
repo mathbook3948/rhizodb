@@ -93,6 +93,23 @@ fn the_batch_size_reads_parameters_but_no_variables() {
         ),
         ErrorKind::NonConstantExpression
     );
+    for (size, kept) in [
+        ("size([y IN [1, 2] WHERE y > 1]) + 1", 2),
+        ("reduce(a = 0, y IN [1, 2] | a + y)", 3),
+        ("[y IN [3] WHERE y > 1][0]", 3),
+    ] {
+        let db = support::db();
+        let query = format!(
+            "UNWIND [1, 1, 1, 0] AS x CALL (x) {{ CREATE (:Z {{v: 1 / x}}) }} \
+             IN TRANSACTIONS OF {size} ROWS"
+        );
+        assert_eq!(
+            error_kind(&db, &query),
+            ErrorKind::DivisionByZero,
+            "{query}"
+        );
+        assert_eq!(count(&db, "Z"), kept, "{query}");
+    }
     for (size, kind) in [
         ("0", ErrorKind::InvalidArgumentValue),
         ("-1", ErrorKind::NegativeIntegerArgument),
@@ -155,8 +172,12 @@ fn it_stands_only_in_the_outermost_query_before_any_other_update() {
 }
 
 #[test]
-fn the_options_it_does_not_offer_are_refused_by_name() {
+fn the_options_it_does_not_offer_are_refused_as_unsupported() {
     let db = db();
+    assert_eq!(
+        error_kind(&db, "CALL { CREATE (:N) } IN BATCHES"),
+        ErrorKind::Syntax(SyntaxErrorKind::UnexpectedToken)
+    );
     for query in [
         "CALL { CREATE (:N) } IN CONCURRENT TRANSACTIONS",
         "CALL { CREATE (:N) } IN 2 CONCURRENT TRANSACTIONS",
@@ -221,5 +242,84 @@ fn explain_describes_a_batched_call_without_running_it() {
             .is_some_and(|text| text.contains("in transactions"))),
         "{plan:?}"
     );
+    assert_eq!(count(&db, "N"), 0);
+}
+
+#[test]
+fn the_clauses_after_a_batched_call_see_its_commits() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND range(1, 5) AS i CALL (i) { CREATE (:N {v: i}) } IN TRANSACTIONS OF 2 ROWS \
+             WITH count(*) AS calls MATCH (n:N) RETURN calls, sum(n.v)"
+        ),
+        [[int(5), int(15)]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "CALL { RETURN 1 AS x } IN TRANSACTIONS MATCH (n:N) RETURN x, count(n)"
+        ),
+        [[int(1), int(5)]]
+    );
+}
+
+#[test]
+fn elements_a_batch_deleted_follow_the_rules_of_one_transaction() {
+    let plain = "MATCH (m:A)-[r:R]->(n) CALL (m, r) { DETACH DELETE m } RETURN type(r), r.w";
+    let batched = "MATCH (m:A)-[r:R]->(n) CALL (m, r) { DETACH DELETE m } \
+                   IN TRANSACTIONS OF 1 ROW RETURN type(r), r.w";
+    for query in [plain, batched] {
+        let db = db();
+        run(&db, "UNWIND range(1, 3) AS i CREATE (:A)-[:R {w: i}]->(:B)");
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::DeletedEntityAccess,
+            "{query}"
+        );
+        let db = support::db();
+        run(&db, "UNWIND range(1, 3) AS i CREATE (:A)-[:R {w: i}]->(:B)");
+        let query = query.replace(", r.w", "");
+        assert_eq!(
+            run(&db, &query),
+            [[string("R")], [string("R")], [string("R")]],
+            "{query}"
+        );
+    }
+    let db = db();
+    run(&db, "UNWIND range(1, 3) AS i CREATE (:N {v: i})");
+    assert_eq!(
+        error_kind(
+            &db,
+            "MATCH (n:N) WITH collect(n) AS ns UNWIND [0, 1] AS i \
+             CALL (ns, i) { WITH ns[0] AS first, i SET first.v = i DELETE first } \
+             IN TRANSACTIONS OF 1 ROW"
+        ),
+        ErrorKind::DeletedEntityAccess
+    );
+    assert_eq!(count(&db, "N"), 2);
+}
+
+#[test]
+fn explain_describes_a_batched_query_in_a_transaction() {
+    let db = db();
+    let query = "EXPLAIN UNWIND [1] AS i CALL (i) { CREATE (:N) } IN TRANSACTIONS";
+    assert!(
+        !db.begin_read()
+            .unwrap()
+            .execute(query, &Parameters::new())
+            .unwrap()
+            .rows()
+            .is_empty()
+    );
+    let mut tx = db.begin_write().unwrap();
+    assert!(
+        !tx.execute(query, &Parameters::new())
+            .unwrap()
+            .rows()
+            .is_empty()
+    );
+    tx.commit().unwrap();
     assert_eq!(count(&db, "N"), 0);
 }

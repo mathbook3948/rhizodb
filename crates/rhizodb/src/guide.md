@@ -123,7 +123,8 @@ shared::<rhizodb::Database>();
 
 Each `execute` call on a `Database` is its own transaction. A query without updating clauses
 reads a snapshot, and one with updating clauses commits when it succeeds and leaves no trace
-when it fails.
+when it fails. A query with `CALL { ... } IN TRANSACTIONS` instead commits each batch of the call
+in a transaction of its own, so a failure keeps the batches committed before it.
 
 [`Database::begin_read`] begins a [`ReadTransaction`], a snapshot that sees the graph as it was
 committed when it began, whatever commits after. Read transactions run alongside each other and

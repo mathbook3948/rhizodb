@@ -9,6 +9,7 @@ A host often needs several queries to read one state of the graph or to take eff
 ## Decisions
 
 - `Database::execute` runs each query in its own transaction, which commits when the query succeeds.
+- A query with `CALL { ... } IN TRANSACTIONS` is the exception, and commits each batch of that call and each stretch of clauses around it in a transaction of its own.
 - The host can also begin a read transaction or a write transaction and run several queries in it.
 - A read transaction sees the graph as it was committed when the transaction began, whatever commits after.
 - A write transaction sees its own writes, and other transactions see them only once it commits.

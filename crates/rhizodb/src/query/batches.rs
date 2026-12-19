@@ -66,18 +66,15 @@ pub(crate) fn run<S: Storage>(
             from.split_first()
         else {
             return committed(graph, |tx| {
-                let mut graveyard = Graveyard::default();
-                let rows = run_of.rows(tx, &mut graveyard, |writer| {
+                let rows = run_of.rows(tx, &mut deleted, |writer| {
                     exec::part_outputs(part, writer.run(before, rows)?, &now.stop)
                 })?;
-                bury(&mut deleted, graveyard);
                 run_of.results(&*tx, &deleted, rows)
             });
         };
         let (input, size) = committed(graph, |tx| {
-            let mut graveyard = Graveyard::default();
-            let input = run_of.rows(tx, &mut graveyard, |writer| writer.run(before, rows))?;
-            let size = batch_size(&run_of, &*tx, call)?;
+            let input = run_of.rows(tx, &mut deleted, |writer| writer.run(before, rows))?;
+            let size = batch_size(&run_of, &*tx, &deleted, call)?;
             Ok((input, size))
         })?;
         let mut output = Rows::new();
@@ -88,10 +85,7 @@ pub(crate) fn run<S: Storage>(
                 break;
             }
             let rows = committed(graph, |tx| {
-                let mut graveyard = Graveyard::default();
-                let rows = run_of.rows(tx, &mut graveyard, |writer| writer.apply(clause, batch))?;
-                bury(&mut deleted, graveyard);
-                Ok(rows)
+                run_of.rows(tx, &mut deleted, |writer| writer.apply(clause, batch))
             })?;
             output.extend(rows);
         }
@@ -121,38 +115,28 @@ fn committed<S: Storage, R>(
 fn batch_size<T: ReadTransaction>(
     run_of: &WriteRun<'_>,
     tx: &GraphTx<T>,
+    deleted: &Graveyard,
     call: &CallSubquery<Clause>,
 ) -> Result<usize, Error> {
     let Some(expr) = &call.batch else {
         return Ok(usize::MAX);
     };
-    let graveyard = Graveyard::default();
     let env = Env::new(
         tx,
         run_of.program.slot_count,
         run_of.parameters,
         run_of.now,
-        &graveyard,
+        deleted,
         run_of.patterns,
         &run_of.program.tokens,
         run_of.limits,
     );
-    match env.count(expr, &Vec::new(), "the rows of a transaction")? {
+    let row = vec![Datum::Null; run_of.program.slot_count];
+    match env.count(expr, &row, "the rows of a transaction")? {
         0 => Err(Error::new(
             ErrorKind::InvalidArgumentValue,
             "the rows of a transaction must be at least 1",
         )),
         size => Ok(size),
     }
-}
-
-fn bury(deleted: &mut Graveyard, graveyard: Graveyard) {
-    let Graveyard {
-        deleted_nodes,
-        nodes,
-        relationships,
-    } = graveyard;
-    deleted.deleted_nodes.extend(deleted_nodes);
-    deleted.nodes.extend(nodes);
-    deleted.relationships.extend(relationships);
 }

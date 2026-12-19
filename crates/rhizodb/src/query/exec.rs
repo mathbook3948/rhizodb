@@ -217,9 +217,10 @@ impl WriteRun<'_> {
         .check_closed(&self.program.closed)
     }
 
-    /// Runs `body` with a writer over `tx`, adding what it deletes to `graveyard`, and then
-    /// checks what `tx` must hold to commit: no node it deleted keeps a relationship, and no
-    /// unique index holds a value twice.
+    /// Runs `body` with a writer over `tx`, adding what it deletes to `graveyard`, which may
+    /// hold what earlier transactions of the query deleted, and then checks what `tx` must hold
+    /// to commit: no node it deleted keeps a relationship, and no unique index holds a value
+    /// twice.
     #[inline(always)]
     pub(crate) fn rows<W: WriteTransaction>(
         &self,
@@ -244,9 +245,11 @@ impl WriteRun<'_> {
         };
         let rows = body(&mut writer)?;
         drop(writer);
+        let mut unchecked = std::mem::take(&mut graveyard.unchecked);
+        unchecked.sort_unstable();
         let left = stop::first_steps();
-        for node in self.now.stop.walk(&left, &graveyard.deleted_nodes) {
-            tx.ensure_detached(*node?)?;
+        for node in self.now.stop.walk(&left, unchecked) {
+            tx.ensure_detached(node?)?;
         }
         tx.check_unique()?;
         self.now.stop.check()?;

@@ -304,7 +304,7 @@ impl Parser {
         if !self.eat_keyword("IN") {
             return Ok(None);
         }
-        if self.at_keyword("CONCURRENT") || !self.at_keyword("TRANSACTIONS") {
+        if self.at_keyword("CONCURRENT") || self.keyword_at(1, "CONCURRENT") {
             return Err(self.unsupported());
         }
         self.expect_keyword("TRANSACTIONS")?;
