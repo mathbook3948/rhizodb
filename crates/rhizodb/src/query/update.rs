@@ -342,7 +342,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(Some((out, applied)))
     }
 
-    fn run(&mut self, clauses: &[Clause], mut rows: Rows) -> Result<Rows, Error> {
+    pub(crate) fn run(&mut self, clauses: &[Clause], mut rows: Rows) -> Result<Rows, Error> {
         let mut clauses = clauses;
         while !clauses.is_empty() {
             let (next, applied) = self.step(clauses, rows)?;

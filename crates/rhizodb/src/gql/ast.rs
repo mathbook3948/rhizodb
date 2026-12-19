@@ -105,6 +105,15 @@ pub(crate) struct CallSubquery {
     /// The variable scope clause, or `None` when the body imports with a leading `WITH`.
     pub imports: Option<Imports>,
     pub body: Query,
+    /// `IN TRANSACTIONS`, which runs the body in transactions of their own.
+    pub batches: Option<InTransactions>,
+}
+
+/// `IN TRANSACTIONS [OF rows ROWS] [ON ERROR FAIL]`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct InTransactions {
+    /// How many input rows each transaction takes, or `None` for the default.
+    pub rows: Option<Expr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -65,6 +65,8 @@ pub(crate) struct Program<C> {
     pub(crate) tokens: Tokens,
     /// Whether `EXPLAIN` asks to describe how the program runs instead of running it.
     pub(crate) explain: bool,
+    /// Whether a clause of its one part is a `CALL { ... } IN TRANSACTIONS`.
+    pub(crate) batched: bool,
 }
 
 /// What every value a slot holds is known to be, from the one binding that writes it. Every
@@ -123,6 +125,8 @@ pub(crate) struct CallSubquery<C> {
     pub(crate) combine: UnionKind,
     pub(crate) branches: Vec<Pipeline<C>>,
     pub(crate) outputs: Vec<Slot>,
+    /// For `IN TRANSACTIONS`, how many input rows each transaction takes, which reads no row.
+    pub(crate) batch: Option<Expr>,
 }
 
 #[derive(Clone, Debug)]

@@ -76,6 +76,12 @@ GQL is the reference language, but the only public conformance suite is the open
 - A query inside `EXISTS`, `COUNT`, or `COLLECT` cannot update the graph, even through a `CALL` inside it.
 - An element that a `CALL` query deletes is returned after the `CALL` as it was when deleted, under the rules for elements deleted earlier in the same query.
 - A `CALL` query may join single queries with `UNION` or `UNION ALL`, under the column rule of a top-level `UNION`.
+- `CALL { query } IN TRANSACTIONS [OF n ROWS]` runs its query over batches of n incoming rows, 1000 by default, and commits each batch in a transaction of its own, so a load or a delete too large for one transaction runs in parts.
+- Each batch of `IN TRANSACTIONS` sees the commits of the batches before it, and a failure leaves those commits in place and fails the query with the failure's own kind, as Neo4j's default `ON ERROR FAIL` does.
+- `IN TRANSACTIONS` runs only in a query that `Database::execute` runs on its own, and a read or write transaction refuses it with `ImplicitTransactionRequired`, since it would commit inside a transaction the caller holds.
+- `IN TRANSACTIONS` stands only among the clauses of the outermost query, outside `UNION`, `NEXT`, and every other subquery, and not after an updating clause outside such a call, so the clauses before it only read.
+- The batch size of `IN TRANSACTIONS` is a positive integer that reads no variable, such as a literal or a parameter.
+- `IN TRANSACTIONS` accepts `ON ERROR FAIL`, and refuses `CONCURRENT`, `ON ERROR CONTINUE`, `BREAK`, and `RETRY`, and `REPORT STATUS` as unsupported.
 - `FOREACH (x IN list | clauses)` means `CALL (*) { UNWIND list AS x clauses }`: its updating clauses run once for each item, in order and each seeing the writes before it, with every outer variable in scope, and the row goes on once whatever the list holds.
 - `FOREACH` holds one or more of `CREATE`, `INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `FOREACH`, and nothing it binds, its own variable included, is visible after it.
 - The list of `FOREACH` is a list or null, which runs nothing, and a value the query shows to be of another type fails before the query runs, while any other value runs the clauses once, as `UNWIND` and Neo4j do.

@@ -727,7 +727,7 @@ impl Binder<'_> {
         if matches!(mode, Mode::Constant) && scope.get(&name.0).is_none() {
             return Err(error(
                 ErrorKind::NonConstantExpression,
-                "SKIP and LIMIT cannot refer to variables",
+                "SKIP, LIMIT, and the rows of a transaction cannot refer to variables",
             ));
         }
         if scope.get(&name.0).is_none()

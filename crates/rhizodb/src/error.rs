@@ -165,6 +165,10 @@ pub enum ErrorKind {
     /// A query that updates the graph was prepared as a [`Statement`](crate::Statement), which
     /// only reads.
     UpdatingStatement,
+    /// A query with `CALL { ... } IN TRANSACTIONS`, which commits transactions of its own, ran in
+    /// a read or write transaction instead of on its own through
+    /// [`Database::execute`](crate::Database::execute).
+    ImplicitTransactionRequired,
     /// A write transaction was used after a query that failed in it rolled it back.
     TransactionAborted,
     /// A call that begins a write, or that runs upkeep such as [`Database::compact`], ran on a

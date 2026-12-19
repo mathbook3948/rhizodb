@@ -158,7 +158,14 @@ fn any_in_clause(clause: &Clause, found: &mut dyn FnMut(&Expr) -> bool) -> bool 
         }
         Clause::Filter(condition) => any_expr(condition, found),
         Clause::Let(bindings) => bindings.iter().any(|(_, value)| any_expr(value, found)),
-        Clause::CallSubquery(call) | Clause::Foreach(call) => any_in_query(&call.body, found),
+        Clause::CallSubquery(call) | Clause::Foreach(call) => {
+            any_in_query(&call.body, found)
+                || call
+                    .batches
+                    .iter()
+                    .filter_map(|batches| batches.rows.as_ref())
+                    .any(|rows| any_expr(rows, found))
+        }
         Clause::Schema(schema) => match &**schema {
             Schema::Create(create) => {
                 any_expr(&create.name, found)

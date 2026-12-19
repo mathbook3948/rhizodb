@@ -50,6 +50,8 @@ use super::query_updates;
 use super::returns;
 use super::union_parts;
 
+const DEFAULT_BATCH_ROWS: i64 = 1000;
+
 enum Searched {
     Node,
     Relationship,
@@ -94,6 +96,7 @@ impl Binder<'_> {
         let mut output = None;
         let mut result_reads_variables = false;
         let mut follows_update = false;
+        let mut wrote = false;
         let last = query.clauses.len().saturating_sub(1);
         for (index, clause) in query.clauses.iter().enumerate() {
             if output.is_some() {
@@ -117,6 +120,11 @@ impl Binder<'_> {
                 ));
             }
             let updates = clause_updates(clause);
+            if matches!(clause, ast::Clause::CallSubquery(call) if call.batches.is_some()) {
+                self.check_batches(body, wrote)?;
+            } else {
+                wrote |= updates;
+            }
             follows_update = updates
                 || (follows_update
                     && matches!(clause, ast::Clause::Filter(_) | ast::Clause::Let(_)));
@@ -177,13 +185,20 @@ impl Binder<'_> {
             ast::Clause::Call(call) => self.call_clause(call, scope, standalone, output, reads),
             ast::Clause::Filter(condition) => self.filter_clause(condition, scope),
             ast::Clause::Let(bindings) => self.let_clause(bindings, scope),
-            ast::Clause::CallSubquery(call) => self.bound_call(
-                call.optional,
-                call.imports.as_ref(),
-                &call.body,
-                scope,
-                None,
-            ),
+            ast::Clause::CallSubquery(call) => {
+                let batch = match &call.batches {
+                    Some(batches) => Some(self.batch_rows(batches)?),
+                    None => None,
+                };
+                self.bound_call(
+                    call.optional,
+                    call.imports.as_ref(),
+                    &call.body,
+                    scope,
+                    None,
+                    batch,
+                )
+            }
             ast::Clause::Foreach(call) => {
                 if let ast::Query::Single(body) = &call.body
                     && let Some(ast::Clause::Unwind(unwind)) = body.clauses.first()
@@ -195,6 +210,7 @@ impl Binder<'_> {
                     call.imports.as_ref(),
                     &call.body,
                     scope,
+                    None,
                     None,
                 )
             }
@@ -324,6 +340,7 @@ impl Binder<'_> {
                     output: outputs.clone(),
                 }],
                 outputs,
+                batch: None,
             },
         ))))
     }
@@ -569,8 +586,14 @@ impl Binder<'_> {
                 });
             }
             let mut columns = Vec::new();
-            let clause =
-                self.bound_call(false, imports, &block.query, &mut scope, Some(&mut columns))?;
+            let clause = self.bound_call(
+                false,
+                imports,
+                &block.query,
+                &mut scope,
+                Some(&mut columns),
+                None,
+            )?;
             let outputs = columns
                 .iter()
                 .filter_map(|name| scope.get(name).map(|variable| variable.slot))
@@ -598,6 +621,30 @@ impl Binder<'_> {
         })
     }
 
+    fn check_batches(&self, body: Body, wrote: bool) -> Result<(), Error> {
+        if body != Body::Query || !self.batches_allowed {
+            return Err(error(
+                ErrorKind::InvalidClauseComposition,
+                "CALL { ... } IN TRANSACTIONS must be a clause of the outermost query, outside \
+                 UNION and NEXT",
+            ));
+        }
+        if wrote {
+            return Err(error(
+                ErrorKind::InvalidClauseComposition,
+                "CALL { ... } IN TRANSACTIONS cannot follow an updating clause outside one",
+            ));
+        }
+        Ok(())
+    }
+
+    fn batch_rows(&mut self, batches: &ast::InTransactions) -> Result<Expr, Error> {
+        match &batches.rows {
+            Some(rows) => self.expr(rows, &Scope::default(), &mut Mode::Constant),
+            None => Ok(Expr::Constant(Datum::Integer(DEFAULT_BATCH_ROWS))),
+        }
+    }
+
     fn bound_call(
         &mut self,
         optional: bool,
@@ -605,6 +652,7 @@ impl Binder<'_> {
         body: &ast::Query,
         scope: &mut Scope,
         next: Option<&mut Vec<String>>,
+        batch: Option<Expr>,
     ) -> Result<Clause, Error> {
         let updating = query_updates(body);
         if !updating && !returns(body) {
@@ -614,7 +662,7 @@ impl Binder<'_> {
             ));
         }
         let bound = self.query_parts(body, imports, scope, Body::Call)?;
-        self.call_outputs(optional, updating, bound, scope, next)
+        self.call_outputs(optional, updating, bound, scope, next, batch)
     }
 
     #[inline(never)]
@@ -625,6 +673,7 @@ impl Binder<'_> {
         bound: BoundQuery,
         scope: &mut Scope,
         next: Option<&mut Vec<String>>,
+        batch: Option<Expr>,
     ) -> Result<Clause, Error> {
         let BoundQuery {
             parts: mut branches,
@@ -648,7 +697,7 @@ impl Binder<'_> {
             scope.insert(name, slot, Kind::Unknown);
             outputs.push(slot);
         }
-        if updating {
+        if updating || batch.is_some() {
             for clause in branches.iter_mut().flat_map(|branch| &mut branch.clauses) {
                 if let Clause::Update(UpdateClause::Delete { retain, .. }) = clause {
                     *retain = true;
@@ -660,6 +709,7 @@ impl Binder<'_> {
                 combine,
                 branches,
                 outputs,
+                batch,
             };
             if let Some(next) = next {
                 *next = columns;
@@ -686,6 +736,7 @@ impl Binder<'_> {
             combine,
             branches,
             outputs,
+            batch: None,
         };
         if let Some(next) = next {
             *next = columns;

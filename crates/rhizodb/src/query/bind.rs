@@ -52,6 +52,7 @@ pub(crate) fn bind(
         type_error: None,
         calls_host: false,
         updates_allowed: true,
+        batches_allowed: matches!(query, ast::Query::Single(_)),
         bindings: Bindings::default(),
     };
     let BoundQuery {
@@ -87,6 +88,9 @@ pub(crate) fn bind(
             .iter()
             .any(|clause| matches!(clause, Clause::Update(_)))
     });
+    let batched = parts.iter().flat_map(|part| &part.clauses).any(|clause| {
+        matches!(clause, Clause::Update(UpdateClause::CallSubquery(call)) if call.batch.is_some())
+    });
     if updating {
         return Ok(Plan::Updating(Arc::new(Program {
             parts,
@@ -99,6 +103,7 @@ pub(crate) fn bind(
             holds,
             tokens: Tokens::default(),
             explain,
+            batched,
         })));
     }
     let parts = parts
@@ -126,6 +131,7 @@ pub(crate) fn bind(
         holds,
         tokens: Tokens::default(),
         explain,
+        batched: false,
     })))
 }
 
@@ -143,7 +149,7 @@ fn clause_updates(clause: &ast::Clause) -> bool {
         | ast::Clause::Set(_)
         | ast::Clause::Remove(_)
         | ast::Clause::Delete(_) => true,
-        ast::Clause::CallSubquery(call) => query_updates(&call.body),
+        ast::Clause::CallSubquery(call) => call.batches.is_some() || query_updates(&call.body),
         ast::Clause::Foreach(_) | ast::Clause::Schema(_) => true,
         ast::Clause::Match(_)
         | ast::Clause::With(_)
@@ -345,6 +351,7 @@ struct Binder<'a> {
     type_error: Option<Error>,
     calls_host: bool,
     updates_allowed: bool,
+    batches_allowed: bool,
     /// What the clauses of each subquery expression bind, which no clause of the query holds.
     pub(crate) bindings: Bindings,
 }

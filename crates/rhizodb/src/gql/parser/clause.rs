@@ -6,6 +6,7 @@ use crate::gql::ast::Clause;
 use crate::gql::ast::Delete;
 use crate::gql::ast::Expr;
 use crate::gql::ast::Imports;
+use crate::gql::ast::InTransactions;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::Match;
 use crate::gql::ast::Merge;
@@ -123,6 +124,7 @@ impl Parser {
             optional: false,
             imports: Some(Imports::All),
             body: Query::Single(SingleQuery { clauses }),
+            batches: None,
         })))
     }
 
@@ -289,11 +291,44 @@ impl Parser {
         self.expect_punct(Punct::LBrace)?;
         let body = self.nested(Self::next_query)?;
         self.expect_punct(Punct::RBrace)?;
+        let batches = self.in_transactions()?;
         Ok(Clause::CallSubquery(Box::new(CallSubquery {
             optional,
             imports,
             body,
+            batches,
         })))
+    }
+
+    fn in_transactions(&mut self) -> ParseResult<Option<InTransactions>> {
+        if !self.eat_keyword("IN") {
+            return Ok(None);
+        }
+        if self.at_keyword("CONCURRENT") || !self.at_keyword("TRANSACTIONS") {
+            return Err(self.unsupported());
+        }
+        self.expect_keyword("TRANSACTIONS")?;
+        let mut rows = None;
+        let mut on_error = false;
+        loop {
+            if rows.is_none() && self.eat_keyword("OF") {
+                rows = Some(self.expression()?);
+                if !self.eat_keyword("ROWS") {
+                    self.expect_keyword("ROW")?;
+                }
+            } else if !on_error && self.at_keyword("ON") && self.keyword_at(1, "ERROR") {
+                self.expect_keyword("ON")?;
+                self.expect_keyword("ERROR")?;
+                if !self.eat_keyword("FAIL") {
+                    return Err(self.unsupported());
+                }
+                on_error = true;
+            } else if self.at_keyword("REPORT") {
+                return Err(self.unsupported());
+            } else {
+                return Ok(Some(InTransactions { rows }));
+            }
+        }
     }
 
     fn yield_item(&mut self) -> ParseResult<YieldItem> {
