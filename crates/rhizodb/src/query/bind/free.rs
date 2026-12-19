@@ -180,7 +180,7 @@ pub(super) fn collect_clauses_free<'a>(
                 bound.push(&unwind.variable.0);
             }
             ast::Clause::Filter(condition) => collect_free(condition, bound, free),
-            ast::Clause::Schema(_) => {}
+            ast::Clause::Schema(_) | ast::Clause::Finish => {}
             ast::Clause::Show(show) => {
                 match &show.columns {
                     ast::ShowColumns::Default => bound.extend(show.listing.default_columns()),

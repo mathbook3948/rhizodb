@@ -110,6 +110,21 @@ impl Binder<'_> {
                     "RETURN must be the last clause",
                 ));
             }
+            if let ast::Clause::Finish = clause {
+                if index != last {
+                    return Err(error(
+                        ErrorKind::InvalidClauseComposition,
+                        "FINISH must be the last clause",
+                    ));
+                }
+                if body == Body::Expression {
+                    return Err(error(
+                        ErrorKind::InvalidClauseComposition,
+                        "a subquery expression cannot end with FINISH",
+                    ));
+                }
+                continue;
+            }
             if follows_update
                 && matches!(
                     clause,
@@ -239,6 +254,7 @@ impl Binder<'_> {
             ast::Clause::Delete(delete) => self.delete_clause(delete, later, scope),
             ast::Clause::Schema(schema) => self.schema_clause(schema, scope),
             ast::Clause::Show(show) => self.show_clause(show, scope, standalone, output, reads),
+            ast::Clause::Finish => unreachable!("the query loop takes FINISH"),
         }
     }
 

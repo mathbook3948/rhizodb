@@ -747,3 +747,51 @@ fn an_aggregate_argument_the_query_text_decides_fails_before_any_row_is_read() {
         int(0)
     );
 }
+
+#[test]
+fn finish_runs_the_query_and_returns_nothing() {
+    let db = people();
+    for query in [
+        "FINISH",
+        "MATCH (p:Person) FINISH",
+        "MATCH (p:Person) WHERE p.age > 30 WITH p.name AS name FINISH",
+        "MATCH (p:Person) FINISH UNION ALL UNWIND [1] AS x FINISH",
+    ] {
+        assert_eq!(columns(&db, query), Vec::<String>::new(), "{query}");
+        assert_eq!(run(&db, query), Vec::<Vec<Value>>::new(), "{query}");
+    }
+    assert_eq!(
+        error_kind(&db, "UNWIND [1, 0] AS x WITH 1 / x AS y FINISH"),
+        ErrorKind::DivisionByZero,
+        "the clauses before FINISH still run"
+    );
+    run(&db, "MATCH (p:Person) CREATE (p)-[:SEEN]->(:Visit) FINISH");
+    run(
+        &db,
+        "UNWIND [1, 2] AS x CALL (x) { CREATE (:Visit {x: x}) FINISH } FINISH",
+    );
+    assert_eq!(single(&db, "MATCH (v:Visit) RETURN count(v)"), int(5));
+    assert_eq!(single(&db, "WITH 1 AS finish RETURN finish"), int(1));
+}
+
+#[test]
+fn finish_is_refused_where_it_does_not_end_a_query() {
+    let db = people();
+    for query in [
+        "FINISH RETURN 1",
+        "MATCH (p) FINISH MATCH (q) RETURN q",
+        "RETURN 1 FINISH",
+        "RETURN EXISTS { MATCH (p) FINISH }",
+        "MATCH (p) CALL (p) { WITH p WHERE p.age > 1 FINISH } RETURN p",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidClauseComposition,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        error_kind(&db, "RETURN 1 AS x UNION FINISH"),
+        ErrorKind::DifferentColumnsInUnion
+    );
+}
