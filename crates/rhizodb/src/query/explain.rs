@@ -710,10 +710,14 @@ fn subquery_details<C>(call: &CallSubquery<C>) -> String {
         details.push_str(", conditional");
     }
     if let Some(batch) = &call.batch {
+        details.push_str(match batch.concurrency {
+            Some(_) => ", in concurrent transactions",
+            None => ", in transactions",
+        });
         details.push_str(match batch.on_error {
-            OnError::Fail => ", in transactions",
-            OnError::Continue => ", in transactions, on error continue",
-            OnError::Break => ", in transactions, on error break",
+            OnError::Fail => "",
+            OnError::Continue => ", on error continue",
+            OnError::Break => ", on error break",
         });
         if batch.status.is_some() {
             details.push_str(", report status");

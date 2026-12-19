@@ -142,6 +142,9 @@ pub(crate) struct CallSubquery<C> {
 pub(crate) struct Batch {
     /// How many input rows each transaction takes, which reads no row.
     pub(crate) rows: Expr,
+    /// How many transactions `CONCURRENT` lets run at once, which reads no row; they run one
+    /// after another all the same.
+    pub(crate) concurrency: Option<Expr>,
     pub(crate) on_error: OnError,
     /// The slot that `REPORT STATUS AS` binds to the status of each row's transaction.
     pub(crate) status: Option<Slot>,

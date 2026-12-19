@@ -84,7 +84,22 @@ pub(crate) fn run<S: Storage>(
         };
         let (input, size) = committed(graph, |tx| {
             let input = run_of.rows(tx, &mut deleted, |writer| writer.run(before, rows))?;
-            let size = batch_size(&run_of, &*tx, &deleted, &batch.rows)?;
+            let size = batch_size(
+                &run_of,
+                &*tx,
+                &deleted,
+                &batch.rows,
+                "the rows of a transaction",
+            )?;
+            if let Some(concurrency) = &batch.concurrency {
+                batch_size(
+                    &run_of,
+                    &*tx,
+                    &deleted,
+                    concurrency,
+                    "the concurrent transactions",
+                )?;
+            }
             Ok((input, size))
         })?;
         deleted.settle();
@@ -146,6 +161,7 @@ fn batch_size<T: ReadTransaction>(
     tx: &GraphTx<T>,
     deleted: &Graveyard,
     expr: &Expr,
+    what: &str,
 ) -> Result<usize, Error> {
     let env = Env::new(
         tx,
@@ -158,10 +174,10 @@ fn batch_size<T: ReadTransaction>(
         run_of.limits,
     );
     let row = vec![Datum::Null; run_of.program.slot_count];
-    match env.count(expr, &row, "the rows of a transaction")? {
+    match env.count(expr, &row, what)? {
         0 => Err(Error::new(
             ErrorKind::InvalidArgumentValue,
-            "the rows of a transaction must be at least 1",
+            format!("{what} must be at least 1"),
         )),
         size => Ok(size),
     }
