@@ -31,6 +31,7 @@ use crate::query::temporals::TemporalFunction;
 
 use super::Binder;
 use super::Body;
+use super::IMPORT_ALL;
 use super::Kind;
 use super::Mode;
 use super::PatternUse;
@@ -38,6 +39,7 @@ use super::Scope;
 use super::current_clock;
 use super::error;
 use super::free::collect_clauses_free;
+use super::free::collect_query_free;
 use super::free::free_variables;
 use super::free::names_of;
 use super::is_simple_key;
@@ -1197,7 +1199,7 @@ impl Binder<'_> {
                 } else {
                     SubqueryKind::Exists
                 };
-                let (clauses, _) = self.subquery_clauses(query, scope, mode)?;
+                let (clauses, _) = self.subquery_clauses(query, true, scope, mode)?;
                 Ok(Expr::Subquery(kind, clauses))
             }
         }
@@ -1205,12 +1207,12 @@ impl Binder<'_> {
 
     fn collect(
         &mut self,
-        query: &ast::SingleQuery,
+        query: &ast::Query,
         value: bool,
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<Expr, Error> {
-        let (clauses, output) = self.subquery_clauses(query, scope, mode)?;
+        let (clauses, output) = self.subquery_clauses(query, false, scope, mode)?;
         match (output.as_slice(), value) {
             ([slot], false) => Ok(Expr::Subquery(SubqueryKind::Collect(*slot), clauses)),
             ([slot], true) => Ok(Expr::Subquery(SubqueryKind::Value(*slot), clauses)),
@@ -1227,10 +1229,14 @@ impl Binder<'_> {
 
     fn subquery_clauses(
         &mut self,
-        query: &ast::SingleQuery,
+        query: &ast::Query,
+        rows_only: bool,
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<(Vec<ReadClause>, Vec<Slot>), Error> {
+        let ast::Query::Single(query) = query else {
+            return self.combined_subquery(query, rows_only, scope, mode);
+        };
         let mut free = Vec::new();
         collect_clauses_free(&query.clauses, &mut Vec::new(), &mut free);
         let scope = self.pattern_scope(scope, free.into_iter(), mode)?;
@@ -1250,6 +1256,53 @@ impl Binder<'_> {
             self.bindings.read(clause);
         }
         Ok((clauses, pipeline.output))
+    }
+
+    #[inline(never)]
+    fn combined_subquery(
+        &mut self,
+        query: &ast::Query,
+        rows_only: bool,
+        scope: &Scope,
+        mode: &mut Mode<'_>,
+    ) -> Result<(Vec<ReadClause>, Vec<Slot>), Error> {
+        let mut free = Vec::new();
+        collect_query_free(query, &mut Vec::new(), &mut free);
+        let scope = self.pattern_scope(scope, free.into_iter(), mode)?;
+        let updates_allowed = std::mem::replace(&mut self.updates_allowed, false);
+        let bound = self
+            .root(|binder| binder.query_parts(query, Some(&IMPORT_ALL), &scope, Body::Expression));
+        self.updates_allowed = updates_allowed;
+        let mut bound = bound?;
+        if rows_only && bound.columns.is_empty() {
+            if bound.combine != ast::UnionKind::All {
+                return Err(error(
+                    ErrorKind::InvalidClauseComposition,
+                    "each part of a subquery combined by anything but UNION ALL must end with RETURN",
+                ));
+            }
+            let unit = self.slot();
+            for part in &mut bound.parts {
+                part.output = vec![unit];
+            }
+            bound.columns = vec![String::new()];
+        }
+        let columns = bound.columns.clone();
+        let mut called = Scope::default();
+        let Clause::Read(clause) =
+            self.call_outputs(false, false, bound, &mut called, None, None)?
+        else {
+            return Err(error(
+                ErrorKind::InvalidClauseComposition,
+                "a subquery cannot update the graph",
+            ));
+        };
+        let output = columns
+            .iter()
+            .filter_map(|name| called.get(name).map(|variable| variable.slot))
+            .collect();
+        self.bindings.read(&clause);
+        Ok((vec![clause], output))
     }
 
     fn reduce(

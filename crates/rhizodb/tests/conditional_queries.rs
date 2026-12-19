@@ -146,7 +146,7 @@ fn every_branch_returns_the_same_columns() {
 }
 
 #[test]
-fn it_stands_where_a_query_starts_and_not_in_next_or_expression_subqueries() {
+fn it_stands_where_a_query_starts_and_not_in_next_or_union() {
     let db = people();
     assert_eq!(
         error_kind(&db, "MATCH (n) WHEN true THEN RETURN 1 AS x"),
@@ -159,7 +159,6 @@ fn it_stands_where_a_query_starts_and_not_in_next_or_expression_subqueries() {
         "RETURN 2 AS x UNION WHEN true THEN RETURN 1 AS x",
         "UNWIND [1] AS i CALL (i) { WHEN i = 1 THEN RETURN 'a' AS t UNION RETURN 'b' AS t } \
          RETURN t",
-        "MATCH (p:P) WHERE EXISTS { WHEN p.age > 60 THEN RETURN 1 AS one } RETURN p",
     ] {
         assert_eq!(
             error_kind(&db, query),
