@@ -973,3 +973,42 @@ fn a_far_label_that_reads_the_row_is_tested_again_for_each_row() {
         );
     }
 }
+
+#[test]
+fn a_redone_run_holds_no_more_than_applying_its_clauses_in_turn() {
+    let queries = [
+        "CALL { UNWIND range(0, 9) AS i RETURN i AS r UNION ALL MATCH (a) RETURN a.k AS r } \
+         RETURN r.k AS z LIMIT 2",
+    ];
+    let grouped = "UNWIND range(0, 30) AS u MATCH (a) WHERE u = 1 / (a.k - 3) \
+                   RETURN u, count(*) AS c";
+    let apart = "UNWIND range(0, 30) AS u MATCH (a) WHERE u = 1 / (a.k - 3) \
+                 WITH * RETURN u, count(*) AS c";
+    for (nodes, budget) in [(5, 6000), (20, 11500), (40, 18500)] {
+        for budget in (budget - 4000..budget + 30000).step_by(200) {
+            let db = OpenOptions::new()
+                .max_query_bytes(budget)
+                .in_memory()
+                .unwrap();
+            db.execute(
+                &format!("UNWIND range(0, {}) AS i CREATE (n {{k: i}})", nodes - 1),
+                &none(),
+            )
+            .unwrap();
+            for query in queries {
+                let streamed = outcome(db.execute(query, &none()));
+                let turn = in_turn(|| outcome(db.execute(query, &none())));
+                assert!(
+                    streamed == turn || turn == Err(ErrorKind::QueryMemoryExceeded),
+                    "{nodes} nodes, {budget} bytes, {query}: {streamed:?} vs {turn:?}"
+                );
+            }
+            let folded = in_turn(|| outcome(db.execute(grouped, &none())));
+            let alone = in_turn(|| outcome(db.execute(apart, &none())));
+            assert!(
+                folded == alone || alone == Err(ErrorKind::QueryMemoryExceeded),
+                "{nodes} nodes, {budget} bytes: {folded:?} vs {alone:?}"
+            );
+        }
+    }
+}

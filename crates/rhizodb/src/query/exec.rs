@@ -701,7 +701,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             } => {
                 let groups = match self.match_groups(found, keys, aggregates, &rows) {
                     Err(error) if !stop::stopped(&error) && !Sure::new(self).matching(found) => {
-                        return Ok((self.in_turn(&clauses[..2], rows)?, 2));
+                        return Ok((self.apply_read(clause, rows)?, 1));
                     }
                     groups => groups?,
                 };
@@ -710,7 +710,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             }
             ReadRoute::ScanProject(plan) => Ok((self.scan_plain(*plan, &rows)?, 2)),
             ReadRoute::ScanMatch(plan) => Ok((self.scan_match(*plan, &rows)?, 1)),
-            ReadRoute::Stream(count) => Ok((self.stream_clauses(&clauses[..count], rows)?, count)),
+            ReadRoute::Stream(count) => self.stream_clauses(&clauses[..count], rows),
             ReadRoute::UnwindLookups {
                 expr,
                 slot,
@@ -739,7 +739,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         applied
     }
 
-    fn apply_read(&self, clause: &ReadClause, rows: Rows) -> Result<Rows, Error> {
+    pub(crate) fn apply_read(&self, clause: &ReadClause, rows: Rows) -> Result<Rows, Error> {
         match clause {
             ReadClause::Match(found) => self.match_clause(found, rows),
             ReadClause::Unwind { expr, slot } => self.unwind_rows(expr, *slot, rows),
