@@ -291,6 +291,9 @@ fn misused_show_commands_are_refused() {
         "SHOW ALL",
         "SHOW INDEXES YIELD name NEXT SHOW INDEXES YIELD name",
         "SHOW INDEXES YIELD name WHERE name = 'bios' ORDER BY name",
+        "SHOW FUNCTIONS EXECUTABLE BY",
+        "SHOW BUILT FUNCTIONS",
+        "SHOW USER FUNCTIONS",
     ] {
         assert!(
             matches!(error_kind(&db, query), ErrorKind::Syntax(_)),
@@ -349,5 +352,179 @@ fn show_commands_join_other_queries_with_union() {
             vec![string("email"), string("constraint")],
             vec![string("none"), string("other")],
         ]
+    );
+}
+
+#[test]
+fn show_functions_lists_each_function_with_its_signature() {
+    let db = db();
+    assert_eq!(
+        columns(&db, "SHOW FUNCTIONS"),
+        ["name", "category", "description"]
+    );
+    assert_eq!(columns(&db, "SHOW FUNCTIONS YIELD *").len(), 12);
+    assert_eq!(
+        run(
+            &db,
+            "SHOW FUNCTIONS YIELD name, signature, isBuiltIn, aggregating, returnDescription \
+             WHERE name IN ['toLower', 'count'] RETURN *"
+        ),
+        [
+            vec![
+                Value::Boolean(true),
+                Value::Boolean(true),
+                string("count"),
+                string("INTEGER"),
+                string("count(input :: ANY) :: INTEGER"),
+            ],
+            vec![
+                Value::Boolean(false),
+                Value::Boolean(true),
+                string("toLower"),
+                string("STRING"),
+                string("toLower(input :: STRING) :: STRING"),
+            ],
+        ]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "SHOW FUNCTIONS YIELD name, argumentDescription WHERE name = 'date' \
+             RETURN argumentDescription"
+        ),
+        [vec![list([map(&[
+            ("default", string("DEFAULT_TEMPORAL_ARGUMENT")),
+            (
+                "description",
+                string("input = DEFAULT_TEMPORAL_ARGUMENT :: ANY")
+            ),
+            ("isDeprecated", Value::Boolean(false)),
+            ("name", string("input")),
+            ("type", string("ANY")),
+        ])])]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "SHOW BUILT IN FUNCTIONS YIELD name WHERE name STARTS WITH 'round' RETURN count(*) AS n"
+        ),
+        [vec![int(3)]],
+        "one row for each signature"
+    );
+    assert!(run(&db, "SHOW USER DEFINED FUNCTIONS").is_empty());
+    assert_eq!(
+        run(
+            &db,
+            "SHOW ALL FUNCTIONS EXECUTABLE BY CURRENT USER YIELD name RETURN count(*) AS n"
+        ),
+        run(&db, "SHOW FUNCTIONS YIELD name RETURN count(*) AS n"),
+    );
+    assert_eq!(
+        run(
+            &db,
+            "SHOW PROCEDURES EXECUTABLE BY current YIELD name RETURN count(*) AS n"
+        ),
+        [vec![int(8)]],
+        "a user may be named current"
+    );
+}
+
+#[test]
+fn show_procedures_lists_the_engines_and_the_hosts_procedures_by_name() {
+    let db = db();
+    db.register_procedure(
+        rhizodb::Procedure::new("text.words", |_| Ok(rhizodb::ProcedureOutput::new()))
+            .parameter("text", rhizodb::ValueType::String)
+            .output("word")
+            .description("Splits a text into words."),
+    )
+    .unwrap();
+    db.register_procedure(rhizodb::Procedure::new("app.ping", |_| {
+        Ok(rhizodb::ProcedureOutput::new())
+    }))
+    .unwrap();
+    assert_eq!(
+        columns(&db, "SHOW PROCEDURES"),
+        ["name", "description", "mode", "worksOnSystem"]
+    );
+    assert_eq!(columns(&db, "SHOW PROCEDURES YIELD *").len(), 13);
+    let names: Vec<_> = run(&db, "SHOW PROCEDURES YIELD name RETURN name")
+        .into_iter()
+        .map(|row| row[0].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "app.ping",
+            "db.index.keyword.queryNodes",
+            "db.index.keyword.queryRelationships",
+            "db.index.vector.queryNodes",
+            "db.index.vector.queryRelationships",
+            "db.indexes",
+            "db.labels",
+            "db.propertyKeys",
+            "db.relationshipTypes",
+            "text.words",
+        ]
+        .map(string)
+    );
+    assert_eq!(
+        run(
+            &db,
+            "SHOW PROCEDURES YIELD name, description, signature, argumentDescription, \
+             returnDescription WHERE name IN ['text.words', 'app.ping', 'db.labels'] \
+             RETURN name, description, signature, argumentDescription, returnDescription"
+        ),
+        [
+            vec![
+                string("app.ping"),
+                Value::Null,
+                string("app.ping()"),
+                list([]),
+                list([]),
+            ],
+            vec![
+                string("db.labels"),
+                string("Lists the labels that nodes of the database carry."),
+                string("db.labels() :: (label :: STRING)"),
+                list([]),
+                list([map(&[
+                    ("description", string("label :: STRING")),
+                    ("isDeprecated", Value::Boolean(false)),
+                    ("name", string("label")),
+                    ("type", string("STRING")),
+                ])]),
+            ],
+            vec![
+                string("text.words"),
+                string("Splits a text into words."),
+                string("text.words(text :: STRING) :: (word :: ANY)"),
+                list([map(&[
+                    ("description", string("text :: STRING")),
+                    ("isDeprecated", Value::Boolean(false)),
+                    ("name", string("text")),
+                    ("type", string("STRING")),
+                ])]),
+                list([map(&[
+                    ("description", string("word :: ANY")),
+                    ("isDeprecated", Value::Boolean(false)),
+                    ("name", string("word")),
+                    ("type", string("ANY")),
+                ])]),
+            ],
+        ]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "SHOW PROCEDURES EXECUTABLE YIELD name, mode, worksOnSystem, admin, option \
+             WHERE name = 'db.labels' RETURN mode, worksOnSystem, admin, option"
+        ),
+        [vec![
+            string("READ"),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            map(&[("deprecated", Value::Boolean(false))]),
+        ]]
     );
 }

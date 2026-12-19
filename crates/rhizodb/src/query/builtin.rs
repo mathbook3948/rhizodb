@@ -118,7 +118,8 @@ pub(crate) fn is_reserved(name: &str) -> bool {
 }
 
 impl Builtin {
-    const ALL: [Builtin; 8] = [
+    /// Every procedure the engine provides that a `CALL` names.
+    pub(crate) const ALL: [Builtin; 8] = [
         Builtin::Indexes,
         Builtin::Labels,
         Builtin::RelationshipTypes,

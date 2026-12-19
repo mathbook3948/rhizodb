@@ -17,6 +17,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - The query inside `EXISTS { }`, `COUNT { }`, and `COLLECT { }` may be a `UNION` or a `WHEN` query, as in Neo4j, such as `COUNT { MATCH (p)-[:HAS_DOG]->(d) RETURN d.name AS pet UNION MATCH (p)-[:HAS_CAT]->(c) RETURN c.name AS pet }`, where it took one query before.
 - `CALL { ... } IN [n] CONCURRENT TRANSACTIONS` is accepted as in Neo4j and commits its batches one after another, since a database has one writer, so a query written for Neo4j's concurrent batches runs unchanged.
 - `ON ERROR RETRY [FOR s SECONDS] [THEN CONTINUE | BREAK | FAIL]` retries a batch of `CALL { ... } IN TRANSACTIONS` that fails for a reason that can pass, such as a concurrent change of the database's role, with a growing delay for up to 30 seconds by default, as in Neo4j, then falls back to the `THEN` option.
+- `SHOW FUNCTIONS` and `SHOW PROCEDURES` list the functions and procedures a query can call, with Neo4j's columns, signatures, and argument descriptions, including the host's procedures, so a tool or a model that writes queries finds what the database offers without its documentation. `Procedure::description` sets the description `SHOW PROCEDURES` gives a host procedure.
 
 ### Changed
 

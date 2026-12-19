@@ -193,6 +193,7 @@ pub(crate) struct Signature {
 #[derive(Clone)]
 pub struct Procedure {
     pub(crate) signature: Signature,
+    pub(crate) description: Option<String>,
     pub(crate) body: Arc<Body>,
 }
 
@@ -209,6 +210,7 @@ impl Procedure {
                 parameters: Vec::new(),
                 outputs: Vec::new(),
             },
+            description: None,
             body: Arc::new(body),
         }
     }
@@ -224,6 +226,13 @@ impl Procedure {
     #[must_use]
     pub fn output(mut self, name: impl Into<String>) -> Self {
         self.signature.outputs.push(name.into());
+        self
+    }
+
+    /// Describes what the procedure does, as `SHOW PROCEDURES` gives it.
+    #[must_use]
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
         self
     }
 }

@@ -536,6 +536,13 @@ impl Function {
         (self == Function::Range).then_some(ErrorKind::NonIntegerArgument)
     }
 
+    #[cfg(test)]
+    pub(crate) fn arities() -> impl Iterator<Item = (&'static str, usize, usize)> {
+        SIGNATURES
+            .iter()
+            .map(|(name, _, min, max, _)| (*name, *min, *max))
+    }
+
     fn name(self) -> &'static str {
         SIGNATURES
             .iter()

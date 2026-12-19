@@ -23,6 +23,7 @@ use super::builtin::Search;
 use super::datum::Datum;
 use super::eval::Tokens;
 use super::functions::Function;
+use super::rows::Rows;
 
 /// The index of a variable's value in a row. Every row of a query has one entry per slot.
 pub(crate) type Slot = usize;
@@ -245,6 +246,16 @@ pub(crate) enum Callee {
     /// The vector search of a `SEARCH` with a `WHERE`, which takes the arguments and gives the
     /// outputs of `search`.
     Filtered(Box<FilteredSearch>),
+    /// `SHOW FUNCTIONS` or `SHOW PROCEDURES`, whose rows the binder lists once for the plan.
+    Listed(Arc<Listed>),
+}
+
+/// The rows a `SHOW` command gives whatever the graph holds, with the procedure whose outputs
+/// are their columns.
+#[derive(Debug)]
+pub(crate) struct Listed {
+    pub(crate) signature: &'static Signature,
+    pub(crate) rows: Rows,
 }
 
 impl Callee {
@@ -253,6 +264,7 @@ impl Callee {
             Self::Host(procedure) => &procedure.signature,
             Self::Builtin(builtin) => builtin.signature(),
             Self::Filtered(filtered) => filtered.search.signature(),
+            Self::Listed(listed) => listed.signature,
         }
     }
 }

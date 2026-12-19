@@ -13,19 +13,21 @@ use crate::graph::IndexTarget;
 use crate::procedure::Signature;
 
 use super::datum::Datum;
+use super::routines;
 use super::rows::Rows;
 
 static SHOW_INDEXES: LazyLock<Signature> =
-    LazyLock::new(|| signature(Listing::Indexes(IndexListing::All)));
+    LazyLock::new(|| signature("SHOW INDEXES", Listing::Indexes(IndexListing::All)));
 
-static SHOW_CONSTRAINTS: LazyLock<Signature> =
-    LazyLock::new(|| signature(Listing::Constraints(ConstraintListing::All)));
+static SHOW_CONSTRAINTS: LazyLock<Signature> = LazyLock::new(|| {
+    signature(
+        "SHOW CONSTRAINTS",
+        Listing::Constraints(ConstraintListing::All),
+    )
+});
 
-fn signature(listing: Listing) -> Signature {
-    let name = match listing {
-        Listing::Indexes(_) => "SHOW INDEXES",
-        Listing::Constraints(_) => "SHOW CONSTRAINTS",
-    };
+/// The procedure of the `SHOW` command `name`, whose outputs are the columns of `listing`.
+pub(crate) fn signature(name: &str, listing: Listing) -> Signature {
     Signature {
         name: name.to_owned(),
         parameters: Vec::new(),
@@ -42,6 +44,8 @@ pub(crate) fn signature_of(listing: Listing) -> &'static Signature {
     match listing {
         Listing::Indexes(_) => &SHOW_INDEXES,
         Listing::Constraints(_) => &SHOW_CONSTRAINTS,
+        Listing::Functions(_) => routines::functions_signature(),
+        Listing::Procedures => routines::procedures_signature(),
     }
 }
 
@@ -58,6 +62,9 @@ pub(crate) fn rows(listing: Listing, indexes: &[IndexInfo]) -> Rows {
             .filter(|index| lists_constraint(kind, index))
             .map(constraint_row)
             .collect(),
+        Listing::Functions(_) | Listing::Procedures => {
+            unreachable!("the binder lists functions and procedures for the plan")
+        }
     }
 }
 
