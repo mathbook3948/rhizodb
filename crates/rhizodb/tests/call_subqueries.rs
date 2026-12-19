@@ -488,6 +488,7 @@ fn a_streamed_call_gives_the_rows_and_errors_of_running_it_whole() {
         "UNWIND [1, 0] AS x CALL (x) { RETURN 1 / x AS y } RETURN y LIMIT 1",
         "CALL { UNWIND [1, 0] AS x RETURN 1 / x AS y } RETURN y LIMIT 1",
         "CALL { RETURN 1 AS y UNION ALL RETURN 1 / 0 AS y } RETURN y LIMIT 1",
+        "CALL { RETURN 1 AS y UNION ALL UNWIND [1] AS x RETURN x AS y LIMIT 1 / 0 } RETURN y",
     ] {
         assert_eq!(error_kind(&db, query), ErrorKind::DivisionByZero, "{query}");
     }

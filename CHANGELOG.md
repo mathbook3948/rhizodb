@@ -20,7 +20,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Changed
 
-- A `CALL { ... }` subquery passes on each row its query returns as it comes, for a single query, `UNION ALL`, or `WHEN`, instead of collecting every row first, so `CALL { MATCH (n) RETURN n } RETURN n LIMIT 10` reads ten nodes, and a subquery whose rows would not fit in `OpenOptions::max_query_bytes` no longer fails when the query after it keeps few of them.
+- A `CALL { ... }` subquery passes on each row its query returns as it comes, for a single query, `UNION ALL`, or `WHEN` that sorts, aggregates, and removes duplicates nowhere, instead of collecting every row first, so `CALL { MATCH (n) RETURN n } RETURN n LIMIT 10` reads ten nodes, and a subquery whose rows would not fit in `OpenOptions::max_query_bytes` no longer fails when the query after it keeps few of them.
 
 ## 0.5.0
 
