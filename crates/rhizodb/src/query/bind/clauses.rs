@@ -53,6 +53,7 @@ use super::returns;
 use super::union_parts;
 
 const DEFAULT_BATCH_ROWS: i64 = 1000;
+const DEFAULT_RETRY_SECONDS: i64 = 30;
 
 enum Searched {
     Node,
@@ -710,9 +711,17 @@ impl Binder<'_> {
             Some(None) => Some(Expr::Constant(Datum::Integer(1))),
             None => None,
         };
+        let retry = match &batches.retry {
+            Some(Some(seconds)) => {
+                Some(self.expr(seconds, &Scope::default(), &mut Mode::Constant)?)
+            }
+            Some(None) => Some(Expr::Constant(Datum::Integer(DEFAULT_RETRY_SECONDS))),
+            None => None,
+        };
         Ok(Batch {
             rows,
             concurrency,
+            retry,
             on_error: batches.on_error,
             status: None,
         })

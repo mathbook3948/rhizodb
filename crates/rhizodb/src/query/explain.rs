@@ -714,10 +714,13 @@ fn subquery_details<C>(call: &CallSubquery<C>) -> String {
             Some(_) => ", in concurrent transactions",
             None => ", in transactions",
         });
-        details.push_str(match batch.on_error {
-            OnError::Fail => "",
-            OnError::Continue => ", on error continue",
-            OnError::Break => ", on error break",
+        details.push_str(match (batch.retry.is_some(), batch.on_error) {
+            (false, OnError::Fail) => "",
+            (false, OnError::Continue) => ", on error continue",
+            (false, OnError::Break) => ", on error break",
+            (true, OnError::Fail) => ", on error retry",
+            (true, OnError::Continue) => ", on error retry then continue",
+            (true, OnError::Break) => ", on error retry then break",
         });
         if batch.status.is_some() {
             details.push_str(", report status");

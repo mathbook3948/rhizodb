@@ -145,7 +145,11 @@ pub(crate) struct Batch {
     /// How many transactions `CONCURRENT` lets run at once, which reads no row; they run one
     /// after another all the same.
     pub(crate) concurrency: Option<Expr>,
+    /// What the query does with a failed transaction once it is no longer retried.
     pub(crate) on_error: OnError,
+    /// For `ON ERROR RETRY`, how many seconds a transaction that fails for a transient reason
+    /// is retried for, which reads no row.
+    pub(crate) retry: Option<Expr>,
     /// The slot that `REPORT STATUS AS` binds to the status of each row's transaction.
     pub(crate) status: Option<Slot>,
 }
