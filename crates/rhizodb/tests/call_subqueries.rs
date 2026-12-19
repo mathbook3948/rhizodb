@@ -396,3 +396,100 @@ fn an_uncorrelated_call_inside_a_hidden_scope_reads_none_of_the_hidden_variables
         );
     }
 }
+
+fn limited() -> rhizodb::Database {
+    rhizodb::OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap()
+}
+
+#[test]
+fn a_call_passes_on_its_rows_as_they_come() {
+    let db = limited();
+    assert_eq!(
+        error_kind(
+            &db,
+            "UNWIND range(1, 200000) AS i WITH i ORDER BY i RETURN i LIMIT 1"
+        ),
+        ErrorKind::QueryMemoryExceeded,
+        "the rows would not fit"
+    );
+    for (query, expected) in [
+        (
+            "CALL { UNWIND range(1, 200000) AS i RETURN i } RETURN i LIMIT 2",
+            vec![vec![int(1)], vec![int(2)]],
+        ),
+        (
+            "CALL { RETURN 0 AS i UNION ALL UNWIND range(1, 200000) AS i RETURN i } \
+             RETURN i LIMIT 2",
+            vec![vec![int(0)], vec![int(1)]],
+        ),
+        (
+            "UNWIND [1, 2] AS x CALL (x) { WHEN x = 1 THEN UNWIND range(1, 200000) AS i \
+             RETURN i ELSE RETURN -1 AS i } RETURN x, i LIMIT 2",
+            vec![vec![int(1), int(1)], vec![int(1), int(2)]],
+        ),
+        (
+            "CALL { UNWIND range(1, 200000) AS i RETURN i } RETURN count(i) AS n",
+            vec![vec![int(200_000)]],
+        ),
+        (
+            "RETURN EXISTS { UNWIND range(1, 200000) AS i RETURN i UNION ALL RETURN 0 AS i }",
+            vec![vec![boolean(true)]],
+        ),
+    ] {
+        assert_eq!(run(&db, query), expected, "{query}");
+    }
+    let mut statement = db
+        .prepare(
+            "CALL { UNWIND range(1, 200000) AS i RETURN i } RETURN i",
+            &rhizodb::Parameters::new(),
+        )
+        .unwrap();
+    let first: Vec<_> = statement.rows().take(2).collect::<Result<_, _>>().unwrap();
+    assert_eq!(first, [[int(1)], [int(2)]]);
+}
+
+#[test]
+fn a_streamed_call_gives_the_rows_and_errors_of_running_it_whole() {
+    let db = graph();
+    for (query, expected) in [
+        (
+            "MATCH (p:P) OPTIONAL CALL (p) { MATCH (p)-[:T]->(q) RETURN q.k AS k } \
+             RETURN p.k, k ORDER BY p.k, k",
+            vec![
+                vec![int(1), int(2)],
+                vec![int(1), int(3)],
+                vec![int(2), int(3)],
+                vec![int(3), Value::Null],
+            ],
+        ),
+        (
+            "MATCH (p:P) CALL (p) { RETURN p.k AS a, p.k AS b UNION ALL RETURN 0 AS a, 1 AS b } \
+             RETURN a, b",
+            vec![
+                vec![int(1), int(1)],
+                vec![int(0), int(1)],
+                vec![int(2), int(2)],
+                vec![int(0), int(1)],
+                vec![int(3), int(3)],
+                vec![int(0), int(1)],
+            ],
+        ),
+        (
+            "MATCH (p:P) CALL (p) { MATCH (p)-[:T]->(q) RETURN q } RETURN count(*) AS n",
+            vec![vec![int(3)]],
+        ),
+    ] {
+        assert_eq!(run(&db, query), expected, "{query}");
+    }
+    for query in [
+        "UNWIND [1, 0] AS x CALL (x) { RETURN 1 / x AS y } RETURN y LIMIT 1",
+        "CALL { UNWIND [1, 0] AS x RETURN 1 / x AS y } RETURN y LIMIT 1",
+        "CALL { RETURN 1 AS y UNION ALL RETURN 1 / 0 AS y } RETURN y LIMIT 1",
+        "CALL { RETURN 1 AS y UNION ALL UNWIND [1] AS x RETURN x AS y LIMIT 1 / 0 } RETURN y",
+    ] {
+        assert_eq!(error_kind(&db, query), ErrorKind::DivisionByZero, "{query}");
+    }
+}
