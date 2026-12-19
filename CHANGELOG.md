@@ -20,6 +20,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `SHOW FUNCTIONS` and `SHOW PROCEDURES` list the functions and procedures a query can call, with Neo4j's columns, signatures, and argument descriptions, including the host's procedures, so a tool or a model that writes queries finds what the database offers without its documentation. `Procedure::description` sets the description `SHOW PROCEDURES` gives a host procedure.
 - Cypher 25's list functions `coll.distinct`, `coll.flatten`, `coll.hasAllOf`, `coll.hasAnyOf`, `coll.hasNoneOf`, `coll.indexOf`, `coll.insert`, `coll.max`, `coll.min`, `coll.remove`, `coll.sort`, and `coll.zip` work as in Neo4j, so `coll.sort(n.tags)`, `coll.distinct(collect(x))`, or `coll.hasAnyOf(p.roles, $roles)` replace list comprehensions and `UNWIND` round trips.
 - GQL's names for aggregates and temporal values, `collect_list`, `percentile_cont`, `percentile_disc`, `stdDev_samp`, `stdDev_pop`, `zoned_datetime`, `local_datetime`, `local_time`, `zoned_time`, and `duration_between`, work next to the Cypher names, as does Cypher 25's `coth`, so queries written in GQL style run unchanged.
+- Cypher 25's string functions `string.indexOf`, `string.join`, and `string.regexReplace` work as in Neo4j, with Java's `$1` and `${name}` group references in a replacement, so `string.regexReplace(s, '(\\d+)-(\\d+)', '$2/$1')` rewrites text without a round trip through the host.
 
 ### Changed
 

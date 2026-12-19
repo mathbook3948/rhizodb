@@ -130,6 +130,18 @@ GQL is the reference language, but the only public conformance suite is the open
 - `coll.insert` takes an index from 0 to the length of the list, and another index fails with `ErrorKind::InvalidArgumentValue`.
 - `coll.remove` takes an index below the length of the list, and another index fails with `ErrorKind::InvalidArgumentValue`.
 - `coll.flatten` takes a depth of zero or more, and a negative depth fails with `ErrorKind::InvalidArgumentValue`.
+- Cypher 25's string functions `string.indexOf`, `string.join`, and `string.regexReplace` follow Neo4j's manual.
+- `string.indexOf` counts characters, as `substring` does.
+- `string.indexOf` finds the empty string at 0.
+- `string.join` fails on a list item that is not a string, null included.
+- `string.regexReplace` takes the regular expression syntax of `=~`.
+- `string.regexReplace` replaces every match anywhere in the string.
+- An empty `string.regexReplace` match may follow right after another match, as in Java.
+- `string.regexReplace` steps one character, not one UTF-16 unit, past an empty match.
+- A `string.regexReplace` replacement reads `$n` and `${name}` as groups.
+- A `$` in a `string.regexReplace` replacement takes more digits only while they name a group.
+- A `\` in a `string.regexReplace` replacement escapes the next character.
+- A `string.regexReplace` replacement that names no group the pattern has fails only once the pattern matches.
 - A query that is one schema command creates or drops an index as Neo4j writes it: `CREATE [RANGE] INDEX` makes a property index, `CREATE CONSTRAINT` with `REQUIRE x.p IS [NODE | RELATIONSHIP | REL] UNIQUE` a unique index, `CREATE FULLTEXT INDEX` with `ON EACH [x.p, x.q]` a keyword index, and `CREATE VECTOR INDEX` a vector index, over one label or relationship type, and `DROP INDEX` and `DROP CONSTRAINT` drop one.
 - A schema command shares its query with no other clause.
 - A schema command needs the index name, written as a name or a string parameter, since every index of rhizodb has one, and a name that holds another value fails with `ErrorKind::TypeMismatch`.

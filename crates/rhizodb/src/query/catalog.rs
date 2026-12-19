@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 172] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 175] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -687,6 +687,21 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 172] = [
         "Aggregating",
         "stDevP(input :: FLOAT) :: FLOAT",
         "Returns the standard deviation of a whole population of numbers.",
+    ),
+    (
+        "String",
+        "string.indexOf(input :: STRING, value :: STRING) :: INTEGER",
+        "Returns the position of the first occurrence of a string in another, counted in characters, or -1 if it does not occur.",
+    ),
+    (
+        "String",
+        "string.join(input :: LIST<STRING>, delimiter :: STRING) :: STRING",
+        "Returns the strings of a list joined with a delimiter between each two.",
+    ),
+    (
+        "String",
+        "string.regexReplace(original :: STRING, regex :: STRING, replacement :: STRING) :: STRING",
+        "Returns a string with every match of a regular expression replaced.",
     ),
     (
         "String",

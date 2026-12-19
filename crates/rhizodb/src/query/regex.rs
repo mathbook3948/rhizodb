@@ -17,43 +17,64 @@ const NEST_LIMIT: u32 = 64;
 /// The patterns one query compiled, so a pattern that many rows read compiles once.
 #[derive(Debug, Default)]
 pub(crate) struct Patterns {
-    compiled: RefCell<VecDeque<(String, Regex)>>,
+    compiled: RefCell<VecDeque<(String, Reach, Regex)>>,
+}
+
+/// What part of a string a pattern must match.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    Whole,
+    Anywhere,
 }
 
 impl Patterns {
     /// Whether the regular expression `pattern` matches all of `text`.
     pub(crate) fn matches(&self, text: &str, pattern: &str) -> Result<bool, Error> {
-        {
+        self.with(pattern, Reach::Whole, |regex| Ok(regex.is_match(text)))
+    }
+
+    /// Runs `work` with `pattern` compiled to match as `reach` says.
+    #[inline]
+    pub(crate) fn with<R>(
+        &self,
+        pattern: &str,
+        reach: Reach,
+        work: impl FnOnce(&Regex) -> Result<R, Error>,
+    ) -> Result<R, Error> {
+        let cached = {
             let mut compiled = self.compiled.borrow_mut();
-            if let Some(position) = compiled.iter().position(|(cached, _)| cached == pattern)
-                && let Some(entry) = compiled.remove(position)
-            {
-                let matched = entry.1.is_match(text);
-                compiled.push_back(entry);
-                return Ok(matched);
-            }
-        }
-        let regex = compile(pattern)?;
-        let matched = regex.is_match(text);
+            compiled
+                .iter()
+                .position(|(cached, held, _)| *held == reach && cached == pattern)
+                .and_then(|position| compiled.remove(position))
+        };
+        let entry = match cached {
+            Some(entry) => entry,
+            None => (pattern.to_owned(), reach, compile(pattern, reach)?),
+        };
+        let result = work(&entry.2);
         let mut compiled = self.compiled.borrow_mut();
         if compiled.len() >= CACHED_PATTERNS {
             compiled.pop_front();
         }
-        compiled.push_back((pattern.to_owned(), regex));
-        Ok(matched)
+        compiled.push_back(entry);
+        result
     }
 }
 
-fn compile(pattern: &str) -> Result<Regex, Error> {
+fn compile(pattern: &str, reach: Reach) -> Result<Regex, Error> {
     let hir = ParserBuilder::new()
         .nest_limit(NEST_LIMIT)
         .build()
         .parse(pattern)
         .map_err(|error| invalid(pattern, syntax_reason(&error)))?;
-    let whole = Hir::concat(vec![Hir::look(Look::Start), hir, Hir::look(Look::End)]);
+    let hir = match reach {
+        Reach::Whole => Hir::concat(vec![Hir::look(Look::Start), hir, Hir::look(Look::End)]),
+        Reach::Anywhere => hir,
+    };
     Regex::builder()
         .configure(Regex::config().nfa_size_limit(Some(COMPILED_SIZE_LIMIT)))
-        .build_from_hir(&whole)
+        .build_from_hir(&hir)
         .map_err(|error| match error.size_limit() {
             Some(limit) => invalid(
                 pattern,
