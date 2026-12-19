@@ -703,8 +703,16 @@ impl Binder<'_> {
             Some(rows) => self.expr(rows, &Scope::default(), &mut Mode::Constant)?,
             None => Expr::Constant(Datum::Integer(DEFAULT_BATCH_ROWS)),
         };
+        let concurrency = match &batches.concurrent {
+            Some(Some(transactions)) => {
+                Some(self.expr(transactions, &Scope::default(), &mut Mode::Constant)?)
+            }
+            Some(None) => Some(Expr::Constant(Datum::Integer(1))),
+            None => None,
+        };
         Ok(Batch {
             rows,
+            concurrency,
             on_error: batches.on_error,
             status: None,
         })

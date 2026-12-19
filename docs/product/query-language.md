@@ -96,7 +96,9 @@ GQL is the reference language, but the only public conformance suite is the open
 - `EXPLAIN` describes a query with `IN TRANSACTIONS` in a read or write transaction too, since it runs nothing.
 - `IN TRANSACTIONS` stands only among the clauses of the outermost query, outside `UNION`, `NEXT`, and every other subquery.
 - `IN TRANSACTIONS` cannot follow an updating clause that is outside such a call.
-- `IN TRANSACTIONS` refuses `CONCURRENT` and `ON ERROR RETRY` as unsupported features.
+- `IN [n] CONCURRENT TRANSACTIONS` runs its transactions one after another, in the order of their rows, since a database commits one write transaction at a time, and gives what `IN TRANSACTIONS` gives.
+- The `n` of `CONCURRENT` is an integer, evaluated once before the first batch, that reads no variable of the query, and a zero or negative one, which Neo4j reads against the processors it has, is accepted too.
+- `IN TRANSACTIONS` refuses `ON ERROR RETRY` as an unsupported feature.
 - The `transaction` clock in every batch of `IN TRANSACTIONS` reads the instant the query began.
 - `FOREACH (x IN list | clauses)` means `CALL (*) { UNWIND list AS x clauses }`: its updating clauses run once for each item, in order and each seeing the writes before it, with every outer variable in scope, and the row goes on once whatever the list holds.
 - `FOREACH` holds one or more of `CREATE`, `INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `FOREACH`, and nothing it binds, its own variable included, is visible after it.

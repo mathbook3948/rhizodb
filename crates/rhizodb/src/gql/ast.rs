@@ -134,6 +134,8 @@ pub(crate) struct CallSubquery {
 pub(crate) struct InTransactions {
     /// How many input rows each transaction takes, or `None` for the default.
     pub rows: Option<Expr>,
+    /// Whether `CONCURRENT` asks for the transactions to run at once, and how many.
+    pub concurrent: Option<Option<Expr>>,
     pub on_error: OnError,
     /// The variable `REPORT STATUS AS` binds.
     pub status: Option<Name>,

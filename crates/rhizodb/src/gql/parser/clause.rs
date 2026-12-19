@@ -305,9 +305,11 @@ impl Parser {
         if !self.eat_keyword("IN") {
             return Ok(None);
         }
-        if self.at_keyword("CONCURRENT") || self.keyword_at(1, "CONCURRENT") {
-            return Err(self.unsupported());
-        }
+        let concurrent = if self.eat_keyword("CONCURRENT") {
+            Some(None)
+        } else {
+            self.concurrent_transactions()?
+        };
         self.expect_keyword("TRANSACTIONS")?;
         let mut rows = None;
         let mut on_error = None;
@@ -339,11 +341,25 @@ impl Parser {
             } else {
                 return Ok(Some(InTransactions {
                     rows,
+                    concurrent,
                     on_error: on_error.unwrap_or_default(),
                     status,
                 }));
             }
         }
+    }
+
+    fn concurrent_transactions(&mut self) -> ParseResult<Option<Option<Expr>>> {
+        if self.at_keyword("TRANSACTIONS") {
+            return Ok(None);
+        }
+        let start = self.pos;
+        let transactions = self.expression()?;
+        if self.eat_keyword("CONCURRENT") {
+            return Ok(Some(Some(transactions)));
+        }
+        self.pos = start;
+        Ok(None)
     }
 
     fn yield_item(&mut self) -> ParseResult<YieldItem> {

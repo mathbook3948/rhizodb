@@ -25,11 +25,11 @@ use crate::temporal::Clocks;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::eval::Env;
+use super::eval::Row;
 use super::eval::set;
 use super::exec;
 use super::exec::WriteRun;
 use super::plan::Clause;
-use super::plan::Expr;
 use super::plan::Program;
 use super::plan::Slot;
 use super::plan::UpdateClause;
@@ -84,7 +84,29 @@ pub(crate) fn run<S: Storage>(
         };
         let (input, size) = committed(graph, |tx| {
             let input = run_of.rows(tx, &mut deleted, |writer| writer.run(before, rows))?;
-            let size = batch_size(&run_of, &*tx, &deleted, &batch.rows)?;
+            let size = constant(&run_of, &*tx, &deleted, |env, row| {
+                match env.count(&batch.rows, row, "the rows of a transaction")? {
+                    0 => Err(Error::new(
+                        ErrorKind::InvalidArgumentValue,
+                        "the rows of a transaction must be at least 1",
+                    )),
+                    size => Ok(size),
+                }
+            })?;
+            if let Some(concurrency) = &batch.concurrency {
+                constant(&run_of, &*tx, &deleted, |env, row| {
+                    match env.eval(concurrency, row)? {
+                        Datum::Integer(_) => Ok(()),
+                        other => Err(Error::new(
+                            ErrorKind::InvalidArgumentType,
+                            format!(
+                                "the number of concurrent transactions must be an integer, not {}",
+                                other.type_phrase()
+                            ),
+                        )),
+                    }
+                })?;
+            }
             Ok((input, size))
         })?;
         deleted.settle();
@@ -141,12 +163,12 @@ fn committed<S: Storage, R>(
     Ok(done)
 }
 
-fn batch_size<T: ReadTransaction>(
+fn constant<T: ReadTransaction, R>(
     run_of: &WriteRun<'_>,
     tx: &GraphTx<T>,
     deleted: &Graveyard,
-    expr: &Expr,
-) -> Result<usize, Error> {
+    read: impl FnOnce(&Env<'_, T>, &Row) -> Result<R, Error>,
+) -> Result<R, Error> {
     let env = Env::new(
         tx,
         run_of.program.slot_count,
@@ -158,13 +180,7 @@ fn batch_size<T: ReadTransaction>(
         run_of.limits,
     );
     let row = vec![Datum::Null; run_of.program.slot_count];
-    match env.count(expr, &row, "the rows of a transaction")? {
-        0 => Err(Error::new(
-            ErrorKind::InvalidArgumentValue,
-            "the rows of a transaction must be at least 1",
-        )),
-        size => Ok(size),
-    }
+    read(&env, &row)
 }
 
 enum Status<'e> {

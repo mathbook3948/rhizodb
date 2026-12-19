@@ -186,8 +186,6 @@ fn the_options_it_does_not_offer_are_refused_as_unsupported() {
         );
     }
     for query in [
-        "CALL { CREATE (:N) } IN CONCURRENT TRANSACTIONS",
-        "CALL { CREATE (:N) } IN 2 CONCURRENT TRANSACTIONS",
         "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY",
         "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS",
     ] {
@@ -597,4 +595,68 @@ fn on_error_continue_still_fails_on_the_memory_limit() {
         ErrorKind::QueryMemoryExceeded
     );
     assert_eq!(count(&db, "N"), 0);
+}
+
+#[test]
+fn concurrent_transactions_run_one_after_another() {
+    let db = db();
+    for query in [
+        "UNWIND range(1, 5) AS i CALL (i) { CREATE (:N {i: i}) } IN CONCURRENT TRANSACTIONS OF 2 ROWS",
+        "UNWIND range(6, 10) AS i CALL (i) { CREATE (:N {i: i}) } \
+         IN $n CONCURRENT TRANSACTIONS OF 1 ROW ON ERROR CONTINUE",
+    ] {
+        db.execute(
+            query,
+            &rhizodb::Parameters::from([("n", rhizodb::Value::Integer(3))]),
+        )
+        .unwrap();
+    }
+    assert_eq!(count(&db, "N"), 10);
+    let rows = run(
+        &db,
+        "UNWIND [1, 0, 2] AS i CALL (i) { CREATE (:M) RETURN 1 / i AS r } \
+         IN 4 CONCURRENT TRANSACTIONS OF 1 ROW ON ERROR CONTINUE REPORT STATUS AS s \
+         RETURN i, r, s.committed AS ok",
+    );
+    assert_eq!(
+        rows,
+        [
+            vec![int(1), int(1), rhizodb::Value::Boolean(true)],
+            vec![int(0), rhizodb::Value::Null, rhizodb::Value::Boolean(false)],
+            vec![int(2), int(0), rhizodb::Value::Boolean(true)],
+        ]
+    );
+    run(&db, "CALL { CREATE (:Z) } IN -1 CONCURRENT TRANSACTIONS");
+    assert_eq!(count(&db, "Z"), 1);
+    assert_eq!(
+        error_kind(&db, "CALL { CREATE (:N) } IN 'two' CONCURRENT TRANSACTIONS"),
+        ErrorKind::InvalidArgumentType
+    );
+    for (query, kind) in [
+        (
+            "CALL { CREATE (:N) } IN 2 TRANSACTIONS",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS CONCURRENT",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+        (
+            "CALL { CREATE (:N) } IN CONCURRENT CONCURRENT TRANSACTIONS",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+        (
+            "CALL { CREATE (:N) } IN (1 CONCURRENT TRANSACTIONS",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+    ] {
+        assert_eq!(error_kind(&db, query), ErrorKind::Syntax(kind), "{query}");
+    }
+    assert_eq!(
+        error_kind(
+            &db,
+            "UNWIND [1] AS i CALL (i) { CREATE (:N) } IN i CONCURRENT TRANSACTIONS"
+        ),
+        ErrorKind::NonConstantExpression
+    );
 }
