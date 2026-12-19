@@ -372,9 +372,8 @@ impl Stream<'_, '_> {
         }
     }
 
-    /// Whether the run must start over with its clauses applied in turn after it failed with
-    /// `error`, which applying them in turn might raise differently, unless the query was
-    /// stopped.
+    /// Whether the run must start over after it failed with `error`, which applying its clauses
+    /// in turn might raise differently, unless the query was stopped.
     pub(crate) fn redoes(&self, error: &Error) -> bool {
         !self.failed.is_some_and(|at| self.exact(at)) && !stopped(error)
     }
@@ -453,19 +452,24 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 
     /// Applies `clauses`, which [`Env::streamed`] took, passing each row from one clause to
-    /// the next as it comes.
+    /// the next as it comes, and says how many it applied. A run that must start over applies
+    /// only the first clause to every row, so the caller counts what that clause holds as it
+    /// counts any clause applied in turn, and then streams the rest again.
     pub(crate) fn stream_clauses(
         &self,
         clauses: &[&ReadClause],
         rows: Rows,
-    ) -> Result<Rows, Error> {
+    ) -> Result<(Rows, usize), Error> {
         let mut out = Rows::new();
         match self.each_row(clauses, &rows, &mut |row, _| {
             out.push(row);
             Ok(true)
         })? {
-            Streamed::Done => Ok(out),
-            Streamed::Redo => self.in_turn(clauses, rows),
+            Streamed::Done => Ok((out, clauses.len())),
+            Streamed::Redo => match clauses.first() {
+                Some(first) => Ok((self.apply_read(first, rows)?, 1)),
+                None => Ok((rows, 0)),
+            },
         }
     }
 
