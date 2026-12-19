@@ -69,6 +69,12 @@ GQL is the reference language, but the only public conformance suite is the open
 - A `RETURN` or `WITH` item whose map projection aggregates groups by the projected variable, as Neo4j does, so `RETURN p {.name, friends: collect(f.name)}` gives one row per `p`.
 - `EXISTS`, `COUNT`, `COLLECT`, and `VALUE` before `{` stay subqueries, so a variable with one of those names cannot be projected.
 - `reduce(accumulator = init, variable IN list | body)` folds the list from the left, gives `init` for an empty list and null for a null list, and its body cannot aggregate.
+- Cypher 25's `allReduce(accumulator = init, variable IN list | body, predicate)` folds the list as `reduce` does and evaluates the predicate after each step, with the accumulator holding that step's result.
+- `allReduce` is false when any step's predicate is false, null when none is false and one is null, and true otherwise.
+- `allReduce` is true for an empty list and null for a null list.
+- `allReduce` in `WHERE` filters each path after matching and is not pushed into a variable-length expansion.
+- `allReduce` evaluates every step, as `all()` does, rather than stopping at the first false predicate.
+- The predicate of `allReduce` cannot aggregate.
 - `[OPTIONAL] CALL { query }` runs its query once per incoming row and extends the row with each row the query returns, and `OPTIONAL CALL` keeps a row whose query returns none, with nulls.
 - A `CALL` query sees the outer variables its scope clause names, `(a, b)`, `()`, or `(*)`, and without a scope clause those that the plain variable items of a leading `WITH` name, so any other name inside is a new variable.
 - A `CALL` query cannot return a column named like an outer variable.

@@ -570,6 +570,8 @@ pub(crate) struct Reduce {
     pub(crate) slot: Slot,
     pub(crate) source: Expr,
     pub(crate) body: Expr,
+    /// The predicate of `allReduce`, which each accumulated value must satisfy.
+    pub(crate) predicate: Option<Expr>,
 }
 
 #[derive(Clone, Debug)]

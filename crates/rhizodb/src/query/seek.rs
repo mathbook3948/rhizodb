@@ -335,6 +335,10 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
             reads_only(&reduce.init, readable)
                 && reads_only(&reduce.source, readable)
                 && reads_only(&reduce.body, readable)
+                && reduce
+                    .predicate
+                    .as_ref()
+                    .is_none_or(|predicate| reads_only(predicate, readable))
         }
         Expr::Admit(..)
         | Expr::Exists(_)

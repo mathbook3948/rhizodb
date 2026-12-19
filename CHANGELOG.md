@@ -21,6 +21,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - Cypher 25's list functions `coll.distinct`, `coll.flatten`, `coll.hasAllOf`, `coll.hasAnyOf`, `coll.hasNoneOf`, `coll.indexOf`, `coll.insert`, `coll.max`, `coll.min`, `coll.remove`, `coll.sort`, and `coll.zip` work as in Neo4j, so `coll.sort(n.tags)`, `coll.distinct(collect(x))`, or `coll.hasAnyOf(p.roles, $roles)` replace list comprehensions and `UNWIND` round trips.
 - GQL's names for aggregates and temporal values, `collect_list`, `percentile_cont`, `percentile_disc`, `stdDev_samp`, `stdDev_pop`, `zoned_datetime`, `local_datetime`, `local_time`, `zoned_time`, and `duration_between`, work next to the Cypher names, as does Cypher 25's `coth`, so queries written in GQL style run unchanged.
 - Cypher 25's string functions `string.indexOf`, `string.join`, and `string.regexReplace` work as in Neo4j, with Java's `$1` and `${name}` group references in a replacement, so `string.regexReplace(s, '(\\d+)-(\\d+)', '$2/$1')` rewrites text without a round trip through the host.
+- Cypher 25's `allReduce(acc = init, x IN list | step, predicate)` is true when the predicate holds for the accumulated value after every step, so `WHERE allReduce(total = 0, r IN rels | total + r.cost, total < 100)` keeps a path only when a running total stays in bounds at every step.
 
 ### Changed
 

@@ -93,6 +93,7 @@ pub(crate) fn any_expr(expr: &Expr, found: &mut dyn FnMut(&Expr) -> bool) -> boo
         Expr::Cast(cast) => any_expr(&cast.operand, found),
         Expr::Reduce(reduce) => [&reduce.init, &reduce.source, &reduce.body]
             .into_iter()
+            .chain(&reduce.predicate)
             .any(|part| any_expr(part, found)),
     }
 }

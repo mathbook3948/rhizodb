@@ -34,6 +34,9 @@ fn collect_free<'a>(expr: &'a ast::Expr, bound: &mut Vec<&'a str>, free: &mut Ve
             bound.push(&reduce.accumulator.0);
             bound.push(&reduce.variable.0);
             collect_free(&reduce.body, bound, free);
+            if let Some(predicate) = &reduce.predicate {
+                collect_free(predicate, bound, free);
+            }
             bound.truncate(bound.len() - 2);
         }
         ast::Expr::Collect(query) | ast::Expr::Value(query) => {

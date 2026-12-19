@@ -3,7 +3,15 @@ use crate::Database;
 use crate::Parameters;
 use crate::query::functions::Function;
 
-const FORMS: [&str; 6] = ["all", "any", "none", "single", "reduce", "exists"];
+const FORMS: [&str; 7] = [
+    "all",
+    "any",
+    "none",
+    "single",
+    "reduce",
+    "allReduce",
+    "exists",
+];
 
 fn counts(arguments: &[Argument<'_>]) -> std::ops::RangeInclusive<usize> {
     let required = arguments

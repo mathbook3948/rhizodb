@@ -962,7 +962,8 @@ pub(crate) enum ValueType {
     List(Box<TypeExpr>),
 }
 
-/// `reduce(accumulator = init, variable IN source | body)`
+/// `reduce(accumulator = init, variable IN source | body)`, or with a predicate,
+/// `allReduce(accumulator = init, variable IN source | body, predicate)`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Reduce {
     pub accumulator: Name,
@@ -970,6 +971,7 @@ pub(crate) struct Reduce {
     pub variable: Name,
     pub source: Expr,
     pub body: Expr,
+    pub predicate: Option<Expr>,
 }
 
 /// `[path = pattern WHERE filter | projection]`

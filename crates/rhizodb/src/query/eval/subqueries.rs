@@ -264,32 +264,50 @@ impl<T: ReadTransaction> Env<'_, T> {
             _ => None,
         };
         let mut local = row.clone();
+        let mut truths = Truths::default();
         for (item, taint) in items.into_iter().zip(source_taint.items()) {
             if self.stops(1) {
                 return self.stopped();
             }
             set(&mut local, reduce.accumulator, accumulator);
             set(&mut local, reduce.slot, item);
-            let Some((op, rhs)) = extension else {
+            let item_taint = reduce.predicate.is_some().then(|| taint.clone());
+            if let Some((op, rhs)) = extension {
+                let (rhs, rhs_taint) =
+                    self.bound(reduce.accumulator, accumulator_taint.clone(), || {
+                        self.bound(reduce.slot, taint, || self.tracked(rhs, &local))
+                    })?;
+                let lhs = local
+                    .get_mut(reduce.accumulator)
+                    .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
+                let result = self.extended_by(op, lhs, rhs);
+                (accumulator, accumulator_taint) = self.tolerated(settle(
+                    result,
+                    accumulator_taint.is_whole() || rhs_taint.is_whole(),
+                    Taint::when(accumulator_taint.is_tainted() || rhs_taint.is_tainted()),
+                ))?;
+            } else {
                 (accumulator, accumulator_taint) =
                     self.bound(reduce.accumulator, accumulator_taint, || {
                         self.bound(reduce.slot, taint, || self.tracked(&reduce.body, &local))
                     })?;
-                continue;
-            };
-            let (rhs, rhs_taint) =
-                self.bound(reduce.accumulator, accumulator_taint.clone(), || {
-                    self.bound(reduce.slot, taint, || self.tracked(rhs, &local))
-                })?;
-            let lhs = local
-                .get_mut(reduce.accumulator)
-                .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
-            let result = self.extended_by(op, lhs, rhs);
-            (accumulator, accumulator_taint) = self.tolerated(settle(
-                result,
-                accumulator_taint.is_whole() || rhs_taint.is_whole(),
-                Taint::when(accumulator_taint.is_tainted() || rhs_taint.is_tainted()),
-            ))?;
+            }
+            if let Some(predicate) = &reduce.predicate {
+                set(&mut local, reduce.accumulator, accumulator);
+                let (truth, unsure) =
+                    self.bound(reduce.accumulator, accumulator_taint.clone(), || {
+                        self.bound(reduce.slot, item_taint.unwrap_or_default(), || {
+                            self.condition(predicate, &local)
+                        })
+                    })?;
+                truths.count(truth, unsure);
+                accumulator = local
+                    .get_mut(reduce.accumulator)
+                    .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
+            }
+        }
+        if reduce.predicate.is_some() {
+            return Ok(truths.all());
         }
         Ok((accumulator, accumulator_taint))
     }
@@ -316,5 +334,32 @@ impl<T: ReadTransaction> Env<'_, T> {
             Ok(true)
         })?;
         Ok((out.finish(), Taint::Clean))
+    }
+}
+
+#[derive(Default)]
+struct Truths {
+    falses: bool,
+    nulls: bool,
+    doubtful: bool,
+}
+
+impl Truths {
+    fn count(&mut self, truth: Option<bool>, unsure: bool) {
+        self.doubtful |= unsure;
+        match truth {
+            Some(false) => self.falses = true,
+            None => self.nulls = true,
+            Some(true) => {}
+        }
+    }
+
+    fn all(self) -> (Datum, Taint) {
+        let truth = match self {
+            Truths { falses: true, .. } => Some(false),
+            Truths { nulls: true, .. } => None,
+            _ => Some(true),
+        };
+        (from_truth(truth), Taint::when(self.doubtful))
     }
 }

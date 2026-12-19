@@ -725,11 +725,12 @@ impl Parser {
             {
                 return self.list_predicate(quantifier);
             }
-            if name.0.eq_ignore_ascii_case("reduce")
+            let all = name.0.eq_ignore_ascii_case("allreduce");
+            if (all || name.0.eq_ignore_ascii_case("reduce"))
                 && self.at_word()
                 && self.punct_at(1, Punct::Eq)
             {
-                return self.reduce();
+                return self.reduce(all);
             }
             if name.0.eq_ignore_ascii_case("trim")
                 && let Some(call) = self.trim_from()?
@@ -843,7 +844,7 @@ impl Parser {
         }))))
     }
 
-    fn reduce(&mut self) -> ParseResult<Expr> {
+    fn reduce(&mut self, all: bool) -> ParseResult<Expr> {
         let accumulator = self.name()?;
         self.pos += 1;
         let init = self.expression()?;
@@ -856,6 +857,12 @@ impl Parser {
         let source = self.expression()?;
         self.expect_punct(Punct::Pipe)?;
         let body = self.expression()?;
+        let predicate = if all {
+            self.expect_punct(Punct::Comma)?;
+            Some(self.expression()?)
+        } else {
+            None
+        };
         self.expect_punct(Punct::RParen)?;
         Ok(Expr::Reduce(Box::new(Reduce {
             accumulator,
@@ -863,6 +870,7 @@ impl Parser {
             variable,
             source,
             body,
+            predicate,
         })))
     }
 

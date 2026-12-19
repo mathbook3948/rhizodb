@@ -467,6 +467,7 @@ impl Binder<'_> {
             | ast::Expr::ListPredicate(_)
             | ast::Expr::Pattern(_)
             | ast::Expr::Exists(_) => Some(Shape::Boolean),
+            ast::Expr::Reduce(reduce) if reduce.predicate.is_some() => Some(Shape::Boolean),
             ast::Expr::Unary {
                 op: ast::UnaryOp::Not,
                 ..
