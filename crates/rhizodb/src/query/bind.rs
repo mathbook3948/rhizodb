@@ -60,6 +60,7 @@ pub(crate) fn bind(
         combine,
         columns,
         reads: results_read_variables,
+        conditions,
     } = binder.query_parts(query, None, &Scope::default(), Body::Query)?;
     if results_read_variables {
         for clause in parts.iter_mut().flat_map(|part| &mut part.clauses) {
@@ -104,6 +105,7 @@ pub(crate) fn bind(
             tokens: Tokens::default(),
             explain,
             batched,
+            conditions,
         })));
     }
     let parts = parts
@@ -132,6 +134,7 @@ pub(crate) fn bind(
         tokens: Tokens::default(),
         explain,
         batched: false,
+        conditions,
     })))
 }
 
@@ -189,6 +192,7 @@ fn union_parts(query: &ast::Query) -> (Vec<&ast::SingleQuery>, ast::UnionKind) {
                 .collect(),
             ast::UnionKind::All,
         ),
+        ast::Query::When(when) => (when.queries().collect(), ast::UnionKind::All),
     }
 }
 
@@ -206,6 +210,7 @@ fn returns(query: &ast::Query) -> bool {
 }
 
 static IMPORT_ALL: ast::Imports = ast::Imports::All;
+static IMPORT_NONE: ast::Imports = ast::Imports::Variables(Vec::new());
 
 fn imported_scope(
     imports: Option<&ast::Imports>,
@@ -361,6 +366,7 @@ struct BoundQuery {
     combine: ast::UnionKind,
     columns: Vec<String>,
     reads: bool,
+    conditions: Option<Vec<Expr>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

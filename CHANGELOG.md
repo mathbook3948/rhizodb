@@ -11,6 +11,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `SET n[$key] = value` and `REMOVE n[$key]` write the property whose name a string gives, as in Neo4j, so a query copies or clears properties whose names come from the data, such as `UNWIND keys($map) AS k SET n[k] = $map[k]`.
 - `CALL { ... } IN TRANSACTIONS [OF n ROWS]` commits a subquery's work in batches of incoming rows, as in Neo4j, so `UNWIND $rows AS row CALL (row) { CREATE ... } IN TRANSACTIONS` or `MATCH (n:Old) CALL (n) { DETACH DELETE n } IN TRANSACTIONS` loads or deletes more than one transaction holds, and a failure keeps the batches already committed. It runs only through `Database::execute`, and fails with the new `ErrorKind::ImplicitTransactionRequired` inside a transaction.
 - `ON ERROR CONTINUE` and `ON ERROR BREAK` let a `CALL { ... } IN TRANSACTIONS` query go on past a failed batch, with null outputs for its rows, and `REPORT STATUS AS s` gives each row whether its batch started and committed and why it failed, so a load reports the rows it could not write instead of stopping at the first.
+- Conditional queries from Cypher 25: `WHEN condition THEN query ... ELSE query` runs only the first branch whose condition holds, on its own or inside `CALL`, where each row picks its branch, such as `MATCH (p) CALL (p) { WHEN p.age > 60 THEN RETURN 'old' AS group ELSE RETURN 'young' AS group }`.
 
 ## 0.5.0
 

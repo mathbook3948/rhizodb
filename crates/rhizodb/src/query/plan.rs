@@ -68,6 +68,9 @@ pub(crate) struct Program<C> {
     pub(crate) explain: bool,
     /// Whether a clause of its one part is a `CALL { ... } IN TRANSACTIONS`.
     pub(crate) batched: bool,
+    /// For a conditional query, the condition of each of its parts but an `ELSE` part, which
+    /// is last; only the part the first true condition picks runs, or else the `ELSE` part.
+    pub(crate) conditions: Option<Vec<Expr>>,
 }
 
 /// What every value a slot holds is known to be, from the one binding that writes it. Every
@@ -128,6 +131,10 @@ pub(crate) struct CallSubquery<C> {
     pub(crate) outputs: Vec<Slot>,
     /// How `IN TRANSACTIONS` runs the call, or `None` without it.
     pub(crate) batch: Option<Batch>,
+    /// For a conditional query, the condition of each branch, which reads the incoming row. A
+    /// row runs only the first branch whose condition holds, or the branch after the last
+    /// condition, the `ELSE` query, when none does and there is one.
+    pub(crate) conditions: Option<Vec<Expr>>,
 }
 
 /// How `CALL { ... } IN TRANSACTIONS` runs its query in transactions of their own.
