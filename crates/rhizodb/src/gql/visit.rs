@@ -104,6 +104,12 @@ fn any_in_query(query: &Query, found: &mut dyn FnMut(&Expr) -> bool) -> bool {
             .chain(&union.rest)
             .any(|single| any_in_single(single, found)),
         Query::Next(blocks) => blocks.iter().any(|block| any_in_query(&block.query, found)),
+        Query::When(when) => {
+            when.branches
+                .iter()
+                .any(|(condition, _)| any_expr(condition, found))
+                || when.queries().any(|single| any_in_single(single, found))
+        }
     }
 }
 

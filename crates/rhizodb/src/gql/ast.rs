@@ -29,6 +29,26 @@ pub(crate) enum Query {
     /// Statements joined by `NEXT`, each fed the rows the one before it returns. Holds two or
     /// more blocks, none of them a `Next`, and the first block has no `YIELD`.
     Next(Vec<Block>),
+    /// `WHEN condition THEN query ... [ELSE query]`, which runs the first query whose condition
+    /// holds, or the `ELSE` query when none does.
+    When(Box<When>),
+}
+
+/// The branches of a conditional query. `branches` is never empty.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct When {
+    pub branches: Vec<(Expr, SingleQuery)>,
+    pub otherwise: Option<SingleQuery>,
+}
+
+impl When {
+    /// The query of each branch, the `ELSE` query last.
+    pub(crate) fn queries(&self) -> impl Iterator<Item = &SingleQuery> {
+        self.branches
+            .iter()
+            .map(|(_, query)| query)
+            .chain(&self.otherwise)
+    }
 }
 
 /// One statement of a `NEXT` chain: `NEXT YIELD a, b query`, where `yields` is `None` without

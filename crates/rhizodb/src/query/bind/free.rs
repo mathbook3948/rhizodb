@@ -168,6 +168,13 @@ pub(super) fn collect_clauses_free<'a>(
             ast::Clause::Schema(_) => {}
             ast::Clause::CallSubquery(call) | ast::Clause::Foreach(call) => {
                 let (singles, _) = union_parts(&call.body);
+                if let ast::Query::When(when) = &call.body
+                    && call.imports.is_some()
+                {
+                    for (condition, _) in &when.branches {
+                        collect_free(condition, bound, free);
+                    }
+                }
                 match &call.imports {
                     Some(ast::Imports::Variables(names)) => {
                         for name in names {

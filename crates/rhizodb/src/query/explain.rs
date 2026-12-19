@@ -697,6 +697,9 @@ fn subquery_details<C>(call: &CallSubquery<C>) -> String {
     if call.optional {
         details.push_str(", OPTIONAL");
     }
+    if call.conditions.is_some() {
+        details.push_str(", conditional");
+    }
     if let Some(batch) = &call.batch {
         details.push_str(match batch.on_error {
             OnError::Fail => ", in transactions",

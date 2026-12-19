@@ -265,7 +265,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             }
             UpdateClause::CallSubquery(call) if call.outputs.is_empty() => {
                 self.each(&rows, |writer, row| {
-                    for branch in &call.branches {
+                    for branch in writer.env().chosen(call, row)? {
                         writer.run(&branch.clauses, Rows::one(row.clone()))?;
                     }
                     Ok(())
@@ -276,7 +276,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 let mut out = Rows::new();
                 self.each(rows, |writer, row| {
                     let mut parts = Vec::new();
-                    for branch in &call.branches {
+                    for branch in writer.env().chosen(call, &row)? {
                         let inner = writer.run(&branch.clauses, Rows::one(row.clone()))?;
                         parts.push(branch_rows(
                             branch,

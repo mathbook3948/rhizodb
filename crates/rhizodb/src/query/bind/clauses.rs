@@ -5,6 +5,8 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast;
 use crate::gql::ast::PropertyName;
+use crate::gql::error::SyntaxError;
+use crate::gql::error::SyntaxErrorKind;
 use crate::procedure::Procedure;
 use crate::query::builtin::Builtin;
 use crate::query::builtin::Search;
@@ -352,6 +354,7 @@ impl Binder<'_> {
                 }],
                 outputs,
                 batch: None,
+                conditions: None,
             },
         ))))
     }
@@ -534,7 +537,21 @@ impl Binder<'_> {
         if let ast::Query::Next(blocks) = query {
             return self.next_chain(blocks, imports, outer);
         }
+        if let ast::Query::When(when) = query {
+            return self.when_parts(query, when, imports, outer, body);
+        }
         let (singles, combine) = union_parts(query);
+        self.singles(singles, combine, imports, outer, body)
+    }
+
+    fn singles(
+        &mut self,
+        singles: Vec<&ast::SingleQuery>,
+        combine: ast::UnionKind,
+        imports: Option<&ast::Imports>,
+        outer: &Scope,
+        body: Body,
+    ) -> Result<BoundQuery, Error> {
         let mut parts = Vec::new();
         let mut columns: Option<Vec<String>> = None;
         let mut reads = false;
@@ -545,7 +562,7 @@ impl Binder<'_> {
             if columns.as_ref().is_some_and(|first| *first != part_columns) {
                 return Err(error(
                     ErrorKind::DifferentColumnsInUnion,
-                    "all parts of a UNION, EXCEPT, INTERSECT, or OTHERWISE must return the same columns",
+                    "all parts of a UNION, EXCEPT, INTERSECT, OTHERWISE, or WHEN must return the same columns",
                 ));
             }
             columns = Some(part_columns);
@@ -556,6 +573,61 @@ impl Binder<'_> {
             combine,
             columns: columns.unwrap_or_default(),
             reads,
+            conditions: None,
+        })
+    }
+
+    #[inline(never)]
+    fn when_parts(
+        &mut self,
+        query: &ast::Query,
+        when: &ast::When,
+        imports: Option<&ast::Imports>,
+        outer: &Scope,
+        body: Body,
+    ) -> Result<BoundQuery, Error> {
+        let branch_body = match body {
+            Body::Query => Body::Call,
+            other => other,
+        };
+        let mut bound = self.singles(
+            when.queries().collect(),
+            ast::UnionKind::All,
+            imports,
+            outer,
+            branch_body,
+        )?;
+        let no_clauses = ast::SingleQuery {
+            clauses: Vec::new(),
+        };
+        let scope = imported_scope(imports, &no_clauses, outer)?;
+        let conditions = when
+            .branches
+            .iter()
+            .map(|(condition, _)| self.filter(condition, &scope, &mut Mode::Plain))
+            .collect::<Result<Vec<_>, Error>>()?;
+        bound.conditions = Some(conditions);
+        if body == Body::Call {
+            return Ok(bound);
+        }
+        let columns = bound.columns.clone();
+        let reads = bound.reads;
+        let mut called = Scope::default();
+        let clause =
+            self.call_outputs(false, query_updates(query), bound, &mut called, None, None)?;
+        let output = columns
+            .iter()
+            .filter_map(|name| called.get(name).map(|variable| variable.slot))
+            .collect();
+        Ok(BoundQuery {
+            parts: vec![Pipeline {
+                clauses: vec![clause],
+                output,
+            }],
+            combine: ast::UnionKind::All,
+            columns,
+            reads,
+            conditions: None,
         })
     }
 
@@ -594,6 +666,7 @@ impl Binder<'_> {
                     combine: ast::UnionKind::All,
                     columns,
                     reads,
+                    conditions: None,
                 });
             }
             let mut columns = Vec::new();
@@ -621,6 +694,7 @@ impl Binder<'_> {
                     combine: ast::UnionKind::All,
                     columns,
                     reads: true,
+                    conditions: None,
                 });
             }
         }
@@ -629,6 +703,7 @@ impl Binder<'_> {
             combine: ast::UnionKind::All,
             columns: Vec::new(),
             reads: false,
+            conditions: None,
         })
     }
 
@@ -718,9 +793,13 @@ impl Binder<'_> {
             parts: mut branches,
             combine,
             columns,
+            conditions,
             ..
         } = bound;
         let table = next.is_some();
+        if table && conditions.is_some() {
+            return Err(SyntaxError::new(0, SyntaxErrorKind::UnsupportedFeature).into());
+        }
         if table {
             *scope = Scope::default();
         }
@@ -749,6 +828,7 @@ impl Binder<'_> {
                 branches,
                 outputs,
                 batch,
+                conditions,
             };
             if let Some(next) = next {
                 *next = columns;
@@ -776,6 +856,7 @@ impl Binder<'_> {
             branches,
             outputs,
             batch: None,
+            conditions,
         };
         if let Some(next) = next {
             *next = columns;

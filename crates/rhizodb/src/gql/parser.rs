@@ -14,6 +14,7 @@ use super::ast::SingleQuery;
 use super::ast::Statement;
 use super::ast::Union;
 use super::ast::UnionKind;
+use super::ast::When;
 use super::ast::Yield;
 use super::error::SyntaxError;
 use super::error::SyntaxErrorKind;
@@ -122,6 +123,9 @@ impl Parser {
     }
 
     fn union_query(&mut self) -> ParseResult<Query> {
+        if self.at_keyword("WHEN") {
+            return self.when_query();
+        }
         let first = self.single_query()?;
         let mut rest = Vec::new();
         let mut kind = None;
@@ -156,6 +160,33 @@ impl Parser {
             Some(kind) => Query::Union(Union { kind, first, rest }),
             None => Query::Single(first),
         })
+    }
+
+    fn when_query(&mut self) -> ParseResult<Query> {
+        let mut branches = Vec::new();
+        while self.eat_keyword("WHEN") {
+            let condition = self.expression()?;
+            self.expect_keyword("THEN")?;
+            branches.push((condition, self.branch_query()?));
+        }
+        let otherwise = if self.eat_keyword("ELSE") {
+            Some(self.branch_query()?)
+        } else {
+            None
+        };
+        Ok(Query::When(Box::new(When {
+            branches,
+            otherwise,
+        })))
+    }
+
+    fn branch_query(&mut self) -> ParseResult<SingleQuery> {
+        if !self.eat_punct(Punct::LBrace) {
+            return self.single_query();
+        }
+        let query = self.nested(Self::single_query)?;
+        self.expect_punct(Punct::RBrace)?;
+        Ok(query)
     }
 
     fn single_query(&mut self) -> ParseResult<SingleQuery> {

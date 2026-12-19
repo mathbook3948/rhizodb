@@ -573,6 +573,9 @@ impl Parser {
 
     fn subquery_body(&mut self) -> ParseResult<Subquery> {
         self.pos += 2;
+        if self.at_keyword("WHEN") {
+            return Err(self.unsupported());
+        }
         let body = if self.at_clause_start() {
             Subquery::Query(self.inner_query()?)
         } else {
