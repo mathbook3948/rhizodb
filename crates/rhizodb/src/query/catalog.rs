@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 176] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 177] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -312,6 +312,11 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 176] = [
         "Numeric",
         "floor(input :: FLOAT) :: FLOAT",
         "Returns the largest whole number not greater than the input.",
+    ),
+    (
+        "Temporal",
+        "format(value :: ANY, pattern = null :: STRING) :: STRING",
+        "Returns a temporal value as text, in its ISO form or by a Java DateTimeFormatter pattern.",
     ),
     (
         "Trigonometric",

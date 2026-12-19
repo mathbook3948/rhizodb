@@ -148,6 +148,17 @@ GQL is the reference language, but the only public conformance suite is the open
 - A `$` in a `string.regexReplace` replacement takes more digits only while they name a group.
 - A `\` in a `string.regexReplace` replacement escapes the next character.
 - A `string.regexReplace` replacement that names no group the pattern has fails only once the pattern matches.
+- Cypher 25's `format(value [, pattern])` formats a temporal value by the pattern letters of Java's `DateTimeFormatter` with `Locale.US`.
+- `format()` without a pattern, or with a null one, gives the text `toString` gives.
+- The names `format()` writes are English.
+- The weeks of `format()` start on Sunday.
+- Week 1 of the week-based year of `format()` is the week of January 1.
+- A `format()` pattern has at most 4096 characters and nests optional sections at most 64 deep.
+- `format()` refuses the time-zone name letters `z` and `v` and the day-period letter `B` with `ErrorKind::InvalidArgumentValue`.
+- A `format()` field the value lacks fails with `ErrorKind::InvalidArgumentValue`, unless an optional section `[...]` holds it, which then writes nothing.
+- A `format()` pattern for a duration takes the letters of Neo4j's component groups: years, quarters, and months, then weeks and days, then hours, minutes, seconds, milliseconds `A`, and nanoseconds `N`.
+- Each duration letter of `format()` takes what is left of its group after the larger units the pattern names, rounded toward zero, and the smaller units it does not name are dropped.
+- The duration letters `n` and `S` of `format()` give the nanoseconds below one second, and `S` writes their digits without a sign.
 - A query that is one schema command creates or drops an index as Neo4j writes it: `CREATE [RANGE] INDEX` makes a property index, `CREATE CONSTRAINT` with `REQUIRE x.p IS [NODE | RELATIONSHIP | REL] UNIQUE` a unique index, `CREATE FULLTEXT INDEX` with `ON EACH [x.p, x.q]` a keyword index, and `CREATE VECTOR INDEX` a vector index, over one label or relationship type, and `DROP INDEX` and `DROP CONSTRAINT` drop one.
 - A schema command shares its query with no other clause.
 - A schema command needs the index name, written as a name or a string parameter, since every index of rhizodb has one, and a name that holds another value fails with `ErrorKind::TypeMismatch`.

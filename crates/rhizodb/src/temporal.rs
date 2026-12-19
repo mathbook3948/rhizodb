@@ -2,6 +2,7 @@ mod amount;
 pub(crate) mod arithmetic;
 pub(crate) mod build;
 pub(crate) mod calendar;
+pub(crate) mod format;
 mod parse;
 pub(crate) mod zone;
 
