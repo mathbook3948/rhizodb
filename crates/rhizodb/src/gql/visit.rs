@@ -80,9 +80,9 @@ pub(crate) fn any_expr(expr: &Expr, found: &mut dyn FnMut(&Expr) -> bool) -> boo
                 any_in_patterns(patterns, found)
                     || filter.iter().any(|filter| any_expr(filter, found))
             }
-            Subquery::Query(query) => any_in_single(query, found),
+            Subquery::Query(query) => any_in_query(query, found),
         },
-        Expr::Collect(query) | Expr::Value(query) => any_in_single(query, found),
+        Expr::Collect(query) | Expr::Value(query) => any_in_query(query, found),
         Expr::Is(test) => {
             any_expr(&test.operand, found)
                 || match &test.test {

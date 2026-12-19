@@ -754,7 +754,7 @@ impl Binder<'_> {
     }
 
     #[inline(never)]
-    fn call_outputs(
+    pub(super) fn call_outputs(
         &mut self,
         optional: bool,
         updating: bool,

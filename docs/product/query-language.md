@@ -19,6 +19,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - A pattern used as a predicate is accepted only inside a `WHERE`.
 - `EXISTS { query }` runs the query from the current row with the outer variables in scope, and is true when the query gives a row.
 - A query inside `EXISTS` may end without `RETURN`.
+- The query inside `EXISTS`, `COUNT`, `COLLECT`, or `VALUE` may combine parts with `UNION`, `EXCEPT`, `INTERSECT`, or `OTHERWISE`, or choose one with `WHEN`, and gives the rows the combined query gives.
+- Inside `EXISTS` or `COUNT`, parts combined by `UNION ALL` and branches of `WHEN` may end without `RETURN` when none of them returns, and parts combined any other way end with `RETURN`.
 - A query inside `EXISTS` cannot update the graph.
 - A query inside `EXISTS` keeps the variables it binds to itself.
 - A variable that a projection hides from the expressions next to it is hidden inside both forms of `EXISTS` there.
@@ -138,7 +140,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - The conditions of `WHEN` are read once for each incoming row, in order, before its branch runs, so a branch's writes never change which branch a row takes.
 - A `WHEN` inside `CALL` chooses its branch for each incoming row, and its conditions see the variables the call imports.
 - A branch of `WHEN` is one single query, in braces or not, and every branch returns the same columns, under the column rule of `UNION`.
-- `WHEN` starts a whole query or a `CALL` query, and not a `NEXT` statement, a part of `UNION`, `EXCEPT`, `INTERSECT`, or `OTHERWISE`, or the query of `EXISTS`, `COUNT`, or `COLLECT`, which refuse it as unsupported.
+- `WHEN` starts a whole query, a `CALL` query, or the query of `EXISTS`, `COUNT`, `COLLECT`, or `VALUE`, and not a `NEXT` statement or a part of `UNION`, `EXCEPT`, `INTERSECT`, or `OTHERWISE`, which refuse it as unsupported.
 - A whole query that starts with `WHEN` reads its conditions once, then streams the rows of the branch they choose like any other query.
 - A branch of `WHEN` inside `CALL` sees only the variables the call imports in parentheses, so an importing `WITH` at the start of a branch is undefined.
 - A query that starts with `WHEN` refuses `CALL { ... } IN TRANSACTIONS` in its branches.

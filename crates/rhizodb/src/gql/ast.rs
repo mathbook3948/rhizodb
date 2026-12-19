@@ -652,9 +652,9 @@ pub(crate) enum Expr {
     /// `COUNT { ... }`: how many rows the subquery gives.
     Count(Box<Subquery>),
     /// `COLLECT { query }`: the values of the single column the query returns.
-    Collect(Box<SingleQuery>),
+    Collect(Box<Query>),
     /// `VALUE { query }`: the value of the single column in the one row the query returns.
-    Value(Box<SingleQuery>),
+    Value(Box<Query>),
     /// `operand IS [NOT] ...` for the tests after `IS` other than `NULL` and `LABELED`.
     Is(Box<IsTest>),
     /// `CAST(operand AS target)`.
@@ -815,7 +815,7 @@ pub(crate) enum Subquery {
         patterns: Vec<PatternPart>,
         filter: Option<Expr>,
     },
-    Query(SingleQuery),
+    Query(Query),
 }
 
 /// A unary minus directly in front of a number is folded into the literal.

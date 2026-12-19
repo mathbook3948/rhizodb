@@ -37,7 +37,7 @@ fn collect_free<'a>(expr: &'a ast::Expr, bound: &mut Vec<&'a str>, free: &mut Ve
             bound.truncate(bound.len() - 2);
         }
         ast::Expr::Collect(query) | ast::Expr::Value(query) => {
-            collect_clauses_free(&query.clauses, bound, free);
+            collect_query_free(query, bound, free);
         }
         ast::Expr::Exists(subquery) | ast::Expr::Count(subquery) => match subquery.as_ref() {
             ast::Subquery::Pattern { patterns, filter } => {
@@ -48,7 +48,7 @@ fn collect_free<'a>(expr: &'a ast::Expr, bound: &mut Vec<&'a str>, free: &mut Ve
                     collect_free(filter, bound, free);
                 }
             }
-            ast::Subquery::Query(query) => collect_clauses_free(&query.clauses, bound, free),
+            ast::Subquery::Query(query) => collect_query_free(query, bound, free),
         },
         ast::Expr::PatternComprehension(comprehension) => {
             collect_pattern_free(&comprehension.element, bound, free);
@@ -65,6 +65,21 @@ fn collect_free<'a>(expr: &'a ast::Expr, bound: &mut Vec<&'a str>, free: &mut Ve
                 collect_free(child, bound, free);
             }
         }
+    }
+}
+
+pub(super) fn collect_query_free<'a>(
+    query: &'a ast::Query,
+    bound: &mut Vec<&'a str>,
+    free: &mut Vec<&'a str>,
+) {
+    if let ast::Query::When(when) = query {
+        for (condition, _) in &when.branches {
+            collect_free(condition, bound, free);
+        }
+    }
+    for single in union_parts(query).0 {
+        collect_clauses_free(&single.clauses, bound, free);
     }
 }
 

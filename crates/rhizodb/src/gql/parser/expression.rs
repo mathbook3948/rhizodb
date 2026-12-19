@@ -16,8 +16,8 @@ use crate::gql::ast::Name;
 use crate::gql::ast::NormalForm;
 use crate::gql::ast::PatternComprehension;
 use crate::gql::ast::Quantifier;
+use crate::gql::ast::Query;
 use crate::gql::ast::Reduce;
-use crate::gql::ast::SingleQuery;
 use crate::gql::ast::Subquery;
 use crate::gql::ast::Test;
 use crate::gql::ast::UnaryOp;
@@ -554,9 +554,9 @@ impl Parser {
         })))
     }
 
-    fn query_in_braces(&mut self) -> ParseResult<SingleQuery> {
+    fn query_in_braces(&mut self) -> ParseResult<Query> {
         self.pos += 2;
-        if !self.at_clause_start() {
+        if !self.at_clause_start() && !self.at_keyword("WHEN") {
             return Err(self.unexpected());
         }
         let query = self.inner_query()?;
@@ -564,19 +564,16 @@ impl Parser {
         Ok(query)
     }
 
-    fn inner_query(&mut self) -> ParseResult<SingleQuery> {
+    fn inner_query(&mut self) -> ParseResult<Query> {
         let outer = std::mem::replace(&mut self.in_where, false);
-        let query = self.nested(Self::single_query);
+        let query = self.nested(Self::union_query);
         self.in_where = outer;
         query
     }
 
     fn subquery_body(&mut self) -> ParseResult<Subquery> {
         self.pos += 2;
-        if self.at_keyword("WHEN") {
-            return Err(self.unsupported());
-        }
-        let body = if self.at_clause_start() {
+        let body = if self.at_clause_start() || self.at_keyword("WHEN") {
             Subquery::Query(self.inner_query()?)
         } else {
             let matched = self.matched_pattern_parts()?;
