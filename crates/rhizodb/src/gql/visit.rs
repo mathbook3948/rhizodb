@@ -229,36 +229,40 @@ fn any_in_labels(labels: Option<&LabelExpr>, found: &mut dyn FnMut(&Expr) -> boo
 }
 
 fn any_in_pattern(element: &PatternElement, found: &mut dyn FnMut(&Expr) -> bool) -> bool {
-    let labels = std::iter::once(element.start.labels.as_ref()).chain(
+    let labels = element.nodes().map(|node| node.labels.as_ref()).chain(
         element
             .steps
             .iter()
-            .flat_map(|step| [step.relationship.labels.as_ref(), step.node.labels.as_ref()]),
+            .map(|step| step.relationship.labels.as_ref()),
     );
     for labels in labels {
         if any_in_labels(labels, found) {
             return true;
         }
     }
-    let filters = std::iter::once(&element.start.filter)
+    let filters = element
+        .nodes()
+        .filter_map(|node| node.filter.as_ref())
         .chain(
             element
                 .steps
                 .iter()
-                .flat_map(|step| [&step.relationship.filter, &step.node.filter]),
+                .filter_map(|step| step.relationship.filter.as_ref()),
         )
-        .flatten();
+        .chain(element.group_filters());
     for filter in filters {
         if any_expr(filter, found) {
             return true;
         }
     }
-    std::iter::once(&element.start.properties)
+    element
+        .nodes()
+        .map(|node| &node.properties)
         .chain(
             element
                 .steps
                 .iter()
-                .flat_map(|step| [&step.relationship.properties, &step.node.properties]),
+                .map(|step| &step.relationship.properties),
         )
         .any(|properties| match properties {
             Some(Properties::Map(entries)) => {

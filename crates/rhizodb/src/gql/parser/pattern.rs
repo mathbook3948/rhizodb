@@ -2,6 +2,7 @@ use super::ParseResult;
 use super::Parser;
 use crate::gql::ast::Direction;
 use crate::gql::ast::Expr;
+use crate::gql::ast::Group;
 use crate::gql::ast::Length;
 use crate::gql::ast::Name;
 use crate::gql::ast::NodePattern;
@@ -114,17 +115,80 @@ impl Parser {
     }
 
     pub(super) fn pattern_element(&mut self) -> ParseResult<PatternElement> {
-        let start = self.node_pattern()?;
+        let start = if self.at_group() {
+            implied_node()
+        } else {
+            self.node_pattern()?
+        };
         let mut steps = Vec::new();
-        while [Punct::Minus, Punct::Lt, Punct::Tilde]
-            .iter()
-            .any(|punct| self.at_punct(*punct))
-        {
-            let relationship = self.relationship_pattern()?;
-            let node = self.node_pattern()?;
+        loop {
+            let relationship = if self.at_group() {
+                self.group()?
+            } else if [Punct::Minus, Punct::Lt, Punct::Tilde]
+                .iter()
+                .any(|punct| self.at_punct(*punct))
+            {
+                self.relationship_pattern()?
+            } else {
+                break;
+            };
+            let node = if relationship.group.is_some() && !self.at_node() {
+                if [Punct::Minus, Punct::Lt, Punct::Tilde]
+                    .iter()
+                    .any(|punct| self.at_punct(*punct))
+                {
+                    return Err(self.unexpected());
+                }
+                implied_node()
+            } else {
+                self.node_pattern()?
+            };
             steps.push(PatternStep { relationship, node });
         }
         Ok(PatternElement { start, steps })
+    }
+
+    fn at_group(&self) -> bool {
+        self.at_punct(Punct::LParen) && self.punct_at(1, Punct::LParen)
+    }
+
+    fn at_node(&self) -> bool {
+        self.at_punct(Punct::LParen) && !self.punct_at(1, Punct::LParen)
+    }
+
+    fn group(&mut self) -> ParseResult<RelationshipPattern> {
+        self.expect_punct(Punct::LParen)?;
+        let near = self.node_pattern()?;
+        let at = self.offset();
+        if ![Punct::Minus, Punct::Lt, Punct::Tilde]
+            .iter()
+            .any(|punct| self.at_punct(*punct))
+        {
+            return Err(self.unsupported());
+        }
+        let mut relationship = self.relationship_pattern()?;
+        if relationship.length.is_some() {
+            return Err(SyntaxError::new(
+                at,
+                SyntaxErrorKind::InvalidRelationshipPattern,
+            ));
+        }
+        let far = self.node_pattern()?;
+        if !self.at_keyword("WHERE") && !self.at_punct(Punct::RParen) {
+            return Err(self.unsupported());
+        }
+        let filter = if self.eat_keyword("WHERE") {
+            Some(self.predicate()?)
+        } else {
+            None
+        };
+        self.expect_punct(Punct::RParen)?;
+        let Some(length) = self.quantifier()? else {
+            return Err(self.unsupported());
+        };
+        relationship.length = Some(length);
+        relationship.group = Some(Box::new(Group { near, far, filter }));
+        Ok(relationship)
     }
 
     pub(super) fn map_entries(&mut self) -> ParseResult<Vec<(Name, Expr)>> {
@@ -214,6 +278,7 @@ impl Parser {
             properties: None,
             filter: None,
             direction: Direction::Any,
+            group: None,
         };
         if self.eat_punct(Punct::LBracket) {
             self.relationship_detail(&mut relationship)?;
@@ -366,6 +431,15 @@ impl Parser {
 #[cfg(test)]
 #[path = "pattern.test.rs"]
 mod tests;
+
+fn implied_node() -> NodePattern {
+    NodePattern {
+        variable: None,
+        labels: None,
+        properties: None,
+        filter: None,
+    }
+}
 
 fn selects_shortest(element: &PatternElement) -> bool {
     let [step] = element.steps.as_slice() else {

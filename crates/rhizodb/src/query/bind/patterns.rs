@@ -6,6 +6,7 @@ use crate::gql::ast::LabelQuantifier;
 use crate::gql::error::SyntaxErrorKind;
 use crate::query::orient;
 use crate::query::plan::Expr;
+use crate::query::plan::Group;
 use crate::query::plan::Hops;
 use crate::query::plan::IdStart;
 use crate::query::plan::Labels;
@@ -35,12 +36,15 @@ pub(super) struct MatchPatterns {
 }
 
 pub(super) fn pattern_variables(element: &ast::PatternElement) -> impl Iterator<Item = &ast::Name> {
-    element.start.variable.iter().chain(
-        element
-            .steps
-            .iter()
-            .flat_map(|step| step.relationship.variable.iter().chain(&step.node.variable)),
-    )
+    element
+        .nodes()
+        .filter_map(|node| node.variable.as_ref())
+        .chain(
+            element
+                .steps
+                .iter()
+                .filter_map(|step| step.relationship.variable.as_ref()),
+        )
 }
 
 fn has_filters(element: &ast::PatternElement) -> bool {
@@ -77,6 +81,9 @@ pub(super) fn with_element_filters(
         }
         for step in &element.steps {
             let relationship = &step.relationship;
+            if relationship.group.is_some() {
+                continue;
+            }
             if let Some(predicate) = &relationship.filter {
                 found.push((
                     relationship.variable.as_ref(),
@@ -129,6 +136,27 @@ pub(super) fn with_element_filters(
         lhs: Box::new(lhs),
         rhs: Box::new(rhs),
     }))
+}
+
+fn group_exprs<'a>(
+    relationship: &'a ast::RelationshipPattern,
+    group: &'a ast::Group,
+) -> Vec<&'a ast::Expr> {
+    let mut exprs = Vec::new();
+    for node in [&group.near, &group.far] {
+        exprs.extend(node.labels.iter().flat_map(ast::LabelExpr::exprs));
+        if let Some(ast::Properties::Map(entries)) = &node.properties {
+            exprs.extend(entries.iter().map(|(_, value)| value));
+        }
+        exprs.extend(&node.filter);
+    }
+    exprs.extend(relationship.labels.iter().flat_map(ast::LabelExpr::exprs));
+    if let Some(ast::Properties::Map(entries)) = &relationship.properties {
+        exprs.extend(entries.iter().map(|(_, value)| value));
+    }
+    exprs.extend(&relationship.filter);
+    exprs.extend(&group.filter);
+    exprs
 }
 
 impl Binder<'_> {
@@ -220,8 +248,18 @@ impl Binder<'_> {
         let start = self.node_pattern(&part.element.start, scope, usage, introduced)?;
         let mut steps = Vec::new();
         for step in &part.element.steps {
-            let relationship =
-                self.relationship_pattern(&step.relationship, scope, usage, introduced)?;
+            let relationship = match &step.relationship.group {
+                None => self.relationship_pattern(&step.relationship, scope, usage, introduced)?,
+                Some(group) => {
+                    if part.selector.is_some() {
+                        return Err(error(
+                            ErrorKind::Syntax(SyntaxErrorKind::UnsupportedFeature),
+                            "a quantified path pattern in a shortest path pattern is not supported",
+                        ));
+                    }
+                    self.grouped(&step.relationship, group, scope, usage, introduced)?
+                }
+            };
             let node = self.node_pattern(&step.node, scope, usage, introduced)?;
             steps.push(Step { relationship, node });
         }
@@ -449,7 +487,132 @@ impl Binder<'_> {
             direction: relationship.direction,
             length,
             properties,
+            group: None,
         })
+    }
+
+    fn grouped(
+        &mut self,
+        relationship: &ast::RelationshipPattern,
+        group: &ast::Group,
+        scope: &mut Scope,
+        usage: PatternUse,
+        introduced: &mut Vec<Slot>,
+    ) -> Result<RelationshipPattern, Error> {
+        let names = [
+            group.near.variable.as_ref(),
+            relationship.variable.as_ref(),
+            group.far.variable.as_ref(),
+        ];
+        for (at, name) in names.iter().enumerate() {
+            let Some(name) = name else {
+                continue;
+            };
+            if scope.get(&name.0).is_some() {
+                return Err(error(
+                    ErrorKind::VariableAlreadyBound,
+                    format!(
+                        "variable `{}` of a quantified path pattern is already bound",
+                        name.0
+                    ),
+                ));
+            }
+            if names[at + 1..].contains(&Some(name)) {
+                return Err(error(
+                    ErrorKind::Syntax(SyntaxErrorKind::UnsupportedFeature),
+                    format!(
+                        "a quantified path pattern that names `{}` twice is not supported",
+                        name.0
+                    ),
+                ));
+            }
+        }
+        let mut inner = scope.clone();
+        let near_slot = self.slot();
+        let far_slot = self.slot();
+        let relationship_slot = self.slot();
+        for (name, slot, kind) in [
+            (names[0], near_slot, Kind::Node),
+            (names[1], relationship_slot, Kind::Relationship),
+            (names[2], far_slot, Kind::Node),
+        ] {
+            if let Some(name) = name {
+                inner.insert(&name.0, slot, kind);
+            }
+        }
+        let own: Vec<&str> = names.iter().flatten().map(|name| name.0.as_str()).collect();
+        for expr in group_exprs(relationship, group) {
+            if let Some(other) = free_variables(expr).into_iter().find(|name| {
+                !own.contains(name)
+                    && scope
+                        .get(name)
+                        .is_some_and(|variable| introduced.contains(&variable.slot))
+            }) {
+                return Err(error(
+                    ErrorKind::UndefinedVariable,
+                    format!(
+                        "a quantified path pattern reads only its own variables and those bound before its clause, not `{other}`"
+                    ),
+                ));
+            }
+        }
+        let outer = ast::RelationshipPattern {
+            properties: None,
+            ..relationship.clone()
+        };
+        let mut bound = self.relationship_pattern(&outer, scope, usage, introduced)?;
+        bound.properties =
+            self.pattern_properties(relationship.properties.as_ref(), &inner, usage)?;
+        let node = |binder: &mut Self, node: &ast::NodePattern, slot| {
+            let labels = binder.pattern_labels(node.labels.as_ref(), &inner, usage, introduced)?;
+            let properties = binder.pattern_properties(node.properties.as_ref(), &inner, usage)?;
+            Ok::<_, Error>(NodePattern {
+                slot,
+                bound: false,
+                labels,
+                properties,
+            })
+        };
+        let near = node(self, &group.near, near_slot)?;
+        let far = node(self, &group.far, far_slot)?;
+        let conditions = [
+            &group.near.filter,
+            &relationship.filter,
+            &group.far.filter,
+            &group.filter,
+        ];
+        let condition = conditions
+            .into_iter()
+            .flatten()
+            .cloned()
+            .reduce(|lhs, rhs| ast::Expr::Binary {
+                op: ast::BinaryOp::And,
+                lhs: Box::new(lhs),
+                rhs: Box::new(rhs),
+            });
+        let filter = condition
+            .map(|condition| self.filter(&condition, &inner, &mut Mode::Plain))
+            .transpose()?;
+        introduced.extend([near_slot, relationship_slot, far_slot]);
+        let mut listed = |name: Option<&ast::Name>| {
+            name.map(|name| {
+                let slot = self.slot();
+                scope.insert(&name.0, slot, Kind::List);
+                introduced.push(slot);
+                slot
+            })
+        };
+        let near_list = listed(names[0]);
+        let far_list = listed(names[2]);
+        bound.group = Some(Box::new(Group {
+            near,
+            far,
+            relationship: relationship_slot,
+            filter,
+            near_list,
+            far_list,
+        }));
+        Ok(bound)
     }
 
     fn pattern_labels(

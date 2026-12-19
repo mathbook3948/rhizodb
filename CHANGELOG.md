@@ -24,6 +24,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - Cypher 25's `allReduce(acc = init, x IN list | step, predicate)` is true when the predicate holds for the accumulated value after every step, so `WHERE allReduce(total = 0, r IN rels | total + r.cost, total < 100)` keeps a path only when a running total stays in bounds at every step.
 - A `WHERE` inside a node or relationship pattern filters that element, as in Neo4j: `MATCH (a:Person WHERE a.age > $min)-[r:KNOWS WHERE r.since < 2000]->(b)`, also in pattern comprehensions, `EXISTS`, `COUNT`, and on each relationship of a quantified relationship, and an index serves it as it serves the `MATCH`'s own `WHERE`.
 - Cypher 25's `format(value[, pattern])` writes a date, time, datetime, or duration as text by a Java `DateTimeFormatter` pattern, as in Neo4j, so `format(d, 'dd/MM/yyyy')` or `format(dt, 'EEEE, MMMM d')` builds display text in the query instead of in the host.
+- Quantified path patterns of one relationship, `MATCH (s:Station {name: $from}) ((a)-[l:LINK]->(b) WHERE l.open AND b.zone = a.zone)+ (t:Station {name: $to})`, repeat a group whose nodes, relationship, and `WHERE` each repetition checks, as in Neo4j, and bind `a`, `l`, and `b` to the lists of what each repetition matched, so a walk whose every step must hold a condition prunes while it walks instead of filtering whole paths afterwards.
 
 ### Changed
 
