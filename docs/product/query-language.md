@@ -123,6 +123,12 @@ GQL is the reference language, but the only public conformance suite is the open
 - `indexProvider` and the Neo4j settings `fulltext.eventually_consistent`, `vector.quantization.enabled`, `vector.hnsw.m`, and `vector.hnsw.ef_construction` change nothing, so the scripts Neo4j exports run unchanged.
 - Any other index option, or a vector setting on another kind of index, fails with `ErrorKind::InvalidIndexDefinition`.
 - An unnamed index, `TEXT`, `POINT`, and `LOOKUP` indexes, composite indexes, a full-text index over several labels, and constraints other than `IS UNIQUE` are syntax errors of kind unsupported feature.
+- `SHOW [ALL | RANGE | FULLTEXT | VECTOR | TEXT | POINT | LOOKUP] INDEX[ES]` and `SHOW [ALL | [NODE | RELATIONSHIP | REL] [PROPERTY] UNIQUE[NESS] | KEY | EXIST[ENCE] | PROPERTY TYPE ...] CONSTRAINT[S]` begin a query and give one row for each index or unique index of the transaction, in order of name, with Neo4j's default columns, all columns after `YIELD *`, or the named ones after `YIELD`.
+- A `SHOW` command takes `WHERE` over its columns, and only after `YIELD` other clauses, so `RETURN` needs `YIELD`.
+- A property index and a unique index show as `RANGE`, a keyword index as `FULLTEXT`, and a vector index as `VECTOR`, and the type words of kinds rhizodb lacks show nothing.
+- A unique index is both an index whose `owningConstraint` is its own name and a constraint of type `NODE_PROPERTY_UNIQUENESS` or `RELATIONSHIP_PROPERTY_UNIQUENESS` whose `ownedIndex` is its own name.
+- `id`, `indexProvider`, `lastRead`, `readCount`, `trackedSince`, `failureMessage`, and `propertyType` are null, `state` is `ONLINE`, and `populationPercent` is 100, since an index is complete when its transaction creates it.
+- `options` holds `indexConfig`, with the dimension and similarity function of a vector index, and `createStatement` is the schema command that makes the same index again.
 - `MATCH` takes Neo4j's `SEARCH` subclause for vector indexes, and `SEARCH`, `VECTOR`, `INDEX`, `FOR`, and `SCORE` are keywords only there and in schema commands, so they still work as names.
 - `vector.similarity.cosine` and `vector.similarity.euclidean` follow Neo4j: `(1 + cosine) / 2` and `1 / (1 + d²)`, null when an item is null or a cosine vector is zero, and an error for vectors of different lengths.
 - `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`, `LOCAL_TIME`, `LOCAL_TIMESTAMP`, and `LOCAL_DATETIME` without parentheses read the statement clock, unless a variable of that name is in scope.

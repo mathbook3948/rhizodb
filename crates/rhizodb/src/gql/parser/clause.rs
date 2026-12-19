@@ -189,7 +189,7 @@ impl Parser {
         Ok(items)
     }
 
-    fn where_filter(&mut self) -> ParseResult<Option<Expr>> {
+    pub(super) fn where_filter(&mut self) -> ParseResult<Option<Expr>> {
         if self.eat_keyword("WHERE") {
             Ok(Some(self.predicate()?))
         } else {
@@ -362,7 +362,7 @@ impl Parser {
         Ok(None)
     }
 
-    fn yield_item(&mut self) -> ParseResult<YieldItem> {
+    pub(super) fn yield_item(&mut self) -> ParseResult<YieldItem> {
         let output = self.name()?;
         let alias = if self.eat_keyword("AS") {
             Some(self.name()?)

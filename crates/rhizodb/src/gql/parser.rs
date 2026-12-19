@@ -3,6 +3,7 @@ mod expression;
 mod label;
 mod pattern;
 mod schema;
+mod show;
 mod types;
 
 use super::ast::Block;
@@ -88,6 +89,8 @@ impl Parser {
             Query::Single(SingleQuery {
                 clauses: vec![Clause::Schema(Box::new(schema))],
             })
+        } else if self.at_show_command() {
+            self.show_query()?
         } else {
             self.next_query()?
         };

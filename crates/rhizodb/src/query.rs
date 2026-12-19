@@ -33,6 +33,7 @@ mod schema;
 mod seek;
 mod shape;
 mod shortest;
+mod show;
 mod sort;
 pub(crate) mod stop;
 mod stream;

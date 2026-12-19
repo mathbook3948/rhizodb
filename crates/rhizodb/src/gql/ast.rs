@@ -116,6 +116,57 @@ pub(crate) enum Clause {
     /// `CREATE ... INDEX`, `CREATE CONSTRAINT`, `DROP INDEX`, or `DROP CONSTRAINT`, which is a
     /// whole query on its own.
     Schema(Box<Schema>),
+    /// `SHOW ... INDEXES` or `SHOW ... CONSTRAINTS`, which only begins a query.
+    Show(Box<Show>),
+}
+
+/// `SHOW listing [YIELD columns [WHERE filter] | WHERE filter]`, which gives one row for each
+/// index or constraint of the listing.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Show {
+    pub listing: Listing,
+    pub columns: ShowColumns,
+    pub filter: Option<Expr>,
+}
+
+/// What a `SHOW` command lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Listing {
+    Indexes(IndexListing),
+    Constraints(ConstraintListing),
+}
+
+/// The type word of `SHOW [type] INDEXES`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IndexListing {
+    All,
+    Range,
+    Fulltext,
+    Vector,
+    /// `TEXT`, `POINT`, or `LOOKUP`, kinds of index the database has none of.
+    Absent,
+}
+
+/// The type words of `SHOW [type] CONSTRAINTS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ConstraintListing {
+    All,
+    /// `UNIQUE`, after `NODE` or `RELATIONSHIP` when `relationship` is not `None`.
+    Unique {
+        relationship: Option<bool>,
+    },
+    /// Existence, key, and property type constraints, which the database has none of.
+    Absent,
+}
+
+/// The columns a `SHOW` command yields.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ShowColumns {
+    /// No `YIELD`, so the command's default columns.
+    Default,
+    /// `YIELD *`.
+    All,
+    Items(Vec<YieldItem>),
 }
 
 /// `[OPTIONAL] CALL [(variables)] { query }`.

@@ -6,6 +6,7 @@ use crate::error::ErrorKind;
 use crate::gql::ast;
 use crate::gql::ast::PropertyName;
 use crate::procedure::Procedure;
+use crate::procedure::Signature;
 use crate::query::builtin::Builtin;
 use crate::query::builtin::Search;
 use crate::query::datum::Datum;
@@ -27,6 +28,7 @@ use crate::query::plan::UpdateClause;
 use crate::query::seek;
 use crate::query::shape::Shape;
 use crate::query::shape::procedure_parameter;
+use crate::query::show;
 
 use super::Binder;
 use super::Body;
@@ -153,6 +155,7 @@ impl Binder<'_> {
                         | ast::Clause::With(_)
                         | ast::Clause::Unwind(_)
                         | ast::Clause::Call(_)
+                        | ast::Clause::Show(_)
                         | ast::Clause::CallSubquery(_)
                         | ast::Clause::Filter(_)
                         | ast::Clause::Let(_)
@@ -234,6 +237,7 @@ impl Binder<'_> {
             ast::Clause::Remove(items) => self.remove_clause(items, scope),
             ast::Clause::Delete(delete) => self.delete_clause(delete, later, scope),
             ast::Clause::Schema(schema) => self.schema_clause(schema, scope),
+            ast::Clause::Show(show) => self.show_clause(show, scope, standalone, output, reads),
         }
     }
 
@@ -991,9 +995,35 @@ impl Binder<'_> {
             None if standalone => (all_outputs(), None),
             None => (Vec::new(), None),
         };
+        let (yields, columns, filter) = self.yields(
+            &format!("procedure `{name}`"),
+            signature,
+            &items,
+            filter,
+            scope,
+        )?;
+        Ok((
+            CallClause {
+                callee,
+                args,
+                yields,
+                filter,
+            },
+            columns,
+        ))
+    }
+
+    fn yields(
+        &mut self,
+        owner: &str,
+        signature: &Signature,
+        items: &[ast::YieldItem],
+        filter: Option<&ast::Expr>,
+        scope: &mut Scope,
+    ) -> Result<(Vec<(usize, Slot)>, Vec<String>, Option<Expr>), Error> {
         let mut yields = Vec::new();
         let mut columns: Vec<String> = Vec::new();
-        for item in &items {
+        for item in items {
             let output = &item.output.0;
             let index = signature
                 .outputs
@@ -1002,7 +1032,7 @@ impl Binder<'_> {
                 .ok_or_else(|| {
                     error(
                         ErrorKind::UnknownProcedureOutput,
-                        format!("procedure `{name}` has no output `{output}`"),
+                        format!("{owner} has no output `{output}`"),
                     )
                 })?;
             let target = item.alias.as_ref().unwrap_or(&item.output).0.as_str();
@@ -1021,15 +1051,54 @@ impl Binder<'_> {
         let filter = filter
             .map(|filter| self.filter(filter, scope, &mut Mode::Plain))
             .transpose()?;
-        Ok((
-            CallClause {
-                callee,
-                args,
-                yields,
-                filter,
-            },
-            columns,
-        ))
+        Ok((yields, columns, filter))
+    }
+
+    #[inline(never)]
+    fn show_clause(
+        &mut self,
+        show: &ast::Show,
+        scope: &mut Scope,
+        standalone: bool,
+        output: &mut Option<(Vec<Slot>, Vec<String>)>,
+        reads: &mut bool,
+    ) -> Result<Clause, Error> {
+        let signature = show::signature_of(show.listing);
+        let named = |outputs: &[String]| {
+            outputs
+                .iter()
+                .map(|output| ast::YieldItem {
+                    output: ast::Name::new(output.as_str()),
+                    alias: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let items = match &show.columns {
+            ast::ShowColumns::Default => {
+                named(&signature.outputs[..show::default_columns(show.listing)])
+            }
+            ast::ShowColumns::All => named(&signature.outputs),
+            ast::ShowColumns::Items(items) => items.clone(),
+        };
+        let (yields, columns, filter) = self.yields(
+            &format!("`{}`", signature.name),
+            signature,
+            &items,
+            show.filter.as_ref(),
+            scope,
+        )?;
+        let bound = CallClause {
+            callee: Callee::Builtin(Builtin::Show(show.listing)),
+            args: Vec::new(),
+            yields,
+            filter,
+        };
+        if standalone {
+            *reads = true;
+            let slots = bound.yields.iter().map(|(_, slot)| *slot).collect();
+            *output = Some((slots, columns));
+        }
+        Ok(Clause::Read(ReadClause::Call(Box::new(bound))))
     }
 
     pub(super) fn lookup(&self, name: &str, scope: &Scope) -> Result<Variable, Error> {
