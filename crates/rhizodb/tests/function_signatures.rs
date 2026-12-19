@@ -7,7 +7,7 @@ use support::*;
 
 const MATCH: &str = "MATCH p = (a)-[r:T]->(b)";
 
-const FUNCTIONS: [(&str, &[&str]); 85] = [
+const FUNCTIONS: [(&str, &[&str]); 97] = [
     ("id", &["a"]),
     ("labels", &["a"]),
     ("type", &["r"]),
@@ -101,6 +101,18 @@ const FUNCTIONS: [(&str, &[&str]); 85] = [
         "datetime.truncate",
         &["'day'", "datetime('2015-07-21T12:00')", "{}"],
     ),
+    ("coll.distinct", &["[1]"]),
+    ("coll.flatten", &["[1]", "1"]),
+    ("coll.hasAllOf", &["[1]", "[1]"]),
+    ("coll.hasAnyOf", &["[1]", "[1]"]),
+    ("coll.hasNoneOf", &["[1]", "[1]"]),
+    ("coll.indexOf", &["[1]", "1"]),
+    ("coll.insert", &["[1]", "0", "1"]),
+    ("coll.max", &["[1]"]),
+    ("coll.min", &["[1]"]),
+    ("coll.remove", &["[1, 2]", "0"]),
+    ("coll.sort", &["[1]"]),
+    ("coll.zip", &["[1]", "[1]", "[1]"]),
     ("datetime.fromepoch", &["1", "1"]),
     ("datetime.fromepochmillis", &["1"]),
     ("duration", &["'P1D'"]),

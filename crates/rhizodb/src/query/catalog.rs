@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 147] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -87,6 +87,66 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 147] = [
         "Scalar",
         "coalesce(input :: ANY) :: ANY",
         "Returns the first of its arguments that is not null.",
+    ),
+    (
+        "List",
+        "coll.distinct(list :: LIST<ANY>) :: LIST<ANY>",
+        "Returns a list without its duplicate values, in the order each value first appears.",
+    ),
+    (
+        "List",
+        "coll.flatten(list :: LIST<ANY>, depth = 1 :: INTEGER) :: LIST<ANY>",
+        "Returns a list with its nested lists flattened into it, down to the given depth.",
+    ),
+    (
+        "List",
+        "coll.hasAllOf(list :: LIST<ANY>, subset :: LIST<ANY>) :: BOOLEAN",
+        "Returns true if every value of the subset is in the list, false if one is missing, and null if a null leaves it unknown.",
+    ),
+    (
+        "List",
+        "coll.hasAnyOf(list1 :: LIST<ANY>, list2 :: LIST<ANY>) :: BOOLEAN",
+        "Returns true if a value of the second list is in the first, false if none is, and null if a null leaves it unknown.",
+    ),
+    (
+        "List",
+        "coll.hasNoneOf(list1 :: LIST<ANY>, list2 :: LIST<ANY>) :: BOOLEAN",
+        "Returns true if no value of the second list is in the first, false if one is, and null if a null leaves it unknown.",
+    ),
+    (
+        "List",
+        "coll.indexOf(list :: LIST<ANY>, value :: ANY) :: INTEGER",
+        "Returns the zero-based index of the first item of a list equal to a value, or -1 when there is none.",
+    ),
+    (
+        "List",
+        "coll.insert(list :: LIST<ANY>, index :: INTEGER, value :: ANY) :: LIST<ANY>",
+        "Returns a list with a value inserted at a zero-based index.",
+    ),
+    (
+        "List",
+        "coll.max(list :: LIST<ANY>) :: ANY",
+        "Returns the largest value of a list in the order ORDER BY uses, skipping nulls.",
+    ),
+    (
+        "List",
+        "coll.min(list :: LIST<ANY>) :: ANY",
+        "Returns the smallest value of a list in the order ORDER BY uses, skipping nulls.",
+    ),
+    (
+        "List",
+        "coll.remove(list :: LIST<ANY>, index :: INTEGER) :: LIST<ANY>",
+        "Returns a list without the item at a zero-based index.",
+    ),
+    (
+        "List",
+        "coll.sort(list :: LIST<ANY>) :: LIST<ANY>",
+        "Returns a list sorted in the order ORDER BY uses.",
+    ),
+    (
+        "List",
+        "coll.zip(list1 :: LIST<ANY>, list2 :: LIST<ANY>) :: LIST<ANY>",
+        "Returns a list of lists that each hold the items at one index of the given lists, padded with nulls to the longest.",
     ),
     (
         "Aggregating",

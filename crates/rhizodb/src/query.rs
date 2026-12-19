@@ -6,6 +6,7 @@ mod build;
 mod builtin;
 mod cache;
 mod catalog;
+mod collections;
 mod compare;
 mod cursor;
 mod datum;
