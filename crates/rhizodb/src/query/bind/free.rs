@@ -406,4 +406,15 @@ fn collect_pattern_free<'a>(
             }
         }
     }
+    let filters = std::iter::once(&element.start.filter)
+        .chain(
+            element
+                .steps
+                .iter()
+                .flat_map(|step| [&step.relationship.filter, &step.node.filter]),
+        )
+        .flatten();
+    for filter in filters {
+        collect_free(filter, bound, free);
+    }
 }

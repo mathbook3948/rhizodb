@@ -51,6 +51,7 @@ use super::free::free_variables;
 use super::imported_scope;
 use super::names;
 use super::patterns::pattern_variables;
+use super::patterns::with_element_filters;
 use super::projection::reads_variables;
 use super::query_updates;
 use super::returns;
@@ -340,6 +341,8 @@ impl Binder<'_> {
             args.push(self.expr(arg, scope, &mut Mode::Plain)?);
             self.expect_shape(arg, scope, procedure_parameter(*accepts));
         }
+        let score: Vec<&str> = search.score.iter().map(|score| score.0.as_str()).collect();
+        let filter = with_element_filters(&found.patterns, found.filter.as_ref(), scope, &score)?;
         let slot = self.slot();
         let mut searching = scope.clone();
         searching.insert(name, slot, kind);
@@ -368,7 +371,7 @@ impl Binder<'_> {
             outputs.push(score_slot);
             yields.push((1, score_slot));
         }
-        let matched = self.matched(false, bound, found.filter.as_ref(), scope)?;
+        let matched = self.matched(false, bound, filter.as_ref(), scope)?;
         let call = CallClause {
             callee,
             args,
@@ -1201,8 +1204,9 @@ impl Binder<'_> {
 
     #[inline(never)]
     fn match_clause(&mut self, found: &ast::Match, scope: &mut Scope) -> Result<ReadClause, Error> {
+        let filter = with_element_filters(&found.patterns, found.filter.as_ref(), scope, &[])?;
         let bound = self.match_patterns(&found.patterns, scope)?;
-        self.matched(found.optional, bound, found.filter.as_ref(), scope)
+        self.matched(found.optional, bound, filter.as_ref(), scope)
     }
 }
 

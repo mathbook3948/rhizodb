@@ -35,6 +35,7 @@ fn node(variable: Option<&str>, names: &[&str]) -> NodePattern {
         variable: variable.map(name),
         labels: labels(names),
         properties: None,
+        filter: None,
     }
 }
 

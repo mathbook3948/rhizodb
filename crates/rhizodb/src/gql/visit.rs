@@ -240,6 +240,19 @@ fn any_in_pattern(element: &PatternElement, found: &mut dyn FnMut(&Expr) -> bool
             return true;
         }
     }
+    let filters = std::iter::once(&element.start.filter)
+        .chain(
+            element
+                .steps
+                .iter()
+                .flat_map(|step| [&step.relationship.filter, &step.node.filter]),
+        )
+        .flatten();
+    for filter in filters {
+        if any_expr(filter, found) {
+            return true;
+        }
+    }
     std::iter::once(&element.start.properties)
         .chain(
             element
