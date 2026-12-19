@@ -200,6 +200,13 @@ pub(super) fn collect_clauses_free<'a>(
                             }),
                     );
                 }
+                if let Some(status) = call
+                    .batches
+                    .as_ref()
+                    .and_then(|batches| batches.status.as_ref())
+                {
+                    bound.push(&status.0);
+                }
             }
             ast::Clause::Let(bindings) => {
                 for (_, value) in bindings {

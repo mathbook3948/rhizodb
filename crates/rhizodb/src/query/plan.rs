@@ -5,6 +5,7 @@ use crate::gql::ast::ComparisonOp;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::NormalForm;
+use crate::gql::ast::OnError;
 use crate::gql::ast::PropertyName;
 use crate::gql::ast::Quantifier;
 use crate::gql::ast::SchemaIndex;
@@ -125,8 +126,18 @@ pub(crate) struct CallSubquery<C> {
     pub(crate) combine: UnionKind,
     pub(crate) branches: Vec<Pipeline<C>>,
     pub(crate) outputs: Vec<Slot>,
-    /// For `IN TRANSACTIONS`, how many input rows each transaction takes, which reads no row.
-    pub(crate) batch: Option<Expr>,
+    /// How `IN TRANSACTIONS` runs the call, or `None` without it.
+    pub(crate) batch: Option<Batch>,
+}
+
+/// How `CALL { ... } IN TRANSACTIONS` runs its query in transactions of their own.
+#[derive(Clone, Debug)]
+pub(crate) struct Batch {
+    /// How many input rows each transaction takes, which reads no row.
+    pub(crate) rows: Expr,
+    pub(crate) on_error: OnError,
+    /// The slot that `REPORT STATUS AS` binds to the status of each row's transaction.
+    pub(crate) status: Option<Slot>,
 }
 
 #[derive(Clone, Debug)]

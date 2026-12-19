@@ -174,17 +174,22 @@ fn it_stands_only_in_the_outermost_query_before_any_other_update() {
 #[test]
 fn the_options_it_does_not_offer_are_refused_as_unsupported() {
     let db = db();
-    assert_eq!(
-        error_kind(&db, "CALL { CREATE (:N) } IN BATCHES"),
-        ErrorKind::Syntax(SyntaxErrorKind::UnexpectedToken)
-    );
+    for query in [
+        "CALL { CREATE (:N) } IN BATCHES",
+        "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR IGNORE",
+        "CALL { CREATE (:N) } IN TRANSACTIONS REPORT AS s",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::Syntax(SyntaxErrorKind::UnexpectedToken),
+            "{query}"
+        );
+    }
     for query in [
         "CALL { CREATE (:N) } IN CONCURRENT TRANSACTIONS",
         "CALL { CREATE (:N) } IN 2 CONCURRENT TRANSACTIONS",
-        "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR CONTINUE",
-        "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR BREAK",
         "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY",
-        "CALL { CREATE (:N) } IN TRANSACTIONS REPORT STATUS AS s",
+        "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS",
     ] {
         assert_eq!(
             error_kind(&db, query),
@@ -322,4 +327,182 @@ fn explain_describes_a_batched_query_in_a_transaction() {
     );
     tx.commit().unwrap();
     assert_eq!(count(&db, "N"), 0);
+}
+
+const FAILING: &str = "UNWIND [1, 2, 0, 4] AS x CALL (x) { CREATE (:N {v: x}) RETURN 10 / x AS r } \
+                       IN TRANSACTIONS OF 1 ROW";
+
+fn statuses(db: &rhizodb::Database, on_error: &str) -> Vec<Vec<Value>> {
+    run(
+        db,
+        &format!(
+            "{FAILING} ON ERROR {on_error} REPORT STATUS AS s \
+             RETURN x, r, s.started, s.committed, s.transactionId, s.errorMessage IS NULL"
+        ),
+    )
+}
+
+#[test]
+fn on_error_continue_gives_null_outputs_for_a_failed_batch_and_runs_the_rest() {
+    let db = db();
+    assert_eq!(
+        statuses(&db, "CONTINUE"),
+        [
+            vec![
+                int(1),
+                int(10),
+                boolean(true),
+                boolean(true),
+                Value::Null,
+                boolean(true)
+            ],
+            vec![
+                int(2),
+                int(5),
+                boolean(true),
+                boolean(true),
+                Value::Null,
+                boolean(true)
+            ],
+            vec![
+                int(0),
+                Value::Null,
+                boolean(true),
+                boolean(false),
+                Value::Null,
+                boolean(false)
+            ],
+            vec![
+                int(4),
+                int(2),
+                boolean(true),
+                boolean(true),
+                Value::Null,
+                boolean(true)
+            ],
+        ]
+    );
+    assert_eq!(
+        ints(&run(&db, "MATCH (n:N) RETURN n.v ORDER BY n.v")),
+        [1, 2, 4]
+    );
+    let message = run(
+        &db,
+        &format!(
+            "{FAILING} ON ERROR CONTINUE REPORT STATUS AS s WITH x, s WHERE x = 0 RETURN s.errorMessage"
+        ),
+    );
+    assert!(
+        message[0][0].as_str().is_some_and(|text| !text.is_empty()),
+        "{message:?}"
+    );
+}
+
+#[test]
+fn on_error_break_gives_null_outputs_from_the_failed_batch_on_without_running_them() {
+    let db = db();
+    assert_eq!(
+        statuses(&db, "BREAK"),
+        [
+            vec![
+                int(1),
+                int(10),
+                boolean(true),
+                boolean(true),
+                Value::Null,
+                boolean(true)
+            ],
+            vec![
+                int(2),
+                int(5),
+                boolean(true),
+                boolean(true),
+                Value::Null,
+                boolean(true)
+            ],
+            vec![
+                int(0),
+                Value::Null,
+                boolean(true),
+                boolean(false),
+                Value::Null,
+                boolean(false)
+            ],
+            vec![
+                int(4),
+                Value::Null,
+                boolean(false),
+                boolean(false),
+                Value::Null,
+                boolean(true)
+            ],
+        ]
+    );
+    assert_eq!(
+        ints(&run(&db, "MATCH (n:N) RETURN n.v ORDER BY n.v")),
+        [1, 2]
+    );
+    let db = support::db();
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND [1, 2, 0, 4] AS x CALL (x) { CREATE (:N {v: 1 / x}) } \
+             IN TRANSACTIONS OF 2 ROWS ON ERROR BREAK RETURN count(*)"
+        ),
+        [[int(4)]]
+    );
+    assert_eq!(count(&db, "N"), 2);
+}
+
+#[test]
+fn a_failed_batch_takes_back_what_it_deleted() {
+    let db = db();
+    run(&db, "UNWIND range(1, 3) AS i CREATE (:N {v: i})");
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:N) WITH n ORDER BY n.v WITH collect(n) AS ns UNWIND range(0, 2) AS i \
+             WITH ns[i] AS n, i CALL (n, i) { DELETE n RETURN 1 / i AS r } \
+             IN TRANSACTIONS OF 1 ROW ON ERROR CONTINUE \
+             WITH n, i, r WHERE r IS NULL RETURN i, n.v"
+        ),
+        [[int(0), int(1)]]
+    );
+    assert_eq!(ints(&run(&db, "MATCH (n:N) RETURN n.v")), [1]);
+}
+
+#[test]
+fn report_status_needs_continue_or_break_and_a_new_name() {
+    let db = db();
+    for (query, kind) in [
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS REPORT STATUS AS s",
+            ErrorKind::InvalidClauseComposition,
+        ),
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR FAIL REPORT STATUS AS s",
+            ErrorKind::InvalidClauseComposition,
+        ),
+        (
+            "UNWIND [1] AS s CALL (s) { CREATE (:N) } IN TRANSACTIONS ON ERROR CONTINUE \
+             REPORT STATUS AS s",
+            ErrorKind::VariableAlreadyBound,
+        ),
+        (
+            "CALL { CREATE (n:N) RETURN 1 AS s } IN TRANSACTIONS ON ERROR CONTINUE \
+             REPORT STATUS AS s RETURN s",
+            ErrorKind::VariableAlreadyBound,
+        ),
+    ] {
+        assert_eq!(error_kind(&db, query), kind, "{query}");
+    }
+    assert_eq!(count(&db, "N"), 0);
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND [1, 2] AS x CALL (x) { CREATE (:N) } IN TRANSACTIONS \
+             REPORT STATUS AS s ON ERROR CONTINUE RETURN x, s.committed"
+        ),
+        [[int(1), boolean(true)], [int(2), boolean(true)]]
+    );
 }

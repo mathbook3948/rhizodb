@@ -81,13 +81,18 @@ GQL is the reference language, but the only public conformance suite is the open
 - The batch size of `IN TRANSACTIONS` is a positive integer, evaluated once before the first batch, that reads no variable of the query.
 - Each batch of `IN TRANSACTIONS`, and each clause after it, sees the commits of the batches before it.
 - A failure in a batch of `IN TRANSACTIONS` keeps the batches committed before it and fails the query with the failure's own kind, as Neo4j's default `ON ERROR FAIL` does.
+- `ON ERROR CONTINUE` rolls back a failed batch of `IN TRANSACTIONS`, gives each of its rows once with null for the call's outputs, and runs the batches after it.
+- `ON ERROR BREAK` rolls back a failed batch of `IN TRANSACTIONS` and gives the rows of that batch and of every later batch once with null for the call's outputs, without running the later batches.
+- `ON ERROR CONTINUE` and `ON ERROR BREAK` let the query fail on a timeout, an interrupt, its memory limit, and a storage or writer failure, which no later batch can escape.
+- `REPORT STATUS AS s` binds `s` on each row to a map of `started`, `committed`, `transactionId`, and `errorMessage` for the row's batch, as Neo4j does.
+- `transactionId` in `REPORT STATUS` is null, since commits have no IDs of their own.
+- `REPORT STATUS` needs `ON ERROR CONTINUE` or `ON ERROR BREAK`, as in Neo4j.
 - An element that a batch of `IN TRANSACTIONS` deletes follows the rules for elements deleted earlier in the same query, in later batches and clauses as well.
 - `IN TRANSACTIONS` runs only in a query that `Database::execute` runs on its own, and a read or write transaction refuses it with `ImplicitTransactionRequired` before it runs.
 - `EXPLAIN` describes a query with `IN TRANSACTIONS` in a read or write transaction too, since it runs nothing.
 - `IN TRANSACTIONS` stands only among the clauses of the outermost query, outside `UNION`, `NEXT`, and every other subquery.
 - `IN TRANSACTIONS` cannot follow an updating clause that is outside such a call.
-- `IN TRANSACTIONS` accepts `ON ERROR FAIL`.
-- `IN TRANSACTIONS` refuses `CONCURRENT`, `ON ERROR CONTINUE`, `ON ERROR BREAK`, `ON ERROR RETRY`, and `REPORT STATUS` as unsupported features.
+- `IN TRANSACTIONS` refuses `CONCURRENT` and `ON ERROR RETRY` as unsupported features.
 - The `transaction` clock in every batch of `IN TRANSACTIONS` reads the instant the query began.
 - `FOREACH (x IN list | clauses)` means `CALL (*) { UNWIND list AS x clauses }`: its updating clauses run once for each item, in order and each seeing the writes before it, with every outer variable in scope, and the row goes on once whatever the list holds.
 - `FOREACH` holds one or more of `CREATE`, `INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`, and `FOREACH`, and nothing it binds, its own variable included, is visible after it.

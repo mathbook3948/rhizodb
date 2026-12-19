@@ -11,6 +11,7 @@ use crate::gql::ast::LabelExpr;
 use crate::gql::ast::Match;
 use crate::gql::ast::Merge;
 use crate::gql::ast::Name;
+use crate::gql::ast::OnError;
 use crate::gql::ast::Projection;
 use crate::gql::ast::ProjectionItem;
 use crate::gql::ast::ProjectionItems;
@@ -309,24 +310,38 @@ impl Parser {
         }
         self.expect_keyword("TRANSACTIONS")?;
         let mut rows = None;
-        let mut on_error = false;
+        let mut on_error = None;
+        let mut status = None;
         loop {
             if rows.is_none() && self.eat_keyword("OF") {
                 rows = Some(self.expression()?);
                 if !self.eat_keyword("ROWS") {
                     self.expect_keyword("ROW")?;
                 }
-            } else if !on_error && self.at_keyword("ON") && self.keyword_at(1, "ERROR") {
+            } else if on_error.is_none() && self.at_keyword("ON") && self.keyword_at(1, "ERROR") {
                 self.expect_keyword("ON")?;
                 self.expect_keyword("ERROR")?;
-                if !self.eat_keyword("FAIL") {
+                on_error = Some(if self.eat_keyword("FAIL") {
+                    OnError::Fail
+                } else if self.eat_keyword("CONTINUE") {
+                    OnError::Continue
+                } else if self.eat_keyword("BREAK") {
+                    OnError::Break
+                } else if self.at_keyword("RETRY") {
                     return Err(self.unsupported());
-                }
-                on_error = true;
-            } else if self.at_keyword("REPORT") {
-                return Err(self.unsupported());
+                } else {
+                    return Err(self.unexpected());
+                });
+            } else if status.is_none() && self.eat_keyword("REPORT") {
+                self.expect_keyword("STATUS")?;
+                self.expect_keyword("AS")?;
+                status = Some(self.name()?);
             } else {
-                return Ok(Some(InTransactions { rows }));
+                return Ok(Some(InTransactions {
+                    rows,
+                    on_error: on_error.unwrap_or_default(),
+                    status,
+                }));
             }
         }
     }

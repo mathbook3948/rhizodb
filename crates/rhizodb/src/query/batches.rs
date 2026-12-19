@@ -6,10 +6,15 @@
 //! before a batched call reads the graph and nothing else, and the query runs as a sequence of
 //! transactions: each stretch of plain clauses runs in one, and each batch of a batched call in
 //! one. Every transaction sees the commits of the ones before it, and a failure leaves the
-//! commits before it in place.
+//! commits before it in place. With `ON ERROR CONTINUE` or `BREAK`, a failed batch rolls back,
+//! forgets what it deleted, and gives its rows with null outputs.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::gql::ast::OnError;
 use crate::graph::Graph;
 use crate::graph::GraphTx;
 use crate::result::QueryResult;
@@ -20,11 +25,13 @@ use crate::temporal::Clocks;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::eval::Env;
+use super::eval::set;
 use super::exec;
 use super::exec::WriteRun;
-use super::plan::CallSubquery;
 use super::plan::Clause;
+use super::plan::Expr;
 use super::plan::Program;
+use super::plan::Slot;
 use super::plan::UpdateClause;
 use super::reap;
 use super::regex::Patterns;
@@ -72,22 +79,43 @@ pub(crate) fn run<S: Storage>(
                 run_of.results(&*tx, &deleted, rows)
             });
         };
+        let Some(batch) = &call.batch else {
+            return Ok(QueryResult::new(program.columns.clone(), Vec::new()));
+        };
         let (input, size) = committed(graph, |tx| {
             let input = run_of.rows(tx, &mut deleted, |writer| writer.run(before, rows))?;
-            let size = batch_size(&run_of, &*tx, &deleted, call)?;
+            let size = batch_size(&run_of, &*tx, &deleted, &batch.rows)?;
             Ok((input, size))
         })?;
+        deleted.settle();
         let mut output = Rows::new();
         let mut input = input.into_iter();
+        let mut broken = false;
         loop {
-            let batch: Rows = input.by_ref().take(size).collect();
-            if batch.is_empty() {
+            let rows: Rows = input.by_ref().take(size).collect();
+            if rows.is_empty() {
                 break;
             }
-            let rows = committed(graph, |tx| {
-                run_of.rows(tx, &mut deleted, |writer| writer.apply(clause, batch))
-            })?;
-            output.extend(rows);
+            if broken {
+                output.extend(reported(rows, batch.status, Status::NotStarted));
+                continue;
+            }
+            let kept = (batch.on_error != OnError::Fail).then(|| rows.clone());
+            let ran = committed(graph, |tx| {
+                run_of.rows(tx, &mut deleted, |writer| writer.apply(clause, rows))
+            });
+            match (ran, kept) {
+                (Ok(rows), _) => {
+                    deleted.settle();
+                    output.extend(reported(rows, batch.status, Status::Committed));
+                }
+                (Err(error), Some(kept)) if caught(&error) => {
+                    deleted.forget();
+                    output.extend(reported(kept, batch.status, Status::Failed(&error)));
+                    broken = batch.on_error == OnError::Break;
+                }
+                (Err(error), _) => return Err(error),
+            }
         }
         rows = output;
         clauses = after;
@@ -116,11 +144,8 @@ fn batch_size<T: ReadTransaction>(
     run_of: &WriteRun<'_>,
     tx: &GraphTx<T>,
     deleted: &Graveyard,
-    call: &CallSubquery<Clause>,
+    expr: &Expr,
 ) -> Result<usize, Error> {
-    let Some(expr) = &call.batch else {
-        return Ok(usize::MAX);
-    };
     let env = Env::new(
         tx,
         run_of.program.slot_count,
@@ -139,4 +164,45 @@ fn batch_size<T: ReadTransaction>(
         )),
         size => Ok(size),
     }
+}
+
+enum Status<'e> {
+    Committed,
+    Failed(&'e Error),
+    NotStarted,
+}
+
+fn reported(mut rows: Rows, slot: Option<Slot>, status: Status<'_>) -> Rows {
+    let Some(slot) = slot else {
+        return rows;
+    };
+    let (started, committed, message) = match status {
+        Status::Committed => (true, true, Datum::Null),
+        Status::Failed(error) => (true, false, Datum::string(error.to_string())),
+        Status::NotStarted => (false, false, Datum::Null),
+    };
+    let status = Datum::map(BTreeMap::from([
+        (Arc::from("started"), Datum::Boolean(started)),
+        (Arc::from("committed"), Datum::Boolean(committed)),
+        (Arc::from("transactionId"), Datum::Null),
+        (Arc::from("errorMessage"), message),
+    ]));
+    for row in rows.iter_mut() {
+        set(row, slot, status.clone());
+    }
+    rows
+}
+
+fn caught(error: &Error) -> bool {
+    !matches!(
+        error.kind(),
+        ErrorKind::QueryTimedOut
+            | ErrorKind::QueryInterrupted
+            | ErrorKind::QueryMemoryExceeded
+            | ErrorKind::Storage
+            | ErrorKind::CorruptData
+            | ErrorKind::ReadOnly
+            | ErrorKind::NotWriter
+            | ErrorKind::Fenced
+    )
 }

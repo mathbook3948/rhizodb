@@ -109,11 +109,27 @@ pub(crate) struct CallSubquery {
     pub batches: Option<InTransactions>,
 }
 
-/// `IN TRANSACTIONS [OF rows ROWS] [ON ERROR FAIL]`.
+/// `IN TRANSACTIONS [OF rows ROWS] [ON ERROR mode] [REPORT STATUS AS status]`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InTransactions {
     /// How many input rows each transaction takes, or `None` for the default.
     pub rows: Option<Expr>,
+    pub on_error: OnError,
+    /// The variable `REPORT STATUS AS` binds.
+    pub status: Option<Name>,
+}
+
+/// What a query does when a transaction of `IN TRANSACTIONS` fails.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OnError {
+    /// Fail the query, keeping the transactions committed before.
+    #[default]
+    Fail,
+    /// Give the failed transaction's rows with null outputs and run the later transactions.
+    Continue,
+    /// Give the rows of the failed transaction and of every later one with null outputs, without
+    /// running them.
+    Break,
 }
 
 #[derive(Clone, Debug, PartialEq)]
