@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::SortDirection;
+use crate::gql::ast::UnionKind;
 use crate::storage::ReadTransaction;
 
 use super::aggregate::Groups;
@@ -35,6 +36,7 @@ use super::plan::Labels;
 use super::plan::MatchClause;
 use super::plan::NodePattern;
 use super::plan::PatternPart;
+use super::plan::Pipeline;
 use super::plan::Projection;
 use super::plan::ReadClause;
 use super::plan::Slot;
@@ -240,6 +242,44 @@ pub(crate) enum Cursor<'s, 'e> {
     Match(RowMatches<'s>),
     Unwind(Unwound),
     Call(CallRows<'s>),
+    Subquery(Box<Subquery<'s, 'e>>),
+}
+
+/// The rows a `CALL` subquery gives for one row, read from a run of each branch in turn as
+/// they come: the row extended with each row a branch returns, or the row itself once for an
+/// `OPTIONAL CALL` whose branches return none.
+pub(crate) struct Subquery<'s, 'e> {
+    call: &'s CallSubquery<ReadClause>,
+    row: Row,
+    runs: std::vec::IntoIter<(&'s Pipeline<ReadClause>, Stream<'s, 'e>)>,
+    run: Option<(&'s Pipeline<ReadClause>, Stream<'s, 'e>)>,
+    gave: bool,
+}
+
+impl<'s, 'e> Subquery<'s, 'e> {
+    fn next<T: ReadTransaction>(&mut self, env: &Env<'e, T>) -> Result<Option<Row>, Error> {
+        loop {
+            if let Some((branch, run)) = &mut self.run
+                && let Some(returned) = run.next(env)?
+            {
+                self.gave = true;
+                let mut next = self.row.clone();
+                for (slot, from) in self.call.outputs.iter().zip(&branch.output) {
+                    let value = returned.get(*from).cloned().unwrap_or(Datum::Null);
+                    set(&mut next, *slot, value);
+                }
+                return Ok(Some(next));
+            }
+            self.run = self.runs.next();
+            if self.run.is_none() {
+                if self.gave || !self.call.optional {
+                    return Ok(None);
+                }
+                self.gave = true;
+                return Ok(Some(self.row.clone()));
+            }
+        }
+    }
 }
 
 /// The rows `UNWIND` gives for one row: the row with each item in `slot` in turn.
@@ -282,6 +322,7 @@ impl<'s, 'e> Cursor<'s, 'e> {
             Self::Match(matched) => matched.next(env)?.map(Cow::Owned),
             Self::Unwind(unwound) => unwound.next(env)?.map(Cow::Owned),
             Self::Call(called) => called.next(env)?.map(Cow::Owned),
+            Self::Subquery(subquery) => subquery.next(env)?.map(Cow::Owned),
         })
     }
 }
@@ -516,10 +557,59 @@ impl<T: ReadTransaction> Env<'_, T> {
     }
 }
 
+impl<'e, T: ReadTransaction> Env<'e, T> {
+    /// A run of each branch of `call` that `row` chooses, each given `row` as its input, or
+    /// `None` when one of them cannot stream, as when a stage cannot start or an error of the
+    /// run might differ from the one applying its clauses in turn raises.
+    #[inline(never)]
+    pub(crate) fn branch_runs<'c>(
+        &self,
+        call: &'c CallSubquery<ReadClause>,
+        row: &Row,
+    ) -> Result<Option<Vec<(&'c Pipeline<ReadClause>, Stream<'c, 'e>)>>, Error> {
+        let branches = self.chosen(call, row)?;
+        let sure = Sure::new(self);
+        let mut runs = Vec::with_capacity(branches.len());
+        for branch in branches {
+            let clauses: Vec<&ReadClause> = branch.clauses.iter().collect();
+            let mut stages = Vec::with_capacity(clauses.len());
+            let Some(exact) = sure.exactly(&clauses, true, |clause, exact| {
+                stages.push(self.stage(&sure, clause, exact).ok()?);
+                Some(())
+            }) else {
+                return Ok(None);
+            };
+            let mut run = Stream::new(stages, exact);
+            if run.may_redo() {
+                return Ok(None);
+            }
+            run.start_owned(Rows::one(row.clone()));
+            runs.push((branch, run));
+        }
+        Ok(Some(runs))
+    }
+}
+
 /// Whether a clause holds every row it reads before it gives any.
 pub(crate) fn breaks(clause: &ReadClause) -> bool {
     matches!(clause, ReadClause::Project(projection)
         if !projection.order_by.is_empty() || matches!(projection.items, Items::Aggregate { .. }))
+}
+
+/// Whether a streamed run reads the rows of `call` from each row as its branches give them,
+/// rather than all of them at once: a call that extends each row with the rows of branches
+/// that hold none of their own and that `UNION ALL` or a conditional query joins, if any.
+pub(crate) fn lazy(call: &CallSubquery<ReadClause>) -> bool {
+    !call.table
+        && !call.outputs.is_empty()
+        && call.combine == UnionKind::All
+        && call.branches.iter().all(|branch| {
+            branch.clauses.iter().all(|clause| match clause {
+                ReadClause::Project(projection) => !breaks(clause) && !projection.distinct,
+                ReadClause::CallSubquery(inner) => !inner.table,
+                _ => true,
+            })
+        })
 }
 
 impl<'s, 'e> Stream<'s, 'e> {
@@ -797,11 +887,24 @@ impl<'s, 'e> Stream<'s, 'e> {
         &mut self,
         env: &Env<'e, T>,
         at: usize,
-        call: &CallSubquery<ReadClause>,
+        call: &'s CallSubquery<ReadClause>,
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
+        let row = row.into_owned();
+        if lazy(call)
+            && let Some(runs) = env.branch_runs(call, &row)?
+        {
+            let subquery = Subquery {
+                call,
+                row,
+                runs: runs.into_iter(),
+                run: None,
+                gave: false,
+            };
+            return Ok(self.open(at, Cursor::Subquery(Box::new(subquery))));
+        }
         let mut out = Rows::new();
-        env.subquery_row(call, row.into_owned(), &mut out)?;
+        env.subquery_row(call, row, &mut out)?;
         Ok(self.open(at, Cursor::Held(out.into_iter())))
     }
 
@@ -1034,6 +1137,14 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
                 .filter
                 .as_ref()
                 .is_none_or(|filter| self.condition(filter, true)),
+            ReadClause::CallSubquery(call) if only && lazy(call) => {
+                let [branch] = call.branches.as_slice() else {
+                    return false;
+                };
+                let clauses: Vec<&ReadClause> = branch.clauses.iter().collect();
+                self.exactly(&clauses, true, |_, _| Some(()))
+                    .unwrap_or(false)
+            }
             _ if only => true,
             ReadClause::Unwind { expr, .. } => self.value(expr, true),
             ReadClause::Filter(condition) => self.condition(condition, true),

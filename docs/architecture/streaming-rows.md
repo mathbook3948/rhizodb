@@ -52,6 +52,10 @@ The executor applied each clause to every row before the next clause began, so `
 - After a deletion in the same query, reading a property counts as able to fail, since the element may be gone.
 - An expression that reads nothing that varies by row counts as unable to fail once one row evaluated it.
 - `EXISTS`, `COUNT`, `COLLECT`, and value subqueries stream their inner clauses from the outer row, and `EXISTS` stops at the first inner row when no unread row could fail.
+- A `CALL` subquery that extends each row streams its inner clauses from that row, each `UNION ALL` branch after the one before and only the branch a conditional query chooses, when no branch holds rows of its own for `ORDER BY`, an aggregate, `DISTINCT`, or a table-wise `CALL`.
+- A streamed `CALL` subquery gives each inner row as it comes, so a `LIMIT` or `EXISTS` after it reads only the inner rows it needs.
+- A streamed `CALL` subquery counts as unable to fail on rows it has not read only when it has one branch whose clauses cannot fail once one row passed them.
+- A `CALL` subquery whose branch cannot stream, or whose streamed errors might differ from those of applying its clauses in turn, runs each branch whole for the row.
 - A match reads its start nodes one row group at a time, as a column scan or as the row-at-a-time matcher, so a match that stops early reads only the groups it reached.
 - `UNWIND range(...)` gives its integers one at a time instead of building the list, while still checking its arguments and the value limits as `range()` does.
 - A run that stops early at the projection right after its match may split across threads by row group, as parallel reads decide, and any other run that stops early stays on one thread.
