@@ -142,7 +142,10 @@ pub(super) fn collect_clauses_free<'a>(
             ast::Clause::Remove(items) => {
                 for item in items {
                     match item {
-                        ast::RemoveItem::Property { base, .. } => collect_free(base, bound, free),
+                        ast::RemoveItem::Property { base, key } => {
+                            collect_free(base, bound, free);
+                            collect_key_free(key, bound, free);
+                        }
                         ast::RemoveItem::Labels { variable, labels } => {
                             collect_free_name(variable, bound, free);
                             for label in labels.exprs() {
@@ -247,14 +250,25 @@ fn collect_patterns_free<'a>(
     }
 }
 
+fn collect_key_free<'a>(
+    key: &'a ast::PropertyName,
+    bound: &mut Vec<&'a str>,
+    free: &mut Vec<&'a str>,
+) {
+    if let ast::PropertyName::Dynamic(key) = key {
+        collect_free(key, bound, free);
+    }
+}
+
 fn collect_set_item_free<'a>(
     item: &'a ast::SetItem,
     bound: &mut Vec<&'a str>,
     free: &mut Vec<&'a str>,
 ) {
     match item {
-        ast::SetItem::Property { base, value, .. } => {
+        ast::SetItem::Property { base, key, value } => {
             collect_free(base, bound, free);
+            collect_key_free(key, bound, free);
             collect_free(value, bound, free);
         }
         ast::SetItem::ReplaceProperties { variable, value }

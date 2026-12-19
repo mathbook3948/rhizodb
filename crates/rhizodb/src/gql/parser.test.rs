@@ -8,6 +8,7 @@ use crate::gql::ast::LabelExpr;
 use crate::gql::ast::Literal;
 use crate::gql::ast::Name;
 use crate::gql::ast::ProjectionItems;
+use crate::gql::ast::PropertyName;
 use crate::gql::ast::Query;
 use crate::gql::ast::RemoveItem;
 use crate::gql::ast::SetItem;
@@ -233,7 +234,7 @@ fn set_has_property_map_and_label_forms() {
         vec![
             SetItem::Property {
                 base: var("n"),
-                key: name("a"),
+                key: PropertyName::Name(name("a")),
                 value: int(1)
             },
             SetItem::ReplaceProperties {
@@ -262,13 +263,38 @@ fn set_property_on_a_nested_base() {
     };
     assert!(matches!(
         &found[0],
-        SetItem::Property { base, key, .. } if sexp(base) == "(. n a)" && key.0 == "b"
+        SetItem::Property { base, key, .. } if sexp(base) == "(. n a)" && *key == PropertyName::Name(name("b"))
+    ));
+}
+
+#[test]
+fn set_and_remove_take_a_property_named_in_brackets() {
+    let Clause::Set(found) = only_clause("SET n[$k] = 1, n.a[k] = 2") else {
+        panic!("expected SET");
+    };
+    assert!(matches!(
+        &found[..],
+        [
+            SetItem::Property { base: first, key: PropertyName::Dynamic(k1), .. },
+            SetItem::Property { base: second, key: PropertyName::Dynamic(k2), .. },
+        ] if sexp(first) == "n" && sexp(k1) == "$k" && sexp(second) == "(. n a)" && sexp(k2) == "k"
+    ));
+    let Clause::Remove(found) = only_clause("REMOVE n['a']") else {
+        panic!("expected REMOVE");
+    };
+    assert!(matches!(
+        &found[..],
+        [RemoveItem::Property { key: PropertyName::Dynamic(key), .. }] if sexp(key) == "'a'"
     ));
 }
 
 #[test]
 fn set_rejects_a_target_that_is_not_a_property() {
-    assert_eq!(error("SET n[0] = 1"), (4, SyntaxErrorKind::UnexpectedToken));
+    assert_eq!(
+        error("SET n[0..1] = 1"),
+        (4, SyntaxErrorKind::UnexpectedToken)
+    );
+    assert_eq!(error("SET f(n) = 1"), (4, SyntaxErrorKind::UnexpectedToken));
 }
 
 #[test]
@@ -278,7 +304,7 @@ fn remove_has_property_and_label_forms() {
         Clause::Remove(vec![
             RemoveItem::Property {
                 base: var("n"),
-                key: name("a")
+                key: PropertyName::Name(name("a"))
             },
             RemoveItem::Labels {
                 variable: name("n"),

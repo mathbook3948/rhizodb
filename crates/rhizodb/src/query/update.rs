@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -8,6 +9,7 @@ use crate::error::ErrorKind;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::LabelQuantifier;
+use crate::gql::ast::PropertyName;
 use crate::graph::AdjacencyReader;
 use crate::graph::Direction as Adjacency;
 use crate::graph::GraphTx;
@@ -613,8 +615,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
         match action {
             SetAction::Property { target, key, value } => {
                 let target = self.eval(target, row)?;
+                let key = self.property_key(key, row)?;
                 let value = to_property(&self.eval(value, row)?)?;
-                self.write_property(&target, key, value)
+                self.write_property(&target, &key, value)
             }
             SetAction::Properties {
                 target,
@@ -735,11 +738,32 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(())
     }
 
+    fn property_key<'k>(
+        &self,
+        key: &'k PropertyName<Expr>,
+        row: &Row,
+    ) -> Result<Cow<'k, str>, Error> {
+        match key {
+            PropertyName::Name(name) => Ok(Cow::Borrowed(&name.0)),
+            PropertyName::Dynamic(key) => {
+                let value = self.eval(key, row)?;
+                match value.text() {
+                    Some(text) => Ok(Cow::Owned(text.to_owned())),
+                    None => Err(type_error(format!(
+                        "a dynamic property key must be a string, not {}",
+                        value.type_phrase()
+                    ))),
+                }
+            }
+        }
+    }
+
     fn remove(&mut self, action: &RemoveAction, row: &Row) -> Result<(), Error> {
         match action {
             RemoveAction::Property { target, key } => {
                 let target = self.eval(target, row)?;
-                self.write_property(&target, key, None)
+                let key = self.property_key(key, row)?;
+                self.write_property(&target, &key, None)
             }
             RemoveAction::Labels { target, labels } => match row.get(*target) {
                 Some(Datum::Node(id)) => {
