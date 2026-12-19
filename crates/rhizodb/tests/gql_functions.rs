@@ -243,6 +243,14 @@ fn gql_numeric_functions_compute_logs_powers_and_hyperbolics() {
         single(&db, "RETURN cot(1) = 1 / tan(1) AS same"),
         boolean(true)
     );
+    assert_eq!(
+        single(
+            &db,
+            "RETURN abs(coth(1) - 1.3130352854993312) < 1e-12 AS close"
+        ),
+        boolean(true)
+    );
+    assert_eq!(single(&db, "RETURN coth(null) AS v"), Value::Null);
     assert_eq!(single(&db, "RETURN power(null, 2) AS v"), Value::Null);
     assert_eq!(
         error_kind(&db, "RETURN power('a', 1) AS v"),
@@ -521,6 +529,55 @@ fn timestamp_reads_the_statement_clock_in_milliseconds() {
             "RETURN timestamp() = timestamp() AND timestamp() = datetime().epochMillis AS same"
         ),
         boolean(true)
+    );
+}
+
+#[test]
+fn gql_aggregate_names_aggregate_like_the_cypher_names() {
+    let db = db();
+    let values = "UNWIND [1, 2, 4, null] AS x";
+    assert_eq!(
+        row(
+            &db,
+            &format!(
+                "{values} RETURN collect_list(x) = collect(x), \
+                 percentile_cont(x, 0.4) = percentileCont(x, 0.4), \
+                 percentile_disc(x, 0.4) = percentileDisc(x, 0.4), \
+                 stdDev_samp(x) = stDev(x), stdev_samp(x) = stDev(x), \
+                 stdDev_pop(x) = stDevP(x), STDEV_POP(x) = stDevP(x)"
+            )
+        ),
+        vec![boolean(true); 7]
+    );
+    assert_eq!(
+        row(&db, &format!("{values} RETURN collect_list(x), count(*)")),
+        [list([int(1), int(2), int(4)]), int(4)]
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN percentile_cont(1, 'a') AS v"),
+        ErrorKind::InvalidArgumentType
+    );
+}
+
+#[test]
+fn gql_temporal_names_build_the_same_values_as_the_cypher_names() {
+    let db = db();
+    assert_eq!(
+        row(
+            &db,
+            "RETURN zoned_datetime('2024-05-06T07:08:09+02:00') = datetime('2024-05-06T07:08:09+02:00'), \
+             local_datetime('2024-05-06T07:08:09') = localdatetime('2024-05-06T07:08:09'), \
+             local_time('07:08:09') = localtime('07:08:09'), \
+             zoned_time('07:08:09+02:00') = time('07:08:09+02:00'), \
+             duration_between(date('2024-01-01'), date('2024-03-15')) = \
+             duration.between(date('2024-01-01'), date('2024-03-15')), \
+             zoned_datetime() = datetime(), local_time() = localtime()"
+        ),
+        vec![boolean(true); 7]
+    );
+    assert_eq!(
+        single(&db, "RETURN duration_between(null, date()) AS d"),
+        Value::Null
     );
 }
 

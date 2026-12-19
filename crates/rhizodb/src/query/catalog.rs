@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 172] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -154,6 +154,11 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
         "Returns a list of the values of a set, skipping nulls.",
     ),
     (
+        "Aggregating",
+        "collect_list(input :: ANY) :: LIST<ANY>",
+        "Returns a list of the values of a set, skipping nulls.",
+    ),
+    (
         "Trigonometric",
         "cos(input :: FLOAT) :: FLOAT",
         "Returns the cosine of an angle in radians.",
@@ -167,6 +172,11 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
         "Trigonometric",
         "cot(input :: FLOAT) :: FLOAT",
         "Returns the cotangent of an angle in radians.",
+    ),
+    (
+        "Trigonometric",
+        "coth(input :: FLOAT) :: FLOAT",
+        "Returns the hyperbolic cotangent of a number.",
     ),
     (
         "Aggregating",
@@ -264,6 +274,11 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
         "Returns the duration from one temporal value to another in seconds and nanoseconds.",
     ),
     (
+        "Temporal",
+        "duration_between(from :: ANY, to :: ANY) :: DURATION",
+        "Returns the duration from one temporal value to another, in months, days, seconds, and nanoseconds.",
+    ),
+    (
         "Logarithmic",
         "e() :: FLOAT",
         "Returns the base of the natural logarithm, e.",
@@ -352,6 +367,16 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
         "Logarithmic",
         "ln(input :: FLOAT) :: FLOAT",
         "Returns the natural logarithm of a number.",
+    ),
+    (
+        "Temporal",
+        "local_datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: LOCAL DATETIME",
+        "Creates a local datetime from a string, a map, or another temporal value, or gives the current one.",
+    ),
+    (
+        "Temporal",
+        "local_time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: LOCAL TIME",
+        "Creates a local time from a string, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
@@ -482,6 +507,16 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
         "Scalar",
         "path_length(input :: PATH) :: INTEGER",
         "Returns the number of relationships in a path.",
+    ),
+    (
+        "Aggregating",
+        "percentile_cont(input :: FLOAT, percentile :: FLOAT) :: FLOAT",
+        "Returns the percentile of a set of numbers, interpolating between the two nearest values.",
+    ),
+    (
+        "Aggregating",
+        "percentile_disc(input :: INTEGER | FLOAT, percentile :: FLOAT) :: INTEGER | FLOAT",
+        "Returns the value of a set of numbers nearest to the percentile.",
     ),
     (
         "Aggregating",
@@ -625,7 +660,27 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
     ),
     (
         "Aggregating",
+        "stdDev_pop(input :: FLOAT) :: FLOAT",
+        "Returns the standard deviation of a whole population of numbers.",
+    ),
+    (
+        "Aggregating",
+        "stdDev_samp(input :: FLOAT) :: FLOAT",
+        "Returns the standard deviation of a sample of a set of numbers.",
+    ),
+    (
+        "Aggregating",
         "stDev(input :: FLOAT) :: FLOAT",
+        "Returns the standard deviation of a sample of a set of numbers.",
+    ),
+    (
+        "Aggregating",
+        "stdev_pop(input :: FLOAT) :: FLOAT",
+        "Returns the standard deviation of a whole population of numbers.",
+    ),
+    (
+        "Aggregating",
+        "stdev_samp(input :: FLOAT) :: FLOAT",
         "Returns the standard deviation of a sample of a set of numbers.",
     ),
     (
@@ -797,5 +852,15 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 159] = [
         "Vector",
         "vector.similarity.euclidean(a :: LIST<INTEGER | FLOAT>, b :: LIST<INTEGER | FLOAT>) :: FLOAT",
         "Returns a similarity from 0 to 1 that falls as the Euclidean distance of two vectors grows.",
+    ),
+    (
+        "Temporal",
+        "zoned_datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: ZONED DATETIME",
+        "Creates a zoned datetime from a string, a map, or another temporal value, or gives the current one.",
+    ),
+    (
+        "Temporal",
+        "zoned_time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: ZONED TIME",
+        "Creates a zoned time from a string, a map, or another temporal value, or gives the current one.",
     ),
 ];

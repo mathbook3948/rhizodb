@@ -112,6 +112,9 @@ GQL is the reference language, but the only public conformance suite is the open
 - A simple `CASE` branch takes a list of tests of the scrutinee, each a value it must equal, a comparison operator and a value, or `IS [NOT] NULL`, and the scrutinee is evaluated once.
 - `ORDER BY` takes `NULLS FIRST` and `NULLS LAST`, and without them nulls sort last ascending and first descending.
 - GQL's function names `upper`, `lower`, `char_length`, `character_length`, `byte_length`, `octet_length`, `cardinality`, `path_length`, `ln`, `power`, `mod`, `sinh`, `cosh`, `tanh`, `cot`, `nullif`, and two-argument `log(base, value)` exist next to the Cypher names.
+- GQL's aggregate names `collect_list`, `percentile_cont`, `percentile_disc`, `stdDev_samp`, and `stdDev_pop`, and Neo4j's deprecated `stdev_samp` and `stdev_pop`, exist next to the Cypher names.
+- GQL's temporal names `zoned_datetime`, `local_datetime`, `local_time`, `zoned_time`, and `duration_between` exist next to the Cypher names.
+- `coth(x)` is `1 / tanh(x)`.
 - `randomUUID()` gives a new random version 4 UUID in its hyphenated lowercase form at each call.
 - `haversin(x)` is `(1 - cos(x)) / 2`.
 - `round(value, precision [, mode])` rounds the shortest decimal form of the value to `precision` places, with the modes `UP`, `DOWN`, `CEILING`, `FLOOR`, `HALF_UP` by default, `HALF_DOWN`, and `HALF_EVEN`, and a negative precision fails as a number out of range.
