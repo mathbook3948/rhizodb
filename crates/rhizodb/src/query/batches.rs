@@ -97,8 +97,9 @@ pub(crate) fn run<S: Storage>(
                 break;
             }
             if broken {
-                output.extend(reported(rows, batch.status, Status::NotStarted));
-                continue;
+                let rest = rows.into_iter().chain(input.by_ref()).collect();
+                output.extend(reported(rest, batch.status, Status::NotStarted));
+                break;
             }
             let kept = (batch.on_error != OnError::Fail).then(|| rows.clone());
             let ran = committed(graph, |tx| {
@@ -199,6 +200,7 @@ fn caught(error: &Error) -> bool {
         ErrorKind::QueryTimedOut
             | ErrorKind::QueryInterrupted
             | ErrorKind::QueryMemoryExceeded
+            | ErrorKind::IdSpaceExhausted
             | ErrorKind::Storage
             | ErrorKind::CorruptData
             | ErrorKind::ReadOnly

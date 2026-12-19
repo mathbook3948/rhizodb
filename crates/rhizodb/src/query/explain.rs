@@ -703,6 +703,9 @@ fn subquery_details<C>(call: &CallSubquery<C>) -> String {
             OnError::Continue => ", in transactions, on error continue",
             OnError::Break => ", in transactions, on error break",
         });
+        if batch.status.is_some() {
+            details.push_str(", report status");
+        }
     }
     details
 }

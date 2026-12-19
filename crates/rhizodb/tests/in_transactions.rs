@@ -506,3 +506,95 @@ fn report_status_needs_continue_or_break_and_a_new_name() {
         [[int(1), boolean(true)], [int(2), boolean(true)]]
     );
 }
+
+#[test]
+fn a_failed_batch_forgets_its_deletions_so_a_later_one_checks_them_again() {
+    let db = db();
+    run(&db, "CREATE (:A {v: 1})-[:R]->(:B)");
+    let rows = run(
+        &db,
+        "MATCH (n:A) UNWIND [0, 1] AS i WITH n, i \
+         CALL (n, i) { DELETE n WITH 1 / i AS q RETURN q } \
+         IN TRANSACTIONS OF 1 ROW ON ERROR CONTINUE REPORT STATUS AS s \
+         RETURN i, q, s.committed",
+    );
+    assert_eq!(
+        rows,
+        [
+            vec![int(0), Value::Null, boolean(false)],
+            vec![int(1), Value::Null, boolean(false)],
+        ]
+    );
+    assert_eq!(ints(&run(&db, "MATCH (:A)-[r]->() RETURN count(r)")), [1]);
+    assert_eq!(
+        run(
+            &db,
+            "MATCH ()-[r:R]->() UNWIND [0, 1] AS i WITH r, i \
+             CALL (r, i) { DELETE r RETURN 1 / i AS q } \
+             IN TRANSACTIONS OF 1 ROW ON ERROR CONTINUE RETURN i, q, type(r)"
+        ),
+        [
+            vec![int(0), Value::Null, string("R")],
+            vec![int(1), int(1), string("R")],
+        ]
+    );
+    assert_eq!(ints(&run(&db, "MATCH ()-[r]->() RETURN count(r)")), [0]);
+}
+
+#[test]
+fn on_error_continue_catches_a_unique_violation_of_one_batch() {
+    let db = db();
+    run(&db, "CREATE CONSTRAINT k FOR (n:K) REQUIRE n.k IS UNIQUE");
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND [1, 1, 2] AS k CALL (k) { CREATE (:K {k: k}) } \
+             IN TRANSACTIONS OF 1 ROW ON ERROR CONTINUE REPORT STATUS AS s \
+             RETURN k, s.committed"
+        ),
+        [
+            vec![int(1), boolean(true)],
+            vec![int(1), boolean(false)],
+            vec![int(2), boolean(true)],
+        ]
+    );
+    assert_eq!(
+        ints(&run(&db, "MATCH (n:K) RETURN n.k ORDER BY n.k")),
+        [1, 2]
+    );
+}
+
+#[test]
+fn explain_names_the_error_mode_and_the_status() {
+    let db = db();
+    let plan = run(
+        &db,
+        "EXPLAIN UNWIND [1] AS i CALL (i) { CREATE (:N) } \
+         IN TRANSACTIONS ON ERROR BREAK REPORT STATUS AS s RETURN s",
+    );
+    assert!(
+        plan.iter().any(|row| row
+            .get(2)
+            .and_then(Value::as_str)
+            .is_some_and(|text| text.contains("on error break, report status"))),
+        "{plan:?}"
+    );
+}
+
+#[test]
+fn on_error_continue_still_fails_on_the_memory_limit() {
+    let db = rhizodb::OpenOptions::new()
+        .max_query_bytes(64 * 1024)
+        .in_memory()
+        .unwrap();
+    assert_eq!(
+        error_kind(
+            &db,
+            "UNWIND range(1, 4) AS i CALL (i) { UNWIND range(1, 100000) AS j \
+             WITH collect(j) AS big CREATE (:N {n: size(big)}) } \
+             IN TRANSACTIONS OF 1 ROW ON ERROR CONTINUE"
+        ),
+        ErrorKind::QueryMemoryExceeded
+    );
+    assert_eq!(count(&db, "N"), 0);
+}
