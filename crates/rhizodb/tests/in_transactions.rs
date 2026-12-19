@@ -185,16 +185,6 @@ fn the_options_it_does_not_offer_are_refused_as_unsupported() {
             "{query}"
         );
     }
-    for query in [
-        "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY",
-        "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR 3 SECONDS",
-    ] {
-        assert_eq!(
-            error_kind(&db, query),
-            ErrorKind::Syntax(SyntaxErrorKind::UnsupportedFeature),
-            "{query}"
-        );
-    }
     run(
         &db,
         "UNWIND [1, 2] AS i CALL (i) { CREATE (:N) } IN TRANSACTIONS ON ERROR FAIL OF 1 ROW",
@@ -658,5 +648,81 @@ fn concurrent_transactions_run_one_after_another() {
             "UNWIND [1] AS i CALL (i) { CREATE (:N) } IN i CONCURRENT TRANSACTIONS"
         ),
         ErrorKind::NonConstantExpression
+    );
+}
+
+#[test]
+fn on_error_retry_runs_like_its_fallback_when_nothing_is_transient() {
+    let db = db();
+    for query in [
+        "UNWIND range(1, 4) AS i CALL (i) { CREATE (:N) } IN TRANSACTIONS OF 2 ROWS ON ERROR RETRY",
+        "UNWIND [1] AS i CALL (i) { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR 2 SECONDS",
+        "UNWIND [1] AS i CALL (i) { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY 0.5 SEC THEN FAIL",
+        "UNWIND [1] AS i CALL (i) { CREATE (:N) } IN 2 CONCURRENT TRANSACTIONS \
+         ON ERROR RETRY FOR $s SECOND THEN BREAK",
+    ] {
+        db.execute(
+            query,
+            &rhizodb::Parameters::from([("s", rhizodb::Value::Integer(0))]),
+        )
+        .unwrap();
+    }
+    assert_eq!(count(&db, "N"), 7);
+    let rows = run(
+        &db,
+        "UNWIND [1, 0, 2] AS i CALL (i) { CREATE (:M) RETURN 1 / i AS r } \
+         IN TRANSACTIONS OF 1 ROW ON ERROR RETRY FOR 5 SECONDS THEN CONTINUE \
+         REPORT STATUS AS s RETURN i, r, s.committed AS ok",
+    );
+    assert_eq!(
+        rows,
+        [
+            vec![int(1), int(1), rhizodb::Value::Boolean(true)],
+            vec![int(0), rhizodb::Value::Null, rhizodb::Value::Boolean(false)],
+            vec![int(2), int(0), rhizodb::Value::Boolean(true)],
+        ]
+    );
+    assert_eq!(
+        error_kind(
+            &db,
+            "UNWIND [0] AS i CALL (i) { CREATE (:M) RETURN 1 / i AS r } \
+             IN TRANSACTIONS ON ERROR RETRY RETURN r"
+        ),
+        ErrorKind::DivisionByZero
+    );
+    for (query, kind) in [
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR -1 SECONDS",
+            ErrorKind::InvalidArgumentValue,
+        ),
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR 'a' SECONDS",
+            ErrorKind::InvalidArgumentType,
+        ),
+        (
+            "UNWIND [1] AS i CALL (i) { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY FOR i SECONDS",
+            ErrorKind::NonConstantExpression,
+        ),
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY REPORT STATUS AS s",
+            ErrorKind::InvalidClauseComposition,
+        ),
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY THEN IGNORE",
+            ErrorKind::Syntax(SyntaxErrorKind::UnexpectedToken),
+        ),
+    ] {
+        assert_eq!(error_kind(&db, query), kind, "{query}");
+    }
+    let plan = run(
+        &db,
+        "EXPLAIN CALL { CREATE (:N) } IN TRANSACTIONS ON ERROR RETRY THEN CONTINUE",
+    );
+    assert!(
+        plan.iter().any(|row| row
+            .get(2)
+            .and_then(rhizodb::Value::as_str)
+            .is_some_and(|text| text.contains("on error retry then continue"))),
+        "{plan:?}"
     );
 }

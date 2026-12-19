@@ -313,6 +313,7 @@ impl Parser {
         self.expect_keyword("TRANSACTIONS")?;
         let mut rows = None;
         let mut on_error = None;
+        let mut retry = None;
         let mut status = None;
         loop {
             if rows.is_none() && self.eat_keyword("OF") {
@@ -323,16 +324,15 @@ impl Parser {
             } else if on_error.is_none() && self.at_keyword("ON") && self.keyword_at(1, "ERROR") {
                 self.expect_keyword("ON")?;
                 self.expect_keyword("ERROR")?;
-                on_error = Some(if self.eat_keyword("FAIL") {
-                    OnError::Fail
-                } else if self.eat_keyword("CONTINUE") {
-                    OnError::Continue
-                } else if self.eat_keyword("BREAK") {
-                    OnError::Break
-                } else if self.at_keyword("RETRY") {
-                    return Err(self.unsupported());
+                on_error = Some(if self.eat_keyword("RETRY") {
+                    retry = Some(self.retry_seconds());
+                    if self.eat_keyword("THEN") {
+                        self.fallback()?
+                    } else {
+                        OnError::Fail
+                    }
                 } else {
-                    return Err(self.unexpected());
+                    self.fallback()?
                 });
             } else if status.is_none() && self.eat_keyword("REPORT") {
                 self.expect_keyword("STATUS")?;
@@ -343,9 +343,39 @@ impl Parser {
                     rows,
                     concurrent,
                     on_error: on_error.unwrap_or_default(),
+                    retry,
                     status,
                 }));
             }
+        }
+    }
+
+    fn retry_seconds(&mut self) -> Option<Expr> {
+        let named = self.eat_keyword("FOR");
+        let start = self.pos;
+        if let Ok(seconds) = self.expression()
+            && ["SEC", "SECOND", "SECONDS"]
+                .into_iter()
+                .any(|unit| self.eat_keyword(unit))
+        {
+            return Some(seconds);
+        }
+        self.pos = start;
+        if named {
+            self.pos -= 1;
+        }
+        None
+    }
+
+    fn fallback(&mut self) -> ParseResult<OnError> {
+        if self.eat_keyword("FAIL") {
+            Ok(OnError::Fail)
+        } else if self.eat_keyword("CONTINUE") {
+            Ok(OnError::Continue)
+        } else if self.eat_keyword("BREAK") {
+            Ok(OnError::Break)
+        } else {
+            Err(self.unexpected())
         }
     }
 

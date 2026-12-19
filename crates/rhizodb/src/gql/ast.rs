@@ -256,7 +256,11 @@ pub(crate) struct InTransactions {
     pub rows: Option<Expr>,
     /// Whether `CONCURRENT` asks for the transactions to run at once, and how many.
     pub concurrent: Option<Option<Expr>>,
+    /// What a query does once a failed transaction is no longer retried.
     pub on_error: OnError,
+    /// Whether `ON ERROR RETRY` retries a transaction that fails for a transient reason, and
+    /// for how many seconds.
+    pub retry: Option<Option<Expr>>,
     /// The variable `REPORT STATUS AS` binds.
     pub status: Option<Name>,
 }

@@ -15,6 +15,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - Conditional queries from Cypher 25: `WHEN condition THEN query ... ELSE query` runs only the first branch whose condition holds, on its own or inside `CALL`, where each row picks its branch, such as `MATCH (p) CALL (p) { WHEN p.age > 60 THEN RETURN 'old' AS group ELSE RETURN 'young' AS group }`.
 - The query inside `EXISTS { }`, `COUNT { }`, and `COLLECT { }` may be a `UNION` or a `WHEN` query, as in Neo4j, such as `COUNT { MATCH (p)-[:HAS_DOG]->(d) RETURN d.name AS pet UNION MATCH (p)-[:HAS_CAT]->(c) RETURN c.name AS pet }`, where it took one query before.
 - `CALL { ... } IN [n] CONCURRENT TRANSACTIONS` is accepted as in Neo4j and commits its batches one after another, since a database has one writer, so a query written for Neo4j's concurrent batches runs unchanged.
+- `ON ERROR RETRY [FOR s SECONDS] [THEN CONTINUE | BREAK | FAIL]` retries a batch of `CALL { ... } IN TRANSACTIONS` that fails for a reason that can pass, such as a concurrent change of the database's role, with a growing delay for up to 30 seconds by default, as in Neo4j, then falls back to the `THEN` option.
 
 ## 0.5.0
 
