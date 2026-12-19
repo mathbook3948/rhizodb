@@ -5,8 +5,6 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast;
 use crate::gql::ast::PropertyName;
-use crate::gql::error::SyntaxError;
-use crate::gql::error::SyntaxErrorKind;
 use crate::procedure::Procedure;
 use crate::query::builtin::Builtin;
 use crate::query::builtin::Search;
@@ -34,6 +32,7 @@ use super::Binder;
 use super::Body;
 use super::BoundQuery;
 use super::IMPORT_ALL;
+use super::IMPORT_NONE;
 use super::Kind;
 use super::Mode;
 use super::PatternUse;
@@ -538,7 +537,7 @@ impl Binder<'_> {
             return self.next_chain(blocks, imports, outer);
         }
         if let ast::Query::When(when) = query {
-            return self.when_parts(query, when, imports, outer, body);
+            return self.when_parts(when, imports, outer, body);
         }
         let (singles, combine) = union_parts(query);
         self.singles(singles, combine, imports, outer, body)
@@ -580,22 +579,18 @@ impl Binder<'_> {
     #[inline(never)]
     fn when_parts(
         &mut self,
-        query: &ast::Query,
         when: &ast::When,
         imports: Option<&ast::Imports>,
         outer: &Scope,
         body: Body,
     ) -> Result<BoundQuery, Error> {
-        let branch_body = match body {
-            Body::Query => Body::Call,
-            other => other,
-        };
+        let imports = imports.or(Some(&IMPORT_NONE));
         let mut bound = self.singles(
             when.queries().collect(),
             ast::UnionKind::All,
             imports,
             outer,
-            branch_body,
+            body,
         )?;
         let no_clauses = ast::SingleQuery {
             clauses: Vec::new(),
@@ -607,28 +602,7 @@ impl Binder<'_> {
             .map(|(condition, _)| self.filter(condition, &scope, &mut Mode::Plain))
             .collect::<Result<Vec<_>, Error>>()?;
         bound.conditions = Some(conditions);
-        if body == Body::Call {
-            return Ok(bound);
-        }
-        let columns = bound.columns.clone();
-        let reads = bound.reads;
-        let mut called = Scope::default();
-        let clause =
-            self.call_outputs(false, query_updates(query), bound, &mut called, None, None)?;
-        let output = columns
-            .iter()
-            .filter_map(|name| called.get(name).map(|variable| variable.slot))
-            .collect();
-        Ok(BoundQuery {
-            parts: vec![Pipeline {
-                clauses: vec![clause],
-                output,
-            }],
-            combine: ast::UnionKind::All,
-            columns,
-            reads,
-            conditions: None,
-        })
+        Ok(bound)
     }
 
     #[inline(never)]
@@ -712,7 +686,7 @@ impl Binder<'_> {
             return Err(error(
                 ErrorKind::InvalidClauseComposition,
                 "CALL { ... } IN TRANSACTIONS must be a clause of the outermost query, outside \
-                 UNION and NEXT",
+                 UNION, NEXT, and WHEN",
             ));
         }
         if wrote {
@@ -797,9 +771,6 @@ impl Binder<'_> {
             ..
         } = bound;
         let table = next.is_some();
-        if table && conditions.is_some() {
-            return Err(SyntaxError::new(0, SyntaxErrorKind::UnsupportedFeature).into());
-        }
         if table {
             *scope = Scope::default();
         }

@@ -166,7 +166,14 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
             return;
         }
         self.one_row.set(true);
-        if program.parts.len() > 1 {
+        if program.conditions.is_some() {
+            self.depth.set(0);
+            self.push(
+                "Part",
+                format!("{} of {}, chosen by WHEN", at + 1, program.parts.len()),
+            );
+            self.depth.set(1);
+        } else if program.parts.len() > 1 {
             self.depth.set(0);
             let combine = match program.combine {
                 UnionKind::Distinct => "UNION",
@@ -196,6 +203,7 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
     fn read_program(self, program: &Program<ReadClause>) -> Result<Vec<Line>, Error> {
         run(
             program,
+            &program.parts,
             &self.env.now.stop,
             |clauses, rows| {
                 self.enter_part(program, clauses);
@@ -212,6 +220,7 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
     fn write_program(self, program: &Program<Clause>) -> Result<Vec<Line>, Error> {
         run(
             program,
+            &program.parts,
             &self.env.now.stop,
             |clauses, rows| {
                 self.enter_part(program, clauses);

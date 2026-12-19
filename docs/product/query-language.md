@@ -138,7 +138,10 @@ GQL is the reference language, but the only public conformance suite is the open
 - The conditions of `WHEN` are read once for each incoming row, in order, before its branch runs, so a branch's writes never change which branch a row takes.
 - A `WHEN` inside `CALL` chooses its branch for each incoming row, and its conditions see the variables the call imports.
 - A branch of `WHEN` is one single query, in braces or not, and every branch returns the same columns, under the column rule of `UNION`.
-- `WHEN` starts a whole query or a `CALL` query, and not a `NEXT` statement or the query of `EXISTS`, `COUNT`, or `COLLECT`, which refuse it as unsupported.
+- `WHEN` starts a whole query or a `CALL` query, and not a `NEXT` statement, a part of `UNION`, `EXCEPT`, `INTERSECT`, or `OTHERWISE`, or the query of `EXISTS`, `COUNT`, or `COLLECT`, which refuse it as unsupported.
+- A whole query that starts with `WHEN` reads its conditions once, then streams the rows of the branch they choose like any other query.
+- A branch of `WHEN` inside `CALL` sees only the variables the call imports in parentheses, so an importing `WITH` at the start of a branch is undefined.
+- A query that starts with `WHEN` refuses `CALL { ... } IN TRANSACTIONS` in its branches.
 - `NEXT` is a keyword only between two statements, so it still works as a variable, label, or relationship type.
 - A chain of statements joined by `NEXT` counts as one extra level of nesting toward the parser's limit.
 - A `CALL` that is the only clause inside `EXISTS` follows the rules of a `CALL` inside a larger query.

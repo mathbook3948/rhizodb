@@ -155,6 +155,10 @@ fn it_stands_where_a_query_starts_and_not_in_next_or_expression_subqueries() {
     for query in [
         "WHEN true THEN RETURN 1 AS x NEXT RETURN x",
         "RETURN 1 AS x NEXT WHEN x = 1 THEN RETURN 'one' AS y",
+        "WHEN true THEN RETURN 1 AS x UNION RETURN 2 AS x",
+        "RETURN 2 AS x UNION WHEN true THEN RETURN 1 AS x",
+        "UNWIND [1] AS i CALL (i) { WHEN i = 1 THEN RETURN 'a' AS t UNION RETURN 'b' AS t } \
+         RETURN t",
         "MATCH (p:P) WHERE EXISTS { WHEN p.age > 60 THEN RETURN 1 AS one } RETURN p",
     ] {
         assert_eq!(
@@ -166,17 +170,60 @@ fn it_stands_where_a_query_starts_and_not_in_next_or_expression_subqueries() {
 }
 
 #[test]
-fn explain_marks_the_call_as_conditional() {
+fn explain_marks_each_part_and_call_as_conditional() {
     let db = db();
-    let plan = run(
-        &db,
-        "EXPLAIN WHEN true THEN RETURN 1 AS x ELSE RETURN 2 AS x",
+    let texts = |query: &str| -> Vec<String> {
+        run(&db, query)
+            .iter()
+            .filter_map(|row| row.get(2).and_then(Value::as_str).map(str::to_owned))
+            .collect()
+    };
+    let top = texts("EXPLAIN WHEN true THEN RETURN 1 AS x ELSE RETURN 2 AS x");
+    for part in ["1 of 2, chosen by WHEN", "2 of 2, chosen by WHEN"] {
+        assert!(top.iter().any(|text| text == part), "{top:?}");
+    }
+    let call = texts(
+        "EXPLAIN UNWIND [1] AS i CALL (i) { WHEN i = 1 THEN RETURN 1 AS x ELSE RETURN 2 AS x } \
+         RETURN x",
     );
     assert!(
-        plan.iter().any(|row| row
-            .get(2)
-            .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("2 branches, run from each row, conditional"))),
-        "{plan:?}"
+        call.iter()
+            .any(|text| text.contains("2 branches, run from each row, conditional")),
+        "{call:?}"
+    );
+}
+
+#[test]
+fn a_whole_query_streams_the_branch_it_chooses() {
+    let db = rhizodb::OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    let mut statement = db
+        .prepare(
+            "WHEN $go THEN UNWIND range(1, 10000000) AS i RETURN i ELSE RETURN 0 AS i",
+            &rhizodb::Parameters::from([("go".to_owned(), Value::from(true))]),
+        )
+        .unwrap();
+    let first: Vec<_> = statement.rows().take(2).collect::<Result<_, _>>().unwrap();
+    assert_eq!(first, [[int(1)], [int(2)]]);
+}
+
+#[test]
+fn a_branch_sees_only_the_variables_its_call_imports() {
+    let db = db();
+    assert_eq!(
+        error_kind(
+            &db,
+            "WITH 1 AS a CALL { WHEN true THEN WITH a RETURN a AS b } RETURN b"
+        ),
+        ErrorKind::UndefinedVariable
+    );
+    assert_eq!(
+        run(
+            &db,
+            "WITH 1 AS a CALL (a) { WHEN a = 1 THEN RETURN a AS b } RETURN b"
+        ),
+        [[int(1)]]
     );
 }

@@ -103,6 +103,9 @@ impl Parser {
         if !self.at_keyword("NEXT") {
             return Ok(first);
         }
+        if matches!(first, Query::When(_)) {
+            return Err(self.unsupported());
+        }
         self.deepen()?;
         let mut blocks = vec![Block {
             yields: None,
@@ -114,6 +117,9 @@ impl Parser {
             } else {
                 None
             };
+            if self.at_keyword("WHEN") {
+                return Err(self.unsupported());
+            }
             blocks.push(Block {
                 yields,
                 query: self.union_query()?,
@@ -124,15 +130,16 @@ impl Parser {
 
     fn union_query(&mut self) -> ParseResult<Query> {
         if self.at_keyword("WHEN") {
-            return self.when_query();
+            let when = self.when_query()?;
+            if self.at_union() {
+                return Err(self.unsupported());
+            }
+            return Ok(when);
         }
         let first = self.single_query()?;
         let mut rest = Vec::new();
         let mut kind = None;
-        while ["UNION", "EXCEPT", "INTERSECT", "OTHERWISE"]
-            .iter()
-            .any(|keyword| self.at_keyword(keyword))
-        {
+        while self.at_union() {
             let union_offset = self.offset();
             let operator = self.eat_keyword("UNION").then_some("UNION").or_else(|| {
                 ["EXCEPT", "INTERSECT", "OTHERWISE"]
@@ -154,12 +161,21 @@ impl Parser {
                 return Err(SyntaxError::new(union_offset, SyntaxErrorKind::MixedUnion));
             }
             kind = Some(this);
+            if self.at_keyword("WHEN") {
+                return Err(self.unsupported());
+            }
             rest.push(self.single_query()?);
         }
         Ok(match kind {
             Some(kind) => Query::Union(Union { kind, first, rest }),
             None => Query::Single(first),
         })
+    }
+
+    fn at_union(&self) -> bool {
+        ["UNION", "EXCEPT", "INTERSECT", "OTHERWISE"]
+            .iter()
+            .any(|keyword| self.at_keyword(keyword))
     }
 
     fn when_query(&mut self) -> ParseResult<Query> {

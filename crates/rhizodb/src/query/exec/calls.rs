@@ -12,7 +12,9 @@ use crate::query::eval::set;
 use crate::query::plan::CallClause;
 use crate::query::plan::CallSubquery;
 use crate::query::plan::Callee;
+use crate::query::plan::Expr;
 use crate::query::plan::Pipeline;
+use crate::query::plan::Program;
 use crate::query::plan::ReadClause;
 use crate::query::rows::Rows;
 use crate::query::shape::Shape;
@@ -135,15 +137,43 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         call: &'c CallSubquery<C>,
         row: &Row,
     ) -> Result<&'c [Pipeline<C>], Error> {
-        let Some(conditions) = &call.conditions else {
-            return Ok(&call.branches);
-        };
+        match &call.conditions {
+            None => Ok(&call.branches),
+            Some(conditions) => self.branch(conditions, &call.branches, row),
+        }
+    }
+
+    /// The parts of `program` that run: every part, or for a conditional query the one its
+    /// conditions choose, or none.
+    #[inline(always)]
+    pub(crate) fn program_parts<'p, C>(
+        &self,
+        program: &'p Program<C>,
+    ) -> Result<&'p [Pipeline<C>], Error> {
+        match &program.conditions {
+            None => Ok(&program.parts),
+            Some(conditions) => self.branch(
+                conditions,
+                &program.parts,
+                &vec![Datum::Null; program.slot_count],
+            ),
+        }
+    }
+
+    #[inline(never)]
+    fn branch<'c, C>(
+        &self,
+        conditions: &[Expr],
+        branches: &'c [Pipeline<C>],
+        row: &Row,
+    ) -> Result<&'c [Pipeline<C>], Error> {
+        debug_assert!((conditions.len()..=conditions.len() + 1).contains(&branches.len()));
         for (at, condition) in conditions.iter().enumerate() {
             if self.predicate(condition, row)? {
-                return Ok(call.branches.get(at..=at).unwrap_or_default());
+                return Ok(branches.get(at..=at).unwrap_or_default());
             }
         }
-        Ok(call.branches.get(conditions.len()..).unwrap_or_default())
+        Ok(branches.get(conditions.len()..).unwrap_or_default())
     }
 
     pub(super) fn call_procedure(&self, call: &CallClause, rows: Rows) -> Result<Rows, Error> {

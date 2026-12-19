@@ -145,6 +145,7 @@ pub(crate) fn read_program<T: ReadTransaction>(
     env.check_closed(&program.closed)?;
     let rows = run(
         program,
+        env.program_parts(program)?,
         &now.stop,
         |clauses, rows| read(&env, &clauses.iter().collect::<Vec<_>>(), rows),
         |clauses, rows, output| env.finish_match(clauses, rows, output),
@@ -175,8 +176,13 @@ pub(crate) fn run_write<W: WriteTransaction>(
     let mut graveyard = Graveyard::default();
     run_of.check_closed(&*tx, &graveyard)?;
     let rows = run_of.rows(tx, &mut graveyard, |writer| {
+        let parts = match program.conditions {
+            None => &program.parts,
+            Some(_) => writer.env().program_parts(program)?,
+        };
         run(
             program,
+            parts,
             &now.stop,
             |clauses, rows| writer.step(clauses, rows),
             |_, rows, _| Ok(Err(rows)),
@@ -282,13 +288,14 @@ pub(crate) type Outputs = Result<Rows, Rows>;
 
 pub(crate) fn run<C>(
     program: &Program<C>,
+    parts: &[Pipeline<C>],
     stop: &Stop,
     mut apply: impl FnMut(&[C], Rows) -> Result<(Rows, usize), Error>,
     mut finish: impl FnMut(&[C], Rows, &[Slot]) -> Result<Outputs, Error>,
 ) -> Result<Rows, Error> {
     let left = stop::first_steps();
     let mut results = Vec::new();
-    'parts: for part in &program.parts {
+    'parts: for part in parts {
         let mut part_rows = Rows::new();
         let mut rows = Rows::one(vec![Datum::Null; program.slot_count]);
         let mut clauses = part.clauses.as_slice();
@@ -651,6 +658,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     pub(crate) fn program_rows(&self, program: &Program<ReadClause>) -> Result<Rows, Error> {
         run(
             program,
+            self.program_parts(program)?,
             &self.now.stop,
             |clauses, rows| {
                 self.read_run(

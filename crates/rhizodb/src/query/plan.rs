@@ -68,6 +68,9 @@ pub(crate) struct Program<C> {
     pub(crate) explain: bool,
     /// Whether a clause of its one part is a `CALL { ... } IN TRANSACTIONS`.
     pub(crate) batched: bool,
+    /// For a conditional query, the condition of each of its parts but an `ELSE` part, which
+    /// is last; only the part the first true condition picks runs, or else the `ELSE` part.
+    pub(crate) conditions: Option<Vec<Expr>>,
 }
 
 /// What every value a slot holds is known to be, from the one binding that writes it. Every

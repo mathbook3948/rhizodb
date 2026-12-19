@@ -17,6 +17,7 @@ use super::eval::Env;
 use super::eval::Row;
 use super::exec::Output;
 use super::finish::Finished;
+use super::plan::Pipeline;
 use super::plan::Program;
 use super::plan::ReadClause;
 use super::reap::Reaping;
@@ -188,6 +189,7 @@ fn start<'q, T: ReadTransaction>(
     Run {
         env,
         program,
+        parts: &program.parts,
         state: State::Start,
     }
 }
@@ -197,6 +199,7 @@ fn start<'q, T: ReadTransaction>(
 pub(crate) struct Run<'q, T: ReadTransaction> {
     env: Env<'q, T>,
     program: &'q Program<ReadClause>,
+    parts: &'q [Pipeline<ReadClause>],
     state: State<'q>,
 }
 
@@ -281,9 +284,10 @@ impl<T: ReadTransaction> Run<'_, T> {
                 State::Start => {
                     env.now.stop.check()?;
                     env.check_closed(&program.closed)?;
-                    begin(env, program, 0)?
+                    self.parts = env.program_parts(program)?;
+                    begin(env, program, self.parts, 0)?
                 }
-                State::Part(part) => begin(env, program, part)?,
+                State::Part(part) => begin(env, program, self.parts, part)?,
                 State::Streaming(mut streaming) => match streaming.next(env) {
                     Ok(Some(row)) => {
                         self.state = State::Streaming(streaming);
@@ -328,9 +332,10 @@ impl<T: ReadTransaction> Run<'_, T> {
 fn begin<'q, T: ReadTransaction>(
     env: &Env<'q, T>,
     program: &'q Program<ReadClause>,
+    parts: &'q [Pipeline<ReadClause>],
     at: usize,
 ) -> Result<State<'q>, Error> {
-    let Some(part) = program.parts.get(at) else {
+    let Some(part) = parts.get(at) else {
         return Ok(State::Ended);
     };
     let base = env.held.get();
