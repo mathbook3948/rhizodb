@@ -67,8 +67,10 @@ use super::rows::Rows;
 #[derive(Default)]
 pub(crate) struct Graveyard {
     pub(crate) deleted_nodes: BTreeSet<NodeId>,
-    /// The deleted nodes that no commit has checked yet.
-    pub(crate) unchecked: Vec<NodeId>,
+    /// The nodes the current transaction deleted, which its commit checks for relationships
+    /// left behind and its rollback forgets.
+    pub(crate) fresh_nodes: Vec<NodeId>,
+    fresh_relationships: Vec<RelationshipId>,
     pub(crate) nodes: BTreeMap<NodeId, NodeRecord>,
     pub(crate) relationships: BTreeMap<RelationshipId, RelationshipRecord>,
 }
@@ -76,7 +78,30 @@ pub(crate) struct Graveyard {
 impl Graveyard {
     fn bury(&mut self, node: NodeId) {
         if self.deleted_nodes.insert(node) {
-            self.unchecked.push(node);
+            self.fresh_nodes.push(node);
+        }
+    }
+
+    fn bury_relationship(&mut self, relationship: RelationshipId, record: RelationshipRecord) {
+        if self.relationships.insert(relationship, record).is_none() {
+            self.fresh_relationships.push(relationship);
+        }
+    }
+
+    /// Keeps what the current transaction deleted, once it has committed.
+    pub(crate) fn settle(&mut self) {
+        self.fresh_nodes.clear();
+        self.fresh_relationships.clear();
+    }
+
+    /// Forgets what the current transaction deleted, once it has rolled back.
+    pub(crate) fn forget(&mut self) {
+        for node in self.fresh_nodes.drain(..) {
+            self.deleted_nodes.remove(&node);
+            self.nodes.remove(&node);
+        }
+        for relationship in self.fresh_relationships.drain(..) {
+            self.relationships.remove(&relationship);
         }
     }
 }
@@ -843,7 +868,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             if !retain {
                 writer.tx.remove_relationship(relationship)?;
             } else if let Some(record) = writer.tx.delete_relationship(relationship)? {
-                writer.graveyard.relationships.insert(relationship, record);
+                writer.graveyard.bury_relationship(relationship, record);
             }
             Ok(())
         })?;

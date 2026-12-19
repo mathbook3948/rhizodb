@@ -9,6 +9,7 @@ use crate::procedure::Procedure;
 use crate::query::builtin::Builtin;
 use crate::query::builtin::Search;
 use crate::query::datum::Datum;
+use crate::query::plan::Batch;
 use crate::query::plan::CallClause;
 use crate::query::plan::CallSubquery;
 use crate::query::plan::Callee;
@@ -187,17 +188,27 @@ impl Binder<'_> {
             ast::Clause::Let(bindings) => self.let_clause(bindings, scope),
             ast::Clause::CallSubquery(call) => {
                 let batch = match &call.batches {
-                    Some(batches) => Some(self.batch_rows(batches)?),
+                    Some(batches) => Some(self.batch(batches)?),
                     None => None,
                 };
-                self.bound_call(
+                let mut clause = self.bound_call(
                     call.optional,
                     call.imports.as_ref(),
                     &call.body,
                     scope,
                     None,
                     batch,
-                )
+                )?;
+                if let Some(name) = call
+                    .batches
+                    .as_ref()
+                    .and_then(|batches| batches.status.as_ref())
+                    && let Clause::Update(UpdateClause::CallSubquery(call)) = &mut clause
+                    && let Some(batch) = &mut call.batch
+                {
+                    batch.status = Some(self.status_variable(name, batch.on_error, scope)?);
+                }
+                Ok(clause)
             }
             ast::Clause::Foreach(call) => {
                 if let ast::Query::Single(body) = &call.body
@@ -638,11 +649,39 @@ impl Binder<'_> {
         Ok(())
     }
 
-    fn batch_rows(&mut self, batches: &ast::InTransactions) -> Result<Expr, Error> {
-        match &batches.rows {
-            Some(rows) => self.expr(rows, &Scope::default(), &mut Mode::Constant),
-            None => Ok(Expr::Constant(Datum::Integer(DEFAULT_BATCH_ROWS))),
+    fn batch(&mut self, batches: &ast::InTransactions) -> Result<Batch, Error> {
+        let rows = match &batches.rows {
+            Some(rows) => self.expr(rows, &Scope::default(), &mut Mode::Constant)?,
+            None => Expr::Constant(Datum::Integer(DEFAULT_BATCH_ROWS)),
+        };
+        Ok(Batch {
+            rows,
+            on_error: batches.on_error,
+            status: None,
+        })
+    }
+
+    fn status_variable(
+        &mut self,
+        name: &ast::Name,
+        on_error: ast::OnError,
+        scope: &mut Scope,
+    ) -> Result<Slot, Error> {
+        if on_error == ast::OnError::Fail {
+            return Err(error(
+                ErrorKind::InvalidClauseComposition,
+                "REPORT STATUS needs ON ERROR CONTINUE or ON ERROR BREAK",
+            ));
         }
+        if scope.get(&name.0).is_some() {
+            return Err(error(
+                ErrorKind::VariableAlreadyBound,
+                format!("variable `{}` is already bound", name.0),
+            ));
+        }
+        let slot = self.slot();
+        scope.insert(&name.0, slot, Kind::Value);
+        Ok(slot)
     }
 
     fn bound_call(
@@ -652,7 +691,7 @@ impl Binder<'_> {
         body: &ast::Query,
         scope: &mut Scope,
         next: Option<&mut Vec<String>>,
-        batch: Option<Expr>,
+        batch: Option<Batch>,
     ) -> Result<Clause, Error> {
         let updating = query_updates(body);
         if !updating && !returns(body) {
@@ -673,7 +712,7 @@ impl Binder<'_> {
         bound: BoundQuery,
         scope: &mut Scope,
         next: Option<&mut Vec<String>>,
-        batch: Option<Expr>,
+        batch: Option<Batch>,
     ) -> Result<Clause, Error> {
         let BoundQuery {
             parts: mut branches,

@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::error::Error;
+use crate::gql::ast::OnError;
 use crate::gql::ast::SchemaIndex;
 use crate::gql::ast::UnionKind;
 use crate::graph::GraphTx;
@@ -696,8 +697,15 @@ fn subquery_details<C>(call: &CallSubquery<C>) -> String {
     if call.optional {
         details.push_str(", OPTIONAL");
     }
-    if call.batch.is_some() {
-        details.push_str(", in transactions");
+    if let Some(batch) = &call.batch {
+        details.push_str(match batch.on_error {
+            OnError::Fail => ", in transactions",
+            OnError::Continue => ", in transactions, on error continue",
+            OnError::Break => ", in transactions, on error break",
+        });
+        if batch.status.is_some() {
+            details.push_str(", report status");
+        }
     }
     details
 }
