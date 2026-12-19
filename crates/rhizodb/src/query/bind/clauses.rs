@@ -17,6 +17,7 @@ use crate::query::plan::Callee;
 use crate::query::plan::Clause;
 use crate::query::plan::Expr;
 use crate::query::plan::FilteredSearch;
+use crate::query::plan::Listed;
 use crate::query::plan::MergeClause;
 use crate::query::plan::Pipeline;
 use crate::query::plan::ReadClause;
@@ -25,6 +26,7 @@ use crate::query::plan::SchemaAction;
 use crate::query::plan::SetAction;
 use crate::query::plan::Slot;
 use crate::query::plan::UpdateClause;
+use crate::query::routines;
 use crate::query::seek;
 use crate::query::shape::Shape;
 use crate::query::shape::procedure_parameter;
@@ -1130,8 +1132,19 @@ impl Binder<'_> {
             show.filter.as_ref(),
             scope,
         )?;
+        let callee = match show.listing {
+            ast::Listing::Functions(kind) => Callee::Listed(Arc::new(Listed {
+                signature,
+                rows: routines::function_rows(kind),
+            })),
+            ast::Listing::Procedures => Callee::Listed(Arc::new(Listed {
+                signature,
+                rows: routines::procedure_rows(self.procedures),
+            })),
+            listing => Callee::Builtin(Builtin::Show(listing)),
+        };
         let bound = CallClause {
-            callee: Callee::Builtin(Builtin::Show(show.listing)),
+            callee,
             args: Vec::new(),
             yields,
             filter,

@@ -3,6 +3,7 @@ use super::Parser;
 use crate::gql::ast::Clause;
 use crate::gql::ast::ConstraintListing;
 use crate::gql::ast::Expr;
+use crate::gql::ast::FunctionListing;
 use crate::gql::ast::IndexListing;
 use crate::gql::ast::Listing;
 use crate::gql::ast::Projection;
@@ -117,11 +118,48 @@ impl Parser {
                 return Ok(Listing::Indexes(listing));
             }
         }
+        if let Some(listing) = self.routine_listing()? {
+            return Ok(listing);
+        }
         let listing = self.constraint_listing()?;
         if !self.eat_keyword("CONSTRAINT") {
             self.expect_keyword("CONSTRAINTS")?;
         }
         Ok(Listing::Constraints(listing))
+    }
+
+    fn at_function_word(&self, ahead: usize) -> bool {
+        self.keyword_at(ahead, "FUNCTION") || self.keyword_at(ahead, "FUNCTIONS")
+    }
+
+    fn routine_listing(&mut self) -> ParseResult<Option<Listing>> {
+        let (listing, words) = if self.keyword_at(0, "PROCEDURE")
+            || self.keyword_at(0, "PROCEDURES")
+        {
+            (Listing::Procedures, 1)
+        } else if self.at_function_word(0) {
+            (Listing::Functions(FunctionListing::All), 1)
+        } else if self.at_keyword("ALL") && self.at_function_word(1) {
+            (Listing::Functions(FunctionListing::All), 2)
+        } else if self.at_keyword("BUILT") && self.keyword_at(1, "IN") && self.at_function_word(2) {
+            (Listing::Functions(FunctionListing::BuiltIn), 3)
+        } else if self.at_keyword("USER")
+            && self.keyword_at(1, "DEFINED")
+            && self.at_function_word(2)
+        {
+            (Listing::Functions(FunctionListing::UserDefined), 3)
+        } else {
+            return Ok(None);
+        };
+        self.pos += words;
+        if self.eat_keyword("EXECUTABLE") && self.eat_keyword("BY") {
+            if self.at_keyword("CURRENT") && self.keyword_at(1, "USER") {
+                self.pos += 2;
+            } else {
+                self.name()?;
+            }
+        }
+        Ok(Some(listing))
     }
 
     fn constraint_listing(&mut self) -> ParseResult<ConstraintListing> {

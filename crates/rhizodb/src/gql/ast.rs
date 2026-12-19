@@ -123,7 +123,7 @@ pub(crate) enum Clause {
 }
 
 /// `SHOW listing [YIELD columns [WHERE filter] | WHERE filter]`, which gives one row for each
-/// index or constraint of the listing.
+/// index, constraint, function, or procedure of the listing.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Show {
     pub listing: Listing,
@@ -136,6 +136,8 @@ pub(crate) struct Show {
 pub(crate) enum Listing {
     Indexes(IndexListing),
     Constraints(ConstraintListing),
+    Functions(FunctionListing),
+    Procedures,
 }
 
 const INDEX_COLUMNS: [&str; 16] = [
@@ -170,12 +172,45 @@ const CONSTRAINT_COLUMNS: [&str; 10] = [
     "createStatement",
 ];
 
+const FUNCTION_COLUMNS: [&str; 12] = [
+    "name",
+    "category",
+    "description",
+    "signature",
+    "isBuiltIn",
+    "argumentDescription",
+    "returnDescription",
+    "aggregating",
+    "rolesExecution",
+    "rolesBoostedExecution",
+    "isDeprecated",
+    "deprecatedBy",
+];
+
+const PROCEDURE_COLUMNS: [&str; 13] = [
+    "name",
+    "description",
+    "mode",
+    "worksOnSystem",
+    "signature",
+    "argumentDescription",
+    "returnDescription",
+    "admin",
+    "rolesExecution",
+    "rolesBoostedExecution",
+    "isDeprecated",
+    "deprecatedBy",
+    "option",
+];
+
 impl Listing {
     /// Every column the listing has, as Neo4j names and orders them.
     pub(crate) fn columns(self) -> &'static [&'static str] {
         match self {
             Self::Indexes(_) => &INDEX_COLUMNS,
             Self::Constraints(_) => &CONSTRAINT_COLUMNS,
+            Self::Functions(_) => &FUNCTION_COLUMNS,
+            Self::Procedures => &PROCEDURE_COLUMNS,
         }
     }
 
@@ -184,6 +219,8 @@ impl Listing {
         let count = match self {
             Self::Indexes(_) => 12,
             Self::Constraints(_) => 8,
+            Self::Functions(_) => 3,
+            Self::Procedures => 4,
         };
         &self.columns()[..count]
     }
@@ -228,6 +265,14 @@ pub(crate) enum ConstraintListing {
     },
     /// Existence, key, and property type constraints, which the database has none of.
     Absent,
+}
+
+/// The words before `FUNCTIONS` in `SHOW [ALL | BUILT IN | USER DEFINED] FUNCTIONS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum FunctionListing {
+    All,
+    BuiltIn,
+    UserDefined,
 }
 
 /// The columns a `SHOW` command yields.
