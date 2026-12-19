@@ -375,7 +375,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             };
             return Ok((part, Candidates::Listed(nodes.into_iter()), Known::NOTHING));
         }
-        let labels_known = label_scan_decides(pattern);
+        let labels_known = label_scan_decides(pattern) || self.dynamic_scan_decides(pattern, row);
         if let Some(sought) = sought {
             let known = Known {
                 labels: labels_known && sought.labelled,
@@ -522,6 +522,16 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
     }
 
+    fn dynamic_scan_decides(&self, pattern: &NodePattern, row: &Row) -> bool {
+        let Some(LabelExpr::Dynamic(label, LabelQuantifier::All)) = &pattern.labels else {
+            return false;
+        };
+        !pattern.bound
+            && self
+                .eval(label, row)
+                .is_ok_and(|value| first_label_name(&value).is_some_and(|(_, count)| count == 1))
+    }
+
     #[cold]
     fn dynamic_start_label(&self, labels: &Labels, row: Option<&Row>) -> Option<Cow<'static, str>> {
         let dynamic = required_dynamic(labels)?;
@@ -532,8 +542,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             None => return None,
         };
         let value = self.eval(dynamic, row).ok()?;
-        let names = label_names(&value).ok()?;
-        names.first().map(|name| Cow::Owned((*name).to_owned()))
+        first_label_name(&value).map(|(name, _)| Cow::Owned(name.to_owned()))
     }
 
     /// Whether node `id` has what `pattern` asks for, its labels and properties read in full.
@@ -686,6 +695,19 @@ pub(crate) fn counted_nodes(found: &MatchClause) -> Option<(Slot, Option<&str>)>
         Some(LabelExpr::Name(name)) => Some((start.slot, Some(&name.0))),
         Some(_) => None,
     }
+}
+
+fn first_label_name(value: &Datum) -> Option<(&str, usize)> {
+    if let Some(text) = value.text() {
+        return Some((text, 1));
+    }
+    let Datum::List(items) = value else {
+        return None;
+    };
+    if !items.iter().all(|item| item.text().is_some()) {
+        return None;
+    }
+    Some((items.first()?.text()?, items.len()))
 }
 
 fn required_dynamic(labels: &Labels) -> Option<&Expr> {
