@@ -772,6 +772,14 @@ fn finish_runs_the_query_and_returns_nothing() {
     );
     assert_eq!(single(&db, "MATCH (v:Visit) RETURN count(v)"), int(5));
     assert_eq!(single(&db, "WITH 1 AS finish RETURN finish"), int(1));
+    assert_eq!(
+        run(&db, "MATCH (p:Person) RETURN p.name AS name NEXT FINISH"),
+        Vec::<Vec<Value>>::new()
+    );
+    assert_eq!(
+        run(&db, "WHEN false THEN CREATE (:Never) ELSE MATCH (p) FINISH"),
+        Vec::<Vec<Value>>::new()
+    );
 }
 
 #[test]
@@ -783,6 +791,7 @@ fn finish_is_refused_where_it_does_not_end_a_query() {
         "RETURN 1 FINISH",
         "RETURN EXISTS { MATCH (p) FINISH }",
         "MATCH (p) CALL (p) { WITH p WHERE p.age > 1 FINISH } RETURN p",
+        "MATCH (p) FINISH NEXT RETURN 1 AS x",
     ] {
         assert_eq!(
             error_kind(&db, query),
@@ -794,4 +803,26 @@ fn finish_is_refused_where_it_does_not_end_a_query() {
         error_kind(&db, "RETURN 1 AS x UNION FINISH"),
         ErrorKind::DifferentColumnsInUnion
     );
+}
+
+#[test]
+fn a_reading_query_ending_with_finish_keeps_no_rows() {
+    let db = rhizodb::OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    let query = "UNWIND range(1, 200000) AS i WITH i, toString(i) AS s FINISH";
+    assert_eq!(
+        error_kind(
+            &db,
+            "UNWIND range(1, 200000) AS i WITH i, toString(i) AS s RETURN collect(s)"
+        ),
+        ErrorKind::QueryMemoryExceeded,
+        "the rows would not fit"
+    );
+    assert_eq!(run(&db, query), Vec::<Vec<Value>>::new());
+    let read = db.begin_read().unwrap();
+    let mut statement = read.prepare(query, &Parameters::new()).unwrap();
+    assert_eq!(statement.columns(), Vec::<String>::new());
+    assert_eq!(statement.rows().count(), 0);
 }

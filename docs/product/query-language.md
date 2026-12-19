@@ -249,7 +249,10 @@ GQL is the reference language, but the only public conformance suite is the open
 - `LET` is a reading clause under the same clause-order rules as `FILTER`.
 - `LET` accepts only `variable = value`, without the `VALUE` keyword or a declared type.
 - `FINISH` ends a query as its last clause, runs every clause before it, and returns no columns and no rows, so a query that only reads may end with it.
-- A `CALL` query may end with `FINISH` only when it may end without `RETURN`, and a query inside `EXISTS`, `COUNT`, `COLLECT`, or `VALUE` cannot end with it.
+- A `CALL { ... }` body may end with `FINISH` only when it may end without `RETURN`.
+- A query inside `EXISTS`, `COUNT`, `COLLECT`, or `VALUE` cannot end with `FINISH`.
+- Only the last statement of a `NEXT` chain can end with `FINISH`.
+- A reading query that ends with `FINISH` counts its rows as it reads them, so it holds no more of them than `RETURN count(*)` does.
 - A `WITH` item without an alias is reported only after the projection's expressions, including its `ORDER BY`, bind without error.
 - A column projected twice is reported after a `WITH` item without an alias.
 - `split()` by the empty string gives one string per character, so it gives an empty list for the empty string.
