@@ -8,6 +8,7 @@ use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::storage::ReadTransaction;
 
+use super::collections::CollFunction;
 use super::compare::equals;
 use super::datum::Datum;
 use super::datum::Limits;
@@ -114,6 +115,7 @@ pub(crate) enum Function {
     CosineSimilarity,
     EuclideanSimilarity,
     Temporal(TemporalFunction),
+    Coll(CollFunction),
 }
 
 type Accepted = &'static [Shape];
@@ -188,11 +190,15 @@ const fn truncate(kind: Kind) -> Function {
     Function::Temporal(TemporalFunction::Truncate(kind))
 }
 
+const fn coll(function: CollFunction) -> Function {
+    Function::Coll(function)
+}
+
 const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 121] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 133] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -292,6 +298,48 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 121] = [
     ("tointegerlist", Function::ToIntegerList, 1, 1, &[LIST]),
     ("tofloatlist", Function::ToFloatList, 1, 1, &[LIST]),
     ("tostringlist", Function::ToStringList, 1, 1, &[LIST]),
+    ("coll.distinct", coll(CollFunction::Distinct), 1, 1, &[LIST]),
+    (
+        "coll.flatten",
+        coll(CollFunction::Flatten),
+        1,
+        2,
+        &[LIST, INTEGER],
+    ),
+    ("coll.hasallof", coll(CollFunction::HasAllOf), 2, 2, &[LIST]),
+    ("coll.hasanyof", coll(CollFunction::HasAnyOf), 2, 2, &[LIST]),
+    (
+        "coll.hasnoneof",
+        coll(CollFunction::HasNoneOf),
+        2,
+        2,
+        &[LIST],
+    ),
+    (
+        "coll.indexof",
+        coll(CollFunction::IndexOf),
+        2,
+        2,
+        &[LIST, ANY],
+    ),
+    (
+        "coll.insert",
+        coll(CollFunction::Insert),
+        3,
+        3,
+        &[LIST, INTEGER, ANY],
+    ),
+    ("coll.max", coll(CollFunction::Max), 1, 1, &[LIST]),
+    ("coll.min", coll(CollFunction::Min), 1, 1, &[LIST]),
+    (
+        "coll.remove",
+        coll(CollFunction::Remove),
+        2,
+        2,
+        &[LIST, INTEGER],
+    ),
+    ("coll.sort", coll(CollFunction::Sort), 1, 1, &[LIST]),
+    ("coll.zip", coll(CollFunction::Zip), 2, usize::MAX, &[LIST]),
     (
         "vector.similarity.cosine",
         Function::CosineSimilarity,
@@ -543,7 +591,7 @@ impl Function {
             .map(|(name, _, min, max, _)| (*name, *min, *max))
     }
 
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         SIGNATURES
             .iter()
             .find(|(_, function, ..)| *function == self)
@@ -891,6 +939,13 @@ impl<T: ReadTransaction> Env<'_, T> {
                 self.call_temporal(temporal, args.take(count).collect())
             }
             Function::Split => self.call_split(function, first, second),
+            Function::Coll(coll) => {
+                let all = std::iter::once(first)
+                    .chain(second)
+                    .chain(third)
+                    .chain(args);
+                self.call_coll(coll, all.collect())
+            }
         }
     }
 
