@@ -118,6 +118,15 @@ GQL is the reference language, but the only public conformance suite is the open
 - `timestamp()` gives the statement clock in milliseconds since the Unix epoch.
 - `ceiling` is another name for `ceil`.
 - `toBooleanList`, `toIntegerList`, `toFloatList`, and `toStringList` convert each item of a list as the `OrNull` conversions do.
+- Cypher 25's list functions `coll.distinct`, `coll.flatten`, `coll.hasAllOf`, `coll.hasAnyOf`, `coll.hasNoneOf`, `coll.indexOf`, `coll.insert`, `coll.max`, `coll.min`, `coll.remove`, `coll.sort`, and `coll.zip` follow Neo4j's manual.
+- `coll.distinct` keeps equal values once, as `DISTINCT` does.
+- `coll.hasAllOf`, `coll.hasAnyOf`, and `coll.hasNoneOf` compare items as `IN` does, and a null leaves a match unknown.
+- `coll.indexOf` finds the first item that equals the value, and gives -1 when no item is known to equal it.
+- `coll.sort`, `coll.min`, and `coll.max` use the order of `ORDER BY`.
+- `coll.min` and `coll.max` skip nulls and keep the first and the last of equivalent values, as `min` and `max` do.
+- `coll.insert` takes an index from 0 to the length of the list, and another index fails with `ErrorKind::InvalidArgumentValue`.
+- `coll.remove` takes an index below the length of the list, and another index fails with `ErrorKind::InvalidArgumentValue`.
+- `coll.flatten` takes a depth of zero or more, and a negative depth fails with `ErrorKind::InvalidArgumentValue`.
 - A query that is one schema command creates or drops an index as Neo4j writes it: `CREATE [RANGE] INDEX` makes a property index, `CREATE CONSTRAINT` with `REQUIRE x.p IS [NODE | RELATIONSHIP | REL] UNIQUE` a unique index, `CREATE FULLTEXT INDEX` with `ON EACH [x.p, x.q]` a keyword index, and `CREATE VECTOR INDEX` a vector index, over one label or relationship type, and `DROP INDEX` and `DROP CONSTRAINT` drop one.
 - A schema command shares its query with no other clause.
 - A schema command needs the index name, written as a name or a string parameter, since every index of rhizodb has one, and a name that holds another value fails with `ErrorKind::TypeMismatch`.

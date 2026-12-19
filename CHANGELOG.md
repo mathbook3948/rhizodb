@@ -18,6 +18,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `CALL { ... } IN [n] CONCURRENT TRANSACTIONS` is accepted as in Neo4j and commits its batches one after another, since a database has one writer, so a query written for Neo4j's concurrent batches runs unchanged.
 - `ON ERROR RETRY [FOR s SECONDS] [THEN CONTINUE | BREAK | FAIL]` retries a batch of `CALL { ... } IN TRANSACTIONS` that fails for a reason that can pass, such as a concurrent change of the database's role, with a growing delay for up to 30 seconds by default, as in Neo4j, then falls back to the `THEN` option.
 - `SHOW FUNCTIONS` and `SHOW PROCEDURES` list the functions and procedures a query can call, with Neo4j's columns, signatures, and argument descriptions, including the host's procedures, so a tool or a model that writes queries finds what the database offers without its documentation. `Procedure::description` sets the description `SHOW PROCEDURES` gives a host procedure.
+- Cypher 25's list functions `coll.distinct`, `coll.flatten`, `coll.hasAllOf`, `coll.hasAnyOf`, `coll.hasNoneOf`, `coll.indexOf`, `coll.insert`, `coll.max`, `coll.min`, `coll.remove`, `coll.sort`, and `coll.zip` work as in Neo4j, so `coll.sort(n.tags)`, `coll.distinct(collect(x))`, or `coll.hasAnyOf(p.roles, $roles)` replace list comprehensions and `UNWIND` round trips.
 
 ### Changed
 
