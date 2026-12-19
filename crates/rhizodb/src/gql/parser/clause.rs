@@ -33,9 +33,9 @@ use crate::gql::error::SyntaxErrorKind;
 use crate::gql::lexer::Punct;
 use crate::gql::lexer::TokenKind;
 
-const CLAUSE_KEYWORDS: [&str; 17] = [
+const CLAUSE_KEYWORDS: [&str; 18] = [
     "MATCH", "OPTIONAL", "INSERT", "CREATE", "RETURN", "WITH", "UNWIND", "SET", "REMOVE", "DELETE",
-    "DETACH", "MERGE", "CALL", "FOREACH", "LOAD", "FILTER", "LET",
+    "DETACH", "MERGE", "CALL", "FOREACH", "LOAD", "FILTER", "LET", "FINISH",
 ];
 
 const UNSUPPORTED_CLAUSE_KEYWORDS: [&str; 1] = ["LOAD"];
@@ -71,6 +71,8 @@ impl Parser {
                 Self::filter_clause
             } else if self.eat_keyword("LET") {
                 Self::let_clause
+            } else if self.eat_keyword("FINISH") {
+                return Ok(Clause::Finish);
             } else if self.eat_keyword("FOREACH") {
                 Self::foreach_clause
             } else if self.eat_keyword("SET") {

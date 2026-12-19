@@ -110,6 +110,31 @@ impl Binder<'_> {
                     "RETURN must be the last clause",
                 ));
             }
+            if let ast::Clause::Finish = clause {
+                if index != last {
+                    return Err(error(
+                        ErrorKind::InvalidClauseComposition,
+                        "FINISH must be the last clause",
+                    ));
+                }
+                if body == Body::Expression {
+                    return Err(error(
+                        ErrorKind::InvalidClauseComposition,
+                        "a subquery expression cannot end with FINISH",
+                    ));
+                }
+                if index > 0 && !query.clauses.iter().any(clause_updates) {
+                    clauses.push(self.clause(
+                        &drained(),
+                        &[],
+                        false,
+                        &mut scope,
+                        &mut output,
+                        &mut result_reads_variables,
+                    )?);
+                }
+                continue;
+            }
             if follows_update
                 && matches!(
                     clause,
@@ -239,6 +264,7 @@ impl Binder<'_> {
             ast::Clause::Delete(delete) => self.delete_clause(delete, later, scope),
             ast::Clause::Schema(schema) => self.schema_clause(schema, scope),
             ast::Clause::Show(show) => self.show_clause(show, scope, standalone, output, reads),
+            ast::Clause::Finish => unreachable!("the query loop takes FINISH"),
         }
     }
 
@@ -622,6 +648,17 @@ impl Binder<'_> {
         let mut clauses = Vec::new();
         let last = blocks.len().saturating_sub(1);
         for (index, block) in blocks.iter().enumerate() {
+            if index != last
+                && union_parts(&block.query)
+                    .0
+                    .iter()
+                    .any(|single| matches!(single.clauses.last(), Some(ast::Clause::Finish)))
+            {
+                return Err(error(
+                    ErrorKind::InvalidClauseComposition,
+                    "only the last statement of a NEXT chain can end with FINISH",
+                ));
+            }
             if let Some(names) = &block.yields {
                 let mut kept = Scope::default();
                 for name in names {
@@ -1160,4 +1197,21 @@ struct Yields {
     yields: Vec<(usize, Slot)>,
     columns: Vec<String>,
     filter: Option<Expr>,
+}
+
+fn drained() -> ast::Clause {
+    ast::Clause::With(ast::With {
+        projection: ast::Projection {
+            distinct: false,
+            items: ast::ProjectionItems::Items(vec![ast::ProjectionItem {
+                expr: ast::Expr::CountStar,
+                alias: Some(ast::Name::new(" finished")),
+                span: ast::Span { start: 0, end: 0 },
+            }]),
+            order_by: Vec::new(),
+            skip: None,
+            limit: None,
+        },
+        filter: None,
+    })
 }

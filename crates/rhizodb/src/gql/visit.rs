@@ -163,6 +163,7 @@ fn any_in_clause(clause: &Clause, found: &mut dyn FnMut(&Expr) -> bool) -> bool 
                 }
         }
         Clause::Filter(condition) => any_expr(condition, found),
+        Clause::Finish => false,
         Clause::Show(show) => show.filter.iter().any(|filter| any_expr(filter, found)),
         Clause::Let(bindings) => bindings.iter().any(|(_, value)| any_expr(value, found)),
         Clause::CallSubquery(call) | Clause::Foreach(call) => {

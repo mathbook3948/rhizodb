@@ -35,6 +35,7 @@ const KEYWORDS: &[&str] = &[
     "EXISTS",
     "FALSE",
     "FILTER",
+    "FINISH",
     "FOREACH",
     "IN",
     "INSERT",

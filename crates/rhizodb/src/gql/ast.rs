@@ -118,6 +118,8 @@ pub(crate) enum Clause {
     Schema(Box<Schema>),
     /// `SHOW ... INDEXES` or `SHOW ... CONSTRAINTS`, which only begins a query.
     Show(Box<Show>),
+    /// `FINISH`, which ends a query that returns no rows.
+    Finish,
 }
 
 /// `SHOW listing [YIELD columns [WHERE filter] | WHERE filter]`, which gives one row for each

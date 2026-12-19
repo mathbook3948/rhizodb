@@ -375,6 +375,7 @@ fn clauses_keep_their_source_order() {
             Clause::Foreach(_) => "foreach",
             Clause::Schema(_) => "schema",
             Clause::Show(_) => "show",
+            Clause::Finish => "finish",
         })
         .collect();
     assert_eq!(

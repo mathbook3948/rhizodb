@@ -160,6 +160,7 @@ fn clause_updates(clause: &ast::Clause) -> bool {
         | ast::Clause::Unwind(_)
         | ast::Clause::Call(_)
         | ast::Clause::Show(_)
+        | ast::Clause::Finish
         | ast::Clause::Filter(_)
         | ast::Clause::Let(_) => false,
     }
