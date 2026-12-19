@@ -189,7 +189,7 @@ impl Parser {
         Ok(items)
     }
 
-    fn where_filter(&mut self) -> ParseResult<Option<Expr>> {
+    pub(super) fn where_filter(&mut self) -> ParseResult<Option<Expr>> {
         if self.eat_keyword("WHERE") {
             Ok(Some(self.predicate()?))
         } else {
@@ -392,7 +392,7 @@ impl Parser {
         Ok(None)
     }
 
-    fn yield_item(&mut self) -> ParseResult<YieldItem> {
+    pub(super) fn yield_item(&mut self) -> ParseResult<YieldItem> {
         let output = self.name()?;
         let alias = if self.eat_keyword("AS") {
             Some(self.name()?)
@@ -435,6 +435,17 @@ impl Parser {
         } else {
             ProjectionItems::Items(self.comma_separated(Self::projection_item)?)
         };
+        let (order_by, skip, limit) = self.paging()?;
+        Ok(Projection {
+            distinct,
+            items,
+            order_by,
+            skip,
+            limit,
+        })
+    }
+
+    pub(super) fn paging(&mut self) -> ParseResult<(Vec<SortItem>, Option<Expr>, Option<Expr>)> {
         let order_by = if self.at_keyword("ORDER") {
             self.pos += 1;
             self.expect_keyword("BY")?;
@@ -452,13 +463,7 @@ impl Parser {
         } else {
             None
         };
-        Ok(Projection {
-            distinct,
-            items,
-            order_by,
-            skip,
-            limit,
-        })
+        Ok((order_by, skip, limit))
     }
 
     fn projection_item(&mut self) -> ParseResult<ProjectionItem> {

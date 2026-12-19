@@ -2,6 +2,7 @@ use std::sync::LazyLock;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::gql::ast::Listing;
 use crate::graph::ElementKind;
 use crate::graph::GraphError;
 use crate::graph::GraphTx;
@@ -20,6 +21,7 @@ use crate::storage::ReadTransaction;
 
 use super::datum::Datum;
 use super::rows::Rows;
+use super::show;
 
 /// The namespace whose procedures the engine provides. A host cannot register a procedure in it.
 pub(crate) const RESERVED_NAMESPACE: &str = "db";
@@ -33,6 +35,8 @@ pub(crate) enum Builtin {
     RelationshipTypes,
     PropertyKeys,
     Search(Search),
+    /// `SHOW INDEXES` or `SHOW CONSTRAINTS`, which no `CALL` names.
+    Show(Listing),
 }
 
 /// A built-in procedure that searches one index.
@@ -141,6 +145,7 @@ impl Builtin {
             Self::Search(Search::KeywordRelationships) => &KEYWORD_RELATIONSHIPS,
             Self::Search(Search::VectorNodes) => &VECTOR_NODES,
             Self::Search(Search::VectorRelationships) => &VECTOR_RELATIONSHIPS,
+            Self::Show(listing) => show::signature_of(listing),
         }
     }
 
@@ -157,6 +162,7 @@ impl Builtin {
             Self::RelationshipTypes => name_rows(tx, tx.relationship_types_in_use()?),
             Self::PropertyKeys => name_rows(tx, tx.tokens::<PropertyKey>()?),
             Self::Search(search) => search.call(tx, args),
+            Self::Show(listing) => Ok(show::rows(listing, &tx.index_infos()?)),
         }
     }
 }

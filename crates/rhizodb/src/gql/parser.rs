@@ -3,6 +3,7 @@ mod expression;
 mod label;
 mod pattern;
 mod schema;
+mod show;
 mod types;
 
 use super::ast::Block;
@@ -216,6 +217,12 @@ impl Parser {
             )
         };
         let mut clauses = Vec::new();
+        if self.at_show_command() {
+            let yielded = self.show_clauses(&mut clauses)?;
+            if !yielded {
+                return Ok(SingleQuery { clauses });
+            }
+        }
         let mut star = false;
         while clauses.is_empty() || self.at_clause_start() {
             if star {

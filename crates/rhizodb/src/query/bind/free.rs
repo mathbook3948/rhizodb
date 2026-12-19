@@ -181,6 +181,20 @@ pub(super) fn collect_clauses_free<'a>(
             }
             ast::Clause::Filter(condition) => collect_free(condition, bound, free),
             ast::Clause::Schema(_) => {}
+            ast::Clause::Show(show) => {
+                match &show.columns {
+                    ast::ShowColumns::Default => bound.extend(show.listing.default_columns()),
+                    ast::ShowColumns::All => bound.extend(show.listing.columns()),
+                    ast::ShowColumns::Items(items) => bound.extend(
+                        items
+                            .iter()
+                            .map(|item| item.alias.as_ref().unwrap_or(&item.output).0.as_str()),
+                    ),
+                }
+                if let Some(filter) = &show.filter {
+                    collect_free(filter, bound, free);
+                }
+            }
             ast::Clause::CallSubquery(call) | ast::Clause::Foreach(call) => {
                 let (singles, _) = union_parts(&call.body);
                 if let ast::Query::When(when) = &call.body
