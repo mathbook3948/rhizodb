@@ -246,8 +246,20 @@ impl<T: ReadTransaction> Env<'_, T> {
         })
     }
 
-    #[inline(never)]
     pub(super) fn reduce(&self, reduce: &Reduce, row: &Row) -> Result<(Datum, Taint), Error> {
+        match &reduce.predicate {
+            None => self.fold::<false>(reduce, None, row),
+            Some(predicate) => self.fold::<true>(reduce, Some(predicate), row),
+        }
+    }
+
+    #[inline(never)]
+    fn fold<const CHECKS: bool>(
+        &self,
+        reduce: &Reduce,
+        predicate: Option<&Expr>,
+        row: &Row,
+    ) -> Result<(Datum, Taint), Error> {
         let (mut accumulator, mut accumulator_taint) = self.tracked(&reduce.init, row)?;
         let (source, source_taint) = self.tracked(&reduce.source, row)?;
         if source_taint.is_whole() {
@@ -271,7 +283,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             }
             set(&mut local, reduce.accumulator, accumulator);
             set(&mut local, reduce.slot, item);
-            let item_taint = reduce.predicate.is_some().then(|| taint.clone());
+            let item_taint = CHECKS.then(|| taint.clone());
             if let Some((op, rhs)) = extension {
                 let (rhs, rhs_taint) =
                     self.bound(reduce.accumulator, accumulator_taint.clone(), || {
@@ -292,7 +304,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                         self.bound(reduce.slot, taint, || self.tracked(&reduce.body, &local))
                     })?;
             }
-            if let Some(predicate) = &reduce.predicate {
+            if CHECKS && let Some(predicate) = predicate {
                 set(&mut local, reduce.accumulator, accumulator);
                 let (truth, unsure) =
                     self.bound(reduce.accumulator, accumulator_taint.clone(), || {
@@ -306,7 +318,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                     .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
             }
         }
-        if reduce.predicate.is_some() {
+        if CHECKS {
             return Ok(truths.all());
         }
         Ok((accumulator, accumulator_taint))
