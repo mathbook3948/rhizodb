@@ -308,7 +308,7 @@ impl Parser {
         let concurrent = if self.eat_keyword("CONCURRENT") {
             Some(None)
         } else {
-            self.concurrent_transactions()
+            self.concurrent_transactions()?
         };
         self.expect_keyword("TRANSACTIONS")?;
         let mut rows = None;
@@ -349,18 +349,17 @@ impl Parser {
         }
     }
 
-    fn concurrent_transactions(&mut self) -> Option<Option<Expr>> {
+    fn concurrent_transactions(&mut self) -> ParseResult<Option<Option<Expr>>> {
         if self.at_keyword("TRANSACTIONS") {
-            return None;
+            return Ok(None);
         }
         let start = self.pos;
-        if let Ok(transactions) = self.expression()
-            && self.eat_keyword("CONCURRENT")
-        {
-            return Some(Some(transactions));
+        let transactions = self.expression()?;
+        if self.eat_keyword("CONCURRENT") {
+            return Ok(Some(Some(transactions)));
         }
         self.pos = start;
-        None
+        Ok(None)
     }
 
     fn yield_item(&mut self) -> ParseResult<YieldItem> {

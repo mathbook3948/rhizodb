@@ -626,14 +626,32 @@ fn concurrent_transactions_run_one_after_another() {
             vec![int(2), int(0), rhizodb::Value::Boolean(true)],
         ]
     );
+    run(&db, "CALL { CREATE (:Z) } IN -1 CONCURRENT TRANSACTIONS");
+    assert_eq!(count(&db, "Z"), 1);
     assert_eq!(
-        error_kind(&db, "CALL { CREATE (:N) } IN 0 CONCURRENT TRANSACTIONS"),
-        ErrorKind::InvalidArgumentValue
+        error_kind(&db, "CALL { CREATE (:N) } IN 'two' CONCURRENT TRANSACTIONS"),
+        ErrorKind::InvalidArgumentType
     );
-    assert_eq!(
-        error_kind(&db, "CALL { CREATE (:N) } IN -1 CONCURRENT TRANSACTIONS"),
-        ErrorKind::NegativeIntegerArgument
-    );
+    for (query, kind) in [
+        (
+            "CALL { CREATE (:N) } IN 2 TRANSACTIONS",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+        (
+            "CALL { CREATE (:N) } IN TRANSACTIONS CONCURRENT",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+        (
+            "CALL { CREATE (:N) } IN CONCURRENT CONCURRENT TRANSACTIONS",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+        (
+            "CALL { CREATE (:N) } IN (1 CONCURRENT TRANSACTIONS",
+            SyntaxErrorKind::UnexpectedToken,
+        ),
+    ] {
+        assert_eq!(error_kind(&db, query), ErrorKind::Syntax(kind), "{query}");
+    }
     assert_eq!(
         error_kind(
             &db,
