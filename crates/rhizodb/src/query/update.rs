@@ -62,12 +62,23 @@ use super::regex::Patterns;
 use super::rows::Rows;
 
 /// What a query deleted. The records are kept so the query can still return them, and the
-/// deleted nodes are checked for relationships left behind once the query has run.
+/// deleted nodes are checked for relationships left behind before each transaction of the query
+/// commits.
 #[derive(Default)]
 pub(crate) struct Graveyard {
     pub(crate) deleted_nodes: BTreeSet<NodeId>,
+    /// The deleted nodes that no commit has checked yet.
+    pub(crate) unchecked: Vec<NodeId>,
     pub(crate) nodes: BTreeMap<NodeId, NodeRecord>,
     pub(crate) relationships: BTreeMap<RelationshipId, RelationshipRecord>,
+}
+
+impl Graveyard {
+    fn bury(&mut self, node: NodeId) {
+        if self.deleted_nodes.insert(node) {
+            self.unchecked.push(node);
+        }
+    }
 }
 
 const RECENT_TOKENS: usize = 8;
@@ -342,7 +353,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         Ok(Some((out, applied)))
     }
 
-    fn run(&mut self, clauses: &[Clause], mut rows: Rows) -> Result<Rows, Error> {
+    pub(crate) fn run(&mut self, clauses: &[Clause], mut rows: Rows) -> Result<Rows, Error> {
         let mut clauses = clauses;
         while !clauses.is_empty() {
             let (next, applied) = self.step(clauses, rows)?;
@@ -839,10 +850,10 @@ impl<W: WriteTransaction> Writer<'_, W> {
         self.each(nodes, |writer, node| {
             if !retain {
                 if writer.tx.remove_node(node)? {
-                    writer.graveyard.deleted_nodes.insert(node);
+                    writer.graveyard.bury(node);
                 }
             } else if let Some(record) = writer.tx.delete_node(node)? {
-                writer.graveyard.deleted_nodes.insert(node);
+                writer.graveyard.bury(node);
                 writer.graveyard.nodes.insert(node, record);
             }
             Ok(())

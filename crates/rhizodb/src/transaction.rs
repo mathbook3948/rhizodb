@@ -74,7 +74,9 @@ impl<'db> ReadTransaction<'db> {
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with
     /// [`ErrorKind::ReadOnlyTransaction`](crate::ErrorKind::ReadOnlyTransaction) for a query that
-    /// updates the graph, before it reads data.
+    /// updates the graph, or
+    /// [`ErrorKind::ImplicitTransactionRequired`](crate::ErrorKind::ImplicitTransactionRequired)
+    /// for one with `CALL { ... } IN TRANSACTIONS`, before it reads data.
     /// It fails with
     /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded),
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut), or
@@ -176,7 +178,10 @@ impl<'db> WriteTransaction<'db> {
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with
     /// [`ErrorKind::TransactionAborted`](crate::ErrorKind::TransactionAborted) on every call
-    /// after a query rolled the transaction back.
+    /// after a query rolled the transaction back. A query with `CALL { ... } IN TRANSACTIONS`,
+    /// which commits transactions of its own, fails with
+    /// [`ErrorKind::ImplicitTransactionRequired`](crate::ErrorKind::ImplicitTransactionRequired)
+    /// before it runs.
     ///
     /// ```
     /// use rhizodb::Database;

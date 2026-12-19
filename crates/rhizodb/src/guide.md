@@ -123,7 +123,8 @@ shared::<rhizodb::Database>();
 
 Each `execute` call on a `Database` is its own transaction. A query without updating clauses
 reads a snapshot, and one with updating clauses commits when it succeeds and leaves no trace
-when it fails.
+when it fails. A query with `CALL { ... } IN TRANSACTIONS` instead commits each batch of the call
+in a transaction of its own, so a failure keeps the batches committed before it.
 
 [`Database::begin_read`] begins a [`ReadTransaction`], a snapshot that sees the graph as it was
 committed when it began, whatever commits after. Read transactions run alongside each other and
@@ -217,9 +218,11 @@ errors such as [`ErrorKind::IntegerOverflow`], and misuse such as [`ErrorKind::R
 or [`ErrorKind::WriteTransactionOnThisThread`], which succeeds from another thread or once that
 thread's write transaction ends. [`ErrorKind::QueryTimedOut`] and [`ErrorKind::QueryInterrupted`]
 are decided by the host instead, through [`OpenOptions::max_query_time`] or [`Database::interrupt`],
-and a write query they stop rolls back, so running it again is safe and is the host's choice.
+and a write query they stop rolls back, so running it again is safe and is the host's choice,
+except that the batches a `CALL { ... } IN TRANSACTIONS` committed before it stopped stay.
 [`ErrorKind::TransactionTooLarge`] is decided by the size of a write transaction's changes: its
-commit writes nothing and leaves the database writable, and the host splits the transaction.
+commit writes nothing and leaves the database writable, and the host splits the transaction, which
+`CALL { ... } IN TRANSACTIONS` does within one query.
 
 A few kinds also clear once another open has run. [`ErrorKind::ReadOnly`] from a read-only open or
 from [`Database::snapshot`] can mean the file needs a recovery or an upgrade that only an open that

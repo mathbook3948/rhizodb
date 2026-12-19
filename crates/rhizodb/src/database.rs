@@ -275,7 +275,9 @@ impl Database {
     ///
     /// A query without updating clauses reads a snapshot. A query with updating clauses commits
     /// when it succeeds and leaves no trace when it fails. It waits for an open write
-    /// transaction on another thread.
+    /// transaction on another thread. A query with `CALL { ... } IN TRANSACTIONS` instead commits
+    /// each batch of the call in a transaction of its own, which every batch after it sees, and
+    /// a failure keeps the batches committed before it.
     ///
     /// Fails with the kind that names what is wrong with the query, such as a syntax, binding,
     /// type, or value error, and with

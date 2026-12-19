@@ -696,6 +696,9 @@ fn subquery_details<C>(call: &CallSubquery<C>) -> String {
     if call.optional {
         details.push_str(", OPTIONAL");
     }
+    if call.batch.is_some() {
+        details.push_str(", in transactions");
+    }
     details
 }
 

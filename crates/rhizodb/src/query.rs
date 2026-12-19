@@ -1,4 +1,5 @@
 mod aggregate;
+mod batches;
 mod bind;
 mod budget;
 mod build;
@@ -207,6 +208,13 @@ where
             statements.parallelism,
             &statements.workers,
         ),
+        Plan::Updating(program) if program.batched => batches::run(
+            graph,
+            program,
+            &values,
+            &Clocks::for_own_transaction().stopping(statements.stop()),
+            statements.limits,
+        ),
         Plan::Updating(program) => {
             let mut tx = graph.write()?;
             let result = exec::run_write(
@@ -260,6 +268,7 @@ where
             statements.parallelism,
             &statements.workers,
         ),
+        Plan::Updating(program) if program.batched => Err(in_transaction()),
         Plan::Updating(_) => Err(Error::new(
             ErrorKind::ReadOnlyTransaction,
             "a read transaction cannot run a query that updates the graph",
@@ -327,6 +336,9 @@ pub(crate) fn execute_write<W: WriteTransaction>(
             statements.limits,
         )
         .map_err(WriteFailure::Aborted),
+        Plan::Updating(program) if program.batched => {
+            Err(WriteFailure::Untouched(in_transaction()))
+        }
         Plan::Updating(program) => exec::run_write(
             tx,
             program,
@@ -336,4 +348,11 @@ pub(crate) fn execute_write<W: WriteTransaction>(
         )
         .map_err(WriteFailure::Aborted),
     }
+}
+
+fn in_transaction() -> Error {
+    Error::new(
+        ErrorKind::ImplicitTransactionRequired,
+        "CALL { ... } IN TRANSACTIONS runs only in a query of its own, not in a transaction",
+    )
 }

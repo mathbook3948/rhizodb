@@ -164,58 +164,119 @@ pub(crate) fn run_write<W: WriteTransaction>(
     now.stop.check()?;
     let _ledger = now.ledger.enter();
     Ledger::exempt(parameters);
-    let slots = program.slot_count;
-    let mut graveyard = Graveyard::default();
     let patterns = Patterns::default();
-    Env::new(
-        &*tx,
-        slots,
-        parameters,
-        now,
-        &graveyard,
-        &patterns,
-        &program.tokens,
-        limits,
-    )
-    .check_closed(&program.closed)?;
-    let mut writer = Writer {
-        tx,
-        slots,
-        parameters,
-        now,
-        patterns: &patterns,
-        program_tokens: &program.tokens,
-        graveyard: &mut graveyard,
-        limits,
-        tokens: Default::default(),
-        recent: Default::default(),
-        holds: &program.holds,
-        caches: Caches::default(),
-        literal_values: Vec::new(),
-    };
-    let rows = run(
+    let run_of = WriteRun {
         program,
-        &now.stop,
-        |clauses, rows| writer.step(clauses, rows),
-        |_, rows, _| Ok(Err(rows)),
-    )?;
-    let left = stop::first_steps();
-    for node in now.stop.walk(&left, &graveyard.deleted_nodes) {
-        tx.ensure_detached(*node?)?;
-    }
-    tx.check_unique()?;
-    now.stop.check()?;
-    let env = Env::new(
-        &*tx,
-        slots,
         parameters,
         now,
-        &graveyard,
-        &patterns,
-        &program.tokens,
         limits,
-    );
-    materialize(&env, &graveyard, &program.columns, rows)
+        patterns: &patterns,
+    };
+    let mut graveyard = Graveyard::default();
+    run_of.check_closed(&*tx, &graveyard)?;
+    let rows = run_of.rows(tx, &mut graveyard, |writer| {
+        run(
+            program,
+            &now.stop,
+            |clauses, rows| writer.step(clauses, rows),
+            |_, rows, _| Ok(Err(rows)),
+        )
+    })?;
+    run_of.results(&*tx, &graveyard, rows)
+}
+
+/// What every transaction of a query that updates the graph runs with.
+#[derive(Clone, Copy)]
+pub(crate) struct WriteRun<'r> {
+    pub(crate) program: &'r Program<Clause>,
+    pub(crate) parameters: &'r [Datum],
+    pub(crate) now: &'r Clocks,
+    pub(crate) limits: Limits,
+    pub(crate) patterns: &'r Patterns,
+}
+
+impl WriteRun<'_> {
+    /// Evaluates the expressions of the program that read nothing, so a type error in the query
+    /// text is reported whatever the data.
+    #[inline(always)]
+    pub(crate) fn check_closed<T: ReadTransaction>(
+        &self,
+        tx: &GraphTx<T>,
+        graveyard: &Graveyard,
+    ) -> Result<(), Error> {
+        Env::new(
+            tx,
+            self.program.slot_count,
+            self.parameters,
+            self.now,
+            graveyard,
+            self.patterns,
+            &self.program.tokens,
+            self.limits,
+        )
+        .check_closed(&self.program.closed)
+    }
+
+    /// Runs `body` with a writer over `tx`, adding what it deletes to `graveyard`, which may
+    /// hold what earlier transactions of the query deleted, and then checks what `tx` must hold
+    /// to commit: no node it deleted keeps a relationship, and no unique index holds a value
+    /// twice.
+    #[inline(always)]
+    pub(crate) fn rows<W: WriteTransaction>(
+        &self,
+        tx: &mut GraphTx<W>,
+        graveyard: &mut Graveyard,
+        body: impl FnOnce(&mut Writer<'_, W>) -> Result<Rows, Error>,
+    ) -> Result<Rows, Error> {
+        let mut writer = Writer {
+            tx,
+            slots: self.program.slot_count,
+            parameters: self.parameters,
+            now: self.now,
+            patterns: self.patterns,
+            program_tokens: &self.program.tokens,
+            graveyard,
+            limits: self.limits,
+            tokens: Default::default(),
+            recent: Default::default(),
+            holds: &self.program.holds,
+            caches: Caches::default(),
+            literal_values: Vec::new(),
+        };
+        let rows = body(&mut writer)?;
+        drop(writer);
+        let mut unchecked = std::mem::take(&mut graveyard.unchecked);
+        unchecked.sort_unstable();
+        let left = stop::first_steps();
+        for node in self.now.stop.walk(&left, unchecked) {
+            tx.ensure_detached(node?)?;
+        }
+        tx.check_unique()?;
+        self.now.stop.check()?;
+        Ok(rows)
+    }
+
+    /// The result of the program from the rows it outputs, with `graveyard` holding the
+    /// elements it deleted.
+    #[inline(always)]
+    pub(crate) fn results<T: ReadTransaction>(
+        &self,
+        tx: &GraphTx<T>,
+        graveyard: &Graveyard,
+        rows: Rows,
+    ) -> Result<QueryResult, Error> {
+        let env = Env::new(
+            tx,
+            self.program.slot_count,
+            self.parameters,
+            self.now,
+            graveyard,
+            self.patterns,
+            &self.program.tokens,
+            self.limits,
+        );
+        materialize(&env, graveyard, &self.program.columns, rows)
+    }
 }
 
 pub(crate) type Outputs = Result<Rows, Rows>;
@@ -256,6 +317,21 @@ pub(crate) fn run<C>(
         results.push(part_rows);
     }
     combine(program.combine, results, stop, &left)
+}
+
+/// The rows that `part` outputs from `rows`, the rows its last clause gives, or none when it
+/// outputs no columns.
+pub(crate) fn part_outputs<C>(part: &Pipeline<C>, rows: Rows, stop: &Stop) -> Result<Rows, Error> {
+    let mut outputs = Rows::new();
+    if part.output.is_empty() {
+        return Ok(outputs);
+    }
+    let left = stop::first_steps();
+    let mut output = Output::new(&part.output);
+    for row in stop.walk(&left, rows) {
+        outputs.push(output.take(row?));
+    }
+    Ok(outputs)
 }
 
 /// What a part of a program outputs from each row it gives: the value of each output slot, in
