@@ -108,7 +108,7 @@ columns `depth`, `operator`, and `details`, and runs nothing. A `Match` whose de
 property index, so `EXPLAIN` shows whether an index a host created serves the query.
 
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
-values of [`Temporal`], and lists of those. Setting a property to null removes it, and maps,
+values of [`Temporal`], [`Point`]s, and lists of those. Setting a property to null removes it, and maps,
 nodes, relationships, and paths cannot be stored.
 
 # Transactions and threads
@@ -399,6 +399,7 @@ sign. Every other value is an object with one tagged field.
 | Local datetime | `{"$localdatetime":"2024-03-15T12:30:00.000000000"}` |
 | Datetime | `{"$datetime":"2024-03-15T12:30:00.000000000+01:00:00[Europe/Paris]"}`, the zone only for a named zone |
 | Duration | `{"$duration":{"months":1,"days":2,"seconds":3,"nanoseconds":4}}` |
+| Point | `{"$point":{"srid":4979,"x":1.5,"y":2.0,"z":3.0}}`, `z` only for a 3D point |
 
 An import needs a database that holds no index and has never held a node or relationship, and
 fails with [`ErrorKind::DatabaseNotEmpty`] otherwise. It commits a batch of lines at a time, so
@@ -413,7 +414,8 @@ import stopped in its first batch holds nothing, so a host that finds it empty i
 A replica, and a process that joins the session of the process still importing, open it as usual.
 
 The version counts up when the format changes. A build reads every version up to its own,
-refuses a newer one with [`ErrorKind::UnsupportedDumpVersion`], and writes only its own. A new
+refuses a newer one with [`ErrorKind::UnsupportedDumpVersion`], and writes the oldest version
+that holds the dump. A new
 version only adds, such as a value tag, so an older dump keeps its meaning.
 
 # Replication

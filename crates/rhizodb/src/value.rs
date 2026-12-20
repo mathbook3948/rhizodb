@@ -1,6 +1,8 @@
 use std::error::Error;
 use std::fmt;
 
+use crate::spatial::Crs;
+use crate::spatial::Point;
 use crate::temporal::Date;
 use crate::temporal::DateTime;
 use crate::temporal::Duration;
@@ -26,6 +28,8 @@ const TAG_ZONED_DATETIME: u8 = 11;
 const TAG_DURATION: u8 = 12;
 const TAG_SINGLE_FLOATS: u8 = 13;
 const TAG_VARINT_INTEGER: u8 = 14;
+const TAG_PLANAR_POINT: u8 = 15;
+const TAG_SPATIAL_POINT: u8 = 16;
 
 /// A stored property value. Null is never stored: setting a property to null removes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +41,7 @@ pub(crate) enum PropertyValue {
     Bytes(Vec<u8>),
     List(Vec<PropertyValue>),
     Temporal(Temporal),
+    Point(Point),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +54,7 @@ pub(crate) enum DecodeError {
     NestingTooDeep,
     TrailingBytes,
     InvalidTemporal,
+    InvalidPoint,
 }
 
 impl fmt::Display for DecodeError {
@@ -62,6 +68,7 @@ impl fmt::Display for DecodeError {
             Self::NestingTooDeep => write!(formatter, "lists nest deeper than {MAX_DEPTH}"),
             Self::TrailingBytes => write!(formatter, "bytes remain after the value"),
             Self::InvalidTemporal => write!(formatter, "temporal value is out of range"),
+            Self::InvalidPoint => write!(formatter, "point is not a valid point"),
         }
     }
 }
@@ -132,6 +139,17 @@ impl PropertyValue {
                 }
             },
             Self::Temporal(value) => encode_temporal(value, out),
+            Self::Point(point) => {
+                out.push(if point.z().is_some() {
+                    TAG_SPATIAL_POINT
+                } else {
+                    TAG_PLANAR_POINT
+                });
+                out.push(point.crs().code());
+                for coordinate in point.coordinates() {
+                    out.extend_from_slice(&coordinate.to_bits().to_be_bytes());
+                }
+            }
         }
     }
 
@@ -218,6 +236,8 @@ fn fixed_width(tag: u8) -> Option<usize> {
         TAG_TIME => Some(12),
         TAG_LOCAL_DATETIME | TAG_OFFSET_DATETIME => Some(16),
         TAG_DURATION => Some(28),
+        TAG_PLANAR_POINT => Some(17),
+        TAG_SPATIAL_POINT => Some(25),
         _ => None,
     }
 }
@@ -380,6 +400,8 @@ impl<'a> Reader<'a> {
                 ))
             }
             tag @ TAG_DATE..=TAG_DURATION => self.temporal(tag).map(PropertyValue::Temporal),
+            TAG_PLANAR_POINT => self.point(2).map(PropertyValue::Point),
+            TAG_SPATIAL_POINT => self.point(3).map(PropertyValue::Point),
             tag => Err(DecodeError::UnknownTag(tag)),
         }
     }
@@ -461,6 +483,26 @@ impl<'a> Reader<'a> {
 
     fn i64(&mut self) -> Result<i64, DecodeError> {
         Ok(self.u64()? as i64)
+    }
+
+    fn point(&mut self, dimensions: usize) -> Result<Point, DecodeError> {
+        let crs = Crs::from_code(self.u8()?)
+            .filter(|crs| crs.dimensions() == dimensions)
+            .ok_or(DecodeError::InvalidPoint)?;
+        let mut coordinates = [0.0; 3];
+        for coordinate in &mut coordinates[..dimensions] {
+            *coordinate = f64::from_bits(self.u64()?);
+        }
+        let coordinates = &coordinates[..dimensions];
+        Point::new(crs, coordinates)
+            .filter(|point| {
+                point
+                    .coordinates()
+                    .iter()
+                    .zip(coordinates)
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
+            })
+            .ok_or(DecodeError::InvalidPoint)
     }
 
     fn temporal(&mut self, tag: u8) -> Result<Temporal, DecodeError> {

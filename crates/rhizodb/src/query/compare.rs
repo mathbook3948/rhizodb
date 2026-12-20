@@ -52,6 +52,7 @@ fn scalar_equal(a: &Datum, b: &Datum) -> bool {
         (Datum::Relationship(a), Datum::Relationship(b)) => a == b,
         (Datum::Path(a), Datum::Path(b)) => a == b,
         (Datum::Temporal(a), Datum::Temporal(b)) => a.order(b) == Ordering::Equal,
+        (Datum::Point(a), Datum::Point(b)) => a.order(b) == Ordering::Equal,
         _ => false,
     }
 }
@@ -153,8 +154,8 @@ fn integer_float(integer: i64, float: f64) -> Option<Ordering> {
     }
 }
 
-/// The global sort order used by `ORDER BY`: maps, nodes, relationships, lists, paths, temporal
-/// values, strings, byte strings, booleans, numbers, then null. NaN sorts above every other number.
+/// The global sort order used by `ORDER BY`: maps, nodes, relationships, lists, paths, points,
+/// temporal values, strings, byte strings, booleans, numbers, then null. NaN sorts above every other number.
 ///
 /// Two values are equivalent for `DISTINCT` and grouping exactly when this returns `Equal`.
 /// How `a` sorts before or after `b` in `direction`, where nulls go first or last whichever way
@@ -200,6 +201,7 @@ pub(crate) fn order(a: &Datum, b: &Datum) -> Ordering {
             .nodes
             .cmp(&b.nodes)
             .then_with(|| a.relationships.cmp(&b.relationships)),
+        (Datum::Point(a), Datum::Point(b)) => a.order(b),
         (Datum::Temporal(a), Datum::Temporal(b)) => a.order(b),
         (Datum::String(a), Datum::String(b)) => a.cmp(b),
         (Datum::LongString(a), Datum::LongString(b)) => a.as_str().cmp(b.as_str()),
@@ -244,12 +246,13 @@ fn rank(value: &Datum) -> u8 {
         Datum::Relationship(_) => 2,
         Datum::List(_) => 3,
         Datum::Path(_) => 4,
-        Datum::Temporal(_) => 5,
-        Datum::String(_) | Datum::LongString(_) => 6,
-        Datum::Bytes(_) => 7,
-        Datum::Boolean(_) => 8,
-        Datum::Integer(_) | Datum::Float(_) => 9,
-        Datum::Null => 10,
+        Datum::Point(_) => 5,
+        Datum::Temporal(_) => 6,
+        Datum::String(_) | Datum::LongString(_) => 7,
+        Datum::Bytes(_) => 8,
+        Datum::Boolean(_) => 9,
+        Datum::Integer(_) | Datum::Float(_) => 10,
+        Datum::Null => 11,
     }
 }
 

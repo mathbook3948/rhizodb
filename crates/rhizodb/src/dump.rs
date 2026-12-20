@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io;
@@ -24,6 +25,8 @@ use crate::graph::RelationshipType;
 use crate::graph::Target;
 use crate::graph::Token;
 use crate::graph::VectorMetric;
+use crate::spatial::Crs;
+use crate::spatial::Point;
 use crate::storage::ReadTransaction;
 use crate::storage::Storage;
 use crate::storage::WriteTransaction;
@@ -41,7 +44,8 @@ use self::json::Json;
 
 pub(crate) mod json;
 
-pub(crate) const VERSION: i64 = 2;
+pub(crate) const VERSION: i64 = 3;
+const UNIQUE_VERSION: i64 = 2;
 const FIRST_VERSION: i64 = 1;
 const FORMAT: &str = "rhizodb-dump";
 const BATCH_LINES: usize = 10_000;
@@ -68,13 +72,15 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     let mut line = String::new();
     let (next_node, next_relationship) = tx.next_ids()?;
     let indexes = tx.indexes()?;
-    let version = if indexes.iter().any(|(_, index)| {
+    let version = if holds_point(tx)? {
+        VERSION
+    } else if indexes.iter().any(|(_, index)| {
         matches!(
             index.definition.kind,
             IndexKind::Property { unique: true, .. }
         )
     }) {
-        VERSION
+        UNIQUE_VERSION
     } else {
         FIRST_VERSION
     };
@@ -148,6 +154,33 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     );
     emit(&mut out, &mut line).map_err(io_error)?;
     out.flush().map_err(io_error)
+}
+
+fn is_point(value: &PropertyValue) -> bool {
+    match value {
+        PropertyValue::Point(_) => true,
+        PropertyValue::List(items) => items.iter().any(is_point),
+        _ => false,
+    }
+}
+
+fn holds_point<T: ReadTransaction>(tx: &GraphTx<T>) -> Result<bool, Error> {
+    let found = Cell::new(false);
+    let look = |properties: &Properties| {
+        if properties.iter().any(|(_, value)| is_point(value)) {
+            found.set(true);
+            return Err(GraphError::Corrupt("a point ends the search"));
+        }
+        Ok(())
+    };
+    let searched = tx
+        .visit_nodes(|_, _, properties| look(&properties))
+        .and_then(|()| tx.visit_relationships(|_, record| look(&record.properties)));
+    if found.get() {
+        return Ok(true);
+    }
+    searched?;
+    Ok(false)
 }
 
 fn emit(out: &mut impl Write, line: &mut String) -> io::Result<()> {
@@ -272,7 +305,17 @@ pub(crate) fn write_value(out: &mut String, value: &PropertyValue) {
             out.push(']');
         }
         PropertyValue::Temporal(value) => write_temporal(out, value),
+        PropertyValue::Point(point) => write_point(out, point),
     }
+}
+
+fn write_point(out: &mut String, point: &Point) {
+    let _ = write!(out, "{{\"$point\":{{\"srid\":{}", point.crs().srid());
+    for (name, coordinate) in ["x", "y", "z"].iter().zip(point.coordinates()) {
+        let _ = write!(out, ",\"{name}\":");
+        json::write_finite_float(out, *coordinate);
+    }
+    out.push_str("}}");
 }
 
 fn write_date(out: &mut String, date: Date) {
@@ -451,6 +494,9 @@ pub(crate) fn read_value(json: Json, depth: usize) -> Result<PropertyValue, Stri
 }
 
 fn read_tagged(tag: &str, inner: Json) -> Result<PropertyValue, String> {
+    if tag == "$point" {
+        return read_point(inner).map(PropertyValue::Point);
+    }
     if tag == "$duration" {
         return read_duration(inner)
             .map(|duration| PropertyValue::Temporal(Temporal::Duration(duration)));
@@ -482,6 +528,27 @@ fn read_tagged(tag: &str, inner: Json) -> Result<PropertyValue, String> {
         _ => return Err(format!("the value tag `{tag}` is unknown")),
     };
     temporal.map(PropertyValue::Temporal).ok_or_else(malformed)
+}
+
+fn read_point(inner: Json) -> Result<Point, String> {
+    let mut fields = Fields::new(inner, "a point")?;
+    let crs = match fields.required("srid")? {
+        Json::Integer(srid) => Crs::from_srid(srid),
+        _ => None,
+    }
+    .ok_or_else(|| "the point field `srid` is not a known SRID".to_owned())?;
+    let mut coordinates = Vec::with_capacity(crs.dimensions());
+    for key in ["x", "y", "z"].into_iter().take(crs.dimensions()) {
+        coordinates.push(match fields.required(key)? {
+            Json::Float(value) => value,
+            Json::Integer(value) => value as f64,
+            _ => return Err(format!("the point field `{key}` is not a number")),
+        });
+    }
+    fields.finish()?;
+    Point::new(crs, &coordinates)
+        .filter(|point| point.coordinates() == coordinates.as_slice())
+        .ok_or_else(|| "the point's coordinates are out of range".to_owned())
 }
 
 fn read_duration(inner: Json) -> Result<Duration, String> {

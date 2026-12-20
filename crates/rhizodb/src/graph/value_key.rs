@@ -14,6 +14,7 @@ const TIME: u8 = 0x62;
 const LOCAL_DATETIME: u8 = 0x63;
 const DATETIME: u8 = 0x64;
 const DURATION: u8 = 0x65;
+const POINT: u8 = 0x70;
 
 const BELOW_INTEGERS: u8 = 1;
 const AMONG_INTEGERS: u8 = 2;
@@ -113,7 +114,7 @@ pub(crate) fn compared(side: Bound, bound: &PropertyValue) -> Compared {
 fn comparison_prefix(value: &PropertyValue) -> Option<(u8, Vec<u8>)> {
     match value {
         PropertyValue::Float(number) if number.is_nan() => None,
-        PropertyValue::Bytes(_) | PropertyValue::List(_) => None,
+        PropertyValue::Bytes(_) | PropertyValue::List(_) | PropertyValue::Point(_) => None,
         PropertyValue::Temporal(Temporal::Duration(_)) => None,
         PropertyValue::Temporal(Temporal::Time(time)) => {
             let mut out = vec![TIME];
@@ -180,6 +181,13 @@ fn encode(value: &PropertyValue, out: &mut Vec<u8>) -> bool {
             out.push(LIST_END);
         }
         PropertyValue::Temporal(temporal) => encode_temporal(temporal, out),
+        PropertyValue::Point(point) => {
+            out.push(POINT);
+            out.push(point.crs().code());
+            for coordinate in point.coordinates() {
+                put_fraction(out, coordinate + 0.0);
+            }
+        }
     }
     true
 }

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use rhizodb::Crs;
 use rhizodb::Database;
 use rhizodb::Date;
 use rhizodb::DateTime;
@@ -19,6 +20,7 @@ use rhizodb::IndexTarget;
 use rhizodb::LocalDateTime;
 use rhizodb::LocalTime;
 use rhizodb::Parameters;
+use rhizodb::Point;
 use rhizodb::Temporal;
 use rhizodb::Time;
 use rhizodb::Value;
@@ -26,6 +28,7 @@ use support::*;
 
 const FIXTURE: &str = include_str!("fixtures/dump-v2.jsonl");
 const VERSION_ONE: &str = include_str!("fixtures/dump-v1.jsonl");
+const WITH_POINTS: &str = include_str!("fixtures/dump-v3.jsonl");
 
 fn imported(text: &str) -> Database {
     let db = db();
@@ -395,7 +398,7 @@ fn a_malformed_dump_fails_as_invalid() {
 
 #[test]
 fn a_newer_version_fails_with_its_own_kind() {
-    let newer = FIXTURE.replacen("\"version\":2", "\"version\":3", 1);
+    let newer = WITH_POINTS.replacen("\"version\":3", "\"version\":4", 1);
     assert_eq!(import_error(&newer), ErrorKind::UnsupportedDumpVersion);
 }
 
@@ -1240,4 +1243,29 @@ fn a_header_past_the_id_limit_fails_as_an_invalid_dump() {
         import_error(&header_only("0", &past)),
         ErrorKind::InvalidDump
     );
+}
+
+#[test]
+fn version_three_adds_points_and_only_a_dump_with_one_takes_it() {
+    let db = imported(WITH_POINTS);
+    assert_eq!(
+        run(&db, "MATCH (n) WHERE n.at IS NOT NULL RETURN n.at, n.route"),
+        [[
+            Value::Point(Point::new(Crs::Wgs84, &[-0.0, 51.5]).unwrap()),
+            Value::List(vec![
+                Value::Point(Point::new(Crs::Cartesian3d, &[1.0, 2.0, 3.0]).unwrap()),
+                Value::Point(Point::new(Crs::Wgs84_3d, &[180.0, -90.0, 1e300]).unwrap()),
+            ]),
+        ]]
+    );
+    assert_eq!(
+        single(&db, "MATCH ()-[r:SEES]->() RETURN r.from"),
+        Value::Point(Point::new(Crs::Cartesian, &[0.5, -2.0]).unwrap())
+    );
+    assert_eq!(exported(&db), WITH_POINTS);
+    run(&db, "MATCH (n) WHERE n.at IS NOT NULL SET n.route = [1]");
+    assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":3,"#));
+    run(&db, "MATCH ()-[r:SEES]->() DELETE r");
+    run(&db, "MATCH (n) WHERE n.at IS NOT NULL DETACH DELETE n");
+    assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":2,"#));
 }

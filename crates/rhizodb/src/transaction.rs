@@ -590,6 +590,7 @@ fn stored(value: Value, depth: usize) -> Result<PropertyValue, Error> {
         Value::String(value) => PropertyValue::String(value),
         Value::Bytes(value) => PropertyValue::Bytes(value),
         Value::Temporal(value) => PropertyValue::Temporal(value),
+        Value::Point(value) => PropertyValue::Point(value),
         Value::List(items) => {
             if depth >= MAX_DEPTH {
                 return Err(Error::new(

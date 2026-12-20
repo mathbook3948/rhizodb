@@ -8,6 +8,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use rhizodb::Crs;
 use rhizodb::Database;
 use rhizodb::Date;
 use rhizodb::DateTime;
@@ -17,6 +18,7 @@ use rhizodb::LocalDateTime;
 use rhizodb::LocalTime;
 use rhizodb::NodeId;
 use rhizodb::Parameters;
+use rhizodb::Point;
 use rhizodb::Temporal;
 use rhizodb::Time;
 use rhizodb::Value;
@@ -169,7 +171,19 @@ fn temporal(rng: &mut Rng) -> Temporal {
     }
 }
 
+fn point(rng: &mut Rng) -> Point {
+    let crs = *rng.pick(&[Crs::Wgs84, Crs::Wgs84_3d, Crs::Cartesian, Crs::Cartesian3d]);
+    let coordinates: Vec<f64> = (0..crs.dimensions())
+        .map(|_| (rng.below(721) as f64 - 360.0) / 4.0 + *rng.pick(&[0.0, -0.0, 0.125]))
+        .collect();
+    Point::new(crs, &coordinates)
+        .unwrap_or_else(|| Point::new(Crs::Cartesian, &[1.5, -0.0]).unwrap())
+}
+
 fn value(rng: &mut Rng, depth: u32) -> Value {
+    if rng.chance(1, 12) {
+        return Value::Point(point(rng));
+    }
     match rng.below(if depth < 3 { 9 } else { 8 }) {
         0 => Value::Boolean(rng.chance(1, 2)),
         1 => Value::Integer(integer(rng)),
@@ -198,6 +212,11 @@ fn keyed_value(rng: &mut Rng, key: &str) -> Value {
             2 => Value::Temporal(Temporal::Date(
                 Date::from_ymd(2024, 1, 1 + rng.below(3) as u32).unwrap(),
             )),
+            3 => Value::Point(*rng.pick(&[
+                Point::new(Crs::Cartesian, &[0.0, 1.0]).unwrap(),
+                Point::new(Crs::Cartesian, &[-0.0, 1.0]).unwrap(),
+                Point::new(Crs::Wgs84, &[0.0, 1.0]).unwrap(),
+            ])),
             _ => Value::Integer(rng.below(4) as i64),
         },
         _ => value(rng, 0),

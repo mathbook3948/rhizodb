@@ -993,6 +993,7 @@ pub(crate) enum ValueType {
     LocalDateTime,
     ZonedDateTime,
     Duration,
+    Point,
     Bytes,
     Map,
     Node,

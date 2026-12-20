@@ -12,6 +12,7 @@ use crate::graph::GraphError;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::result::Value;
+use crate::spatial::Point;
 use crate::temporal::Temporal;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
@@ -41,6 +42,7 @@ pub(crate) enum Datum {
     Relationship(RelationshipId),
     Path(PathIds),
     Temporal(Temporal),
+    Point(Point),
 }
 
 /// A path by element IDs. `nodes` has one more entry than `relationships`.
@@ -250,6 +252,7 @@ impl From<PropertyValue> for Datum {
             PropertyValue::Bytes(value) => Datum::bytes(value),
             PropertyValue::List(items) => Datum::list(items.into_iter().map(Datum::from).collect()),
             PropertyValue::Temporal(value) => Datum::Temporal(value),
+            PropertyValue::Point(value) => Datum::Point(value),
         }
     }
 }
@@ -649,6 +652,7 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         Datum::LongString(value) => Ok(PropertyValue::String(value.to_string())),
         Datum::Bytes(value) => Ok(PropertyValue::Bytes(Vec::clone(value))),
         Datum::Temporal(value) => Ok(PropertyValue::Temporal(value.clone())),
+        Datum::Point(value) => Ok(PropertyValue::Point(*value)),
         Datum::List(items) => {
             if depth >= MAX_DEPTH {
                 return Err(Error::new(
@@ -793,6 +797,7 @@ fn converted(
         Value::String(value) => Datum::string(value.clone()),
         Value::Bytes(value) => Datum::bytes(value.clone()),
         Value::Temporal(value) => Datum::Temporal(value.clone()),
+        Value::Point(value) => Datum::Point(*value),
         Value::List(items) => {
             let inner = levels.checked_sub(1).ok_or(Unconverted::TooDeep)?;
             let mut list = Vec::with_capacity(items.len());
