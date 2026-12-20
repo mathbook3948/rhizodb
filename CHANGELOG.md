@@ -4,6 +4,17 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+## 0.6.0
+
+Released on 2026-12-20.
+
+Dynamic labels and relationship types, Neo4j's schema commands, `SHOW` for indexes, constraints, functions, and procedures, `CALL ... IN TRANSACTIONS` with its error and concurrency options, Cypher 25's conditional queries, `FINISH`, quantified path patterns of one relationship, `WHERE` inside patterns, `POINT` values with `point.distance` and `point.withinBBox`, `UUID` values, `VECTOR` values with their types and functions, `format()` and pattern reading for temporal values, and more of Cypher 25's list and string functions, so more queries written for Neo4j run unchanged.
+
+### Upgrading from 0.5.x
+
+- The file format changes, and the change cannot be undone. This release writes graph format 24, which can hold points, UUIDs, and vectors, so an older release refuses the file instead of reading a value it does not know. Only opening the file as its writer records the new format.
+- Export writes the oldest dump version that holds every kind of value the database has stored: version 5 once it has stored a vector, 4 once it has stored a UUID, and 3 once it has stored a point, which 0.5.0 and earlier refuse, and version 2 or 1 otherwise, as before.
+
 ### Added
 
 - Dynamic labels and relationship types, as in Neo4j: `MERGE (n:$($label) {id: $id})`, `CREATE (a)-[:$(row.type)]->(b)`, `MATCH (n:$any($labels))`, `SET n:$(n.kind)`, and `WHERE n:$($label)` name labels and types with a string or a list of strings that a parameter or the row gives. A host that loads data whose labels or types it does not know in advance passes them as values, rather than building query text that a label could break out of and that binds a new plan for every label.
