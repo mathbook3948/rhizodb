@@ -15,6 +15,7 @@ use crate::query::plan::NodePattern;
 use crate::query::plan::PatternPart;
 use crate::query::plan::ReadClause;
 use crate::query::plan::RelationshipPattern;
+use crate::query::plan::Repeats;
 use crate::query::plan::Slot;
 use crate::query::plan::Step;
 use crate::query::seek;
@@ -159,6 +160,52 @@ fn group_exprs<'a>(
     exprs
 }
 
+fn settle(
+    patterns: &mut [PatternPart],
+    firsts: &[usize],
+    introduced: &[Slot],
+    filter: Option<&Expr>,
+) {
+    if patterns.len() < 2 {
+        return;
+    }
+    let conjuncts = filter.map(seek::conjuncts).unwrap_or_default();
+    for (at, part) in patterns.iter_mut().enumerate() {
+        let next = firsts.get(at + 1).copied();
+        let (before, since) = introduced.split_at(firsts[at]);
+        let (own, later) = since.split_at(next.map_or(since.len(), |next| next - firsts[at]));
+        let start = &part.start;
+        let dynamic = start.labels.iter().flat_map(|labels| labels.exprs());
+        let unless_sought = !seek::seeks_independent(part, introduced);
+        let lone = at > 0
+            && part.steps.is_empty()
+            && part.path.is_none()
+            && !start.bound
+            && start
+                .properties
+                .iter()
+                .chain(dynamic)
+                .all(|expr| seek::independent(expr, introduced))
+            && !(unless_sought && start.labels.as_ref().is_some_and(Labels::is_dynamic));
+        let mut alone = Vec::new();
+        for conjunct in &conjuncts {
+            if !seek::independent(conjunct, later) {
+                continue;
+            }
+            let reads_own = !seek::independent(conjunct, own);
+            if lone && reads_own && seek::independent(conjunct, before) {
+                alone.push((*conjunct).clone());
+            } else if next.is_some() && (at == 0 || reads_own) {
+                part.settles.push((*conjunct).clone());
+            }
+        }
+        part.repeats = lone.then_some(Repeats {
+            alone,
+            unless_sought,
+        });
+    }
+}
+
 impl Binder<'_> {
     pub(super) fn match_patterns(
         &mut self,
@@ -189,11 +236,12 @@ impl Binder<'_> {
         let filter = filter
             .map(|filter| self.filter(filter, scope, &mut Mode::Plain))
             .transpose()?;
-        for (part, first) in patterns.iter_mut().zip(firsts) {
+        for (part, first) in patterns.iter_mut().zip(&firsts) {
             orient::orient(part, |part| {
-                seek::derive(part, filter.as_ref(), &introduced[first..])
+                seek::derive(part, filter.as_ref(), &introduced[*first..])
             });
         }
+        settle(&mut patterns, &firsts, &introduced, filter.as_ref());
         let by_id = match patterns.as_slice() {
             [part] => {
                 seek::start_by_id(part, filter.as_ref(), &introduced).map(|(value, filter)| {
@@ -295,6 +343,8 @@ impl Binder<'_> {
             left: 0,
             seeks: Vec::new(),
             others: Vec::new(),
+            settles: Vec::new(),
+            repeats: None,
         })
     }
 

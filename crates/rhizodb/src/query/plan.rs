@@ -302,6 +302,26 @@ pub(crate) struct PatternPart {
     /// The same pattern begun at each other node that an ID or index lookup may serve, which
     /// the match picks from when it runs.
     pub(crate) others: Vec<PatternPart>,
+    /// The conjuncts of the clause's `WHERE` that a match of this part settles, since they read
+    /// something it binds and nothing a later part binds, besides those in `repeats`. The first
+    /// part also takes those that read nothing the clause binds, and the last part takes none,
+    /// as the clause tests its whole `WHERE` on each match.
+    pub(crate) settles: Vec<Expr>,
+    /// Set when the part matches the same nodes after every match of the parts before it.
+    pub(crate) repeats: Option<Repeats>,
+}
+
+/// A pattern part that matches the same nodes after every match of the parts before it: a
+/// lone node pattern after the first part whose labels and properties read nothing the clause
+/// binds.
+#[derive(Clone, Debug)]
+pub(crate) struct Repeats {
+    /// The conjuncts of the clause's `WHERE` that read the part's node and nothing else the
+    /// clause binds.
+    pub(crate) alone: Vec<Expr>,
+    /// Whether a lookup of the part reads something the clause binds, so its nodes repeat only
+    /// while no index serves a lookup.
+    pub(crate) unless_sought: bool,
 }
 
 /// Conditions that every match puts on one value of the start node or of the first

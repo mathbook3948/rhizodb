@@ -5,12 +5,38 @@ use crate::ErrorKind;
 use crate::Parameters;
 use crate::Value;
 use crate::graph::counted;
+use crate::test_scale;
+
+use super::search::HELD_NODES;
 
 const EDGES: i64 = 40;
 
 thread_local! {
     static EVALUATED: Cell<usize> = const { Cell::new(0) };
     static ARRIVED: Cell<usize> = const { Cell::new(0) };
+    static STARTED: Cell<usize> = const { Cell::new(0) };
+    static WHOLE_WHERE_ALONE: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn started() {
+    STARTED.with(|started| started.set(started.get() + 1));
+}
+
+fn starts(run: impl FnOnce()) -> usize {
+    let before = STARTED.with(Cell::get);
+    run();
+    STARTED.with(Cell::get) - before
+}
+
+pub(crate) fn whole_where_alone() -> bool {
+    WHOLE_WHERE_ALONE.with(Cell::get)
+}
+
+fn tested_whole<R>(run: impl FnOnce() -> R) -> R {
+    WHOLE_WHERE_ALONE.with(|flag| flag.set(true));
+    let result = run();
+    WHOLE_WHERE_ALONE.with(|flag| flag.set(false));
+    result
 }
 
 pub(crate) fn arrived() {
@@ -378,4 +404,312 @@ fn a_pattern_begins_at_a_relationship_an_earlier_clause_binds() {
         let (few, many) = (tested(10), tested(EDGES));
         assert_eq!(few, many, "{query}");
     }
+}
+
+const PEOPLE: i64 = 40;
+const CITIES: i64 = 12;
+
+fn pairs() -> Database {
+    pairs_of(PEOPLE, CITIES)
+}
+
+fn pairs_of(people: i64, cities: i64) -> Database {
+    let db = Database::in_memory().unwrap();
+    for write in [
+        "UNWIND range(0, $people - 1) AS i INSERT (:P {id: i, g: i % 4, s: toString(i)})",
+        "UNWIND range(0, $cities - 1) AS i INSERT (:Q {id: i, g: i % 3})",
+        "MATCH (p:P), (q:Q) WHERE p.id % 12 = q.id INSERT (p)-[:IN {w: p.g}]->(q)",
+        "MATCH (p:P), (o:P) WHERE o.id = p.id + 1 AND p.g < 2 INSERT (p)-[:NEXT]->(o)",
+    ] {
+        let parameters = Parameters::from([("people", people), ("cities", cities)]);
+        db.execute(write, &parameters).unwrap();
+    }
+    db
+}
+
+fn started_by(db: &Database, query: &str) -> (i64, usize) {
+    let mut found = 0;
+    let started = starts(|| found = count(db, query, &Parameters::new()));
+    (found, started)
+}
+
+#[test]
+fn a_condition_is_tested_before_the_parts_after_those_it_reads_are_searched() {
+    let db = pairs();
+    let (people, cities) = (PEOPLE as usize, CITIES as usize);
+    for (query, found, started) in [
+        (
+            "MATCH (a:P), (b:Q) WHERE a.id = 3 RETURN count(*)",
+            CITIES,
+            people + cities,
+        ),
+        (
+            "MATCH (a:P), (b:Q), (c:P) WHERE a.id = 5 AND b.g = a.g AND c.id < 2 RETURN count(*)",
+            2 * (CITIES / 3),
+            people + cities + 2 * people + (CITIES as usize / 3 - 2) * 2,
+        ),
+        (
+            "MATCH (a:P)-[:IN]->(q), (b:Q) WHERE q.id = 100 RETURN count(*)",
+            0,
+            people,
+        ),
+        (
+            "UNWIND [1, 50] AS x MATCH (a:P), (b:Q) WHERE x = 50 AND a.id < 2 RETURN count(*)",
+            2 * CITIES,
+            2 * people + 2 * cities,
+        ),
+    ] {
+        assert_eq!(started_by(&db, query), (found, started), "{query}");
+        assert_eq!(tested_whole(|| started_by(&db, query)).0, found, "{query}");
+    }
+}
+
+#[test]
+fn a_lone_node_part_is_searched_twice_however_many_matches_come_before_it() {
+    let db = pairs();
+    let (people, cities) = (PEOPLE as usize, CITIES as usize);
+    for (query, found, started) in [
+        (
+            "MATCH (a:P), (b:Q) WHERE b.id = 3 RETURN count(*)",
+            PEOPLE,
+            people + 2 * cities + (people - 2),
+        ),
+        (
+            "MATCH (a:P), (b:Q {id: 3}) RETURN count(*)",
+            PEOPLE,
+            people + 2 * cities + (people - 2),
+        ),
+        (
+            "MATCH (a:P), (b:Q) WHERE b.id < 2 AND b.g = a.g RETURN count(*)",
+            2 * (PEOPLE / 4),
+            people + 2 * cities + (people - 2) * 2,
+        ),
+        (
+            "MATCH (a:P), (b:Q), (c:Q) WHERE a.id < 3 AND b.id = 0 AND c.id = 1 RETURN count(*)",
+            3,
+            people + (2 * cities + 1) * 2,
+        ),
+        (
+            "MATCH (a:P), (b:Q) RETURN count(*)",
+            PEOPLE * CITIES,
+            people + people * cities,
+        ),
+    ] {
+        assert_eq!(started_by(&db, query), (found, started), "{query}");
+        assert_eq!(tested_whole(|| started_by(&db, query)).0, found, "{query}");
+    }
+}
+
+#[test]
+fn a_part_that_reads_an_earlier_part_is_searched_for_each_match_before_it() {
+    let db = pairs();
+    for (query, found) in [
+        ("MATCH (a:P), (b:Q {g: a.g}) RETURN count(*)", 120),
+        ("MATCH (a:P), (b:Q)<-[:IN]-(a) RETURN count(*)", PEOPLE),
+    ] {
+        let (counted, started) = started_by(&db, query);
+        assert_eq!(counted, found, "{query}");
+        assert_eq!(
+            tested_whole(|| started_by(&db, query)),
+            (found, started),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn a_lone_node_part_an_index_finds_from_an_earlier_part_is_looked_up_each_time() {
+    let query = "MATCH (a:P), (b:Q) WHERE b.id < 2 AND b.g = a.g RETURN count(*)";
+    let found = 2 * (PEOPLE / 4);
+    let (people, cities) = (PEOPLE as usize, CITIES as usize);
+    let db = pairs();
+    assert_eq!(
+        started_by(&db, query),
+        (found, people + 2 * cities + (people - 2) * 2)
+    );
+    db.execute("CREATE INDEX q_g FOR (q:Q) ON (q.g)", &Parameters::new())
+        .unwrap();
+    assert_eq!(
+        started_by(&db, query),
+        (found, people + (people * 3 / 4) * (cities / 3))
+    );
+    assert_eq!(
+        tested_whole(|| started_by(&db, query)),
+        (found, people + (people * 3 / 4) * (cities / 3))
+    );
+}
+
+#[test]
+fn a_part_a_lookup_finds_tests_its_conditions_from_its_second_match() {
+    let db = pairs();
+    db.execute("CREATE INDEX p_id FOR (p:P) ON (p.id)", &Parameters::new())
+        .unwrap();
+    let cities = CITIES as usize;
+    let query = "MATCH (a:P), (b:Q) WHERE a.id < 30 AND a.g = 1 RETURN count(*)";
+    assert_eq!(started_by(&db, query), (8 * CITIES, 30 + (1 + 8) * cities));
+    let query = "MATCH (a:P), (b:Q) WHERE a.id = 5 AND b.id = 7 RETURN count(*)";
+    assert_eq!(started_by(&db, query), (1, 1 + cities));
+    assert_eq!(tested_whole(|| started_by(&db, query)), (1, 1 + cities));
+}
+
+#[test]
+fn a_lone_node_part_of_many_nodes_is_searched_each_time() {
+    let db = Database::in_memory().unwrap();
+    let many = HELD_NODES as i64 + 1;
+    db.execute(
+        "UNWIND range(1, $many) AS i INSERT (:B {id: i})",
+        &Parameters::from([("many", many)]),
+    )
+    .unwrap();
+    db.execute("UNWIND range(1, 4) AS i INSERT (:A)", &Parameters::new())
+        .unwrap();
+    let query = "MATCH (a:A), (b:B) RETURN count(*)";
+    assert_eq!(
+        started_by(&db, query),
+        (4 * many, 4 + 4 * many as usize),
+        "{query}"
+    );
+    let query = "MATCH (a:A), (b:B) WHERE b.id <= 2 RETURN count(*)";
+    assert_eq!(
+        started_by(&db, query),
+        (8, 4 + 2 * many as usize + 2 * 2),
+        "{query}"
+    );
+}
+
+#[test]
+fn a_condition_that_can_fail_is_tested_on_whole_matches_alone() {
+    let db = pairs();
+    for query in [
+        "MATCH (a:P), (b:Z) WHERE a.id / 0 = 1 RETURN count(*)",
+        "MATCH (a:P), (b:Q), (c:Z) WHERE b.id / 0 = 1 RETURN count(*)",
+    ] {
+        assert_eq!(count(&db, query, &Parameters::new()), 0, "{query}");
+    }
+    let query = "MATCH (a:P), (b:Q) WHERE a.id = 1 AND b.id / 0 = 1 RETURN count(*)";
+    assert_eq!(
+        outcome(&db, query, &Parameters::new()),
+        Err(ErrorKind::DivisionByZero)
+    );
+}
+
+#[test]
+fn a_match_a_condition_drops_raises_no_error_of_another_condition() {
+    let db = pairs();
+    for query in [
+        "MATCH (a:P), (b:Q) WHERE a.id > 100 AND b.id / 0 = 1 RETURN count(*)",
+        "MATCH (a:P), (b:Q) WHERE b.id > 100 AND a.id / 0 = 1 RETURN count(*)",
+        "MATCH (a:P), (b:Q {id: 1 / (a.id - a.id)}) WHERE a.id > 100 RETURN count(*)",
+    ] {
+        assert_eq!(count(&db, query, &Parameters::new()), 0, "{query}");
+        assert_eq!(
+            tested_whole(|| outcome(&db, query, &Parameters::new())),
+            Err(ErrorKind::DivisionByZero),
+            "{query}"
+        );
+    }
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn below(&mut self, bound: usize) -> usize {
+        (self.next() % bound.max(1) as u64) as usize
+    }
+
+    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
+        items[self.below(items.len())]
+    }
+}
+
+fn sampled_match(rng: &mut Rng) -> String {
+    const PARTS: [&str; 12] = [
+        "({v}:P)",
+        "({v}:Q)",
+        "({v})",
+        "({v}:P {g: 1})",
+        "({v}:Q {g: $two})",
+        "({v}:P|Q)",
+        "({v}:$(label))",
+        "({v}:P)-[{v}r:IN]->({v}q)",
+        "({v}q:Q)<-[{v}r]-({v}:P)",
+        "({v}:P)-[{v}r:NEXT*0..2]->({v}q)",
+        "{v}p = ({v}:P)-[:NEXT]->()",
+        "({v} {id: x})",
+    ];
+    const CONDITIONS: [&str; 16] = [
+        "{a}.id = {n}",
+        "{a}.id < {n}",
+        "{a}.g = {b}.g",
+        "{a}.id = {b}.id",
+        "{a}.id + 1 = {b}.id",
+        "{a}.id >= {b}.g AND {a}.g <> 2",
+        "({a}.id = {n} OR {b}.id = {n})",
+        "NOT {a}.g = {b}.g",
+        "{a}.g = x",
+        "x < {n}",
+        "{a} <> {b}",
+        "{a}.s STARTS WITH '1'",
+        "{a}.id / ({b}.id - {n}) >= 0",
+        "toInteger({a}.s) < {n}",
+        "{a}.g IN [0, $two]",
+        "({a})-->()",
+    ];
+    let names = ["a", "b", "c"];
+    let count = 2 + rng.below(2);
+    let parts: Vec<String> = names[..count]
+        .iter()
+        .map(|name| rng.pick(&PARTS).replace("{v}", name))
+        .collect();
+    let conditions: Vec<String> = (0..rng.below(4))
+        .map(|_| {
+            rng.pick(&CONDITIONS)
+                .replace("{a}", names[rng.below(count)])
+                .replace("{b}", names[rng.below(count)])
+                .replace("{n}", &rng.below(14).to_string())
+        })
+        .collect();
+    let filter = match conditions.as_slice() {
+        [] => String::new(),
+        conditions => format!(" WHERE {}", conditions.join(" AND ")),
+    };
+    let optional = if rng.below(4) == 0 { "OPTIONAL " } else { "" };
+    let ending = rng.pick(&[
+        "RETURN a.id, b.id, x",
+        "RETURN a.id, b.id, x LIMIT 3",
+        "RETURN count(*), min(b.id)",
+        "RETURN a.id, count(b) ORDER BY a.id",
+        "RETURN DISTINCT b.g ORDER BY b.g",
+    ]);
+    format!(
+        "UNWIND [1, 2, 11] AS x WITH x, 'Q' AS label {optional}MATCH {}{filter} {ending}",
+        parts.join(", ")
+    )
+}
+
+#[test]
+fn conditions_tested_early_and_held_nodes_give_the_matches_of_testing_each_whole_match() {
+    let db = pairs_of(10, 6);
+    let parameters = Parameters::from([("two", 2)]);
+    let mut rng = Rng(test_scale::seed());
+    let mut passed = 0;
+    for _ in 0..test_scale::cases(400) {
+        let query = sampled_match(&mut rng);
+        let whole = tested_whole(|| outcome(&db, &query, &parameters));
+        let early = outcome(&db, &query, &parameters);
+        match (&early, &whole) {
+            (Ok(_), Err(ErrorKind::DivisionByZero)) => {}
+            _ => assert_eq!(early, whole, "{query}"),
+        }
+        passed += usize::from(whole.is_ok_and(|rows| !rows.is_empty()));
+    }
+    assert!(passed > 0, "no sampled query gave a row");
 }

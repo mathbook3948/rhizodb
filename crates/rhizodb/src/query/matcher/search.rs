@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::error::Error;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::Selector;
@@ -12,12 +14,14 @@ use crate::query::datum::PathIds;
 use crate::query::eval::Env;
 use crate::query::eval::Row;
 use crate::query::eval::set;
+use crate::query::plan::Expr;
 use crate::query::plan::Group;
 use crate::query::plan::Hops;
 use crate::query::plan::PatternPart;
 use crate::query::plan::RelationshipPattern;
 use crate::query::plan::Step;
 use crate::query::shortest::Shortest;
+use crate::query::stream::Sure;
 use crate::storage::ReadTransaction;
 
 use super::Candidates;
@@ -40,6 +44,32 @@ struct Search<'s> {
     spare: Vec<Adjacents>,
     spare_shortest: Option<Box<Shortest>>,
     whole: bool,
+    live: u16,
+    began: u16,
+    eager: u16,
+}
+
+#[inline(always)]
+fn bit(index: usize) -> u16 {
+    if index < 16 { 1 << index } else { 0 }
+}
+
+/// How many nodes a search holds for a pattern part that matches the same nodes each time.
+pub(super) const HELD_NODES: usize = 8192;
+
+struct Settling<'s> {
+    alone: Vec<&'s Expr>,
+    settles: Vec<&'s Expr>,
+    held: Held,
+}
+
+enum Held {
+    Nothing,
+    /// The nodes matched so far in the search of the part that is running.
+    Filling(Vec<NodeId>),
+    Full(Arc<[NodeId]>),
+    /// The part does not repeat, or matches more than [`HELD_NODES`] nodes.
+    Never,
 }
 
 /// A search for the extensions of a row that match a list of patterns, which gives them one at
@@ -56,6 +86,7 @@ struct Trail<'s> {
     nodes: Vec<NodeId>,
     relationships: Vec<RelationshipId>,
     split: usize,
+    settling: Option<Settling<'s>>,
 }
 
 #[derive(Debug)]
@@ -92,6 +123,13 @@ enum Frame {
         index: usize,
         candidates: Candidates,
         known: Known,
+    },
+    /// The nodes a pattern part matched before, from the one at `tried`, which are not tested
+    /// again.
+    Held {
+        index: usize,
+        nodes: Arc<[NodeId]>,
+        tried: usize,
     },
     /// The relationships of a single-hop step not tried yet. `extended` is set while the trail
     /// ends with the one tried last.
@@ -142,6 +180,7 @@ enum WalkState {
 
 impl<'e, T: ReadTransaction> Env<'e, T> {
     /// The extensions of `row` that match all `patterns`, read one at a time.
+    #[inline(always)]
     pub(crate) fn matches<'s>(&self, patterns: &'s [PatternPart], row: Row) -> Matches<'s> {
         Matches {
             search: Search {
@@ -154,6 +193,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                         nodes: Vec::new(),
                         relationships: Vec::new(),
                         split: 0,
+                        settling: None,
                     })
                     .collect(),
                 fixed: Fixed::default(),
@@ -161,6 +201,16 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 spare: Vec::new(),
                 spare_shortest: None,
                 whole: false,
+                live: match patterns {
+                    [] | [_] => 0,
+                    patterns => patterns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, part)| part.repeats.is_some() || !part.settles.is_empty())
+                        .fold(0, |live, (index, _)| live | bit(index)),
+                },
+                began: 0,
+                eager: 0,
             },
             row,
             frames: Vec::new(),
@@ -231,11 +281,29 @@ impl Matches<'_> {
                     match candidates.next(env)? {
                         Some(id) => search.start(env, index, id, known, row, frames)?,
                         None => {
+                            if search.eager & bit(index) != 0 {
+                                search.end_part(index);
+                            }
                             frames.pop();
                             false
                         }
                     }
                 }
+                Frame::Held {
+                    index,
+                    nodes,
+                    tried,
+                } => match nodes.get(*tried) {
+                    Some(&id) => {
+                        *tried += 1;
+                        let index = *index;
+                        search.resume(env, index, id, row, frames)?
+                    }
+                    None => {
+                        frames.pop();
+                        false
+                    }
+                },
                 Frame::Hop {
                     index,
                     step_index,
@@ -408,14 +476,141 @@ impl<'s> Search<'s> {
             crate::query::stream::produced();
             return Ok(true);
         };
+        let bit = self.live & bit(index);
+        if self.began & bit != 0 {
+            self.eager |= bit;
+            if let Some(nodes) = self.held(env, index)? {
+                frames.push(Frame::Held {
+                    index,
+                    nodes,
+                    tried: 0,
+                });
+                return Ok(false);
+            }
+        }
         let (walked, candidates, known) = env.start_candidates(part, row)?;
         self.trails[index].part = walked;
+        self.began |= bit;
+        if matches!(candidates, Candidates::Scanned { .. }) {
+            self.eager |= bit;
+        }
         frames.push(Frame::Part {
             index,
             candidates,
             known,
         });
         Ok(false)
+    }
+
+    fn settling<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+    ) -> Result<&mut Settling<'s>, Error> {
+        let slot = &mut self.trails[index].settling;
+        if let Some(settling) = slot {
+            return Ok(settling);
+        }
+        let part = &self.patterns[index];
+        #[cfg(test)]
+        if tests::whole_where_alone() {
+            return Ok(slot.insert(Settling {
+                alone: Vec::new(),
+                settles: Vec::new(),
+                held: Held::Never,
+            }));
+        }
+        let sure = Sure::new(env);
+        let cannot_fail = |conditions: &'s [Expr]| {
+            conditions
+                .iter()
+                .filter(|condition| sure.condition(condition, false))
+                .collect()
+        };
+        let (alone, held) = match &part.repeats {
+            Some(repeats) if !(repeats.unless_sought && env.seek_served(part)?) => {
+                (cannot_fail(&repeats.alone), Held::Nothing)
+            }
+            _ => (Vec::new(), Held::Never),
+        };
+        let settles: Vec<&Expr> = cannot_fail(&part.settles);
+        if alone.is_empty() && settles.is_empty() && matches!(held, Held::Never) {
+            self.live &= !bit(index);
+            self.eager &= !bit(index);
+        }
+        Ok(slot.insert(Settling {
+            alone,
+            settles,
+            held,
+        }))
+    }
+
+    fn held<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+    ) -> Result<Option<Arc<[NodeId]>>, Error> {
+        if self.patterns[index].repeats.is_none() {
+            return Ok(None);
+        }
+        let held = &mut self.settling(env, index)?.held;
+        match held {
+            Held::Nothing => *held = Held::Filling(Vec::new()),
+            Held::Filling(_) | Held::Never => {}
+            Held::Full(nodes) => return Ok(Some(Arc::clone(nodes))),
+        }
+        Ok(None)
+    }
+
+    fn keeps<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        id: NodeId,
+        row: &Row,
+    ) -> Result<bool, Error> {
+        if self.patterns[index].repeats.is_none() {
+            return Ok(true);
+        }
+        let settling = self.settling(env, index)?;
+        for condition in &settling.alone {
+            if !env.predicate(condition, row)? {
+                return Ok(false);
+            }
+        }
+        if let Held::Filling(nodes) = &mut settling.held {
+            if nodes.len() < HELD_NODES {
+                nodes.push(id);
+            } else {
+                settling.held = Held::Never;
+            }
+        }
+        Ok(true)
+    }
+
+    fn end_part(&mut self, index: usize) {
+        if let Some(settling) = self
+            .trails
+            .get_mut(index)
+            .and_then(|trail| trail.settling.as_mut())
+            && let Held::Filling(nodes) = &mut settling.held
+        {
+            settling.held = Held::Full(std::mem::take(nodes).into());
+        }
+    }
+
+    fn settles<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        row: &Row,
+    ) -> Result<bool, Error> {
+        for condition in &self.settling(env, index)?.settles {
+            if !env.predicate(condition, row)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     fn start<T: ReadTransaction>(
@@ -427,12 +622,35 @@ impl<'s> Search<'s> {
         row: &mut Row,
         frames: &mut Vec<Frame>,
     ) -> Result<bool, Error> {
+        #[cfg(test)]
+        tests::started();
         let start = &self.trails[index].part.start;
         if !env.node_matches(id, start, known, row, Some(&self.fixed))? {
             return Ok(false);
         }
         set(row, start.slot, Datum::Node(id));
+        if self.eager & bit(index) != 0 && !self.keeps(env, index, id, row)? {
+            return Ok(false);
+        }
         let trail = &mut self.trails[index];
+        trail.nodes.clear();
+        trail.nodes.push(id);
+        trail.relationships.clear();
+        self.begin_step(env, index, 0, id, row, frames)
+    }
+
+    fn resume<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        id: NodeId,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        #[cfg(test)]
+        tests::started();
+        let trail = &mut self.trails[index];
+        set(row, trail.part.start.slot, Datum::Node(id));
         trail.nodes.clear();
         trail.nodes.push(id);
         trail.relationships.clear();
@@ -458,6 +676,14 @@ impl<'s> Search<'s> {
         let Some(step) = part.steps.get(step_index) else {
             if let Some(path) = part.path {
                 set(row, path, Datum::Path(self.path(index)));
+            }
+            let bit = self.live & bit(index);
+            if bit != 0 && !part.settles.is_empty() {
+                if self.eager & bit == 0 {
+                    self.eager |= bit;
+                } else if !self.settles(env, index, row)? {
+                    return Ok(false);
+                }
             }
             return self.begin_part(env, index + 1, row, frames);
         };

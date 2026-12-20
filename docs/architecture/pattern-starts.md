@@ -25,9 +25,19 @@ A match that always begins at the leftmost node reads every node of its label, o
 - Pattern predicates and `COUNT` patterns begin at a bound node the same way, while pattern comprehensions and `MERGE` and `INSERT` patterns keep their written order.
 - A match that begins right of its leftmost node does not split across threads, and a match that a later lookup may serve does not take the column hop aggregate, since both read the leftmost node's label.
 - Without `ORDER BY`, the rows of a match come in the order its walk finds them, so a moved start may reorder them.
+- A `MATCH` of several pattern parts tests a condition of its `WHERE` once the parts it reads are matched, before it searches the parts after them, when the condition is one of the operands that `AND` joins at the top of the `WHERE` and cannot fail.
+- A condition that can fail, or that holds a subquery or a function whose value changes between calls, is tested only on whole matches.
+- A pattern part after the first that is a lone node pattern, whose labels and properties read nothing its `MATCH` binds, matches the same nodes after every match of the parts before it, so the second search of the part keeps the nodes it matches, and later ones give those again without testing them.
+- Such a part tests the conditions that read only its node before it keeps the node.
+- Such a part that a property index may look up from a value an earlier part binds is looked up each time instead.
+- A search keeps a bounded number of nodes for a part, and searches a part that matches more each time.
+- A part that reads the nodes of a label tests its conditions early from its first match, and a part whose start nodes a lookup finds from its second, so a match whose every part a lookup finds once does no more work than testing its whole `WHERE` once.
+- Testing a condition early and keeping the nodes of a part change neither the rows of a match nor their order.
+- A match that a condition drops early is never completed, so a value error in another condition or in a later part is raised only for the matches that reach it.
 - A value error in a property map is raised only for the elements the walk from the start reaches, so a moved start can raise an error that the leftmost start would not, or skip one it would.
 
 ## Open
 
 - A pattern with no bound node and no lookup begins at its leftmost node even when a later label holds far fewer nodes, since the engine keeps no relationship counts per node to tell whether that start reads less.
 - The order of pattern parts in one `MATCH` stays as written.
+- A part that a condition ties to an earlier part by equality, with no index on its property, is still tested node by node for each match of the parts before it, since no part is hashed by a property.
