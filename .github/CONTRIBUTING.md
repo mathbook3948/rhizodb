@@ -53,7 +53,8 @@ The checks enforce these rules, so you do not need to remember them:
 | Command | What it runs | When |
 | --- | --- | --- |
 | `mise run random` | Every test that `mise run check` leaves out, at the case counts CI runs | Every push to `main`, and changes to storage, transactions, durability, or concurrency |
-| `mise run storage-deep` | Storage, engine, crash, dump, node meta, and property column tests at 100 times the random cases | Changes to storage, the graph layer, or the dump format |
+| `mise run storage-deep-database` | Database crash, compaction, upgrade fault, error contract, and dump tests at 100 times the random cases | Changes to the database layer or the dump format |
+| `mise run storage-deep-layers` | Storage, engine, node meta, property column, adjacency, relationship, index key, and query layer tests at 100 times the random cases | Changes to storage or the graph layer |
 | `mise run random-deep` | Isolation history check, kill-and-reopen, random transaction model, damaged files, concurrency, resource limits, killed backups, and snapshot stress, at 100 times the cases | Changes to transactions, durability, or concurrency |
 | `mise run fuzz 600` | Every fuzz target for the given seconds each; needs nightly Rust and cargo-fuzz | Changes to the parser, decoders, or file handling |
 

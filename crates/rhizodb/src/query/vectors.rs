@@ -1,5 +1,6 @@
-//! The `vector()` function, which builds a `VECTOR` value from a list or its text, and the
-//! coordinates of a vector as Cypher values.
+//! The vector functions: `vector()`, which builds a `VECTOR` value from a list or its text,
+//! `vector_dimension_count()`, `vector_distance()`, and `vector_norm()`, and the coordinates of a
+//! vector as Cypher values.
 
 use crate::error::Error;
 use crate::error::ErrorKind;
@@ -12,19 +13,118 @@ use super::datum::Datum;
 use super::functions::Function;
 use super::functions::invalid_value;
 
+/// A vector function.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum VectorFunction {
+    Construct,
+    DimensionCount,
+    Distance,
+    Norm,
+}
+
 fn invalid(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::InvalidArgumentValue, message.into())
 }
 
-/// `vector(value, dimension, coordinateType)`, whose types the call already admitted and whose
-/// first argument is not null. The parser turns the coordinate type into its name.
-pub(crate) fn construct(args: Vec<Datum>) -> Result<Datum, Error> {
+/// Applies `function` to `args`, whose types the call already admitted, the first not null. The
+/// parser turns a coordinate type or metric into its name.
+pub(crate) fn call(function: VectorFunction, args: Vec<Datum>) -> Result<Datum, Error> {
+    let called = Function::Vector(function);
+    if function == VectorFunction::Construct {
+        return construct(args);
+    }
+    let mut vectors = Vec::with_capacity(2);
+    let mut metric = None;
+    for arg in &args {
+        match arg {
+            Datum::Null => return Ok(Datum::Null),
+            Datum::Vector(vector) => vectors.push(&**vector),
+            text if let Some(text) = text.text() => metric = Some(text),
+            other => return Err(invalid_value(called, other)),
+        }
+    }
+    match (function, vectors.as_slice(), metric) {
+        (VectorFunction::DimensionCount, [vector], None) => Ok(Datum::Integer(
+            i64::try_from(vector.dimension()).unwrap_or(i64::MAX),
+        )),
+        (VectorFunction::Distance, [a, b], Some(metric)) => distance(a, b, metric),
+        (VectorFunction::Norm, [vector], Some(metric)) => norm(vector, metric),
+        _ => Err(invalid(format!(
+            "{}() got arguments of the wrong types",
+            called.name()
+        ))),
+    }
+}
+
+fn singles(vector: &Vector) -> Vec<f32> {
+    vector
+        .to_floats()
+        .into_iter()
+        .map(|value| value as f32)
+        .collect()
+}
+
+fn distance(a: &Vector, b: &Vector, metric: &str) -> Result<Datum, Error> {
+    if a.dimension() != b.dimension() {
+        return Err(invalid(format!(
+            "vector_distance() takes two vectors of one dimension, not of {} and {}",
+            a.dimension(),
+            b.dimension()
+        )));
+    }
+    let (a, b) = (singles(a), singles(b));
+    let pairs = a.iter().zip(&b);
+    let value = match metric {
+        "EUCLIDEAN" => pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt(),
+        "EUCLIDEAN_SQUARED" => pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f32>(),
+        "MANHATTAN" => pairs.map(|(x, y)| (x - y).abs()).sum::<f32>(),
+        "DOT" => -pairs.map(|(x, y)| x * y).sum::<f32>(),
+        "HAMMING" => pairs.filter(|(x, y)| x != y).count() as f32,
+        "COSINE" => {
+            let dot: f32 = pairs.map(|(x, y)| x * y).sum();
+            let lengths = f64::from(a.iter().map(|x| x * x).sum::<f32>())
+                * f64::from(b.iter().map(|y| y * y).sum::<f32>());
+            if lengths == 0.0 {
+                return Ok(Datum::Null);
+            }
+            1.0 - (f64::from(dot) / lengths.sqrt()) as f32
+        }
+        other => {
+            return Err(invalid(format!(
+                "vector_distance() takes EUCLIDEAN, EUCLIDEAN_SQUARED, MANHATTAN, COSINE, DOT, \
+                 or HAMMING, not {other}"
+            )));
+        }
+    };
+    Ok(Datum::Float(f64::from(value)))
+}
+
+fn norm(vector: &Vector, metric: &str) -> Result<Datum, Error> {
+    let coordinates = singles(vector);
+    let value = match metric {
+        "EUCLIDEAN" => coordinates.iter().map(|x| x * x).sum::<f32>().sqrt(),
+        "MANHATTAN" => coordinates.iter().map(|x| x.abs()).sum::<f32>(),
+        other => {
+            return Err(invalid(format!(
+                "vector_norm() takes EUCLIDEAN or MANHATTAN, not {other}"
+            )));
+        }
+    };
+    Ok(Datum::Float(f64::from(value)))
+}
+
+fn construct(args: Vec<Datum>) -> Result<Datum, Error> {
     let mut args = args.into_iter();
     let value = args.next().unwrap_or(Datum::Null);
     let dimension = match args.next() {
         Some(Datum::Integer(dimension)) => dimension,
         Some(Datum::Null) | None => return Ok(Datum::Null),
-        Some(other) => return Err(invalid_value(Function::Vector, &other)),
+        Some(other) => {
+            return Err(invalid_value(
+                Function::Vector(VectorFunction::Construct),
+                &other,
+            ));
+        }
     };
     let kind = args
         .next()
@@ -44,7 +144,12 @@ pub(crate) fn construct(args: Vec<Datum>) -> Result<Datum, Error> {
         Datum::List(items) => listed(items, dimension)?,
         other => match other.text() {
             Some(text) => parsed(text, dimension, kind)?,
-            None => return Err(invalid_value(Function::Vector, other)),
+            None => {
+                return Err(invalid_value(
+                    Function::Vector(VectorFunction::Construct),
+                    other,
+                ));
+            }
         },
     };
     if numbers.len() != dimension {

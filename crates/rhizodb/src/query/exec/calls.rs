@@ -1,5 +1,6 @@
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::procedure::Accepts;
 use crate::procedure::Procedure;
 use crate::procedure::ValueType;
 use crate::query::datum::Datum;
@@ -199,7 +200,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let mut args = Vec::new();
         for (arg, (parameter, accepts)) in call.args.iter().zip(&signature.parameters) {
             let value = match self.eval(arg, &row)? {
-                Datum::Integer(value) if *accepts == ValueType::Float => Datum::Float(value as f64),
+                Datum::Integer(value) if *accepts == Accepts::Type(ValueType::Float) => {
+                    Datum::Float(value as f64)
+                }
                 value => value,
             };
             if let Some(shape) = Shape::of(&value)

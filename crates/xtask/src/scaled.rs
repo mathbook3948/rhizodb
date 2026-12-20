@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const MISE: &str = "mise.toml";
-const LIB_TASK: &str = "storage-deep";
+const LIB_TASKS: [&str; 2] = ["storage-deep-database", "storage-deep-layers"];
 const INTEGRATION_TASK: &str = "random-deep";
 const CRATES: &str = "crates/";
 const SOURCE_ROOT: &str = "crates/rhizodb/src/";
@@ -167,8 +167,8 @@ pub fn unscaled_problems(
                 && !lib.skips.iter().any(|skip| prefix.contains(skip));
             if !selected {
                 problems.push(format!(
-                    "{} scales its cases with {SCALE_ENV}, but `mise run {LIB_TASK}` does not select `{module}`, so the nightly never runs it at scale",
-                    source.path
+                    "{} scales its cases with {SCALE_ENV}, but neither `mise run {}` nor `mise run {}` selects `{module}`, so the nightly never runs it at scale",
+                    source.path, LIB_TASKS[0], LIB_TASKS[1]
                 ));
             }
         } else if let Some(name) = source
@@ -227,7 +227,11 @@ pub fn check(workspace_root: &Path) -> Result<Vec<String>, Box<dyn Error>> {
     let commands = |task: &str| {
         task_commands(&mise, task).ok_or_else(|| format!("{MISE} has no [tasks.{task}]"))
     };
-    let lib = selection(&commands(LIB_TASK)?);
+    let mut lib_commands = Vec::new();
+    for task in LIB_TASKS {
+        lib_commands.extend(commands(task)?);
+    }
+    let lib = selection(&lib_commands);
     let integration = selection(&commands(INTEGRATION_TASK)?);
     let listing = Command::new("git")
         .current_dir(workspace_root)

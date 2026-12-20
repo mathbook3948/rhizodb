@@ -4,6 +4,21 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Changed
+
+- A `MATCH` of several comma-separated patterns tests each condition of its `WHERE` as soon as the patterns it reads are matched, and searches a lone node pattern that does not depend on the others once instead of once per match before it. `MATCH (a:Person), (b:Person) WHERE a.name = $from AND b.name = $to CREATE (a)-[:KNOWS]->(b)` with no index on `name` used to test every pair of people and now reads each person about once. A condition that drops a match this way hides a value error that another condition would have raised on that match, as an index lookup already does.
+
+## 0.6.0
+
+Released on 2026-12-20.
+
+Dynamic labels and relationship types, Neo4j's schema commands, `SHOW` for indexes, constraints, functions, and procedures, `CALL ... IN TRANSACTIONS` with its error and concurrency options, Cypher 25's conditional queries, `FINISH`, quantified path patterns of one relationship, `WHERE` inside patterns, `POINT` values with `point.distance` and `point.withinBBox`, `UUID` values, `VECTOR` values with their types and functions, `format()` and pattern reading for temporal values, and more of Cypher 25's list and string functions, so more queries written for Neo4j run unchanged.
+
+### Upgrading from 0.5.x
+
+- The file format changes, and the change cannot be undone. This release writes graph format 24, which can hold points, UUIDs, and vectors, so an older release refuses the file instead of reading a value it does not know. Only opening the file as its writer records the new format.
+- Export writes the oldest dump version that holds every kind of value the database has stored: version 5 once it has stored a vector, 4 once it has stored a UUID, and 3 once it has stored a point, which 0.5.0 and earlier refuse, and version 2 or 1 otherwise, as before.
+
 ### Added
 
 - Dynamic labels and relationship types, as in Neo4j: `MERGE (n:$($label) {id: $id})`, `CREATE (a)-[:$(row.type)]->(b)`, `MATCH (n:$any($labels))`, `SET n:$(n.kind)`, and `WHERE n:$($label)` name labels and types with a string or a list of strings that a parameter or the row gives. A host that loads data whose labels or types it does not know in advance passes them as values, rather than building query text that a label could break out of and that binds a new plan for every label.
@@ -29,10 +44,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - Points, Cypher's `POINT` values: `point({longitude: $lon, latitude: $lat})` and `point({x: 1, y: 2, z: 3})` build a 2D or 3D point in WGS-84 or Cartesian coordinates, as in Neo4j, a point or a list of points is stored as a property, a property index serves `=` on it, and `p.latitude`, `p.x`, `p.crs`, or `p.srid` read its parts. The host passes and receives them as `Value::Point`, built with `Point::new` in a `Crs`, which returns a `PointError` that says why coordinates make no point. `point.distance(a, b)` gives the distance in meters between geographic points, or in the coordinates' units between Cartesian ones, and `point.withinBBox(p, lowerLeft, upperRight)` tests a bounding box, also across the 180th meridian, so `WHERE point.distance(n.at, $here) < 1000` finds what lies near a place. Opening a database as its writer moves it to graph format 22, which an earlier build refuses, and a dump writes a point as a `$point` value.
 - UUIDs, Cypher 25's `UUID` values: `uuid()` makes a random one, `uuid('550e8400-e29b-41d4-a716-446655440000')` and `uuid(most, least)` build one, and `uuid.mostSignificantBits` and `uuid.leastSignificantBits` read its halves, as in Neo4j. A UUID or a list of them is stored as a property in 16 bytes rather than 36 characters of text, a property index serves `=` on it, and the host passes and receives them as `Value::Uuid`. Opening a database as its writer moves it to graph format 23, and a dump writes a UUID as a `$uuid` value.
 - Vectors, Cypher 25's `VECTOR` values: `vector([0.12, -0.5, 0.33], 3, FLOAT32)` or `vector($text, 768, INTEGER8)` builds an embedding of 1 to 4096 coordinates of one type, `INTEGER8` to `INTEGER` or `FLOAT32` or `FLOAT`, as in Neo4j, and stores it as a property in that type's width, so an `INTEGER8` embedding takes one byte a coordinate instead of eight. A property index serves `=` on vectors, a vector index reads a vector property as it reads a list of numbers, `size`, `toIntegerList`, `toFloatList`, and `vector.similarity.*` take them, `IS :: VECTOR` tests for one, and the host passes and receives them as `Value::Vector`, built with `Vector::from_floats` or `Vector::from_integers` in a `CoordinateType`. Opening a database as its writer moves it to graph format 24, and a dump writes a vector as a `$vector` value in dump version 5.
+- Cypher 25's vector types and measures: `IS :: VECTOR<INT8>(3)`, `VECTOR(3)`, or `VECTOR<FLOAT32>` tests a vector's coordinate type and dimension, `vector_distance(a, b, COSINE)` measures with `EUCLIDEAN`, `EUCLIDEAN_SQUARED`, `MANHATTAN`, `COSINE`, `DOT`, or `HAMMING`, `vector_norm(v, EUCLIDEAN)` and `vector_dimension_count(v)` read one vector, all in single precision as Neo4j computes them, and the vector index procedures and `SEARCH` take a vector to search for.
 
 ### Changed
 
-- A `MATCH` of several comma-separated patterns tests each condition of its `WHERE` as soon as the patterns it reads are matched, and searches a lone node pattern that does not depend on the others once instead of once per match before it. `MATCH (a:Person), (b:Person) WHERE a.name = $from AND b.name = $to CREATE (a)-[:KNOWS]->(b)` with no index on `name` used to test every pair of people and now reads each person about once. A condition that drops a match this way hides a value error that another condition would have raised on that match, as an index lookup already does.
 - A `CALL { ... }` subquery passes on each row its query returns as it comes, for a single query, `UNION ALL`, or `WHEN` that sorts, aggregates, and removes duplicates nowhere, instead of collecting every row first, so `CALL { MATCH (n) RETURN n } RETURN n LIMIT 10` reads ten nodes, and a subquery whose rows would not fit in `OpenOptions::max_query_bytes` no longer fails when the query after it keeps few of them.
 
 ### Fixed

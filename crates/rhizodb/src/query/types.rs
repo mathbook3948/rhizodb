@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use crate::error::Error;
@@ -5,6 +6,7 @@ use crate::error::ErrorKind;
 use crate::gql::ast::TypeExpr;
 use crate::gql::ast::TypeMember;
 use crate::gql::ast::ValueType;
+use crate::gql::ast::VectorType;
 use crate::storage::ReadTransaction;
 use crate::temporal::Temporal;
 use crate::temporal::build::Kind;
@@ -31,6 +33,7 @@ fn member_holds(value: &Datum, member: &TypeMember) -> bool {
         (Datum::List(items), ValueType::List(inner)) => {
             items.iter().all(|item| is_typed(item, inner))
         }
+        (Datum::Vector(vector), ValueType::Vector(wanted)) => wanted.holds(vector),
         (value, value_type) => base_type(value).as_ref() == Some(value_type),
     }
 }
@@ -57,7 +60,7 @@ fn base_type(value: &Datum) -> Option<ValueType> {
         },
         Datum::Point(_) => ValueType::Point,
         Datum::Uuid(_) => ValueType::Uuid,
-        Datum::Vector(_) => ValueType::Vector,
+        Datum::Vector(vector) => ValueType::Vector(VectorType::of(vector)),
     })
 }
 
@@ -89,8 +92,8 @@ fn rank(name: &str) -> usize {
         .unwrap_or(ORDER.len())
 }
 
-fn type_word(value_type: &ValueType) -> &'static str {
-    match value_type {
+fn type_word(value_type: &ValueType) -> Cow<'static, str> {
+    Cow::Borrowed(match value_type {
         ValueType::Any => "ANY",
         ValueType::Nothing => "NOTHING",
         ValueType::Null => "NULL",
@@ -106,14 +109,14 @@ fn type_word(value_type: &ValueType) -> &'static str {
         ValueType::Duration => "DURATION",
         ValueType::Point => "POINT",
         ValueType::Uuid => "UUID",
-        ValueType::Vector => "VECTOR",
+        ValueType::Vector(vector) => return Cow::Owned(vector.to_string()),
         ValueType::Bytes => "BYTES",
         ValueType::Map => "MAP",
         ValueType::Node => "NODE",
         ValueType::Relationship => "RELATIONSHIP",
         ValueType::Path => "PATH",
         ValueType::List(_) => "LIST",
-    }
+    })
 }
 
 /// The name of the most specific type of `value`, as `valueType()` gives it.
@@ -125,17 +128,11 @@ pub(crate) fn type_name(value: &Datum) -> String {
 }
 
 fn bare_name(value: &Datum) -> String {
-    if let Datum::Vector(vector) = value {
-        return format!(
-            "VECTOR<{} NOT NULL>({})",
-            vector.coordinate_type(),
-            vector.dimension()
-        );
-    }
     let Datum::List(items) = value else {
-        return base_type(value)
-            .map_or("NULL", |value_type| type_word(&value_type))
-            .to_owned();
+        return base_type(value).map_or_else(
+            || "NULL".to_owned(),
+            |value_type| type_word(&value_type).into_owned(),
+        );
     };
     let mut nullable = false;
     let mut names = BTreeSet::new();
@@ -144,7 +141,11 @@ fn bare_name(value: &Datum) -> String {
             Datum::Null => nullable = true,
             item => {
                 let name = bare_name(item);
-                names.insert((rank(&name), name));
+                let shape = match item {
+                    Datum::Vector(vector) => Some((vector.coordinate_type(), vector.dimension())),
+                    _ => None,
+                };
+                names.insert((rank(&name), shape, name));
             }
         }
     }
@@ -153,7 +154,7 @@ fn bare_name(value: &Datum) -> String {
     } else {
         names
             .into_iter()
-            .map(|(_, name)| {
+            .map(|(_, _, name)| {
                 if nullable {
                     name
                 } else {
