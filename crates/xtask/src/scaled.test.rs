@@ -116,7 +116,7 @@ fn reports_a_scaled_module_under_another_name_than_its_file() {
     assert_eq!(
         problems(&sources),
         vec![
-            "crates/rhizodb/src/graph/meta_crash.test.rs scales its cases with RHIZODB_TEST_SCALE, but `mise run storage-deep` does not select `graph::crash_tests`, so the nightly never runs it at scale"
+            "crates/rhizodb/src/graph/meta_crash.test.rs scales its cases with RHIZODB_TEST_SCALE, but neither `mise run storage-deep-database` nor `mise run storage-deep-layers` selects `graph::crash_tests`, so the nightly never runs it at scale"
         ]
     );
 }

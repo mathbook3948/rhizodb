@@ -47,10 +47,15 @@ run = [
 description = "Run the tests that check leaves out, which are marked ignored: the randomized, crash at every point, kill, stress, timing, and heap growth tests, at the case counts CI runs, as every push to main does"
 run = "cargo test --workspace --exclude tck --no-fail-fast -- --ignored --skip engine::bench_tests:: --skip foreign_mount"
 
-[tasks.storage-deep]
-description = "Run the storage, engine, database crash and error contract, dump, node meta, property column, adjacency, relationship chunk, large delta fold, graph decoder fuzz, bounded graph check, query parameter fuzz, index key, packed row heap, sort, scan, relationship scan, row stream, ID lookup, and replication simulation tests with 100 times the random cases that random runs, as the nightly workflow does"
+[tasks.storage-deep-database]
+description = "Run the database crash, compaction, upgrade fault, and error contract tests and the dump tests with 100 times the random cases that random runs, as one nightly job does"
 env = { RHIZODB_TEST_SCALE = "100" }
-run = "cargo test --release --package rhizodb --lib -- storage:: engine:: database:: dump:: graph::meta graph::node_meta graph::columns graph::adjacency graph::relationships graph::upgrade graph::large_deltas graph::check graph::fuzz query::fuzz query::keys query::packed query::sort query::scan query::relationship_scan query::stream query::lookup replication:: --include-ignored --skip engine::bench_tests::"
+run = "cargo test --release --package rhizodb --lib -- database:: dump:: --include-ignored"
+
+[tasks.storage-deep-layers]
+description = "Run the storage, engine, node meta, property column, adjacency, relationship chunk, large delta fold, graph decoder fuzz, bounded graph check, query parameter fuzz, index key, packed row heap, sort, scan, relationship scan, row stream, ID lookup, and replication simulation tests with 100 times the random cases that random runs, as the other nightly job does"
+env = { RHIZODB_TEST_SCALE = "100" }
+run = "cargo test --release --package rhizodb --lib -- storage:: engine:: graph::meta graph::node_meta graph::columns graph::adjacency graph::relationships graph::upgrade graph::large_deltas graph::check graph::fuzz query::fuzz query::keys query::packed query::sort query::scan query::relationship_scan query::stream query::lookup replication:: --include-ignored --skip engine::bench_tests::"
 
 [tasks.loom]
 description = "Run the loom models of the multi-process session's stores and fences over the real code, in a build made with --cfg rhizodb_loom"

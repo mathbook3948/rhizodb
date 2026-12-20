@@ -17,6 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        part: [database, layers]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
@@ -30,18 +31,22 @@ jobs:
           echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - shell: bash
-        run: mise run storage-deep 2>&1 | tee deep.log
+      - if: matrix.part == 'database'
+        shell: bash
+        run: mise run storage-deep-database 2>&1 | tee deep.log
+      - if: matrix.part == 'layers'
+        shell: bash
+        run: mise run storage-deep-layers 2>&1 | tee deep.log
       - if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: log-storage-${{ matrix.os }}
+          name: log-storage-${{ matrix.part }}-${{ matrix.os }}
           path: deep.log
           if-no-files-found: ignore
       - if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: proptest-regressions-storage-${{ matrix.os }}
+          name: proptest-regressions-storage-${{ matrix.part }}-${{ matrix.os }}
           path: |
             crates/rhizodb/proptest-regressions
             crates/rhizodb/tests/*.proptest-regressions
