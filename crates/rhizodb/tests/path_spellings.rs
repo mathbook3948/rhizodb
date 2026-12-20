@@ -1,7 +1,7 @@
 //! Opens one database file through names that a file system which ignores letter case resolves
 //! to the same file but that spell it differently (another letter case, a second hard link), and
 //! checks that every spelling finds the log a crash left and that a second hard link is refused,
-//! as `docs/architecture/storage-engine.md` decides for every path to one file. It runs on
+//! as `docs/architecture/storage.md` decides for every path to one file. It runs on
 //! Windows and on macOS, whose default volumes ignore letter case.
 #![cfg(any(windows, target_os = "macos"))]
 
