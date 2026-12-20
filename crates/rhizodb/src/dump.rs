@@ -170,8 +170,10 @@ const KIND_VERSIONS: [(ValueKinds, i64); 3] = [
 fn kinds_version(kinds: ValueKinds) -> i64 {
     KIND_VERSIONS
         .iter()
-        .find(|(kind, _)| kinds.contains(*kind))
-        .map_or(FIRST_VERSION, |(_, version)| *version)
+        .filter(|(kind, _)| kinds.contains(*kind))
+        .map(|(_, version)| *version)
+        .max()
+        .unwrap_or(FIRST_VERSION)
 }
 
 fn version_kinds(version: i64) -> ValueKinds {

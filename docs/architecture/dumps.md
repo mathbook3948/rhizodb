@@ -24,6 +24,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - A build reads every dump version up to its own and refuses a newer one.
 - Export writes the oldest version that holds the dump, so a dump that needs nothing newer still imports into an older build.
 - An import records the kind of value its dump's version adds, so exporting the copy writes the same version even when the source once stored such a value and no longer holds it.
+- Version 2 follows the unique indexes the database holds, not a stored kind, so an import that recreates them needs to record nothing for it.
 
 ## Open
 
