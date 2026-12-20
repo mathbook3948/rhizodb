@@ -35,8 +35,8 @@ fn invalid(message: impl Into<String>) -> Error {
 /// Applies `function` to `args`, whose types the call already admitted, the first not null.
 pub(crate) fn call(function: SpatialFunction, args: Vec<Datum>) -> Result<Datum, Error> {
     let called = Function::Spatial(function);
-    if function == SpatialFunction::Point {
-        return match args.into_iter().next() {
+    match function {
+        SpatialFunction::Point => match args.into_iter().next() {
             Some(Datum::Map(entries)) => {
                 let mut fields: [Option<&Datum>; 8] = [None; 8];
                 for (key, value) in entries.iter() {
@@ -51,24 +51,37 @@ pub(crate) fn call(function: SpatialFunction, args: Vec<Datum>) -> Result<Datum,
                 build(fields).map(Datum::Point)
             }
             other => Err(invalid_value(called, &other.unwrap_or(Datum::Null))),
-        };
+        },
+        SpatialFunction::Distance => Ok(match same_system::<2>(called, &args)? {
+            Some([from, to]) => Datum::Float(distance(&from, &to)),
+            None => Datum::Null,
+        }),
+        SpatialFunction::WithinBBox => Ok(match same_system::<3>(called, &args)? {
+            Some([point, lower, upper]) => Datum::Boolean(within(&point, &lower, &upper)),
+            None => Datum::Null,
+        }),
     }
-    let mut points = Vec::with_capacity(args.len());
-    for arg in &args {
+}
+
+fn same_system<const N: usize>(
+    called: Function,
+    args: &[Datum],
+) -> Result<Option<[Point; N]>, Error> {
+    let mut points = Vec::with_capacity(N);
+    for arg in args {
         match arg {
-            Datum::Null => return Ok(Datum::Null),
+            Datum::Null => return Ok(None),
             Datum::Point(point) => points.push(*point),
             other => return Err(invalid_value(called, other)),
         }
     }
-    if points.iter().any(|point| point.crs() != points[0].crs()) {
-        return Ok(Datum::Null);
-    }
-    Ok(match points.as_slice() {
-        [from, to] => Datum::Float(distance(from, to)),
-        [point, lower, upper] => Datum::Boolean(within(point, lower, upper)),
-        _ => Datum::Null,
-    })
+    let Ok(points) = <[Point; N]>::try_from(points) else {
+        return Ok(None);
+    };
+    Ok(points
+        .iter()
+        .all(|point| point.crs() == points[0].crs())
+        .then_some(points))
 }
 
 fn coordinate(name: &str, value: Option<&Datum>) -> Result<Option<f64>, Error> {
