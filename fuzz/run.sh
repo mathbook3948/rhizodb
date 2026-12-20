@@ -11,6 +11,7 @@ jobs="${FUZZ_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 cd "$(dirname "$0")"
 limits="-timeout=20 -rss_limit_mb=3072 -detect_leaks=0"
 logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
 
 rustup toolchain install "$toolchain" --profile minimal
 cargo "+$toolchain" metadata --locked --format-version 1 > /dev/null
@@ -20,7 +21,7 @@ export toolchain seconds limits logs
 status=0
 printf '%s\n' $targets | xargs -P "$jobs" -I '{}' sh -c '
   if cargo "+$toolchain" fuzz run "$1" -- -max_total_time="$seconds" -max_len=1024 $limits > "$logs/$1.log" 2>&1; then
-    echo "fuzz $1: passed"
+    echo "fuzz $1: passed, $(grep -E "DONE|^Done [0-9]+ runs" "$logs/$1.log" | tr "\n" " ")"
   else
     echo "fuzz $1: FAILED"
     cat "$logs/$1.log"
