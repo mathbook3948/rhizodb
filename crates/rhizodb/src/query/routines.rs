@@ -12,6 +12,7 @@ use crate::procedure::ValueType;
 
 use super::builtin::Builtin;
 use super::builtin::Search;
+use super::catalog::DEPRECATED;
 use super::catalog::FUNCTIONS;
 use super::datum::Datum;
 use super::rows::Rows;
@@ -90,6 +91,10 @@ pub(crate) fn function_rows(kind: FunctionListing) -> Rows {
         .iter()
         .map(|&(category, signature, description)| {
             let (name, arguments, returns) = parsed(signature);
+            let replacement = DEPRECATED
+                .iter()
+                .find(|(deprecated, _)| *deprecated == name)
+                .map(|(_, replacement)| *replacement);
             vec![
                 text(name),
                 text(category),
@@ -106,8 +111,8 @@ pub(crate) fn function_rows(kind: FunctionListing) -> Rows {
                 Datum::Boolean(category == "Aggregating"),
                 Datum::Null,
                 Datum::Null,
-                Datum::Boolean(false),
-                Datum::Null,
+                Datum::Boolean(replacement.is_some()),
+                replacement.map_or(Datum::Null, text),
             ]
         })
         .collect()

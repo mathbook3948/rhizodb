@@ -179,6 +179,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - `SHOW [ALL | BUILT IN | USER DEFINED] FUNCTION[S]` and `SHOW PROCEDURE[S]`, each with an optional `EXECUTABLE [BY CURRENT USER | BY name]`, give one row for each function signature of the engine and each procedure of the engine and the host, in order of name, with Neo4j's columns.
 - `EXECUTABLE` changes nothing, and `USER DEFINED` functions show nothing.
 - A function lists one row for each number of arguments it takes, with its signature as Neo4j writes it, and its arguments as maps of `name`, `type`, `description`, `isDeprecated`, and `default` when it has one.
+- `id`, `stdev_samp`, and `stdev_pop` show as deprecated by `elementId`, `stdDev_samp`, and `stdDev_pop`, as in Neo4j, and every other function shows `isDeprecated` false and `deprecatedBy` null.
 - A procedure is a `READ` procedure that does not work on the `system` database, with the description a host gives `Procedure::description`, its outputs of type `ANY` when a host registered it, and `rolesExecution`, `rolesBoostedExecution`, and `deprecatedBy` null.
 - `MATCH` takes Neo4j's `SEARCH` subclause for vector indexes, and `SEARCH`, `VECTOR`, `INDEX`, `FOR`, and `SCORE` are keywords only there and in schema commands, so they still work as names.
 - `vector.similarity.cosine` and `vector.similarity.euclidean` follow Neo4j: `(1 + cosine) / 2` and `1 / (1 + d²)`, null when an item is null or a cosine vector is zero, and an error for vectors of different lengths.
