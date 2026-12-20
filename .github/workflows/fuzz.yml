@@ -14,23 +14,21 @@ concurrency:
 
 jobs:
   fuzz:
-    name: ${{ matrix.target }}
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [parse, value_decode, graph_ops, db_file, engine_formats, engine_file, replication_changes, snapshot_install, dump_import, engine_resealed, graph_resealed, parameters, db_file_resealed, snapshot_resealed]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          key: fuzz
+          workspaces: fuzz -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo install cargo-fuzz --version 0.13.2 --locked
-      - run: sh fuzz/run.sh 60 "$TARGET"
-        env:
-          TARGET: ${{ matrix.target }}
+      - run: sh fuzz/run.sh 60
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
+          name: fuzz-artifacts
           path: fuzz/artifacts
