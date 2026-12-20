@@ -58,9 +58,15 @@ fn temporal() -> impl Strategy<Value = Temporal> {
 }
 
 fn point() -> impl Strategy<Value = Point> {
-    (0u8..4, prop::array::uniform3(-200.0f64..200.0)).prop_filter_map("point", |(code, xyz)| {
-        let crs = Crs::from_code(code)?;
-        Point::new(crs, &xyz[..crs.dimensions()]).ok()
+    (0u8..4, prop::array::uniform3(-1.0f64..1.0)).prop_map(|(code, unit)| {
+        let crs = Crs::from_code(code).unwrap();
+        let spans = if crs.is_geographic() {
+            [200.0, 90.0, 200.0]
+        } else {
+            [200.0; 3]
+        };
+        let xyz = [unit[0] * spans[0], unit[1] * spans[1], unit[2] * spans[2]];
+        Point::new(crs, &xyz[..crs.dimensions()]).unwrap()
     })
 }
 
@@ -89,12 +95,12 @@ pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
         prop::collection::vec(any::<u8>(), 0..32).prop_map(PropertyValue::Bytes),
         temporal().prop_map(PropertyValue::Temporal),
         point().prop_map(PropertyValue::Point),
-        vector().prop_map(PropertyValue::Vector),
         any::<u128>().prop_map(|bits| PropertyValue::Uuid(crate::uuid::Uuid::from_u128(bits))),
     ];
-    leaf.prop_recursive(4, 32, 6, |inner| {
+    let listed = leaf.prop_recursive(4, 32, 6, |inner| {
         prop::collection::vec(inner, 0..6).prop_map(PropertyValue::List)
-    })
+    });
+    prop_oneof![9 => listed, 1 => vector().prop_map(PropertyValue::Vector)]
 }
 
 pub(crate) fn same_bits(left: &PropertyValue, right: &PropertyValue) -> bool {

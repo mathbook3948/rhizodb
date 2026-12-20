@@ -161,16 +161,24 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     out.flush().map_err(io_error)
 }
 
+const KIND_VERSIONS: [(ValueKinds, i64); 3] = [
+    (ValueKinds::VECTOR, VERSION),
+    (ValueKinds::UUID, UUID_VERSION),
+    (ValueKinds::POINT, POINT_VERSION),
+];
+
 fn kinds_version(kinds: ValueKinds) -> i64 {
-    if kinds.contains(ValueKinds::VECTOR) {
-        VERSION
-    } else if kinds.contains(ValueKinds::UUID) {
-        UUID_VERSION
-    } else if kinds.contains(ValueKinds::POINT) {
-        POINT_VERSION
-    } else {
-        FIRST_VERSION
-    }
+    KIND_VERSIONS
+        .iter()
+        .find(|(kind, _)| kinds.contains(*kind))
+        .map_or(FIRST_VERSION, |(_, version)| *version)
+}
+
+fn version_kinds(version: i64) -> ValueKinds {
+    KIND_VERSIONS
+        .iter()
+        .find(|(_, added)| *added == version)
+        .map_or(ValueKinds::NONE, |(kind, _)| *kind)
 }
 
 fn emit(out: &mut impl Write, line: &mut String) -> io::Result<()> {
@@ -773,7 +781,7 @@ impl Import {
             .string("type")
             .map_err(|error| invalid(line, error))?;
         match (self.stage, kind.as_str()) {
-            (Stage::Header, "header") => self.header(fields, line),
+            (Stage::Header, "header") => self.header(tx, fields, line),
             (Stage::Header, _) => Err(invalid(line, "the dump does not start with a header")),
             (Stage::Indexes, "index") => self.index(tx, fields, line),
             (Stage::Indexes | Stage::Nodes, "node") => {
@@ -792,7 +800,12 @@ impl Import {
         }
     }
 
-    fn header(&mut self, mut fields: Fields, line: u64) -> Result<(), Error> {
+    fn header<T: WriteTransaction>(
+        &mut self,
+        tx: &mut GraphTx<T>,
+        mut fields: Fields,
+        line: u64,
+    ) -> Result<(), Error> {
         let fail = |error| invalid(line, error);
         if fields.string("format").map_err(fail)? != FORMAT {
             return Err(invalid(line, "the file is not a RhizoDB dump"));
@@ -806,7 +819,10 @@ impl Import {
                     ),
                 ));
             }
-            Json::Integer(version) if version >= 1 => {}
+            Json::Integer(version) if version >= 1 => {
+                tx.note_kinds(version_kinds(version))
+                    .map_err(|error| line_error(line, error))?;
+            }
             _ => return Err(invalid(line, "the version is not a positive integer")),
         }
         self.next_node = fields.id("next_node_id").map_err(fail)?;
