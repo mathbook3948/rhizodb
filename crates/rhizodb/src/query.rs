@@ -48,6 +48,7 @@ mod temporals;
 mod types;
 mod update;
 mod uuids;
+mod vectors;
 
 use std::sync::Arc;
 use std::sync::PoisonError;
@@ -81,6 +82,7 @@ use self::datum::Datum;
 pub(crate) use self::datum::Limits;
 use self::datum::from_parameter;
 pub(crate) use self::operators::float_text;
+pub(crate) use self::operators::float32_text;
 pub(crate) use self::parallel::Parallelism;
 use self::parallel::Workers;
 use self::plan::Plan;

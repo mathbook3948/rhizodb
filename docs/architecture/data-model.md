@@ -183,7 +183,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Setting a property updates only the indexes on a label of the node that cover that property, and changing a label updates only the indexes on that label.
 - Stored property values are null-free.
 - Setting a property to null removes it.
-- A stored value is a boolean, integer, float, string, byte string, temporal value, point, UUID, or a list of stored values.
+- A stored value is a boolean, integer, float, string, byte string, temporal value, point, UUID, vector, or a list of stored values.
 - Maps, nodes, relationships, and paths exist only while a query runs.
 - The temporal values are the openCypher ones: date, local time, time, local datetime, datetime, and duration.
 - Temporal values have nanosecond precision on the proleptic Gregorian calendar, with years from -999,999,999 to 999,999,999.
@@ -200,6 +200,8 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Graph format 22 adds points.
 - A UUID is stored as a tag and its 16 bytes, most significant first.
 - Graph format 23 adds UUIDs.
+- A vector is stored as a tag, one byte for its coordinate type, the byte length of its coordinates as a varint, and its coordinates as little-endian numbers of that type's width.
+- Graph format 24 adds vectors.
 - Adding a stored value type changes the format version, so an older build refuses the database instead of failing on an unknown tag.
 - A non-empty list whose items are all floats that single precision holds bit for bit is stored as four bytes a float.
 - Stored lists have a fixed nesting limit, enforced on write as well as on read.

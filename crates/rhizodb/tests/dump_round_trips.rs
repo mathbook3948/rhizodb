@@ -8,6 +8,7 @@ mod support;
 
 use std::collections::BTreeMap;
 
+use rhizodb::CoordinateType;
 use rhizodb::Crs;
 use rhizodb::Database;
 use rhizodb::Date;
@@ -23,6 +24,7 @@ use rhizodb::Temporal;
 use rhizodb::Time;
 use rhizodb::Uuid;
 use rhizodb::Value;
+use rhizodb::Vector;
 use rhizodb::VectorMetric;
 use support::*;
 
@@ -181,12 +183,23 @@ fn point(rng: &mut Rng) -> Point {
         .unwrap_or_else(|| Point::new(Crs::Cartesian, &[1.5, -0.0]).unwrap())
 }
 
+fn vector(rng: &mut Rng) -> Vector {
+    let kind = *rng.pick(&CoordinateType::ALL);
+    let coordinates: Vec<f64> = (0..1 + rng.below(4))
+        .map(|_| (rng.below(255) as f64 - 127.0) / 4.0 + *rng.pick(&[0.0, -0.0, 0.1]))
+        .collect();
+    Vector::from_floats(&coordinates, kind).unwrap()
+}
+
 fn value(rng: &mut Rng, depth: u32) -> Value {
     if rng.chance(1, 12) {
         return Value::Point(point(rng));
     }
     if rng.chance(1, 12) {
         return Value::Uuid(Uuid::from_bits(integer(rng), integer(rng)));
+    }
+    if depth == 0 && rng.chance(1, 12) {
+        return Value::Vector(vector(rng));
     }
     match rng.below(if depth < 3 { 9 } else { 8 }) {
         0 => Value::Boolean(rng.chance(1, 2)),

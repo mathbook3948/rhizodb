@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 186] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -665,8 +665,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Scalar",
-        "size(input :: LIST<ANY> | STRING) :: INTEGER",
-        "Returns the number of elements of a list or characters of a string.",
+        "size(input :: STRING | LIST<ANY> | VECTOR) :: INTEGER",
+        "Returns the number of elements of a list, characters of a string, or coordinates of a vector.",
     ),
     (
         "String",
@@ -810,8 +810,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "List",
-        "toFloatList(input :: LIST<ANY>) :: LIST<FLOAT>",
-        "Converts each value of a list to a float, or to null when it cannot.",
+        "toFloatList(input :: VECTOR | LIST<ANY>) :: LIST<FLOAT>",
+        "Converts each value of a list or coordinate of a vector to a float, or to null when it cannot.",
     ),
     (
         "Scalar",
@@ -825,8 +825,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "List",
-        "toIntegerList(input :: LIST<ANY>) :: LIST<INTEGER>",
-        "Converts each value of a list to an integer, or to null when it cannot.",
+        "toIntegerList(input :: VECTOR | LIST<ANY>) :: LIST<INTEGER>",
+        "Converts each value of a list or coordinate of a vector to an integer, or to null when it cannot.",
     ),
     (
         "Scalar",
@@ -910,12 +910,17 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Vector",
-        "vector.similarity.cosine(a :: LIST<INTEGER | FLOAT>, b :: LIST<INTEGER | FLOAT>) :: FLOAT",
+        "vector(vectorValue :: STRING | LIST<INTEGER | FLOAT>, dimension :: INTEGER, coordinateType :: [INTEGER64, INTEGER32, INTEGER16, INTEGER8, FLOAT64, FLOAT32]) :: VECTOR",
+        "Constructs a VECTOR value.",
+    ),
+    (
+        "Vector",
+        "vector.similarity.cosine(a :: VECTOR | LIST<INTEGER | FLOAT>, b :: VECTOR | LIST<INTEGER | FLOAT>) :: FLOAT",
         "Returns the cosine similarity of two vectors, from 0 to 1.",
     ),
     (
         "Vector",
-        "vector.similarity.euclidean(a :: LIST<INTEGER | FLOAT>, b :: LIST<INTEGER | FLOAT>) :: FLOAT",
+        "vector.similarity.euclidean(a :: VECTOR | LIST<INTEGER | FLOAT>, b :: VECTOR | LIST<INTEGER | FLOAT>) :: FLOAT",
         "Returns a similarity from 0 to 1 that falls as the Euclidean distance of two vectors grows.",
     ),
     (

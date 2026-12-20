@@ -29,6 +29,7 @@ use super::temporals::TemporalFunction;
 use super::types;
 use super::uuids;
 use super::uuids::UuidFunction;
+use super::vectors;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::NormalForm;
 use crate::temporal::arithmetic::Span;
@@ -125,6 +126,7 @@ pub(crate) enum Function {
     String(StringFunction),
     Spatial(SpatialFunction),
     Uuid(UuidFunction),
+    Vector,
 }
 
 type Accepted = &'static [Shape];
@@ -139,6 +141,8 @@ const RELATIONSHIP: Accepted = &[Shape::Relationship];
 const ELEMENT: Accepted = &[Shape::Node, Shape::Relationship];
 const ENTITY: Accepted = &[Shape::Node, Shape::Relationship, Shape::Map];
 const LIST_OR_STRING: Accepted = &[Shape::List, Shape::String];
+const SIZED: Accepted = &[Shape::List, Shape::String, Shape::Vector];
+const LIST_OR_VECTOR: Accepted = &[Shape::List, Shape::Vector];
 const LIST_STRING_OR_MAP: Accepted = &[Shape::List, Shape::String, Shape::Map];
 const INTEGER_CONVERTIBLE: Accepted =
     &[Shape::Integer, Shape::Float, Shape::Boolean, Shape::String];
@@ -224,13 +228,13 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 149] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 150] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
     ("keys", Function::Keys, 1, 1, &[ENTITY]),
     ("properties", Function::Properties, 1, 1, &[ENTITY]),
-    ("size", Function::Size, 1, 1, &[LIST_OR_STRING]),
+    ("size", Function::Size, 1, 1, &[SIZED]),
     ("length", Function::Length, 1, 1, &[PATH]),
     ("head", Function::Head, 1, 1, &[LIST]),
     ("last", Function::Last, 1, 1, &[LIST]),
@@ -364,8 +368,20 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 149] = [
     ("haversin", Function::Haversin, 1, 1, &[NUMBER]),
     ("timestamp", Function::Timestamp, 0, 0, &[]),
     ("tobooleanlist", Function::ToBooleanList, 1, 1, &[LIST]),
-    ("tointegerlist", Function::ToIntegerList, 1, 1, &[LIST]),
-    ("tofloatlist", Function::ToFloatList, 1, 1, &[LIST]),
+    (
+        "tointegerlist",
+        Function::ToIntegerList,
+        1,
+        1,
+        &[LIST_OR_VECTOR],
+    ),
+    (
+        "tofloatlist",
+        Function::ToFloatList,
+        1,
+        1,
+        &[LIST_OR_VECTOR],
+    ),
     ("tostringlist", Function::ToStringList, 1, 1, &[LIST]),
     ("coll.distinct", coll(CollFunction::Distinct), 1, 1, &[LIST]),
     (
@@ -431,18 +447,25 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 149] = [
         &[STRING],
     ),
     (
+        "vector",
+        Function::Vector,
+        3,
+        3,
+        &[LIST_OR_STRING, INTEGER, STRING],
+    ),
+    (
         "vector.similarity.cosine",
         Function::CosineSimilarity,
         2,
         2,
-        &[LIST],
+        &[LIST_OR_VECTOR],
     ),
     (
         "vector.similarity.euclidean",
         Function::EuclideanSimilarity,
         2,
         2,
-        &[LIST],
+        &[LIST_OR_VECTOR],
     ),
     ("date", construct(Kind::Date), 0, 2, &[DATE_SOURCE, STRING]),
     (
@@ -936,6 +959,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             })),
             Function::Size => match first {
                 Datum::List(items) => Ok(integer(items.len())),
+                Datum::Vector(vector) => Ok(integer(vector.dimension())),
                 ref text if let Some(text) = text.text() => Ok(integer(text.chars().count())),
                 other => Err(invalid(&other)),
             },
@@ -1079,6 +1103,10 @@ impl<T: ReadTransaction> Env<'_, T> {
             Function::Spatial(spatial) => {
                 let all = std::iter::once(first).chain(second).chain(third);
                 spatial::call(spatial, all.collect())
+            }
+            Function::Vector => {
+                let all = std::iter::once(first).chain(second).chain(third);
+                vectors::construct(all.collect())
             }
             Function::Coll(coll) => {
                 let all = std::iter::once(first)

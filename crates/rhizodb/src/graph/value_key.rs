@@ -16,6 +16,7 @@ const DATETIME: u8 = 0x64;
 const DURATION: u8 = 0x65;
 const POINT: u8 = 0x70;
 const UUID: u8 = 0x80;
+const VECTOR: u8 = 0x90;
 
 const BELOW_INTEGERS: u8 = 1;
 const AMONG_INTEGERS: u8 = 2;
@@ -121,7 +122,10 @@ pub(crate) fn compared(side: Bound, bound: &PropertyValue) -> Compared {
 fn comparison_prefix(value: &PropertyValue) -> Option<(u8, Vec<u8>)> {
     match value {
         PropertyValue::Float(number) if number.is_nan() => None,
-        PropertyValue::Bytes(_) | PropertyValue::List(_) | PropertyValue::Point(_) => None,
+        PropertyValue::Bytes(_)
+        | PropertyValue::List(_)
+        | PropertyValue::Point(_)
+        | PropertyValue::Vector(_) => None,
         PropertyValue::Temporal(Temporal::Duration(_)) => None,
         PropertyValue::Temporal(Temporal::Time(time)) => {
             let mut out = vec![TIME];
@@ -198,6 +202,21 @@ fn encode(value: &PropertyValue, out: &mut Vec<u8>) -> bool {
         PropertyValue::Uuid(uuid) => {
             out.push(UUID);
             out.extend_from_slice(&uuid.to_bytes());
+        }
+        PropertyValue::Vector(vector) => {
+            let kind = vector.coordinate_type();
+            out.push(VECTOR);
+            out.push(kind.code());
+            put_i64(out, vector.dimension() as i64);
+            if kind.is_float() {
+                for coordinate in vector.to_floats() {
+                    put_fraction(out, coordinate + 0.0);
+                }
+            } else {
+                for coordinate in vector.to_integers() {
+                    put_i64(out, coordinate);
+                }
+            }
         }
     }
     true

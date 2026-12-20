@@ -80,7 +80,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - Changing what the tokenizer produces on purpose raises its version.
 - The word segmentation and normalization crates take any semver-compatible version, and one whose Unicode tables change the tokenizer's output rebuilds keyword indexes through the recorded tokenizer.
 - A vector index covers one property and has a fixed dimension and one metric: cosine, euclidean, or dot product.
-- An element is in a vector index when the property is a list of finite numbers of the index's dimension whose length is small enough that no score can overflow, and under cosine large enough that no product of lengths can underflow.
+- An element is in a vector index when the property is a vector or a list of finite numbers of the index's dimension whose length is small enough that no score can overflow, and under cosine large enough that no product of lengths can underflow.
 - Any other value leaves the element out of the vector index without an error.
 - A query vector that breaks the same rules fails the query.
 - Vectors are stored in a table of their own, so a search reads no node or relationship records.
@@ -127,6 +127,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - A list is keyed by the keys of its items and an end marker.
 - A point is keyed by its coordinate reference system and then each coordinate in order, with `-0.0` keyed as `0.0`, and `<` on a point uses no index range since it is never true.
 - A UUID is keyed by its 16 bytes, most significant first, and `<=` or `>=` on one uses the range of its own key.
+- A vector is keyed by its coordinate type, its dimension, and each coordinate in order, with `-0.0` keyed as `0.0`, and `<` on a vector uses no index range since it is never true.
 - Queries never name a property index, and a query uses one whenever its conditions allow.
 - A `MATCH` or `MERGE` pattern part uses a property index over the label of its start node or the type of its first relationship, and a `MATCH` part may start at any of its nodes, as `docs/architecture/pattern-starts.md` decides.
 - A pattern part that uses an index over a relationship type starts at the ends of the relationships the index returns.

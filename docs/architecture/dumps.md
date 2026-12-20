@@ -58,7 +58,7 @@ A backup file only opens in a build that reads its storage format, and a host th
 - Any open that is not a replica's refuses the mark, a fenced writer's included, since a writer that began a newer term reopens fenced.
 - An export and a promotion refuse a database with the mark, on a replica too, so a partial import neither becomes a dump that passes for whole nor a writer.
 - Export reads one snapshot and takes no write lock.
-- Export first reads the properties until it finds a UUID, to choose the version, so a dump without UUIDs reads every property twice.
+- Export first reads the properties until it finds a vector, to choose the version, so a dump without vectors reads every property twice.
 - A malformed or cut dump fails as an invalid dump, a newer version as an unsupported dump version, a used database as not empty, a database with an unfinished import as an incomplete import, and a failing reader or writer as an I/O error.
 - An import into a database that takes no write fails as any write there does, read-only or not the writer, before it reads the dump.
 - The version is a positive integer that counts up from one whenever the format changes.
@@ -67,7 +67,9 @@ A backup file only opens in a build that reads its storage format, and a host th
 - Version 3 adds points.
 - A UUID is `{"$uuid":"<lowercase 8-4-4-4-12 form>"}`, and import refuses another spelling.
 - Version 4 adds UUIDs.
-- A build writes the oldest version that holds the dump: version 4 when a property holds a UUID, version 3 when one holds a point, version 2 when the database holds a unique index, and version 1 otherwise, so a dump that needs nothing newer still imports into an older build.
+- A vector is `{"$vector":{"type":"<coordinate type>","coordinates":[...]}}`, and import refuses a coordinate that its type does not hold exactly.
+- Version 5 adds vectors.
+- A build writes the oldest version that holds the dump: version 5 when a property holds a vector, version 4 when one holds a UUID, version 3 when one holds a point, version 2 when the database holds a unique index, and version 1 otherwise, so a dump that needs nothing newer still imports into an older build.
 
 ## Open
 

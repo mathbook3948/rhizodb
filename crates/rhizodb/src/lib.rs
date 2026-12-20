@@ -23,6 +23,7 @@ mod test_scale;
 mod transaction;
 mod uuid;
 mod value;
+mod vector;
 
 #[cfg(all(test, windows))]
 #[global_allocator]
@@ -81,6 +82,10 @@ pub use uuid::Uuid;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub use value::read_value_for_fuzzing;
+pub use vector::CoordinateType;
+pub use vector::MAX_VECTOR_DIMENSION;
+pub use vector::Vector;
+pub use vector::VectorError;
 
 /// How many times a write of this process to a database file has waited behind a lock that
 /// another process holds on the file, as a reader of RhizoDB 0.2.0 takes on Windows, for the

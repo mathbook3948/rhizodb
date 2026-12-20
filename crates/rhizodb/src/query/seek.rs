@@ -14,6 +14,7 @@ use crate::graph::Token;
 use crate::graph::compared;
 use crate::storage::ReadTransaction;
 use crate::value::PropertyValue;
+use crate::vector::Vector;
 
 use super::datum::Datum;
 use super::eval::Env;
@@ -656,6 +657,7 @@ fn stored(value: &Datum) -> Option<PropertyValue> {
         Datum::Temporal(value) => PropertyValue::Temporal(value.clone()),
         Datum::Point(value) => PropertyValue::Point(*value),
         Datum::Uuid(value) => PropertyValue::Uuid(*value),
+        Datum::Vector(value) => PropertyValue::Vector(Vector::clone(value)),
         Datum::List(items) => PropertyValue::List(items.iter().map(stored).collect::<Option<_>>()?),
         Datum::Null | Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_) | Datum::Path(_) => {
             return None;

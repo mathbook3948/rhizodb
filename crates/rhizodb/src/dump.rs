@@ -40,12 +40,15 @@ use crate::temporal::Time;
 use crate::uuid::Uuid;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
+use crate::vector::CoordinateType;
+use crate::vector::Vector;
 
 use self::json::Json;
 
 pub(crate) mod json;
 
-pub(crate) const VERSION: i64 = 4;
+pub(crate) const VERSION: i64 = 5;
+const UUID_VERSION: i64 = 4;
 const POINT_VERSION: i64 = 3;
 const UNIQUE_VERSION: i64 = 2;
 const FIRST_VERSION: i64 = 1;
@@ -160,7 +163,8 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
 
 fn value_version(value: &PropertyValue) -> i64 {
     match value {
-        PropertyValue::Uuid(_) => VERSION,
+        PropertyValue::Vector(_) => VERSION,
+        PropertyValue::Uuid(_) => UUID_VERSION,
         PropertyValue::Point(_) => POINT_VERSION,
         PropertyValue::List(items) => items
             .iter()
@@ -320,7 +324,29 @@ pub(crate) fn write_value(out: &mut String, value: &PropertyValue) {
         PropertyValue::Uuid(uuid) => {
             let _ = write!(out, "{{\"$uuid\":\"{uuid}\"}}");
         }
+        PropertyValue::Vector(vector) => write_vector(out, vector),
     }
+}
+
+fn write_vector(out: &mut String, vector: &Vector) {
+    let kind = vector.coordinate_type();
+    let _ = write!(out, "{{\"$vector\":{{\"type\":\"{kind}\",\"coordinates\":[");
+    if kind.is_float() {
+        for (at, coordinate) in vector.to_floats().into_iter().enumerate() {
+            if at > 0 {
+                out.push(',');
+            }
+            json::write_finite_float(out, coordinate);
+        }
+    } else {
+        for (at, coordinate) in vector.to_integers().into_iter().enumerate() {
+            if at > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "{coordinate}");
+        }
+    }
+    out.push_str("]}}");
 }
 
 fn write_point(out: &mut String, point: &Point) {
@@ -494,7 +520,10 @@ pub(crate) fn read_value(json: Json, depth: usize) -> Result<PropertyValue, Stri
             }
             items
                 .into_iter()
-                .map(|item| read_value(item, depth + 1))
+                .map(|item| match read_value(item, depth + 1)? {
+                    PropertyValue::Vector(_) => Err("a list holds a vector".to_owned()),
+                    item => Ok(item),
+                })
                 .collect::<Result<_, _>>()
                 .map(PropertyValue::List)
         }
@@ -510,6 +539,9 @@ pub(crate) fn read_value(json: Json, depth: usize) -> Result<PropertyValue, Stri
 fn read_tagged(tag: &str, inner: Json) -> Result<PropertyValue, String> {
     if tag == "$point" {
         return read_point(inner).map(PropertyValue::Point);
+    }
+    if tag == "$vector" {
+        return read_vector(inner).map(PropertyValue::Vector);
     }
     if tag == "$duration" {
         return read_duration(inner)
@@ -571,6 +603,41 @@ fn read_point(inner: Json) -> Result<Point, String> {
     Point::new(crs, &coordinates)
         .filter(|point| point.coordinates() == coordinates.as_slice())
         .ok_or_else(|| "the point's coordinates are out of range".to_owned())
+}
+
+fn read_vector(inner: Json) -> Result<Vector, String> {
+    let mut fields = Fields::new(inner, "a vector")?;
+    let name = fields.string("type")?;
+    let kind = CoordinateType::ALL
+        .into_iter()
+        .find(|kind| kind.name() == name)
+        .ok_or_else(|| format!("`{name}` is not a vector coordinate type"))?;
+    let Json::Array(items) = fields.required("coordinates")? else {
+        return Err("the vector field `coordinates` is not an array".to_owned());
+    };
+    fields.finish()?;
+    let vector = if kind.is_float() {
+        let mut coordinates = Vec::with_capacity(items.len());
+        for item in items {
+            let Json::Float(value) = item else {
+                return Err("a float vector coordinate is not a float".to_owned());
+            };
+            coordinates.push(value);
+        }
+        Vector::from_floats(&coordinates, kind)
+            .ok()
+            .filter(|vector| vector.to_floats() == coordinates)
+    } else {
+        let mut coordinates = Vec::with_capacity(items.len());
+        for item in items {
+            let Json::Integer(value) = item else {
+                return Err("a vector coordinate is not an integer".to_owned());
+            };
+            coordinates.push(value);
+        }
+        Vector::from_integers(&coordinates, kind).ok()
+    };
+    vector.ok_or_else(|| "the vector's coordinates do not fit its type".to_owned())
 }
 
 fn read_duration(inner: Json) -> Result<Duration, String> {

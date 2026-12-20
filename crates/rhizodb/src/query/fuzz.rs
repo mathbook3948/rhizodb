@@ -18,6 +18,8 @@ use crate::temporal::Date;
 use crate::temporal::Duration;
 use crate::temporal::Temporal;
 use crate::uuid::Uuid;
+use crate::vector::CoordinateType;
+use crate::vector::Vector;
 
 const SETUP: &str = "UNWIND range(0, 9) AS i INSERT (:A {i: i, s: 'word ' + toString(i), v: [toFloat(i), 1.0]})-[:R {w: i}]->(:B {i: -i})";
 
@@ -98,7 +100,7 @@ impl Bytes<'_> {
 
     fn value(&mut self, depth: usize) -> Value {
         let nested = depth < 4;
-        match self.byte() % 17 {
+        match self.byte() % 18 {
             0 => Value::Null,
             1 => Value::Boolean(self.byte() % 2 == 1),
             2 => Value::Integer(i64::from(self.byte() as i8)),
@@ -151,6 +153,14 @@ impl Bytes<'_> {
                 Point::new(crs, &coordinates).map_or(Value::Null, Value::Point)
             }
             16 => Value::Uuid(Uuid::from_bits(self.u64() as i64, self.u64() as i64)),
+            17 => {
+                let kind =
+                    CoordinateType::ALL[usize::from(self.byte()) % CoordinateType::ALL.len()];
+                let coordinates: Vec<f64> = (0..1 + self.byte() % 8)
+                    .map(|_| f64::from(self.byte() as i8) / 4.0)
+                    .collect();
+                Vector::from_floats(&coordinates, kind).map_or(Value::Null, Value::Vector)
+            }
             _ => {
                 let mut value = Value::Integer(0);
                 for _ in 0..self.byte() {

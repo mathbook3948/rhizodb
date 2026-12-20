@@ -293,17 +293,26 @@ pub(crate) fn number_text(value: &Datum) -> String {
 }
 
 pub(crate) fn float_text(value: f64) -> String {
+    java_text(value, format!("{value}"), format!("{value:e}"))
+}
+
+/// Formats a single-precision number the way Java's `Float.toString` does, with the shortest
+/// digits that read back as the same single-precision number.
+pub(crate) fn float32_text(value: f32) -> String {
+    java_text(f64::from(value), format!("{value}"), format!("{value:e}"))
+}
+
+fn java_text(value: f64, plain: String, scientific: String) -> String {
     if value.is_nan() {
         "NaN".to_owned()
     } else if value.is_infinite() {
         if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned()
     } else if value == 0.0 || (1e-3..1e7).contains(&value.abs()) {
-        with_fraction(format!("{value}"))
+        with_fraction(plain)
     } else {
-        let text = format!("{value:e}");
-        match text.split_once('e') {
+        match scientific.split_once('e') {
             Some((mantissa, exponent)) => format!("{}E{exponent}", with_fraction(mantissa.into())),
-            None => text,
+            None => scientific,
         }
     }
 }

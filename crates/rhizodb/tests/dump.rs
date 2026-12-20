@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use rhizodb::CoordinateType;
 use rhizodb::Crs;
 use rhizodb::Database;
 use rhizodb::Date;
@@ -24,12 +25,14 @@ use rhizodb::Point;
 use rhizodb::Temporal;
 use rhizodb::Time;
 use rhizodb::Value;
+use rhizodb::Vector;
 use support::*;
 
 const FIXTURE: &str = include_str!("fixtures/dump-v2.jsonl");
 const VERSION_ONE: &str = include_str!("fixtures/dump-v1.jsonl");
 const WITH_POINTS: &str = include_str!("fixtures/dump-v3.jsonl");
 const WITH_UUIDS: &str = include_str!("fixtures/dump-v4.jsonl");
+const WITH_VECTORS: &str = include_str!("fixtures/dump-v5.jsonl");
 
 fn imported(text: &str) -> Database {
     let db = db();
@@ -399,7 +402,7 @@ fn a_malformed_dump_fails_as_invalid() {
 
 #[test]
 fn a_newer_version_fails_with_its_own_kind() {
-    let newer = WITH_UUIDS.replacen("\"version\":4", "\"version\":5", 1);
+    let newer = WITH_VECTORS.replacen("\"version\":5", "\"version\":6", 1);
     assert_eq!(import_error(&newer), ErrorKind::UnsupportedDumpVersion);
 }
 
@@ -1281,4 +1284,21 @@ fn version_four_adds_uuids_and_only_a_dump_with_one_takes_it() {
     assert_eq!(exported(&db), WITH_UUIDS);
     run(&db, "MATCH (n:Place) REMOVE n.id");
     assert_eq!(exported(&db), WITH_POINTS);
+}
+
+#[test]
+fn version_five_adds_vectors_and_only_a_dump_with_one_takes_it() {
+    let db = imported(WITH_VECTORS);
+    assert_eq!(
+        run(&db, "MATCH (n:Doc) RETURN n.embedding, n.grades"),
+        [[
+            Value::Vector(Vector::from_floats(&[0.5, -1.0, 2.0], CoordinateType::Float32).unwrap()),
+            Value::Vector(
+                Vector::from_integers(&[-128, 0, 127], CoordinateType::Integer8).unwrap()
+            ),
+        ]]
+    );
+    assert_eq!(exported(&db), WITH_VECTORS);
+    run(&db, "MATCH (n:Doc) REMOVE n.embedding, n.grades");
+    assert_eq!(exported(&db), WITH_UUIDS);
 }

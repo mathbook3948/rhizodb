@@ -54,6 +54,7 @@ fn scalar_equal(a: &Datum, b: &Datum) -> bool {
         (Datum::Temporal(a), Datum::Temporal(b)) => a.order(b) == Ordering::Equal,
         (Datum::Point(a), Datum::Point(b)) => a.order(b) == Ordering::Equal,
         (Datum::Uuid(a), Datum::Uuid(b)) => a == b,
+        (Datum::Vector(a), Datum::Vector(b)) => a.order(b) == Ordering::Equal,
         _ => false,
     }
 }
@@ -159,7 +160,7 @@ fn integer_float(integer: i64, float: f64) -> Option<Ordering> {
     }
 }
 
-/// The global sort order used by `ORDER BY`: maps, nodes, relationships, lists, paths, points,
+/// The global sort order used by `ORDER BY`: maps, nodes, relationships, lists, paths, vectors, points,
 /// temporal values, strings, byte strings, booleans, UUIDs, numbers, then null. NaN sorts above every other number.
 ///
 /// Two values are equivalent for `DISTINCT` and grouping exactly when this returns `Equal`.
@@ -206,6 +207,7 @@ pub(crate) fn order(a: &Datum, b: &Datum) -> Ordering {
             .nodes
             .cmp(&b.nodes)
             .then_with(|| a.relationships.cmp(&b.relationships)),
+        (Datum::Vector(a), Datum::Vector(b)) => a.order(b),
         (Datum::Point(a), Datum::Point(b)) => a.order(b),
         (Datum::Temporal(a), Datum::Temporal(b)) => a.order(b),
         (Datum::String(a), Datum::String(b)) => a.cmp(b),
@@ -252,14 +254,15 @@ fn rank(value: &Datum) -> u8 {
         Datum::Relationship(_) => 2,
         Datum::List(_) => 3,
         Datum::Path(_) => 4,
-        Datum::Point(_) => 5,
-        Datum::Temporal(_) => 6,
-        Datum::String(_) | Datum::LongString(_) => 7,
-        Datum::Bytes(_) => 8,
-        Datum::Boolean(_) => 9,
-        Datum::Uuid(_) => 10,
-        Datum::Integer(_) | Datum::Float(_) => 11,
-        Datum::Null => 12,
+        Datum::Vector(_) => 5,
+        Datum::Point(_) => 6,
+        Datum::Temporal(_) => 7,
+        Datum::String(_) | Datum::LongString(_) => 8,
+        Datum::Bytes(_) => 9,
+        Datum::Boolean(_) => 10,
+        Datum::Uuid(_) => 11,
+        Datum::Integer(_) | Datum::Float(_) => 12,
+        Datum::Null => 13,
     }
 }
 

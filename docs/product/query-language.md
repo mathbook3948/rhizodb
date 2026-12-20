@@ -363,7 +363,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - Durations do not compare.
 - Two times or two datetimes are equal when they have the same instant and the same offset or zone.
 - Two durations are equal when their months, days, seconds, and nanoseconds are.
-- `ORDER BY` places points after paths and temporal values after points and before strings.
+- `ORDER BY` places vectors after paths, points after vectors, and temporal values after points and before strings.
 - `ORDER BY` sorts temporal types in the order datetime, local datetime, date, time, local time, duration.
 - Within a temporal type, `ORDER BY` sorts by instant or by value, and then by offset and zone.
 - A temporal argument that does not parse, a map key a temporal function does not know or cannot combine, and a component outside its range fail with their own error kind.
@@ -398,6 +398,13 @@ GQL is the reference language, but the only public conformance suite is the open
 - `ORDER BY` sorts UUIDs by their bits as an unsigned number and places them after booleans and before numbers.
 - A UUID and lists of UUIDs can be stored as properties, and property indexes serve `=`, `<=`, and `>=` on them.
 - `toString` and `CAST(uuid AS STRING)` give the lowercase `8-4-4-4-12` text, and the type name `UUID` follows `POINT` in `valueType`.
+- Vectors follow Cypher 25's `VECTOR` type: 1 to 4096 finite coordinates of one coordinate type, `INTEGER8`, `INTEGER16`, `INTEGER32`, `INTEGER`, `FLOAT32`, or `FLOAT`.
+- `vector(value, dimension, coordinateType)` builds a vector from a list of numbers or from text such as `'[1.5, 2e3]'`, and names the coordinate type with a bare name or alias such as `INT8`, `FLOAT64`, or `SIGNED INTEGER`.
+- `vector()` gives null for a null value or dimension, cuts floats toward zero for an integer type, and fails with `ErrorKind::InvalidArgumentValue` on a null, NaN, infinite, or overflowing coordinate, or on a dimension outside 1 to 4096 or unlike the number of coordinates.
+- Vectors are equal when their coordinate types, dimensions, and coordinates are, `<` and `>` give null for them, and `ORDER BY` sorts them by coordinate type in the order above, then by dimension, then by coordinates.
+- A vector can be stored as a property and a list that holds one cannot, as in Neo4j, property indexes serve `=` on vectors, and a vector index reads a vector property as it reads a list of numbers.
+- `size`, `toIntegerList`, `toFloatList`, and `vector.similarity.*` take vectors, `IS :: VECTOR` tests for one while `VECTOR<type>` and `VECTOR(dimension)` fail as unsupported, and `valueType` names one as `VECTOR<INTEGER8 NOT NULL>(3) NOT NULL`.
+- A vector displays as the `vector()` call that builds it, such as `vector([1, 2, 3], 3, INTEGER8 NOT NULL)`, and `vector()` reads its coordinate type with the `NOT NULL`.
 - `IS TYPED type` and Cypher's `IS :: type` test whether a value belongs to a type, and never give null.
 - A type is a name from GQL or Cypher, such as `INTEGER`, `INT`, `STRING`, `ZONED DATETIME`, or `TIMESTAMP WITH TIME ZONE`, `LIST<type>` or `type LIST`, `ANY`, `NOTHING`, or `NULL`, optionally followed by `NOT NULL`.
 - A type may be a union joined by `|` or written `ANY<...>`, and a union at the top of a comprehension filter needs parentheses, as a label disjunction does.
