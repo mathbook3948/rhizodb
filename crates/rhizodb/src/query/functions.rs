@@ -173,6 +173,14 @@ const DATETIME_SOURCE: Accepted = &[
     Shape::DateTime,
 ];
 const DURATION_SOURCE: Accepted = &[Shape::String, Shape::Map];
+const TEMPORAL: Accepted = &[
+    Shape::Date,
+    Shape::LocalTime,
+    Shape::Time,
+    Shape::LocalDateTime,
+    Shape::DateTime,
+    Shape::Duration,
+];
 const DATED: Accepted = &[Shape::Date, Shape::LocalDateTime, Shape::DateTime];
 const TIMED: Accepted = &[
     Shape::LocalTime,
@@ -205,7 +213,7 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 142] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 143] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -569,6 +577,13 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 142] = [
     ),
     ("duration.between", between(Span::Whole), 2, 2, &[INSTANT]),
     ("duration_between", between(Span::Whole), 2, 2, &[INSTANT]),
+    (
+        "format",
+        Function::Temporal(TemporalFunction::Format),
+        1,
+        2,
+        &[TEMPORAL, STRING],
+    ),
     (
         "zoned_datetime",
         construct(Kind::DateTime),

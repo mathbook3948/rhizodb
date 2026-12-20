@@ -11,9 +11,12 @@ use crate::temporal::build::Component;
 use crate::temporal::build::Input;
 use crate::temporal::build::Kind;
 use crate::temporal::build::TemporalError;
+use crate::temporal::format;
 
 use super::datum::Datum;
 use super::eval::Env;
+use super::functions::Function;
+use super::functions::invalid_value;
 
 /// Which clock a function that reads the current time reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +36,7 @@ pub(crate) enum TemporalFunction {
     FromEpochMillis,
     Duration,
     Between(Span),
+    Format,
 }
 
 /// The error for a temporal value that cannot be built or read.
@@ -92,6 +96,11 @@ impl<T: ReadTransaction> Env<'_, T> {
         {
             return self.clock(function, kind, None);
         }
+        if function == TemporalFunction::Format {
+            let mut args = args.into_iter();
+            let value = args.next().unwrap_or(Datum::Null);
+            return self.formatted(&value, &args.next().unwrap_or(Datum::Null));
+        }
         if args.iter().any(Datum::is_null) && !matches!(function, TemporalFunction::Truncate(_)) {
             return Ok(Datum::Null);
         }
@@ -143,8 +152,28 @@ impl<T: ReadTransaction> Env<'_, T> {
                 let duration = arithmetic::between(from, to, span).ok_or_else(out_of_range)?;
                 Ok(Temporal::Duration(duration))
             }
+            TemporalFunction::Format => return Ok(Datum::Null),
         };
         value.map(temporal).map_err(temporal_error)
+    }
+
+    fn formatted(&self, value: &Datum, pattern: &Datum) -> Result<Datum, Error> {
+        let called = Function::Temporal(TemporalFunction::Format);
+        let value = match value {
+            Datum::Null => return Ok(Datum::Null),
+            Datum::Temporal(value) => value,
+            other => return Err(invalid_value(called, other)),
+        };
+        if pattern.is_null() {
+            return Ok(Datum::string(value.to_string()));
+        }
+        let Some(pattern) = pattern.text() else {
+            return Err(invalid_value(called, pattern));
+        };
+        let text = format::format(value, pattern)
+            .map_err(|error| Error::new(ErrorKind::InvalidArgumentValue, error.to_string()))?;
+        self.limits.check_bytes(text.len())?;
+        Ok(Datum::string(text))
     }
 
     fn clock(
