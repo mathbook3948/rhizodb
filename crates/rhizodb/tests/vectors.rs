@@ -1,0 +1,393 @@
+mod support;
+
+use rhizodb::CoordinateType;
+use rhizodb::Database;
+use rhizodb::ErrorKind;
+use rhizodb::Parameters;
+use rhizodb::Value;
+use rhizodb::Vector;
+use support::*;
+
+fn shown(db: &Database, query: &str) -> Vec<String> {
+    run(db, query)[0].iter().map(Value::to_string).collect()
+}
+
+#[test]
+fn vector_builds_from_a_list_or_its_text() {
+    let db = db();
+    assert_eq!(
+        shown(
+            &db,
+            "RETURN vector([1, 2, 3], 3, INTEGER), vector('[1.05000e+00, 0.123, 5]', 3, FLOAT), \
+             vector([987374677], 1, FLOAT32), vector([1.2], 1, INT), \
+             vector([1, 2, 3, 4, 5], 5, INTEGER8), vector([-1.9, 2.9], 2, SIGNED INTEGER), \
+             vector('[ 1 , -2 ]', 2, int16), vector([1.5, 2], 2, FLOAT64)"
+        ),
+        [
+            "vector([1, 2, 3], 3, INTEGER NOT NULL)",
+            "vector([1.05, 0.123, 5.0], 3, FLOAT NOT NULL)",
+            "vector([9.8737466E8], 1, FLOAT32 NOT NULL)",
+            "vector([1], 1, INTEGER NOT NULL)",
+            "vector([1, 2, 3, 4, 5], 5, INTEGER8 NOT NULL)",
+            "vector([-1, 2], 2, INTEGER NOT NULL)",
+            "vector([1, -2], 2, INTEGER16 NOT NULL)",
+            "vector([1.5, 2.0], 2, FLOAT NOT NULL)",
+        ]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "RETURN vector(null, 3, FLOAT32), vector([1, 2, 3], null, INTEGER8)"
+        )[0],
+        [Value::Null, Value::Null]
+    );
+    for kind in CoordinateType::ALL {
+        let vector = Vector::from_floats(&[0.1, -2.0, 1e9], kind)
+            .or_else(|_| Vector::from_floats(&[0.1, -2.0, 100.0], kind))
+            .unwrap();
+        let value = Value::Vector(vector);
+        assert_eq!(single(&db, &format!("RETURN {value}")), value, "{value}");
+    }
+    let hard = Vector::from_floats(
+        &[f64::from("-7.038531e-26".parse::<f32>().unwrap())],
+        CoordinateType::Float32,
+    )
+    .unwrap();
+    let value = Value::Vector(hard);
+    assert_eq!(single(&db, &format!("RETURN {value}")), value, "{value}");
+    assert_eq!(
+        single(&db, "RETURN vector([1, 2], 2, INTEGER32)"),
+        Value::Vector(Vector::from_integers(&[1, 2], CoordinateType::Integer32).unwrap())
+    );
+}
+
+#[test]
+fn vector_rejects_bad_coordinates_and_dimensions() {
+    let db = db();
+    for query in [
+        "RETURN vector([1, 2], 3, INTEGER)",
+        "RETURN vector([1, 2, 3], 2, INTEGER)",
+        "RETURN vector([], 0, INTEGER)",
+        "RETURN vector([1], -1, INTEGER)",
+        "RETURN vector(range(1, 4097), 4097, INTEGER)",
+        "RETURN vector([1, null], 2, INTEGER)",
+        "RETURN vector([1, 'a'], 2, INTEGER)",
+        "RETURN vector([1, [2]], 2, INTEGER)",
+        "RETURN vector([0.0 / 0.0], 1, FLOAT)",
+        "RETURN vector([1.0 / 0.0], 1, FLOAT32)",
+        "RETURN vector([0.0 / 0.0], 1, INTEGER)",
+        "RETURN vector([128], 1, INTEGER8)",
+        "RETURN vector([-32769], 1, INTEGER16)",
+        "RETURN vector([2147483648.5], 1, INTEGER32)",
+        "RETURN vector([1e300], 1, FLOAT32)",
+        "RETURN vector('1, 2', 2, INTEGER)",
+        "RETURN vector('[1, NaN]', 2, FLOAT)",
+        "RETURN vector('[1, Infinity]', 2, FLOAT)",
+        "RETURN vector('[1, inf]', 2, FLOAT)",
+        "RETURN vector('[1, 2, 3]', 2, FLOAT)",
+        "RETURN vector('[1,, 2]', 3, FLOAT)",
+        "RETURN vector('[]', 1, FLOAT)",
+        "RETURN vector('[1,]', 1, INT8)",
+        "RETURN vector('[1e]', 1, FLOAT)",
+        "RETURN vector('[--1]', 1, FLOAT)",
+        "RETURN vector('[1-2]', 1, FLOAT)",
+        "RETURN vector('[.]', 1, FLOAT)",
+        "RETURN vector('[0x10]', 1, INTEGER)",
+        "RETURN vector('[-9223372036854775809]', 1, INTEGER)",
+        "RETURN vector('[9223372036854775808]', 1, INTEGER)",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidArgumentValue,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        error_kind(&db, "RETURN vector(1, 1, INTEGER)"),
+        ErrorKind::InvalidArgumentType
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN vector([1], 1)"),
+        ErrorKind::InvalidNumberOfArguments
+    );
+    assert_eq!(
+        shown(
+            &db,
+            "RETURN vector('[+.5, 5., -9223372036854775808, 1e2]', 4, FLOAT), \
+             vector('[-9223372036854775808, 1e2, 2.9]', 3, INTEGER)"
+        ),
+        [
+            "vector([0.5, 5.0, -9.223372036854776E18, 100.0], 4, FLOAT NOT NULL)",
+            "vector([-9223372036854775808, 100, 2], 3, INTEGER NOT NULL)",
+        ]
+    );
+    for query in [
+        "RETURN 1 IS :: VECTOR<INT>(1)",
+        "RETURN 1 IS :: VECTOR(3)",
+        "RETURN vector([1], 1, INTEGER64X)",
+        "RETURN vector([1], 1, 'INTEGER')",
+        "RETURN vector([1], 1, UNSIGNED INTEGER)",
+    ] {
+        assert!(
+            matches!(error_kind(&db, query), ErrorKind::Syntax(_)),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn vectors_compare_sort_convert_and_measure() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "WITH vector([1, 2], 2, INTEGER8) AS v RETURN v = vector([1, 2], 2, INTEGER8), \
+             v = vector([1, 2], 2, INTEGER16), v = [1, 2], v <> vector([2, 1], 2, INTEGER8), \
+             v < vector([2, 1], 2, INTEGER8), vector([-0.0], 1, FLOAT) = vector([0.0], 1, FLOAT), \
+             v IS :: VECTOR, [1, 2] IS :: VECTOR, size(v), toIntegerList(v), \
+             toFloatList(vector([1.5, -2], 2, FLOAT32)), toIntegerList(vector([1.5], 1, FLOAT)), \
+             vector.similarity.euclidean(v, [1, 2]), \
+             round(vector.similarity.cosine(v, vector([2, 4], 2, FLOAT)), 6), valueType(v), \
+             valueType([v, null])"
+        )[0],
+        [
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            Value::Null,
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            int(2),
+            list([int(1), int(2)]),
+            list([float(1.5), float(-2.0)]),
+            list([int(1)]),
+            float(1.0),
+            float(1.0),
+            string("VECTOR<INTEGER8 NOT NULL>(2) NOT NULL"),
+            string("LIST<VECTOR<INTEGER8 NOT NULL>(2)> NOT NULL"),
+        ]
+    );
+    run(&db, "CREATE ()-[:R]->()");
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (n)-[r]->() RETURN valueType([vector([1], 1, INT8), r, n, point({x: 1, y: 2})])"
+        ),
+        string(
+            "LIST<POINT NOT NULL | NODE NOT NULL | RELATIONSHIP NOT NULL | VECTOR<INTEGER8 NOT NULL>(1) NOT NULL> NOT NULL"
+        ),
+        "Neo4j orders a union's types with VECTOR after RELATIONSHIP"
+    );
+    let sorted: Vec<String> = run(
+        &db,
+        "UNWIND [point({x: 1, y: 2}), vector([3], 1, FLOAT), [1], vector([2, 1], 2, INTEGER8), \
+         vector([9], 1, INTEGER8), vector([1, 2], 2, INTEGER8)] AS v RETURN v ORDER BY v",
+    )
+    .into_iter()
+    .map(|row| row[0].to_string())
+    .collect();
+    assert_eq!(
+        sorted,
+        [
+            "[1]",
+            "vector([9], 1, INTEGER8 NOT NULL)",
+            "vector([1, 2], 2, INTEGER8 NOT NULL)",
+            "vector([2, 1], 2, INTEGER8 NOT NULL)",
+            "vector([3.0], 1, FLOAT NOT NULL)",
+            "point({x: 1.0, y: 2.0, crs: 'cartesian'})",
+        ]
+    );
+    assert_eq!(
+        single(
+            &db,
+            "UNWIND [vector([1], 1, INT8), vector([1], 1, INT8), vector([1], 1, INT16)] AS v \
+             RETURN count(DISTINCT v)"
+        ),
+        int(2)
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN toIntegerList('x')"),
+        ErrorKind::InvalidArgumentType
+    );
+}
+
+#[test]
+fn vectors_are_stored_indexed_and_passed_as_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vectors.rhizo");
+    {
+        let db = options().open(&path).unwrap();
+        run(&db, "CREATE INDEX by_v FOR (n:Item) ON (n.v)");
+        run(
+            &db,
+            "CREATE VECTOR INDEX near FOR (n:Item) ON (n.e) \
+             OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'euclidean'}}",
+        );
+        run(
+            &db,
+            "UNWIND range(1, 20) AS i CREATE (:Item {n: i, v: vector([i, -i], 2, INTEGER16), \
+             e: vector([i, 0], 2, FLOAT32)})",
+        );
+    }
+    let db = options().open(&path).unwrap();
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:Item {v: vector([7, -7], 2, INTEGER16)}) RETURN n.n"
+        ),
+        [[int(7)]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:Item {v: vector([7, -7], 2, INTEGER32)}) RETURN n.n"
+        ),
+        Vec::<Vec<Value>>::new()
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:Item) WHERE n.v < vector([3, -3], 2, INTEGER16) RETURN n.n"
+        ),
+        Vec::<Vec<Value>>::new()
+    );
+    assert_eq!(
+        run(
+            &db,
+            "CALL db.index.vector.queryNodes('near', [4.2, 0], 2) YIELD node RETURN node.n"
+        ),
+        [[int(4)], [int(5)]]
+    );
+    let embedding = Vector::from_floats(&[3.0, -3.0], CoordinateType::Float64).unwrap();
+    let result = db
+        .execute(
+            "MATCH (n:Item) WHERE toFloatList(n.v) = toFloatList($v) RETURN n.n, $v",
+            &Parameters::from([("v".to_owned(), Value::from(embedding.clone()))]),
+        )
+        .unwrap();
+    assert_eq!(result.rows(), [[int(3), Value::Vector(embedding)]]);
+    run(
+        &db,
+        "CREATE CONSTRAINT one_z FOR (n:Zero) REQUIRE n.z IS UNIQUE",
+    );
+    run(&db, "CREATE (:Zero {z: vector([-0.0], 1, FLOAT)})");
+    assert_eq!(
+        error_kind(&db, "CREATE (:Zero {z: vector([0.0], 1, FLOAT)})"),
+        ErrorKind::UniqueViolation
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:Zero {z: vector([0.0], 1, FLOAT)}) RETURN count(n)"
+        ),
+        [[int(1)]]
+    );
+    for query in [
+        "CREATE (:Item {vs: [vector([1], 1, INT8)]})",
+        "CREATE (:Item {vs: [[vector([1], 1, INT8)]]})",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidPropertyType,
+            "{query}"
+        );
+    }
+    let listed = Value::List(vec![Value::Vector(
+        Vector::from_integers(&[1], CoordinateType::Integer8).unwrap(),
+    )]);
+    assert_eq!(
+        db.execute(
+            "CREATE (:Item {vs: $vs})",
+            &Parameters::from([("vs".to_owned(), listed)]),
+        )
+        .unwrap_err()
+        .kind(),
+        ErrorKind::InvalidPropertyType
+    );
+    let Value::Vector(stored) = single(&db, "MATCH (n:Item {n: 2}) RETURN n.e") else {
+        panic!("not a vector")
+    };
+    assert_eq!(stored.coordinate_type(), CoordinateType::Float32);
+    assert_eq!(stored.to_floats(), [2.0, 0.0]);
+}
+
+#[test]
+fn vectors_survive_a_dump_in_version_five() {
+    let db = db();
+    run(
+        &db,
+        "CREATE ({a: vector([1, -2], 2, INTEGER8), b: vector([0.1, 2], 2, FLOAT32), \
+         c: vector([0.1], 1, FLOAT), d: vector([9007199254740993], 1, INTEGER), \
+         id: uuid(1, 2)})",
+    );
+    let mut dump = Vec::new();
+    db.export(&mut dump).unwrap();
+    let text = String::from_utf8(dump.clone()).unwrap();
+    assert!(text.starts_with(r#"{"type":"header","format":"rhizodb-dump","version":5,"#));
+    assert!(
+        text.contains(r#""a":{"$vector":{"type":"INTEGER8","coordinates":[1,-2]}}"#),
+        "{text}"
+    );
+    assert!(
+        text.contains(r#""d":{"$vector":{"type":"INTEGER","coordinates":[9007199254740993]}}"#),
+        "{text}"
+    );
+    let copy = Database::in_memory().unwrap();
+    copy.import(&dump[..]).unwrap();
+    let mut again = Vec::new();
+    copy.export(&mut again).unwrap();
+    assert_eq!(again, dump);
+    for (from, to) in [
+        (r#""coordinates":[1,-2]"#, r#""coordinates":[1,-200]"#),
+        (r#""coordinates":[1,-2]"#, r#""coordinates":[1,-2.5]"#),
+        (r#""coordinates":[1,-2]"#, r#""coordinates":[]"#),
+        (r#""type":"INTEGER8""#, r#""type":"INT8""#),
+        (r#""coordinates":[0.1]"#, r#""coordinates":["0.1"]"#),
+        (r#""coordinates":[0.1]"#, r#""coordinates":[0.1],"x":1"#),
+        (
+            r#""coordinates":[0.1]"#,
+            r#""coordinates":[9007199254740993]"#,
+        ),
+        (r#""coordinates":[0.1]"#, r#""coordinates":[1]"#),
+        (
+            r#""a":{"$vector""#,
+            r#""0":[{"$vector":{"type":"INTEGER8","coordinates":[1]}}],"a":{"$vector""#,
+        ),
+    ] {
+        assert!(text.contains(from), "{from}");
+        let changed = text.replacen(from, to, 1);
+        let error = Database::in_memory()
+            .unwrap()
+            .import(changed.as_bytes())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidDump, "{to}");
+    }
+    let float32 = text
+        .split(r#""b":"#)
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .unwrap()
+        .to_owned();
+    let widened = text.replace(
+        &float32,
+        r#"{"$vector":{"type":"FLOAT32","coordinates":[0.1,2.0]"#,
+    );
+    assert_ne!(widened, text);
+    assert_eq!(
+        Database::in_memory()
+            .unwrap()
+            .import(widened.as_bytes())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidDump
+    );
+    run(&db, "MATCH (n) REMOVE n.a, n.b, n.c, n.d");
+    let mut uuids_only = Vec::new();
+    db.export(&mut uuids_only).unwrap();
+    assert!(
+        uuids_only.starts_with(br#"{"type":"header","format":"rhizodb-dump","version":5,"#),
+        "the database once stored a vector"
+    );
+}

@@ -108,7 +108,7 @@ columns `depth`, `operator`, and `details`, and runs nothing. A `Match` whose de
 property index, so `EXPLAIN` shows whether an index a host created serves the query.
 
 Stored property values are booleans, integers, floats, strings, byte strings, the temporal
-values of [`Temporal`], [`Point`]s, [`Uuid`]s, and lists of those. Setting a property to null removes it, and maps,
+values of [`Temporal`], [`Point`]s, [`Uuid`]s, lists of those, and [`Vector`]s. Setting a property to null removes it, and maps,
 nodes, relationships, and paths cannot be stored.
 
 # Transactions and threads
@@ -401,6 +401,7 @@ sign. Every other value is an object with one tagged field.
 | Duration | `{"$duration":{"months":1,"days":2,"seconds":3,"nanoseconds":4}}` |
 | Point | `{"$point":{"srid":4979,"x":1.5,"y":2.0,"z":3.0}}`, `z` only for a 3D point |
 | UUID | `{"$uuid":"550e8400-e29b-41d4-a716-446655440000"}` |
+| Vector | `{"$vector":{"type":"FLOAT32","coordinates":[0.5,-1.0]}}`, integers for an integer type |
 
 An import needs a database that holds no index and has never held a node or relationship, and
 fails with [`ErrorKind::DatabaseNotEmpty`] otherwise. It commits a batch of lines at a time, so

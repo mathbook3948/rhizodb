@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
+use rhizodb::CoordinateType;
 use rhizodb::Crs;
 use rhizodb::Database;
 use rhizodb::Date;
@@ -24,12 +25,14 @@ use rhizodb::Point;
 use rhizodb::Temporal;
 use rhizodb::Time;
 use rhizodb::Value;
+use rhizodb::Vector;
 use support::*;
 
 const FIXTURE: &str = include_str!("fixtures/dump-v2.jsonl");
 const VERSION_ONE: &str = include_str!("fixtures/dump-v1.jsonl");
 const WITH_POINTS: &str = include_str!("fixtures/dump-v3.jsonl");
 const WITH_UUIDS: &str = include_str!("fixtures/dump-v4.jsonl");
+const WITH_VECTORS: &str = include_str!("fixtures/dump-v5.jsonl");
 
 fn imported(text: &str) -> Database {
     let db = db();
@@ -399,7 +402,7 @@ fn a_malformed_dump_fails_as_invalid() {
 
 #[test]
 fn a_newer_version_fails_with_its_own_kind() {
-    let newer = WITH_UUIDS.replacen("\"version\":4", "\"version\":5", 1);
+    let newer = WITH_VECTORS.replacen("\"version\":5", "\"version\":6", 1);
     assert_eq!(import_error(&newer), ErrorKind::UnsupportedDumpVersion);
 }
 
@@ -1284,6 +1287,7 @@ fn every_write_that_stores_a_newer_value_raises_the_dump_version() {
     for (value, expected) in [
         ("point({x: 1, y: 2})", "3"),
         ("uuid('550e8400-e29b-41d4-a716-446655440000')", "4"),
+        ("vector([1, 2], 2, INT8)", "5"),
     ] {
         for query in [
             "CREATE ({at: VALUE})",
@@ -1295,6 +1299,9 @@ fn every_write_that_stores_a_newer_value_raises_the_dump_version() {
             "CREATE ()-[r:R]->() SET r += {at: [VALUE]}",
             "MERGE (n {at: VALUE})",
         ] {
+            if value.starts_with("vector(") && query.contains("VALUE]") {
+                continue;
+            }
             let query = query.replace("VALUE", value);
             let db = db();
             run(&db, "CREATE ({at: 1})-[:R {at: [2]}]->()");
@@ -1324,5 +1331,25 @@ fn version_four_adds_uuids_and_a_database_that_stored_one_keeps_it() {
     assert_eq!(
         exported(&db),
         WITH_POINTS.replacen("\"version\":3", "\"version\":4", 1)
+    );
+}
+
+#[test]
+fn version_five_adds_vectors_and_a_database_that_stored_one_keeps_it() {
+    let db = imported(WITH_VECTORS);
+    assert_eq!(
+        run(&db, "MATCH (n:Doc) RETURN n.embedding, n.grades"),
+        [[
+            Value::Vector(Vector::from_floats(&[0.5, -1.0, 2.0], CoordinateType::Float32).unwrap()),
+            Value::Vector(
+                Vector::from_integers(&[-128, 0, 127], CoordinateType::Integer8).unwrap()
+            ),
+        ]]
+    );
+    assert_eq!(exported(&db), WITH_VECTORS);
+    run(&db, "MATCH (n:Doc) REMOVE n.embedding, n.grades");
+    assert_eq!(
+        exported(&db),
+        WITH_UUIDS.replacen("\"version\":4", "\"version\":5", 1)
     );
 }

@@ -80,7 +80,11 @@ fn every_listed_function_binds_with_each_number_of_arguments_it_lists() {
             continue;
         }
         for count in counts(&arguments) {
-            let nulls = vec!["null"; count].join(", ");
+            let mut nulls = vec!["null"; count];
+            if name == "vector" {
+                nulls[2] = "INTEGER";
+            }
+            let nulls = nulls.join(", ");
             let query = format!("EXPLAIN RETURN {name}({nulls})");
             assert!(
                 db.execute(&query, &Parameters::new()).is_ok(),

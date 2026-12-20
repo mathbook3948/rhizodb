@@ -16,6 +16,7 @@ use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
 use crate::temporal::Time;
 use crate::uuid::Uuid;
+use crate::vector::Vector;
 
 /// Named query parameters, referred to as `$name` in the query text.
 ///
@@ -108,7 +109,7 @@ impl<K: Into<String>, V: Into<Value>, const N: usize> From<[(K, V); N]> for Para
 /// # Display
 ///
 /// A value displays as GQL text, so an output line reads like the query that could have produced
-/// it. For `Null`, `Boolean`, `Integer`, a finite `Float`, `String`, `Temporal`, `Point`, `Uuid`, and
+/// it. For `Null`, `Boolean`, `Integer`, a finite `Float`, `String`, `Temporal`, `Point`, `Uuid`, `Vector`, and
 /// lists and maps of them, the text is an expression that evaluates back to an equal value, and that holds
 /// in every later release. A datetime in a named zone reads back through the zone rules of the
 /// build that reads it, so a changed rule can move it to another instant. `Bytes`, a non-finite
@@ -128,6 +129,7 @@ impl<K: Into<String>, V: Into<Value>, const N: usize> From<[(K, V); N]> for Para
 /// | `Temporal` | a constructor call such as `date('2024-02-29')` or `duration('PT1H')` |
 /// | `Point` | a `point()` call such as `point({x: 1.0, y: 2.0, crs: 'cartesian'})` |
 /// | `Uuid` | a `uuid()` call such as `uuid('550e8400-e29b-41d4-a716-446655440000')` |
+/// | `Vector` | a `vector()` call such as `vector([1, 2, 3], 3, INTEGER8 NOT NULL)` |
 ///
 /// A float always has a fraction or an exponent, so it never reads as an integer, and a string is
 /// always quoted, so it never reads as a temporal.
@@ -151,7 +153,7 @@ impl<K: Into<String>, V: Into<Value>, const N: usize> From<[(K, V); N]> for Para
 /// The `as_` methods read a value of one variant and give `None` for every other, so an integer
 /// never reads as a float or the other way around. Values convert from Rust types with `From`:
 /// `Option` gives `Null` for `None`, a `Vec` or slice gives a `List`, a map gives a `Map`, the
-/// temporal types give a `Temporal`, a [`Point`] gives a `Point`, a [`Uuid`] gives a `Uuid`, and a [`NodeId`] or [`RelationshipId`] gives the `Integer`
+/// temporal types give a `Temporal`, a [`Point`] gives a `Point`, a [`Uuid`] gives a `Uuid`, a [`Vector`] gives a `Vector`, and a [`NodeId`] or [`RelationshipId`] gives the `Integer`
 /// that `id()` returns for it.
 ///
 /// ```
@@ -238,6 +240,8 @@ pub enum Value {
     Point(Point),
     /// A UUID.
     Uuid(Uuid),
+    /// A vector of numbers of one coordinate type.
+    Vector(Vector),
 }
 
 impl From<bool> for Value {
@@ -319,6 +323,12 @@ impl<K: Into<String>, V: Into<Value>, S> From<HashMap<K, V, S>> for Value {
 impl From<Uuid> for Value {
     fn from(value: Uuid) -> Self {
         Self::Uuid(value)
+    }
+}
+
+impl From<Vector> for Value {
+    fn from(value: Vector) -> Self {
+        Self::Vector(value)
     }
 }
 
@@ -465,6 +475,14 @@ impl Value {
     pub fn as_point(&self) -> Option<&Point> {
         match self {
             Self::Point(point) => Some(point),
+            _ => None,
+        }
+    }
+
+    /// The vector, when the value is a `Vector`.
+    pub fn as_vector(&self) -> Option<&Vector> {
+        match self {
+            Self::Vector(vector) => Some(vector),
             _ => None,
         }
     }
@@ -681,6 +699,7 @@ impl fmt::Display for Value {
             }
             Self::Point(point) => point.fmt(formatter),
             Self::Uuid(uuid) => write!(formatter, "uuid('{uuid}')"),
+            Self::Vector(vector) => vector.fmt(formatter),
         }
     }
 }

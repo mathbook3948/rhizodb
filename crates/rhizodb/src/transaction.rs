@@ -592,6 +592,7 @@ fn stored(value: Value, depth: usize) -> Result<PropertyValue, Error> {
         Value::Temporal(value) => PropertyValue::Temporal(value),
         Value::Point(value) => PropertyValue::Point(value),
         Value::Uuid(value) => PropertyValue::Uuid(value),
+        Value::Vector(value) => PropertyValue::Vector(value),
         Value::List(items) => {
             if depth >= MAX_DEPTH {
                 return Err(Error::new(
@@ -604,6 +605,12 @@ fn stored(value: Value, depth: usize) -> Result<PropertyValue, Error> {
                 stored_items.push(match item {
                     Value::Integer(value) => PropertyValue::Integer(value),
                     Value::Float(value) => PropertyValue::Float(value),
+                    Value::Vector(_) => {
+                        return Err(Error::new(
+                            ErrorKind::InvalidPropertyType,
+                            "a list that holds a vector cannot be stored as a property",
+                        ));
+                    }
                     other => stored(other, depth + 1)?,
                 });
             }

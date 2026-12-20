@@ -4,6 +4,8 @@ pub(crate) mod build;
 pub(crate) mod calendar;
 pub(crate) mod format;
 mod parse;
+pub(crate) mod pattern;
+pub(crate) mod scan;
 pub(crate) mod zone;
 
 use std::cmp::Ordering;

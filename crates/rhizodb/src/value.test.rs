@@ -64,6 +64,22 @@ fn point() -> impl Strategy<Value = Point> {
     })
 }
 
+fn vector() -> impl Strategy<Value = crate::vector::Vector> {
+    (0u8..6, prop::collection::vec(any::<i64>(), 1..9)).prop_map(|(code, values)| {
+        let kind = crate::vector::CoordinateType::from_code(code).unwrap();
+        let fitted: Vec<i64> = values
+            .iter()
+            .map(|value| match kind.width() {
+                1 => i64::from(*value as i8),
+                2 => i64::from(*value as i16),
+                4 => i64::from(*value as i32),
+                _ => *value,
+            })
+            .collect();
+        crate::vector::Vector::from_integers(&fitted, kind).unwrap()
+    })
+}
+
 pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
     let leaf = prop_oneof![
         any::<bool>().prop_map(PropertyValue::Boolean),
@@ -73,6 +89,7 @@ pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
         prop::collection::vec(any::<u8>(), 0..32).prop_map(PropertyValue::Bytes),
         temporal().prop_map(PropertyValue::Temporal),
         point().prop_map(PropertyValue::Point),
+        vector().prop_map(PropertyValue::Vector),
         any::<u128>().prop_map(|bits| PropertyValue::Uuid(crate::uuid::Uuid::from_u128(bits))),
     ];
     leaf.prop_recursive(4, 32, 6, |inner| {

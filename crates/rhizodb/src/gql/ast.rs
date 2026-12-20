@@ -995,6 +995,7 @@ pub(crate) enum ValueType {
     Duration,
     Point,
     Uuid,
+    Vector,
     Bytes,
     Map,
     Node,

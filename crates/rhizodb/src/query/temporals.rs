@@ -12,6 +12,7 @@ use crate::temporal::build::Input;
 use crate::temporal::build::Kind;
 use crate::temporal::build::TemporalError;
 use crate::temporal::format;
+use crate::temporal::scan::ReadPattern;
 
 use super::datum::Datum;
 use super::eval::Env;
@@ -101,6 +102,12 @@ impl<T: ReadTransaction> Env<'_, T> {
             let value = args.next().unwrap_or(Datum::Null);
             return self.formatted(&value, &args.next().unwrap_or(Datum::Null));
         }
+        let mut args = args;
+        if let TemporalFunction::Construct(_) = function
+            && args.get(1).is_some_and(Datum::is_null)
+        {
+            args.truncate(1);
+        }
         if args.iter().any(Datum::is_null) && !matches!(function, TemporalFunction::Truncate(_)) {
             return Ok(Datum::Null);
         }
@@ -109,6 +116,23 @@ impl<T: ReadTransaction> Env<'_, T> {
         let second = args.next().unwrap_or(Datum::Null);
         let third = args.next().unwrap_or(Datum::Null);
         let value = match function {
+            TemporalFunction::Construct(kind) if !second.is_null() => {
+                match (first.text(), second.text()) {
+                    (Some(text), Some(pattern)) => {
+                        let pattern = ReadPattern::new(pattern).map_err(|error| {
+                            Error::new(
+                                ErrorKind::InvalidArgumentValue,
+                                format!("{}() {error}", Function::Temporal(function).name()),
+                            )
+                        })?;
+                        build::read_by_pattern(kind, text, &pattern, &self.now.statement)
+                    }
+                    (None, _) => return Err(invalid_value(Function::Temporal(function), &first)),
+                    (_, None) => {
+                        return Err(invalid_value(Function::Temporal(function), &second));
+                    }
+                }
+            }
             TemporalFunction::Construct(kind) => match &first {
                 text if let Some(text) = text.text() => build::parsed(kind, text),
                 Datum::Map(_) => build::from_fields(kind, &fields(&first)?, &self.now.statement),
@@ -170,8 +194,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let Some(pattern) = pattern.text() else {
             return Err(invalid_value(called, pattern));
         };
-        let text = format::format(value, pattern)
-            .map_err(|error| Error::new(ErrorKind::InvalidArgumentValue, error.to_string()))?;
+        let text = format::format(value, pattern).map_err(|error| {
+            Error::new(ErrorKind::InvalidArgumentValue, format!("format() {error}"))
+        })?;
         self.limits.check_bytes(text.len())?;
         Ok(Datum::string(text))
     }

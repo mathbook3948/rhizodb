@@ -11,6 +11,8 @@ use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
 use crate::temporal::Time;
 use crate::uuid::Uuid;
+use crate::vector::CoordinateType;
+use crate::vector::Vector;
 
 pub(crate) const MAX_DEPTH: usize = 64;
 
@@ -32,6 +34,7 @@ const TAG_VARINT_INTEGER: u8 = 14;
 const TAG_PLANAR_POINT: u8 = 15;
 const TAG_SPATIAL_POINT: u8 = 16;
 const TAG_UUID: u8 = 17;
+const TAG_VECTOR: u8 = 18;
 
 /// A stored property value. Null is never stored: setting a property to null removes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,6 +48,7 @@ pub(crate) enum PropertyValue {
     Temporal(Temporal),
     Point(Point),
     Uuid(Uuid),
+    Vector(Vector),
 }
 
 /// A set of the kinds of value that only a newer dump version holds, one bit each.
@@ -55,6 +59,7 @@ impl ValueKinds {
     pub(crate) const NONE: Self = Self(0);
     pub(crate) const POINT: Self = Self(1);
     pub(crate) const UUID: Self = Self(2);
+    pub(crate) const VECTOR: Self = Self(4);
 
     /// The set a stored byte names, keeping bits this build does not know.
     pub(crate) fn from_bits(bits: u8) -> Self {
@@ -85,6 +90,7 @@ pub(crate) enum DecodeError {
     TrailingBytes,
     InvalidTemporal,
     InvalidPoint,
+    InvalidVector,
 }
 
 impl fmt::Display for DecodeError {
@@ -99,6 +105,7 @@ impl fmt::Display for DecodeError {
             Self::TrailingBytes => write!(formatter, "bytes remain after the value"),
             Self::InvalidTemporal => write!(formatter, "temporal value is out of range"),
             Self::InvalidPoint => write!(formatter, "point is not a valid point"),
+            Self::InvalidVector => write!(formatter, "vector is not a valid vector"),
         }
     }
 }
@@ -126,6 +133,7 @@ impl PropertyValue {
         match self {
             Self::Point(_) => ValueKinds::POINT,
             Self::Uuid(_) => ValueKinds::UUID,
+            Self::Vector(_) => ValueKinds::VECTOR,
             Self::List(items) => items
                 .iter()
                 .fold(ValueKinds::NONE, |kinds, item| kinds.union(item.kinds())),
@@ -195,6 +203,13 @@ impl PropertyValue {
             Self::Uuid(uuid) => {
                 out.push(TAG_UUID);
                 out.extend_from_slice(&uuid.to_bytes());
+            }
+            Self::Vector(vector) => {
+                out.push(TAG_VECTOR);
+                out.push(vector.coordinate_type().code());
+                let bytes = vector.to_bytes();
+                put_varint(out, bytes.len());
+                out.extend_from_slice(&bytes);
             }
         }
     }
@@ -455,6 +470,15 @@ impl<'a> Reader<'a> {
                 bits.copy_from_slice(bytes);
                 Ok(PropertyValue::Uuid(Uuid::from_bytes(bits)))
             }
+            TAG_VECTOR => {
+                let kind =
+                    CoordinateType::from_code(self.u8()?).ok_or(DecodeError::InvalidVector)?;
+                let length = self.varint()?;
+                let bytes = self.take(length)?;
+                Vector::from_bytes(kind, bytes)
+                    .map(PropertyValue::Vector)
+                    .ok_or(DecodeError::InvalidVector)
+            }
             tag => Err(DecodeError::UnknownTag(tag)),
         }
     }
@@ -486,6 +510,10 @@ impl<'a> Reader<'a> {
             Some(width) => width,
             None => match tag {
                 TAG_STRING | TAG_BYTES => self.varint()?,
+                TAG_VECTOR => {
+                    self.u8()?;
+                    self.varint()?
+                }
                 TAG_VARINT_INTEGER => {
                     self.varint_u64()?;
                     0
