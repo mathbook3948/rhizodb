@@ -12,6 +12,7 @@ use crate::procedure::ValueType;
 
 use super::builtin::Builtin;
 use super::builtin::Search;
+use super::catalog::DEPRECATED;
 use super::catalog::FUNCTIONS;
 use super::datum::Datum;
 use super::rows::Rows;
@@ -80,12 +81,6 @@ fn described(builtin: Builtin) -> (&'static str, &'static [&'static str]) {
         Builtin::Show(_) => ("", &[]),
     }
 }
-
-const DEPRECATED: [(&str, &str); 3] = [
-    ("id", "elementId"),
-    ("stdev_pop", "stdDev_pop"),
-    ("stdev_samp", "stdDev_samp"),
-];
 
 /// One row for each function of the engine that `kind` takes, ordered by name.
 pub(crate) fn function_rows(kind: FunctionListing) -> Rows {
