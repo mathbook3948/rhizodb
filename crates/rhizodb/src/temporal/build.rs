@@ -23,6 +23,7 @@ use super::calendar::week_year_start;
 use super::calendar::weeks_in_year;
 use super::parse;
 use super::scan;
+use super::scan::ReadPattern;
 use super::write_offset;
 use super::zone::NamedZone;
 
@@ -191,10 +192,11 @@ pub(crate) fn parsed(kind: Kind, text: &str) -> Result<Temporal, TemporalError> 
 pub(crate) fn read_by_pattern(
     kind: Kind,
     text: &str,
-    pattern: &str,
+    read_pattern: &ReadPattern<'_>,
     now: &DateTime,
 ) -> Result<Temporal, TemporalError> {
-    let reading = scan::read(text, pattern)
+    let pattern = read_pattern.text();
+    let reading = scan::read(text, read_pattern)
         .map_err(|error| invalid(format!("'{text}' cannot be read by '{pattern}': {error}")))?;
     let needs_date = || invalid(format!("'{text}' read by '{pattern}' gives no date"));
     let needs_time = || invalid(format!("'{text}' read by '{pattern}' gives no time of day"));
