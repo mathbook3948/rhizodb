@@ -1353,3 +1353,26 @@ fn version_five_adds_vectors_and_a_database_that_stored_one_keeps_it() {
         WITH_UUIDS.replacen("\"version\":4", "\"version\":5", 1)
     );
 }
+
+#[test]
+fn a_copy_of_a_database_that_no_longer_holds_a_newer_value_exports_the_same_version() {
+    for (fixture, tag, removal) in [
+        (
+            WITH_POINTS,
+            "$point",
+            "MATCH (n:Place)-[r:SEES]->() REMOVE n.at, n.route, r.from",
+        ),
+        (WITH_UUIDS, "$uuid", "MATCH (n:Place) REMOVE n.id"),
+        (
+            WITH_VECTORS,
+            "$vector",
+            "MATCH (n:Doc) REMOVE n.embedding, n.grades",
+        ),
+    ] {
+        let db = imported(fixture);
+        run(&db, removal);
+        let dump = exported(&db);
+        assert!(!dump.contains(tag), "{removal}: {dump}");
+        assert_eq!(exported(&imported(&dump)), dump, "{removal}");
+    }
+}
