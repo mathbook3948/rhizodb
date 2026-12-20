@@ -29,6 +29,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - Regular expressions run in linear time, so they accept no lookaround or backreferences.
 - Floats convert to strings in the same form as the openCypher reference implementation.
 - Temporal values follow openCypher and the string forms the TCK expects, and a value built without a time zone gets UTC.
+- A temporal constructor reads text by a `format()` pattern as Java's `DateTimeFormatter.ofPattern(pattern, Locale.US)` parses it with its smart resolver, so text Neo4j reads by a pattern reads the same here.
 - Points follow Cypher's `POINT` type.
 - UUIDs follow Cypher's `UUID` type and, as in Neo4j, compare only for equality, so `<` and `>` give null and `<=` and `>=` hold only for equal UUIDs.
 

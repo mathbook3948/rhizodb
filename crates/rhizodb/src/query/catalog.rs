@@ -190,8 +190,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Temporal",
-        "date(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: DATE",
-        "Creates a date from a string, a map, or another temporal value, or gives today's date.",
+        "date(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: DATE",
+        "Creates a date from a string, read by an optional pattern, a map, or another temporal value, or gives today's date.",
     ),
     (
         "Temporal",
@@ -215,8 +215,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Temporal",
-        "datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: ZONED DATETIME",
-        "Creates a zoned datetime from a string, a map, or another temporal value, or gives the current one.",
+        "datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: ZONED DATETIME",
+        "Creates a zoned datetime from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
@@ -380,18 +380,18 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Temporal",
-        "local_datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: LOCAL DATETIME",
-        "Creates a local datetime from a string, a map, or another temporal value, or gives the current one.",
+        "local_datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: LOCAL DATETIME",
+        "Creates a local datetime from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
-        "local_time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: LOCAL TIME",
-        "Creates a local time from a string, a map, or another temporal value, or gives the current one.",
+        "local_time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: LOCAL TIME",
+        "Creates a local time from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
-        "localdatetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: LOCAL DATETIME",
-        "Creates a local datetime from a string, a map, or another temporal value, or gives the current one.",
+        "localdatetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: LOCAL DATETIME",
+        "Creates a local datetime from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
@@ -415,8 +415,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Temporal",
-        "localtime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: LOCAL TIME",
-        "Creates a local time from a string, a map, or another temporal value, or gives the current one.",
+        "localtime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: LOCAL TIME",
+        "Creates a local time from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
@@ -760,8 +760,8 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Temporal",
-        "time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: ZONED TIME",
-        "Creates a zoned time from a string, a map, or another temporal value, or gives the current one.",
+        "time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: ZONED TIME",
+        "Creates a zoned time from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
@@ -920,13 +920,13 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     ),
     (
         "Temporal",
-        "zoned_datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: ZONED DATETIME",
-        "Creates a zoned datetime from a string, a map, or another temporal value, or gives the current one.",
+        "zoned_datetime(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: ZONED DATETIME",
+        "Creates a zoned datetime from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
     (
         "Temporal",
-        "zoned_time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY) :: ZONED TIME",
-        "Creates a zoned time from a string, a map, or another temporal value, or gives the current one.",
+        "zoned_time(input = DEFAULT_TEMPORAL_ARGUMENT :: ANY, pattern = null :: STRING) :: ZONED TIME",
+        "Creates a zoned time from a string, read by an optional pattern, a map, or another temporal value, or gives the current one.",
     ),
 ];
 
