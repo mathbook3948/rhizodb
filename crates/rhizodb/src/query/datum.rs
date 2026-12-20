@@ -17,6 +17,7 @@ use crate::temporal::Temporal;
 use crate::uuid::Uuid;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
+use crate::vector::Vector;
 
 use super::shape::Shape;
 use super::string::Counted;
@@ -45,6 +46,7 @@ pub(crate) enum Datum {
     Temporal(Temporal),
     Point(Point),
     Uuid(Uuid),
+    Vector(Arc<Vector>),
 }
 
 /// A path by element IDs. `nodes` has one more entry than `relationships`.
@@ -256,6 +258,7 @@ impl From<PropertyValue> for Datum {
             PropertyValue::Temporal(value) => Datum::Temporal(value),
             PropertyValue::Point(value) => Datum::Point(value),
             PropertyValue::Uuid(value) => Datum::Uuid(value),
+            PropertyValue::Vector(value) => Datum::Vector(Arc::new(value)),
         }
     }
 }
@@ -461,6 +464,13 @@ fn measure(value: &Datum, levels: usize) -> Result<Measure, Error> {
             },
             depth: 0,
         },
+        Datum::Vector(vector) => Measure {
+            size: Size {
+                items: 0,
+                bytes: vector.byte_size(),
+            },
+            depth: 0,
+        },
         Datum::List(items) => measure_list(items, levels)?,
         Datum::Map(entries) => measure_map(entries, levels)?,
         _ => Measure::default(),
@@ -646,6 +656,13 @@ pub(crate) fn into_property(value: Datum) -> Result<Option<PropertyValue>, Error
     }
 }
 
+fn listed_vector() -> Error {
+    Error::new(
+        ErrorKind::InvalidPropertyType,
+        "a list that holds a vector cannot be stored as a property",
+    )
+}
+
 fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
     match value {
         Datum::Boolean(value) => Ok(PropertyValue::Boolean(*value)),
@@ -657,6 +674,7 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
         Datum::Temporal(value) => Ok(PropertyValue::Temporal(value.clone())),
         Datum::Point(value) => Ok(PropertyValue::Point(*value)),
         Datum::Uuid(value) => Ok(PropertyValue::Uuid(*value)),
+        Datum::Vector(value) => Ok(PropertyValue::Vector(Vector::clone(value))),
         Datum::List(items) => {
             if depth >= MAX_DEPTH {
                 return Err(Error::new(
@@ -669,6 +687,7 @@ fn to_stored(value: &Datum, depth: usize) -> Result<PropertyValue, Error> {
                 stored.push(match item {
                     Datum::Integer(value) => PropertyValue::Integer(*value),
                     Datum::Float(value) => PropertyValue::Float(*value),
+                    Datum::Vector(_) => return Err(listed_vector()),
                     other => to_stored(other, depth + 1)?,
                 });
             }
@@ -803,6 +822,7 @@ fn converted(
         Value::Temporal(value) => Datum::Temporal(value.clone()),
         Value::Point(value) => Datum::Point(*value),
         Value::Uuid(value) => Datum::Uuid(*value),
+        Value::Vector(value) => Datum::Vector(Arc::new(value.clone())),
         Value::List(items) => {
             let inner = levels.checked_sub(1).ok_or(Unconverted::TooDeep)?;
             let mut list = Vec::with_capacity(items.len());
@@ -877,6 +897,7 @@ pub(crate) fn heap_bytes(value: &Datum, holder: Holder) -> usize {
         Datum::Bytes(bytes) => bytes.len(),
         Datum::Path(path) => (path.nodes.len() + path.relationships.len())
             .saturating_mul(std::mem::size_of::<NodeId>()),
+        Datum::Vector(vector) => vector.byte_size(),
         Datum::List(_) | Datum::Map(_) if holder != Holder::Row => measure(value, MAX_NESTING)
             .map_or(0, |measure| {
                 measure

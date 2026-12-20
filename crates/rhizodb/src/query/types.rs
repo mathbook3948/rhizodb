@@ -57,11 +57,12 @@ fn base_type(value: &Datum) -> Option<ValueType> {
         },
         Datum::Point(_) => ValueType::Point,
         Datum::Uuid(_) => ValueType::Uuid,
+        Datum::Vector(_) => ValueType::Vector,
     })
 }
 
 fn rank(name: &str) -> usize {
-    const ORDER: [&str; 17] = [
+    const ORDER: [&str; 18] = [
         "BOOLEAN",
         "STRING",
         "UUID",
@@ -77,12 +78,14 @@ fn rank(name: &str) -> usize {
         "BYTES",
         "NODE",
         "RELATIONSHIP",
+        "VECTOR",
         "MAP",
         "PATH",
     ];
+    let base = name.split(['<', '(']).next().unwrap_or(name);
     ORDER
         .iter()
-        .position(|held| *held == name)
+        .position(|held| *held == base)
         .unwrap_or(ORDER.len())
 }
 
@@ -103,6 +106,7 @@ fn type_word(value_type: &ValueType) -> &'static str {
         ValueType::Duration => "DURATION",
         ValueType::Point => "POINT",
         ValueType::Uuid => "UUID",
+        ValueType::Vector => "VECTOR",
         ValueType::Bytes => "BYTES",
         ValueType::Map => "MAP",
         ValueType::Node => "NODE",
@@ -121,6 +125,13 @@ pub(crate) fn type_name(value: &Datum) -> String {
 }
 
 fn bare_name(value: &Datum) -> String {
+    if let Datum::Vector(vector) = value {
+        return format!(
+            "VECTOR<{} NOT NULL>({})",
+            vector.coordinate_type(),
+            vector.dimension()
+        );
+    }
     let Datum::List(items) = value else {
         return base_type(value)
             .map_or("NULL", |value_type| type_word(&value_type))

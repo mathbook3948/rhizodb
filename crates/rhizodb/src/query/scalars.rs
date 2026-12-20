@@ -7,6 +7,7 @@ use crate::error::ErrorKind;
 use crate::uuid::Uuid;
 
 use super::datum::Datum;
+use super::vectors;
 
 /// The bits of a random version 4 UUID, which is not fit for cryptographic use.
 pub(crate) fn random_bits() -> u128 {
@@ -117,11 +118,14 @@ pub(crate) fn round(value: f64, precision: i64, mode: Option<&str>) -> Result<Da
 
 /// The numbers of a list for a vector function, or `None` when the list holds a null.
 pub(crate) fn vector(name: &str, value: &Datum) -> Result<Option<Vec<f64>>, Error> {
+    if let Datum::Vector(vector) = value {
+        return Ok(Some(vector.to_floats()));
+    }
     let Datum::List(items) = value else {
         return Err(Error::rejecting_type(
             ErrorKind::InvalidArgumentValue,
             format!(
-                "{name}() takes lists of numbers, not {}",
+                "{name}() takes vectors or lists of numbers, not {}",
                 value.type_phrase()
             ),
         ));
@@ -179,6 +183,12 @@ pub(crate) fn convert_list(
     convert: impl Fn(Datum) -> Option<Datum>,
 ) -> Result<Datum, Error> {
     match value {
+        Datum::Vector(vector) => Ok(Datum::list(
+            vectors::coordinates(&vector)
+                .into_iter()
+                .map(|item| convert(item).unwrap_or(Datum::Null))
+                .collect(),
+        )),
         Datum::List(items) => Ok(Datum::list(
             Arc::unwrap_or_clone(items)
                 .into_iter()
@@ -187,7 +197,10 @@ pub(crate) fn convert_list(
         )),
         other => Err(Error::rejecting_type(
             ErrorKind::InvalidArgumentValue,
-            format!("{name}() takes a list, not {}", other.type_phrase()),
+            format!(
+                "{name}() takes a list or a vector, not {}",
+                other.type_phrase()
+            ),
         )),
     }
 }

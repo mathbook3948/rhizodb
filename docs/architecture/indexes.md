@@ -20,6 +20,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - The database records a fingerprint of the tokenizer that built its keyword indexes, and opening it with a tokenizer that gives other output rebuilds them.
 - Vector search is exact, and RhizoDB offers no approximate vector index such as HNSW.
 - A host with more vectors than one query can scan keeps an approximate index of its own outside the database and reads the elements it returns by ID.
+- A vector index reads a `VECTOR` property as it reads a list of numbers.
 - A vector index stores every number exactly, so a search scores what the property holds.
 - A value that cannot be indexed, such as a vector of the wrong dimension, leaves its element out of the index without an error.
 - Because vector search is exact, the filter of `SEARCH` may be any predicate.

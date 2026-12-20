@@ -857,20 +857,21 @@ impl IndexKind {
                 dimension,
                 metric,
             } => {
-                let Some(PropertyValue::List(items)) = values.get(property) else {
-                    return None;
+                let wanted = usize::try_from(*dimension).ok()?;
+                let vector = match values.get(property)? {
+                    PropertyValue::Vector(vector) if vector.dimension() == wanted => {
+                        vector.to_floats()
+                    }
+                    PropertyValue::List(items) if items.len() == wanted => items
+                        .iter()
+                        .map(|item| match item {
+                            PropertyValue::Integer(value) => Some(*value as f64),
+                            PropertyValue::Float(value) if value.is_finite() => Some(*value),
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<f64>>>()?,
+                    _ => return None,
                 };
-                if usize::try_from(*dimension).ok() != Some(items.len()) {
-                    return None;
-                }
-                let vector = items
-                    .iter()
-                    .map(|item| match item {
-                        PropertyValue::Integer(value) => Some(*value as f64),
-                        PropertyValue::Float(value) if value.is_finite() => Some(*value),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<f64>>>()?;
                 metric.admits(&vector).then_some(Entry::Vector(vector))
             }
             IndexKind::Property { property, .. } => {

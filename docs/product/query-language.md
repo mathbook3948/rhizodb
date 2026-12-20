@@ -32,6 +32,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - A temporal constructor reads text by a `format()` pattern as Java's `DateTimeFormatter.ofPattern(pattern, Locale.US)` parses it with its smart resolver, so text Neo4j reads by a pattern reads the same here.
 - Points follow Cypher's `POINT` type.
 - UUIDs follow Cypher's `UUID` type and, as in Neo4j, compare only for equality, so `<` and `>` give null and `<=` and `>=` hold only for equal UUIDs.
+- Vectors follow Cypher 25's `VECTOR` type, and as in Neo4j a vector can be stored as a property while a list that holds one cannot.
 
 ## Open
 

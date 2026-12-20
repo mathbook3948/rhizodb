@@ -5,7 +5,7 @@ use crate::gql::ast::TypeMember;
 use crate::gql::ast::ValueType;
 use crate::gql::lexer::Punct;
 
-const NAMES: [(&[&str], ValueType); 34] = [
+const NAMES: [(&[&str], ValueType); 35] = [
     (&["BOOLEAN"], ValueType::Boolean),
     (&["BOOL"], ValueType::Boolean),
     (&["STRING"], ValueType::String),
@@ -36,6 +36,7 @@ const NAMES: [(&[&str], ValueType); 34] = [
     (&["DURATION"], ValueType::Duration),
     (&["POINT"], ValueType::Point),
     (&["UUID"], ValueType::Uuid),
+    (&["VECTOR"], ValueType::Vector),
     (&["BYTES"], ValueType::Bytes),
     (&["MAP"], ValueType::Map),
     (&["RECORD"], ValueType::Map),
@@ -66,8 +67,14 @@ impl Parser {
             self.expect_punct(Punct::Gt)?;
             inner.members
         } else {
+            let value_type = self.value_type()?;
+            if value_type == ValueType::Vector
+                && (self.at_punct(Punct::Lt) || self.at_punct(Punct::LParen))
+            {
+                return Err(self.unsupported());
+            }
             vec![TypeMember {
-                value_type: self.value_type()?,
+                value_type,
                 not_null: false,
             }]
         };
