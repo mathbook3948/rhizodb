@@ -1267,5 +1267,40 @@ fn version_three_adds_points_and_only_a_dump_with_one_takes_it() {
     assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":3,"#));
     run(&db, "MATCH ()-[r:SEES]->() DELETE r");
     run(&db, "MATCH (n) WHERE n.at IS NOT NULL DETACH DELETE n");
-    assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":2,"#));
+    assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":3,"#));
+}
+
+#[test]
+fn every_write_that_stores_a_point_makes_the_dump_version_three() {
+    let version = |db: &Database| {
+        let dump = exported(db);
+        dump[..dump.find(",\"next_node_id\"").unwrap()]
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    for query in [
+        "CREATE ({at: point({x: 1, y: 2})})",
+        "CREATE ({at: [1, point({x: 1, y: 2})]})",
+        "CREATE (n) SET n.at = point({x: 1, y: 2})",
+        "CREATE (n) SET n += {at: point({x: 1, y: 2})}",
+        "CREATE ()-[:R {at: point({x: 1, y: 2})}]->()",
+        "CREATE ()-[r:R]->() SET r.at = point({x: 1, y: 2})",
+        "CREATE ()-[r:R]->() SET r += {at: [point({x: 1, y: 2})]}",
+        "MERGE (n {at: point({x: 1, y: 2})})",
+    ] {
+        let db = db();
+        run(&db, "CREATE ({at: 1})-[:R {at: [2]}]->()");
+        assert_eq!(version(&db), "1", "{query}");
+        run(&db, query);
+        assert_eq!(version(&db), "3", "{query}");
+        assert_eq!(version(&imported(&exported(&db))), "3", "{query}");
+    }
+    let db = db();
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("CREATE ({at: point({x: 1, y: 2})})", &Parameters::new())
+        .unwrap();
+    drop(tx);
+    assert_eq!(version(&db), "1");
 }

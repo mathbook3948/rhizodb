@@ -110,17 +110,11 @@ fn build(fields: [Option<&Datum>; 8]) -> Result<Point, Error> {
         }
     }
     .map(|name| {
-        Crs::from_name(name)
-            .or_else(|| match name.to_ascii_lowercase().as_str() {
-                "wgs-84-2d" => Some(Crs::Wgs84),
-                "cartesian-2d" => Some(Crs::Cartesian),
-                _ => None,
-            })
-            .ok_or_else(|| {
-                invalid(format!(
-                    "`{name}` is not a known coordinate reference system"
-                ))
-            })
+        Crs::from_name(name).ok_or_else(|| {
+            invalid(format!(
+                "`{name}` is not a known coordinate reference system"
+            ))
+        })
     })
     .transpose()?;
     let numbered = match srid {
@@ -176,23 +170,7 @@ fn build(fields: [Option<&Datum>; 8]) -> Result<Point, Error> {
             crs.name()
         )));
     }
-    if coordinates.len() != crs.dimensions() {
-        return Err(invalid(format!(
-            "a {} point has {} coordinates, not {}",
-            crs.name(),
-            crs.dimensions(),
-            coordinates.len()
-        )));
-    }
-    if coordinates.iter().any(|coordinate| !coordinate.is_finite()) {
-        return Err(invalid("a point's coordinates must be finite"));
-    }
-    Point::new(crs, coordinates).ok_or_else(|| {
-        invalid(format!(
-            "the latitude {} lies outside -90 to 90 degrees",
-            coordinates[1]
-        ))
-    })
+    Point::new(crs, coordinates).map_err(|error| invalid(error.to_string()))
 }
 
 const EARTH_RADIUS_METERS: f64 = 6_378_140.0;
