@@ -26,6 +26,7 @@ pub(crate) enum Shape {
     DateTime,
     Duration,
     Point,
+    Uuid,
 }
 
 /// Integers and floats.
@@ -66,6 +67,7 @@ impl Shape {
             Shape::DateTime => "datetime",
             Shape::Duration => "duration",
             Shape::Point => "point",
+            Shape::Uuid => "UUID",
         }
     }
 
@@ -103,6 +105,7 @@ impl Shape {
                 Temporal::Duration(_) => Shape::Duration,
             }),
             Datum::Point(_) => Some(Shape::Point),
+            Datum::Uuid(_) => Some(Shape::Uuid),
         }
     }
 }

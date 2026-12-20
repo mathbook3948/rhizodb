@@ -146,6 +146,9 @@ pub(crate) fn comparison(op: ComparisonOp, left: &Datum, right: &Datum) -> Optio
         ComparisonOp::NotEqual => equals(left, right).map(|equal| !equal),
         _ => match compare(left, right)? {
             Comparison::Unordered => Some(false),
+            Comparison::Identical => {
+                matches!(op, ComparisonOp::LessEqual | ComparisonOp::GreaterEqual).then_some(true)
+            }
             Comparison::Ordered(ordering) => Some(match op {
                 ComparisonOp::Less => ordering.is_lt(),
                 ComparisonOp::LessEqual => ordering.is_le(),

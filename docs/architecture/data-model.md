@@ -26,7 +26,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - A query holds what it loaded up to a fixed budget per kind, so its memory does not grow with the groups it reaches, and readers of committed state share what one statement loaded with later ones.
 - `Database::check` checks every table against the others in bounded memory, and tests require it to report the same violations as a check that holds the whole graph.
 - Stored property values are null-free, and setting a property to null removes it.
-- A stored value is a boolean, integer, float, string, byte string, temporal value, point, or a list of stored values, and maps, nodes, relationships, and paths exist only while a query runs.
+- A stored value is a boolean, integer, float, string, byte string, temporal value, point, UUID, or a list of stored values, and maps, nodes, relationships, and paths exist only while a query runs.
 - Temporal values follow openCypher, with nanosecond precision on the proleptic Gregorian calendar.
 - A datetime keeps its instant and either a UTC offset or an IANA zone name, and derives a named zone's offset from the zone's rules at its instant.
 - Time-zone rules come from the IANA database bundled into the build, so results do not depend on the host.

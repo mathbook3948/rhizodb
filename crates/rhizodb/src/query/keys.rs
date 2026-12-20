@@ -269,6 +269,7 @@ fn hash_value(value: &Datum, hasher: &mut impl Hasher) {
             13u8.hash(hasher);
             value.hash_order(hasher);
         }
+        Datum::Uuid(value) => (14u8, value).hash(hasher),
     }
 }
 

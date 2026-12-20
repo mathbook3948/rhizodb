@@ -15,6 +15,7 @@ const LOCAL_DATETIME: u8 = 0x63;
 const DATETIME: u8 = 0x64;
 const DURATION: u8 = 0x65;
 const POINT: u8 = 0x70;
+const UUID: u8 = 0x80;
 
 const BELOW_INTEGERS: u8 = 1;
 const AMONG_INTEGERS: u8 = 2;
@@ -78,6 +79,12 @@ pub(crate) enum Compared {
 /// The values of every stored property value that `bound` compares with under `<` and its
 /// siblings, and the part of each key that the comparison reads.
 pub(crate) fn compared(side: Bound, bound: &PropertyValue) -> Compared {
+    if let PropertyValue::Uuid(_) = bound {
+        return match (side, KeyRange::equal_to(bound)) {
+            (Bound::LessEqual | Bound::GreaterEqual, Some(range)) => Compared::Range(range),
+            _ => Compared::Never,
+        };
+    }
     let Some((family, prefix)) = comparison_prefix(bound) else {
         return match bound {
             PropertyValue::List(_) => Compared::Unserved,
@@ -187,6 +194,10 @@ fn encode(value: &PropertyValue, out: &mut Vec<u8>) -> bool {
             for coordinate in point.coordinates() {
                 put_fraction(out, coordinate + 0.0);
             }
+        }
+        PropertyValue::Uuid(uuid) => {
+            out.push(UUID);
+            out.extend_from_slice(&uuid.to_bytes());
         }
     }
     true
