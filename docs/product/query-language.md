@@ -230,6 +230,17 @@ GQL is the reference language, but the only public conformance suite is the open
 - A `WHERE` inside a pattern that creates or merges is a syntax error.
 - A `WHERE` inside an anonymous quantified relationship is unsupported.
 - A `WHERE` inside an element of a shortest path pattern is unsupported.
+- A quantified path pattern `((a)-[r]->(b) WHERE predicate){m,n}`, with the quantifier `+`, `*`, `{n}`, `{m,n}`, `{m,}`, or `{,n}`, repeats a group of one relationship between two nodes, as in Neo4j.
+- Each repetition of a quantified path pattern checks the labels, property maps, and `WHERE` of its two nodes and its relationship, and the `WHERE` of the group.
+- The near node of the first repetition of a quantified path pattern is the node before it, the far node of each repetition is the near node of the next, and the far node of the last is the node after it.
+- A quantified path pattern without a node before or after it has an anonymous node there, and a relationship right after one is a syntax error.
+- A pattern comprehension or pattern predicate starts with a node pattern, not a quantified path pattern.
+- After a quantified path pattern, `a`, `r`, and `b` each list, in pattern order, what the repetitions bound to them.
+- The property maps and `WHERE` of a quantified path pattern read its own `a`, `r`, and `b`, each as one repetition binds it, and variables bound before its clause, and anything else fails with `ErrorKind::UndefinedVariable`.
+- A variable of a quantified path pattern that is bound before it fails with `ErrorKind::VariableAlreadyBound`.
+- The type of the relationship of a quantified path pattern reads none of its variables.
+- A quantified path pattern that names a variable twice, holds more than one relationship, has no quantifier, or sits in a shortest path pattern is unsupported.
+- A quantified path pattern in a pattern that creates or merges is refused.
 - `ANY SHORTEST` and `ALL SHORTEST` at the head of a pattern part keep, between each start and end node, one of its shortest matches or all of them, and Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean the same.
 - A selector applies only to a part of one variable-length relationship between two nodes whose lower bound is 0 or 1, and other selectors, path modes, and longer parts are reported as unsupported.
 - A selector may head a pattern part of `MATCH` or of a pattern subquery such as `EXISTS { ... }`, but not one that creates.

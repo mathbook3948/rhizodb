@@ -1389,6 +1389,14 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
                             .properties
                             .as_ref()
                             .is_none_or(|properties| self.properties(properties, once && single))
+                        && step.relationship.group.as_ref().is_none_or(|group| {
+                            self.node(&group.near, false)
+                                && self.node(&group.far, false)
+                                && group
+                                    .filter
+                                    .as_ref()
+                                    .is_none_or(|filter| self.condition(filter, false))
+                        })
                 })
                 && self.patterns(&part.others, once)
         })

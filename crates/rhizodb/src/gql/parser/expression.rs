@@ -486,13 +486,21 @@ impl Parser {
                 TokenKind::Punct(Punct::RParen) => {
                     open = open.saturating_sub(1);
                     if open == 0 {
-                        return self.relationship_starts_at(index + 1);
+                        return self.relationship_starts_at(index + 1)
+                            || self.punct_at_index(index + 1, Punct::LParen)
+                                && self.punct_at_index(index + 2, Punct::LParen);
                     }
                 }
                 _ => {}
             }
         }
         false
+    }
+
+    fn punct_at_index(&self, index: usize, punct: Punct) -> bool {
+        self.tokens
+            .get(index)
+            .is_some_and(|token| token.kind == TokenKind::Punct(punct))
     }
 
     fn list(&mut self) -> ParseResult<Expr> {

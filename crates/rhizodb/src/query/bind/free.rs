@@ -382,19 +382,15 @@ fn collect_pattern_free<'a>(
             free.push(&name.0);
         }
     }
-    let nodes = std::iter::once(&element.start.properties)
-        .chain(element.steps.iter().map(|step| &step.node.properties));
+    let nodes = element.nodes().map(|node| &node.properties);
     let relationships = element
         .steps
         .iter()
         .map(|step| &step.relationship.properties);
-    let labels = std::iter::once(&element.start.labels)
-        .chain(
-            element
-                .steps
-                .iter()
-                .flat_map(|step| [&step.relationship.labels, &step.node.labels]),
-        )
+    let labels = element
+        .nodes()
+        .map(|node| &node.labels)
+        .chain(element.steps.iter().map(|step| &step.relationship.labels))
         .flatten();
     for label in labels.flat_map(ast::LabelExpr::exprs) {
         collect_free(label, bound, free);
@@ -406,14 +402,16 @@ fn collect_pattern_free<'a>(
             }
         }
     }
-    let filters = std::iter::once(&element.start.filter)
+    let filters = element
+        .nodes()
+        .filter_map(|node| node.filter.as_ref())
         .chain(
             element
                 .steps
                 .iter()
-                .flat_map(|step| [&step.relationship.filter, &step.node.filter]),
+                .filter_map(|step| step.relationship.filter.as_ref()),
         )
-        .flatten();
+        .chain(element.group_filters());
     for filter in filters {
         collect_free(filter, bound, free);
     }

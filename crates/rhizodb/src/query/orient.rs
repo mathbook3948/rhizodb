@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use crate::gql::ast::Direction;
 
+use super::plan::Group;
 use super::plan::NodePattern;
 use super::plan::PatternPart;
 use super::plan::RelationshipPattern;
@@ -137,8 +138,18 @@ fn flipped(relationship: &RelationshipPattern) -> RelationshipPattern {
         Direction::IncomingOrUndirected => Direction::UndirectedOrOutgoing,
         same @ (Direction::Undirected | Direction::IncomingOrOutgoing | Direction::Any) => same,
     };
+    let group = relationship.group.as_ref().map(|group| {
+        Box::new(Group {
+            near: group.far.clone(),
+            far: group.near.clone(),
+            near_list: group.far_list,
+            far_list: group.near_list,
+            ..group.as_ref().clone()
+        })
+    });
     RelationshipPattern {
         direction,
+        group,
         ..relationship.clone()
     }
 }

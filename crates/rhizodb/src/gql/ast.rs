@@ -547,6 +547,29 @@ pub(crate) struct PatternElement {
     pub steps: Vec<PatternStep>,
 }
 
+impl PatternElement {
+    /// Every node pattern of the element, with the nodes of its quantified groups.
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &NodePattern> {
+        std::iter::once(&self.start).chain(self.steps.iter().flat_map(|step| {
+            step.relationship
+                .group
+                .iter()
+                .flat_map(|group| [&group.near, &group.far])
+                .chain(std::iter::once(&step.node))
+        }))
+    }
+
+    /// The `WHERE` of each quantified group of the element.
+    pub(crate) fn group_filters(&self) -> impl Iterator<Item = &Expr> {
+        self.steps.iter().filter_map(|step| {
+            step.relationship
+                .group
+                .as_ref()
+                .and_then(|group| group.filter.as_ref())
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PatternStep {
     pub relationship: RelationshipPattern,
@@ -574,6 +597,18 @@ pub(crate) struct RelationshipPattern {
     /// relationship must satisfy.
     pub filter: Option<Expr>,
     pub direction: Direction,
+    /// The nodes around the relationship of a quantified path pattern `((a)-[r]->(b)){m,n}`,
+    /// whose length is the quantifier.
+    pub group: Option<Box<Group>>,
+}
+
+/// The group of a quantified path pattern of one relationship: the nodes before and after the
+/// relationship, and the `WHERE` that each repetition must satisfy.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Group {
+    pub near: NodePattern,
+    pub far: NodePattern,
+    pub filter: Option<Expr>,
 }
 
 /// A label expression. Cypher's `:A:B` is the conjunction of `A` and `B`. `E` is the expression

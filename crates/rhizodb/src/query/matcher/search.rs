@@ -12,6 +12,7 @@ use crate::query::datum::PathIds;
 use crate::query::eval::Env;
 use crate::query::eval::Row;
 use crate::query::eval::set;
+use crate::query::plan::Group;
 use crate::query::plan::Hops;
 use crate::query::plan::PatternPart;
 use crate::query::plan::RelationshipPattern;
@@ -342,7 +343,7 @@ impl Matches<'_> {
                             if std::mem::take(extended) {
                                 search.retract(index);
                             }
-                            match search.next_walk(env, index, step_index, adjacents, row)? {
+                            match search.next_walk(env, index, step_index, node, adjacents, row)? {
                                 Some(adjacent) => {
                                     *extended = true;
                                     search.extend(index, &adjacent);
@@ -620,29 +621,75 @@ impl<'s> Search<'s> {
         Ok(labelled == Some(true))
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a step of a walk needs the walk and the row it checks the step in"
+    )]
     fn next_walk<T: ReadTransaction>(
         &self,
         env: &Env<'_, T>,
         index: usize,
         step_index: usize,
+        from: NodeId,
         adjacents: &mut Hop,
-        row: &Row,
+        row: &mut Row,
     ) -> Result<Option<Adjacent>, Error> {
         let part = self.trails[index].part;
         let relationship = &part.steps[step_index].relationship;
         while let Some(adjacent) = adjacents.next()? {
-            if !self.used.contains(&adjacent.relationship)
-                && env.relationship_matches(
-                    adjacent.relationship,
-                    relationship,
-                    row,
-                    &self.fixed,
-                )?
+            if self.used.contains(&adjacent.relationship) {
+                continue;
+            }
+            if let Some(group) = &relationship.group
+                && !self.repeats(env, group, from, &adjacent, row)?
             {
+                continue;
+            }
+            if env.relationship_matches(adjacent.relationship, relationship, row, &self.fixed)? {
                 return Ok(Some(adjacent));
             }
         }
         Ok(None)
+    }
+
+    fn repeats<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        group: &'s Group,
+        from: NodeId,
+        adjacent: &Adjacent,
+        row: &mut Row,
+    ) -> Result<bool, Error> {
+        set(row, group.near.slot, Datum::Node(from));
+        set(row, group.far.slot, Datum::Node(adjacent.other));
+        set(
+            row,
+            group.relationship,
+            Datum::Relationship(adjacent.relationship),
+        );
+        Ok(
+            env.node_matches(from, &group.near, Known::NOTHING, row, Some(&self.fixed))?
+                && env.node_matches(
+                    adjacent.other,
+                    &group.far,
+                    Known::NOTHING,
+                    row,
+                    Some(&self.fixed),
+                )?
+                && match &group.filter {
+                    Some(filter) => env.predicate(filter, row)?,
+                    None => true,
+                },
+        )
+    }
+
+    fn walk_origin(&self, index: usize, step_index: usize, base: usize) -> NodeId {
+        let trail = &self.trails[index];
+        if step_index == trail.part.left && step_index > 0 {
+            trail.nodes[0]
+        } else {
+            trail.nodes[base]
+        }
     }
 
     fn expand<T: ReadTransaction>(
@@ -888,6 +935,26 @@ impl<'s> Search<'s> {
                 return Ok(false);
             }
             set(row, relationship.slot, value);
+        }
+        if let Some(group) = &relationship.group {
+            let reversed = step_index < part.left;
+            let origin = self.walk_origin(index, step_index, base);
+            let walked = &self.trails[index].nodes[base + 1..];
+            let near = std::iter::once(origin).chain(walked.iter().copied());
+            let listed = |nodes: Vec<NodeId>| {
+                let nodes = nodes.into_iter().map(Datum::Node);
+                Datum::list(if reversed {
+                    nodes.rev().collect()
+                } else {
+                    nodes.collect()
+                })
+            };
+            if let Some(slot) = group.near_list {
+                set(row, slot, listed(near.take(walked.len()).collect()));
+            }
+            if let Some(slot) = group.far_list {
+                set(row, slot, listed(walked.to_vec()));
+            }
         }
         self.arrive(env, index, step_index, node, row, frames)
     }

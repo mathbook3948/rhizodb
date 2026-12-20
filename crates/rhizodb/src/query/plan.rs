@@ -366,6 +366,23 @@ pub(crate) struct RelationshipPattern {
     pub(crate) direction: Direction,
     pub(crate) length: Option<Hops>,
     pub(crate) properties: Option<Expr>,
+    /// The nodes around each relationship of a quantified path pattern.
+    pub(crate) group: Option<Box<Group>>,
+}
+
+/// What each repetition of a quantified path pattern checks: the node it leaves from, `near`,
+/// and the node it reaches, `far`, each bound to its own slot while the repetition is checked,
+/// and the repetition's `WHERE`, which reads those slots and `relationship`.
+#[derive(Clone, Debug)]
+pub(crate) struct Group {
+    pub(crate) near: NodePattern,
+    pub(crate) far: NodePattern,
+    pub(crate) relationship: Slot,
+    pub(crate) filter: Option<Expr>,
+    /// The slot of the variable that lists the `near` nodes of the repetitions, if any.
+    pub(crate) near_list: Option<Slot>,
+    /// The slot of the variable that lists the `far` nodes of the repetitions, if any.
+    pub(crate) far_list: Option<Slot>,
 }
 
 /// Bounds of a variable-length relationship. `max` of `None` is unbounded.
