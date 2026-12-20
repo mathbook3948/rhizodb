@@ -894,3 +894,10 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 178] = [
         "Creates a zoned time from a string, a map, or another temporal value, or gives the current one.",
     ),
 ];
+
+/// The functions Neo4j lists as deprecated, each with the function that replaces it.
+pub(crate) const DEPRECATED: [(&str, &str); 3] = [
+    ("id", "elementId"),
+    ("stdev_pop", "stdDev_pop"),
+    ("stdev_samp", "stdDev_samp"),
+];
