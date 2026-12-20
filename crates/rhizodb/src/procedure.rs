@@ -136,8 +136,17 @@ pub enum ValueType {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Signature {
     pub(crate) name: String,
-    pub(crate) parameters: Vec<(String, ValueType)>,
+    pub(crate) parameters: Vec<(String, Accepts)>,
     pub(crate) outputs: Vec<String>,
+}
+
+/// What a procedure parameter takes: a [`ValueType`] a host can declare, or a set of values only
+/// a built-in procedure takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Accepts {
+    Type(ValueType),
+    /// A vector or a list of numbers, the query of a vector index search.
+    Embedding,
 }
 
 /// A named routine written in Rust that queries run with `CALL`.
@@ -218,7 +227,9 @@ impl Procedure {
     /// Declares the next parameter.
     #[must_use]
     pub fn parameter(mut self, name: impl Into<String>, accepts: ValueType) -> Self {
-        self.signature.parameters.push((name.into(), accepts));
+        self.signature
+            .parameters
+            .push((name.into(), Accepts::Type(accepts)));
         self
     }
 

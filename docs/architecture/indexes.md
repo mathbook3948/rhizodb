@@ -83,6 +83,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - An element is in a vector index when the property is a vector or a list of finite numbers of the index's dimension whose length is small enough that no score can overflow, and under cosine large enough that no product of lengths can underflow.
 - Any other value leaves the element out of the vector index without an error.
 - A query vector that breaks the same rules fails the query.
+- A query vector is a vector or a list of numbers.
 - Vectors are stored in a table of their own, so a search reads no node or relationship records.
 - A vector index stores a vector in four bytes a number when single precision holds each of its numbers bit for bit, as a property list of such floats is stored, and in eight otherwise, so it keeps every number exactly and scores as before.
 - The index's dimension tells the two widths apart by the stored length, so a vector carries no width mark.

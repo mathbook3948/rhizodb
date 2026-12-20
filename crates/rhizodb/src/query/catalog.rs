@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 186] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 189] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -922,6 +922,21 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 186] = [
         "Vector",
         "vector.similarity.euclidean(a :: VECTOR | LIST<INTEGER | FLOAT>, b :: VECTOR | LIST<INTEGER | FLOAT>) :: FLOAT",
         "Returns a similarity from 0 to 1 that falls as the Euclidean distance of two vectors grows.",
+    ),
+    (
+        "Vector",
+        "vector_dimension_count(vector :: VECTOR) :: INTEGER",
+        "Returns the dimension of a VECTOR.",
+    ),
+    (
+        "Vector",
+        "vector_distance(vector1 :: VECTOR, vector2 :: VECTOR, vectorDistanceMetric :: [EUCLIDEAN, EUCLIDEAN_SQUARED, MANHATTAN, COSINE, DOT, HAMMING]) :: FLOAT",
+        "Returns a FLOAT representing the distance between the two vector values based on the selected vectorDistanceMetric algorithm.",
+    ),
+    (
+        "Vector",
+        "vector_norm(vector :: VECTOR, vectorDistanceMetric :: [EUCLIDEAN, MANHATTAN]) :: FLOAT",
+        "Returns a FLOAT representing the distance between the given vector and an origin vector, which is a vector with the same dimension with all coordinates set to zero, calculated using the specified vectorDistanceMetric.",
     ),
     (
         "Temporal",

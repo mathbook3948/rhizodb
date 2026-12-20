@@ -403,7 +403,13 @@ GQL is the reference language, but the only public conformance suite is the open
 - `vector()` gives null for a null value or dimension, cuts floats toward zero for an integer type, and fails with `ErrorKind::InvalidArgumentValue` on a null, NaN, infinite, or overflowing coordinate, or on a dimension outside 1 to 4096 or unlike the number of coordinates.
 - Vectors are equal when their coordinate types, dimensions, and coordinates are, `<` and `>` give null for them, and `ORDER BY` sorts them by coordinate type in the order above, then by dimension, then by coordinates.
 - A vector can be stored as a property and a list that holds one cannot, as in Neo4j, property indexes serve `=` on vectors, and a vector index reads a vector property as it reads a list of numbers.
-- `size`, `toIntegerList`, `toFloatList`, and `vector.similarity.*` take vectors, `IS :: VECTOR` tests for one while `VECTOR<type>` and `VECTOR(dimension)` fail as unsupported, and `valueType` names one as `VECTOR<INTEGER8 NOT NULL>(3) NOT NULL`.
+- `size`, `toIntegerList`, `toFloatList`, and `vector.similarity.*` take vectors, `IS :: VECTOR` tests for one, and `valueType` names one as `VECTOR<INTEGER8 NOT NULL>(3) NOT NULL`.
+- A vector type narrows by coordinate type, dimension, or both: `VECTOR<INT8>`, `VECTOR(3)`, `VECTOR<INT8>(3)`, or `VECTOR(3, INT8)`, with a dimension from 1 to 4096.
+- `valueType` lists vector types in a list by coordinate type and then by dimension.
+- `vector_dimension_count(v)` gives the dimension, `vector_distance(a, b, metric)` takes `EUCLIDEAN`, `EUCLIDEAN_SQUARED`, `MANHATTAN`, `COSINE`, `DOT`, or `HAMMING`, and `vector_norm(v, metric)` takes `EUCLIDEAN` or `MANHATTAN`, each metric a bare name in any letter case.
+- A metric that is not a bare name the function takes, such as a string, a parameter, or a variable, fails as a syntax error.
+- `vector_distance` and `vector_norm` compute in single precision, as Neo4j does, with cosine as one minus the dot product over the square root of the product of the squared lengths, and give null for a cosine with a zero vector.
+- `db.index.vector.queryNodes`, `db.index.vector.queryRelationships`, and `SEARCH` take a vector or a list of numbers to search for.
 - A vector displays as the `vector()` call that builds it, such as `vector([1, 2, 3], 3, INTEGER8 NOT NULL)`, and `vector()` reads its coordinate type with the `NOT NULL`.
 - `IS TYPED type` and Cypher's `IS :: type` test whether a value belongs to a type, and never give null.
 - A type is a name from GQL or Cypher, such as `INTEGER`, `INT`, `STRING`, `ZONED DATETIME`, or `TIMESTAMP WITH TIME ZONE`, `LIST<type>` or `type LIST`, `ANY`, `NOTHING`, or `NULL`, optionally followed by `NOT NULL`.

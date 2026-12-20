@@ -81,8 +81,11 @@ fn every_listed_function_binds_with_each_number_of_arguments_it_lists() {
         }
         for count in counts(&arguments) {
             let mut nulls = vec!["null"; count];
-            if name == "vector" {
-                nulls[2] = "INTEGER";
+            match name {
+                "vector" => nulls[2] = "INTEGER",
+                "vector_distance" => nulls[2] = "COSINE",
+                "vector_norm" => nulls[1] = "EUCLIDEAN",
+                _ => {}
             }
             let nulls = nulls.join(", ");
             let query = format!("EXPLAIN RETURN {name}({nulls})");

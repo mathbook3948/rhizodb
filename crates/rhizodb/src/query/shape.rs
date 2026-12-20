@@ -1,6 +1,7 @@
 use crate::error::ErrorKind;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::UnaryOp;
+use crate::procedure::Accepts;
 use crate::procedure::ValueType;
 use crate::temporal::Temporal;
 
@@ -210,7 +211,10 @@ pub(crate) fn label_test_error(operand: Shape) -> Option<ErrorKind> {
 }
 
 /// The shapes a procedure parameter of type `accepts` takes.
-pub(crate) fn procedure_parameter(accepts: ValueType) -> &'static [Shape] {
+pub(crate) fn procedure_parameter(accepts: Accepts) -> &'static [Shape] {
+    let Accepts::Type(accepts) = accepts else {
+        return &[Shape::List, Shape::Vector];
+    };
     match accepts {
         ValueType::Boolean => &[Shape::Boolean],
         ValueType::Integer => &[Shape::Integer],

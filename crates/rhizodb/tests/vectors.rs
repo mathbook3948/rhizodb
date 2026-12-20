@@ -122,8 +122,11 @@ fn vector_rejects_bad_coordinates_and_dimensions() {
         ]
     );
     for query in [
-        "RETURN 1 IS :: VECTOR<INT>(1)",
-        "RETURN 1 IS :: VECTOR(3)",
+        "RETURN 1 IS :: VECTOR<UINT8>",
+        "RETURN 1 IS :: VECTOR(0)",
+        "RETURN 1 IS :: VECTOR(4097)",
+        "RETURN 1 IS :: VECTOR(x)",
+        "RETURN vector_norm(vector([1], 1, INT8), 'EUCLIDEAN')",
         "RETURN vector([1], 1, INTEGER64X)",
         "RETURN vector([1], 1, 'INTEGER')",
         "RETURN vector([1], 1, UNSIGNED INTEGER)",
@@ -376,4 +379,203 @@ fn vectors_survive_a_dump_in_version_five() {
     let mut uuids_only = Vec::new();
     db.export(&mut uuids_only).unwrap();
     assert!(uuids_only.starts_with(br#"{"type":"header","format":"rhizodb-dump","version":4,"#));
+}
+
+#[test]
+fn vector_types_narrow_by_coordinate_type_and_dimension() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "WITH vector([1, 2, 3], 3, INTEGER8) AS v RETURN v IS :: VECTOR<INTEGER8>(3), \
+             v IS :: VECTOR<INT8>, v IS :: VECTOR(3), v IS :: VECTOR(3, INT8), \
+             v IS :: VECTOR<INTEGER8 NOT NULL>(3), v IS :: VECTOR<INTEGER16>, v IS :: VECTOR(5), \
+             v IS :: VECTOR(3, FLOAT32), v IS :: VECTOR<INT8>(3) NOT NULL, \
+             null IS :: VECTOR(3), null IS :: VECTOR(3) NOT NULL, [v] IS :: LIST<VECTOR(3)>, \
+             [1, 2, 3] IS :: VECTOR(3), v IS :: VECTOR(3) | STRING"
+        )[0],
+        [
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            boolean(false),
+            boolean(false),
+            boolean(true),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+            boolean(false),
+            boolean(true),
+        ]
+    );
+    let shown = single(
+        &db,
+        "RETURN valueType([vector([1.5], 1, FLOAT), vector([1], 1, INT8), vector([1, 2], 2, INT8), \
+         vector(range(1, 10), 10, INT8), 'x'])",
+    );
+    assert_eq!(
+        shown,
+        string(
+            "LIST<STRING NOT NULL | VECTOR<INTEGER8 NOT NULL>(1) NOT NULL | \
+             VECTOR<INTEGER8 NOT NULL>(2) NOT NULL | VECTOR<INTEGER8 NOT NULL>(10) NOT NULL | \
+             VECTOR<FLOAT NOT NULL>(1) NOT NULL> NOT NULL"
+        )
+    );
+    assert_eq!(
+        single(
+            &db,
+            "WITH vector([1], 1, INT8) AS v RETURN v IS :: VECTOR<INTEGER8 NOT NULL>(1) NOT NULL"
+        ),
+        boolean(true)
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN CAST(vector([1], 1, INT8) AS VECTOR<FLOAT>)"),
+        ErrorKind::InvalidCast
+    );
+    assert_eq!(
+        shown_one(&db, "RETURN CAST(vector([1], 1, INT8) AS VECTOR(1))"),
+        "vector([1], 1, INTEGER8 NOT NULL)"
+    );
+}
+
+fn shown_one(db: &Database, query: &str) -> String {
+    single(db, query).to_string()
+}
+
+#[test]
+fn vector_functions_measure_as_neo4j_does() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "RETURN vector_dimension_count(vector([1, 2, 3], 3, INTEGER8)), \
+             vector_distance(vector([1, 2, 3], 3, INTEGER8), vector([1, 2, 4], 3, INTEGER8), COSINE), \
+             vector_distance(vector([1.0, 5.0, 3.0, 6.7], 4, FLOAT32), \
+                             vector([5.0, 2.5, 3.1, 9.0], 4, FLOAT32), EUCLIDEAN), \
+             vector_norm(vector([1.0, 5.0, 3.0, 6.7], 4, FLOAT32), EUCLIDEAN), \
+             vector_norm(vector([1.0, 5.0, 3.0, 6.7], 4, FLOAT32), manhattan)"
+        )[0],
+        [
+            int(3),
+            float(0.008539855480194092),
+            float(5.248809337615967),
+            float(8.93812084197998),
+            float(15.699999809265137),
+        ]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "WITH vector([1, 2, 3], 3, INT8) AS a, vector([1.0, 0, 5], 3, FLOAT) AS b \
+             RETURN vector_distance(a, b, EUCLIDEAN_SQUARED), vector_distance(a, b, MANHATTAN), \
+             vector_distance(a, b, DOT), vector_distance(a, b, HAMMING), \
+             vector_distance(a, vector([0, 0, 0], 3, INT8), COSINE), \
+             vector_distance(null, b, DOT), vector_norm(null, EUCLIDEAN), \
+             vector_dimension_count(null)"
+        )[0],
+        [
+            float(8.0),
+            float(4.0),
+            float(-16.0),
+            float(2.0),
+            Value::Null,
+            Value::Null,
+            Value::Null,
+            Value::Null,
+        ]
+    );
+    assert_eq!(
+        error_kind(
+            &db,
+            "RETURN vector_distance(vector([1], 1, INT8), vector([1, 2], 2, INT8), DOT)"
+        ),
+        ErrorKind::InvalidArgumentValue
+    );
+    for query in [
+        "RETURN vector_distance(vector([1], 1, INT8), null, CHEBYSHEV)",
+        "RETURN vector_norm(vector([1], 1, INT8), COSINE)",
+        "RETURN vector_norm(vector([1], 1, INT8), null)",
+        "RETURN vector_norm(vector([1], 1, INT8), $metric)",
+        "WITH 'COSINE' AS m RETURN vector_distance(vector([1], 1, INT8), vector([1], 1, INT8), m)",
+    ] {
+        assert!(
+            matches!(error_kind(&db, query), ErrorKind::Syntax(_)),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        run(
+            &db,
+            "WITH vector([1, 2], 2, INT8) AS a, vector([1, 4], 2, INT16) AS b \
+             RETURN vector_distance(a, b, euclidean_squared), vector_distance(a, b, Hamming), \
+             b IS :: VECTOR(2) NOT NULL, a IS :: VECTOR(2, INT16)"
+        )[0],
+        [float(4.0), float(1.0), boolean(true), boolean(false)]
+    );
+    let listed = run(
+        &db,
+        "SHOW PROCEDURES YIELD name, signature WHERE name STARTS WITH 'db.index.vector' \
+         RETURN signature ORDER BY name",
+    );
+    assert_eq!(
+        listed,
+        [
+            [string(
+                "db.index.vector.queryNodes(index :: STRING, vector :: VECTOR | LIST<INTEGER | FLOAT>, limit :: INTEGER) :: (node :: NODE, score :: FLOAT)"
+            )],
+            [string(
+                "db.index.vector.queryRelationships(index :: STRING, vector :: VECTOR | LIST<INTEGER | FLOAT>, limit :: INTEGER) :: (relationship :: RELATIONSHIP, score :: FLOAT)"
+            )],
+        ]
+    );
+    for query in [
+        "RETURN vector_dimension_count([1, 2])",
+        "RETURN vector_norm([1, 2], EUCLIDEAN)",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidArgumentType,
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn vector_indexes_take_a_vector_to_search_for() {
+    let db = db();
+    run(
+        &db,
+        "CREATE VECTOR INDEX near FOR (n:Item) ON (n.e) \
+         OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'euclidean'}}",
+    );
+    run(
+        &db,
+        "UNWIND range(1, 10) AS i CREATE (:Item {n: i, e: vector([i, 0], 2, INT8)})",
+    );
+    assert_eq!(
+        run(
+            &db,
+            "CALL db.index.vector.queryNodes('near', vector([4.2, 0], 2, FLOAT32), 2) \
+             YIELD node RETURN node.n"
+        ),
+        [[int(4)], [int(5)]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (n:Item) SEARCH n IN (VECTOR INDEX near FOR vector([7, 0], 2, INT8) LIMIT 1) \
+             RETURN n.n"
+        ),
+        [[int(7)]]
+    );
+    assert_eq!(
+        error_kind(
+            &db,
+            "CALL db.index.vector.queryNodes('near', 'x', 2) YIELD node RETURN node"
+        ),
+        ErrorKind::InvalidArgumentType
+    );
 }

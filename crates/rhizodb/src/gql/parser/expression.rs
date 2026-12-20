@@ -27,7 +27,6 @@ use crate::gql::error::SyntaxError;
 use crate::gql::error::SyntaxErrorKind;
 use crate::gql::lexer::Punct;
 use crate::gql::lexer::TokenKind;
-use crate::vector::CoordinateType;
 
 const RESERVED_WORDS: [&str; 26] = [
     "MATCH", "OPTIONAL", "WHERE", "RETURN", "WITH", "UNWIND", "CREATE", "INSERT", "MERGE",
@@ -759,8 +758,23 @@ impl Parser {
             if name.0.eq_ignore_ascii_case("normalize") && !self.at_punct(Punct::RParen) {
                 return self.normalize(namespace, name);
             }
-            if name.0.eq_ignore_ascii_case("vector") {
-                return self.vector(namespace, name);
+            let keyword_at = if name.0.eq_ignore_ascii_case("vector") {
+                Some((
+                    2,
+                    Self::coordinate_type as fn(&mut Self) -> ParseResult<Expr>,
+                ))
+            } else if name.0.eq_ignore_ascii_case("vector_distance") {
+                Some((
+                    2,
+                    Self::distance_metric as fn(&mut Self) -> ParseResult<Expr>,
+                ))
+            } else if name.0.eq_ignore_ascii_case("vector_norm") {
+                Some((1, Self::norm_metric as fn(&mut Self) -> ParseResult<Expr>))
+            } else {
+                None
+            };
+            if let Some((at, keyword)) = keyword_at {
+                return self.keyword_call(namespace, name, at, keyword);
             }
         }
         let distinct = self.eat_keyword("DISTINCT");
@@ -817,14 +831,20 @@ impl Parser {
     }
 
     #[inline(never)]
-    fn vector(&mut self, namespace: Vec<Name>, name: Name) -> ParseResult<Expr> {
+    fn keyword_call(
+        &mut self,
+        namespace: Vec<Name>,
+        name: Name,
+        at: usize,
+        keyword: fn(&mut Self) -> ParseResult<Expr>,
+    ) -> ParseResult<Expr> {
         let mut args = Vec::new();
         while !self.at_punct(Punct::RParen) {
             if !args.is_empty() {
                 self.expect_punct(Punct::Comma)?;
             }
-            args.push(if args.len() == 2 {
-                self.coordinate_type()?
+            args.push(if args.len() == at {
+                keyword(self)?
             } else {
                 self.expression()?
             });
@@ -838,26 +858,41 @@ impl Parser {
         })))
     }
 
+    fn distance_metric(&mut self) -> ParseResult<Expr> {
+        self.metric(&[
+            "EUCLIDEAN",
+            "EUCLIDEAN_SQUARED",
+            "MANHATTAN",
+            "COSINE",
+            "DOT",
+            "HAMMING",
+        ])
+    }
+
+    fn norm_metric(&mut self) -> ParseResult<Expr> {
+        self.metric(&["EUCLIDEAN", "MANHATTAN"])
+    }
+
+    fn metric(&mut self, metrics: &[&'static str]) -> ParseResult<Expr> {
+        let found = match self.kind_at(0) {
+            Some(TokenKind::Word {
+                text,
+                quoted: false,
+            }) => metrics
+                .iter()
+                .find(|metric| metric.eq_ignore_ascii_case(text)),
+            _ => None,
+        };
+        let Some(metric) = found else {
+            return Err(self.unexpected());
+        };
+        self.pos += 1;
+        Ok(Expr::Literal(Literal::String((*metric).to_owned())))
+    }
+
     fn coordinate_type(&mut self) -> ParseResult<Expr> {
-        let start = self.offset();
-        let mut words = Vec::new();
-        while let Some(TokenKind::Word {
-            text,
-            quoted: false,
-        }) = self.kind_at(0)
-        {
-            words.push(text.clone());
-            self.pos += 1;
-        }
-        if let [.., not, null] = words.as_slice()
-            && not.eq_ignore_ascii_case("NOT")
-            && null.eq_ignore_ascii_case("NULL")
-        {
-            words.truncate(words.len() - 2);
-        }
-        CoordinateType::from_name(&words.join(" "))
-            .map(|kind| Expr::Literal(Literal::String(kind.name().to_owned())))
-            .ok_or_else(|| SyntaxError::new(start, SyntaxErrorKind::UnexpectedToken))
+        let kind = self.coordinate_name()?;
+        Ok(Expr::Literal(Literal::String(kind.name().to_owned())))
     }
 
     fn trim_has_from(&self) -> bool {
