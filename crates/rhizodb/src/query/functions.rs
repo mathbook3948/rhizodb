@@ -30,6 +30,7 @@ use super::types;
 use super::uuids;
 use super::uuids::UuidFunction;
 use super::vectors;
+use super::vectors::VectorFunction;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::NormalForm;
 use crate::temporal::arithmetic::Span;
@@ -126,7 +127,7 @@ pub(crate) enum Function {
     String(StringFunction),
     Spatial(SpatialFunction),
     Uuid(UuidFunction),
-    Vector,
+    Vector(VectorFunction),
 }
 
 type Accepted = &'static [Shape];
@@ -143,6 +144,7 @@ const ENTITY: Accepted = &[Shape::Node, Shape::Relationship, Shape::Map];
 const LIST_OR_STRING: Accepted = &[Shape::List, Shape::String];
 const SIZED: Accepted = &[Shape::List, Shape::String, Shape::Vector];
 const LIST_OR_VECTOR: Accepted = &[Shape::List, Shape::Vector];
+const VECTOR: Accepted = &[Shape::Vector];
 const LIST_STRING_OR_MAP: Accepted = &[Shape::List, Shape::String, Shape::Map];
 const INTEGER_CONVERTIBLE: Accepted =
     &[Shape::Integer, Shape::Float, Shape::Boolean, Shape::String];
@@ -228,7 +230,7 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 150] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 153] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -448,10 +450,31 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 150] = [
     ),
     (
         "vector",
-        Function::Vector,
+        Function::Vector(VectorFunction::Construct),
         3,
         3,
         &[LIST_OR_STRING, INTEGER, STRING],
+    ),
+    (
+        "vector_dimension_count",
+        Function::Vector(VectorFunction::DimensionCount),
+        1,
+        1,
+        &[VECTOR],
+    ),
+    (
+        "vector_distance",
+        Function::Vector(VectorFunction::Distance),
+        3,
+        3,
+        &[VECTOR, VECTOR, STRING],
+    ),
+    (
+        "vector_norm",
+        Function::Vector(VectorFunction::Norm),
+        2,
+        2,
+        &[VECTOR, STRING],
     ),
     (
         "vector.similarity.cosine",
@@ -1104,9 +1127,9 @@ impl<T: ReadTransaction> Env<'_, T> {
                 let all = std::iter::once(first).chain(second).chain(third);
                 spatial::call(spatial, all.collect())
             }
-            Function::Vector => {
+            Function::Vector(vector) => {
                 let all = std::iter::once(first).chain(second).chain(third);
-                vectors::construct(all.collect())
+                vectors::call(vector, all.collect())
             }
             Function::Coll(coll) => {
                 let all = std::iter::once(first)

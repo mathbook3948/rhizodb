@@ -3,9 +3,15 @@ use super::Parser;
 use crate::gql::ast::TypeExpr;
 use crate::gql::ast::TypeMember;
 use crate::gql::ast::ValueType;
+use crate::gql::ast::VectorType;
+use crate::gql::error::SyntaxError;
+use crate::gql::error::SyntaxErrorKind;
 use crate::gql::lexer::Punct;
+use crate::gql::lexer::TokenKind;
+use crate::vector::CoordinateType;
+use crate::vector::MAX_VECTOR_DIMENSION;
 
-const NAMES: [(&[&str], ValueType); 35] = [
+const NAMES: [(&[&str], ValueType); 34] = [
     (&["BOOLEAN"], ValueType::Boolean),
     (&["BOOL"], ValueType::Boolean),
     (&["STRING"], ValueType::String),
@@ -36,7 +42,6 @@ const NAMES: [(&[&str], ValueType); 35] = [
     (&["DURATION"], ValueType::Duration),
     (&["POINT"], ValueType::Point),
     (&["UUID"], ValueType::Uuid),
-    (&["VECTOR"], ValueType::Vector),
     (&["BYTES"], ValueType::Bytes),
     (&["MAP"], ValueType::Map),
     (&["RECORD"], ValueType::Map),
@@ -67,14 +72,8 @@ impl Parser {
             self.expect_punct(Punct::Gt)?;
             inner.members
         } else {
-            let value_type = self.value_type()?;
-            if value_type == ValueType::Vector
-                && (self.at_punct(Punct::Lt) || self.at_punct(Punct::LParen))
-            {
-                return Err(self.unsupported());
-            }
             vec![TypeMember {
-                value_type,
+                value_type: self.value_type()?,
                 not_null: false,
             }]
         };
@@ -117,6 +116,9 @@ impl Parser {
             self.eat_keyword("VALUE");
             return Ok(ValueType::Any);
         }
+        if self.eat_keyword("VECTOR") {
+            return self.vector_type();
+        }
         for (words, value_type) in NAMES {
             if words
                 .iter()
@@ -128,5 +130,56 @@ impl Parser {
             }
         }
         Err(self.unexpected())
+    }
+
+    fn vector_type(&mut self) -> ParseResult<ValueType> {
+        let mut coordinate = None;
+        let mut dimension = None;
+        if self.eat_punct(Punct::Lt) {
+            coordinate = Some(self.coordinate_name()?);
+            self.expect_punct(Punct::Gt)?;
+        }
+        if self.eat_punct(Punct::LParen) {
+            let at = self.offset();
+            dimension = match self.kind_at(0) {
+                Some(TokenKind::Integer(value)) => usize::try_from(*value)
+                    .ok()
+                    .filter(|value| (1..=MAX_VECTOR_DIMENSION).contains(value)),
+                _ => None,
+            };
+            if dimension.is_none() {
+                return Err(SyntaxError::new(at, SyntaxErrorKind::UnexpectedToken));
+            }
+            self.pos += 1;
+            if coordinate.is_none() && self.eat_punct(Punct::Comma) {
+                coordinate = Some(self.coordinate_name()?);
+            }
+            self.expect_punct(Punct::RParen)?;
+        }
+        Ok(ValueType::Vector(VectorType {
+            coordinate,
+            dimension,
+        }))
+    }
+
+    pub(super) fn coordinate_name(&mut self) -> ParseResult<CoordinateType> {
+        let start = self.offset();
+        let mut words = Vec::new();
+        while let Some(TokenKind::Word {
+            text,
+            quoted: false,
+        }) = self.kind_at(0)
+        {
+            words.push(text.clone());
+            self.pos += 1;
+        }
+        if let [.., not, null] = words.as_slice()
+            && not.eq_ignore_ascii_case("NOT")
+            && null.eq_ignore_ascii_case("NULL")
+        {
+            words.truncate(words.len() - 2);
+        }
+        CoordinateType::from_name(&words.join(" "))
+            .ok_or_else(|| SyntaxError::new(start, SyntaxErrorKind::UnexpectedToken))
     }
 }

@@ -15,6 +15,7 @@ use crate::graph::Ranked;
 use crate::graph::RelationshipId;
 use crate::graph::Token;
 use crate::graph::TokenKind;
+use crate::procedure::Accepts;
 use crate::procedure::Signature;
 use crate::procedure::ValueType;
 use crate::storage::ReadTransaction;
@@ -48,16 +49,16 @@ pub(crate) enum Search {
     VectorRelationships,
 }
 
-const KEYWORD: (&str, ValueType) = ("query", ValueType::String);
-const VECTOR: (&str, ValueType) = ("vector", ValueType::List);
+const KEYWORD: (&str, Accepts) = ("query", Accepts::Type(ValueType::String));
+const VECTOR: (&str, Accepts) = ("vector", Accepts::Embedding);
 
-fn signature(name: &str, query: (&str, ValueType), element: &str) -> Signature {
+fn signature(name: &str, query: (&str, Accepts), element: &str) -> Signature {
     Signature {
         name: name.to_owned(),
         parameters: vec![
-            ("index".to_owned(), ValueType::String),
+            ("index".to_owned(), Accepts::Type(ValueType::String)),
             (query.0.to_owned(), query.1),
-            ("limit".to_owned(), ValueType::Integer),
+            ("limit".to_owned(), Accepts::Type(ValueType::Integer)),
         ],
         outputs: vec![element.to_owned(), "score".to_owned()],
     }
@@ -306,6 +307,9 @@ impl Search {
             {
                 Query::Text(text)
             }
+            (Self::VectorNodes | Self::VectorRelationships, Datum::Vector(vector)) => {
+                Query::Vector(vector.to_floats())
+            }
             (Self::VectorNodes | Self::VectorRelationships, Datum::List(items)) => {
                 let vector = items
                     .iter()
@@ -322,6 +326,15 @@ impl Search {
                         )
                     })?;
                 Query::Vector(vector)
+            }
+            (Self::VectorNodes | Self::VectorRelationships, other) => {
+                return Err(Error::rejecting_type(
+                    ErrorKind::InvalidArgumentValue,
+                    format!(
+                        "the vector of `{name}` is a vector or a list of numbers, not {}",
+                        other.type_phrase()
+                    ),
+                ));
             }
             _ => return Ok(None),
         };

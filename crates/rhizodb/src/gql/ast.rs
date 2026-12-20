@@ -1,3 +1,8 @@
+use std::fmt;
+
+use crate::vector::CoordinateType;
+use crate::vector::Vector;
+
 /// An identifier: a variable, label, relationship type, property key, or parameter name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Name(pub String);
@@ -995,7 +1000,7 @@ pub(crate) enum ValueType {
     Duration,
     Point,
     Uuid,
-    Vector,
+    Vector(VectorType),
     Bytes,
     Map,
     Node,
@@ -1003,6 +1008,45 @@ pub(crate) enum ValueType {
     Path,
     /// A list whose every item belongs to the union.
     List(Box<TypeExpr>),
+}
+
+/// The coordinate type and dimension a `VECTOR` type names, where `None` takes any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct VectorType {
+    pub(crate) coordinate: Option<CoordinateType>,
+    pub(crate) dimension: Option<usize>,
+}
+
+impl VectorType {
+    /// The type of `vector` itself, with both its coordinate type and dimension.
+    pub(crate) fn of(vector: &Vector) -> Self {
+        Self {
+            coordinate: Some(vector.coordinate_type()),
+            dimension: Some(vector.dimension()),
+        }
+    }
+
+    /// Whether `vector` belongs to the type.
+    pub(crate) fn holds(&self, vector: &Vector) -> bool {
+        self.coordinate
+            .is_none_or(|coordinate| coordinate == vector.coordinate_type())
+            && self
+                .dimension
+                .is_none_or(|dimension| dimension == vector.dimension())
+    }
+}
+
+impl fmt::Display for VectorType {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("VECTOR")?;
+        if let Some(coordinate) = self.coordinate {
+            write!(formatter, "<{coordinate} NOT NULL>")?;
+        }
+        if let Some(dimension) = self.dimension {
+            write!(formatter, "({dimension})")?;
+        }
+        Ok(())
+    }
 }
 
 /// `reduce(accumulator = init, variable IN source | body)`, or with a predicate,

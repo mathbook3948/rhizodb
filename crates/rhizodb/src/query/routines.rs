@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use crate::gql::ast::FunctionListing;
 use crate::gql::ast::Listing;
+use crate::procedure::Accepts;
 use crate::procedure::Procedures;
 use crate::procedure::Signature;
 use crate::procedure::ValueType;
@@ -200,7 +201,10 @@ fn procedure_row(signature: &Signature, description: Option<&str>, types: &[&str
     ]
 }
 
-fn type_name(accepts: ValueType) -> &'static str {
+fn type_name(accepts: Accepts) -> &'static str {
+    let Accepts::Type(accepts) = accepts else {
+        return "VECTOR | LIST<INTEGER | FLOAT>";
+    };
     match accepts {
         ValueType::Any => "ANY",
         ValueType::Boolean => "BOOLEAN",
