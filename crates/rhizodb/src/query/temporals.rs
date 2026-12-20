@@ -12,6 +12,7 @@ use crate::temporal::build::Input;
 use crate::temporal::build::Kind;
 use crate::temporal::build::TemporalError;
 use crate::temporal::format;
+use crate::temporal::scan::ReadPattern;
 
 use super::datum::Datum;
 use super::eval::Env;
@@ -101,6 +102,12 @@ impl<T: ReadTransaction> Env<'_, T> {
             let value = args.next().unwrap_or(Datum::Null);
             return self.formatted(&value, &args.next().unwrap_or(Datum::Null));
         }
+        let mut args = args;
+        if let TemporalFunction::Construct(_) = function
+            && args.get(1).is_some_and(Datum::is_null)
+        {
+            args.truncate(1);
+        }
         if args.iter().any(Datum::is_null) && !matches!(function, TemporalFunction::Truncate(_)) {
             return Ok(Datum::Null);
         }
@@ -112,7 +119,13 @@ impl<T: ReadTransaction> Env<'_, T> {
             TemporalFunction::Construct(kind) if !second.is_null() => {
                 match (first.text(), second.text()) {
                     (Some(text), Some(pattern)) => {
-                        build::read_by_pattern(kind, text, pattern, &self.now.statement)
+                        let pattern = ReadPattern::new(pattern).map_err(|error| {
+                            Error::new(
+                                ErrorKind::InvalidArgumentValue,
+                                format!("{}() {error}", Function::Temporal(function).name()),
+                            )
+                        })?;
+                        build::read_by_pattern(kind, text, &pattern, &self.now.statement)
                     }
                     (None, _) => return Err(invalid_value(Function::Temporal(function), &first)),
                     (_, None) => {

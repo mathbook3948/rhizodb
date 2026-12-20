@@ -55,9 +55,11 @@ fn read(db: &Database, constructor: &str, text: &str, pattern: &str) -> Option<S
             other => panic!("{constructor}('{text}', '{pattern}') gave {other:?}"),
         },
         Err(error) => {
-            assert_eq!(
-                error.kind(),
-                ErrorKind::InvalidTemporalValue,
+            assert!(
+                matches!(
+                    error.kind(),
+                    ErrorKind::InvalidTemporalValue | ErrorKind::InvalidArgumentValue
+                ),
                 "{constructor}('{text}', '{pattern}'): {error}"
             );
             None
@@ -1566,14 +1568,14 @@ fn the_aliases_read_by_a_pattern_too() {
 }
 
 #[test]
-fn a_pattern_needs_a_text_and_null_gives_null() {
+fn a_pattern_needs_a_text_and_a_null_pattern_is_no_pattern() {
     let db = db();
-    for query in [
-        "RETURN date(null, 'uuuu') AS d",
-        "RETURN date('2015', null) AS d",
-    ] {
-        assert_eq!(single(&db, query), Value::Null, "{query}");
-    }
+    assert_eq!(single(&db, "RETURN date(null, 'uuuu') AS d"), Value::Null);
+    assert_eq!(
+        single(&db, "RETURN date('2015', null) AS d"),
+        single(&db, "RETURN date('2015') AS d"),
+        "the signature's default pattern is null, so null reads the text as with no pattern"
+    );
     let error = db
         .execute("RETURN date({year: 2015}, 'uuuu') AS d", &Parameters::new())
         .unwrap_err();
@@ -1588,7 +1590,18 @@ fn a_pattern_needs_a_text_and_null_gives_null() {
 fn bad_patterns_are_refused() {
     let db = db();
     for pattern in ["GGGGGG", "z", "B", "uuuu]", "'open", "{", "uuuu-MM-dd VVV"] {
-        assert_eq!(read(&db, "date", "2015-01-01", pattern), None, "{pattern}");
+        let error = db
+            .execute(
+                "RETURN date('2015-01-01', $pattern)",
+                &Parameters::from([("pattern".to_owned(), Value::from(pattern))]),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ErrorKind::InvalidArgumentValue,
+            "a bad pattern is a bad argument, as in format(): {pattern}"
+        );
+        assert!(error.to_string().contains("date() "), "{error}");
     }
     let long = "u".repeat(4097);
     assert_eq!(read(&db, "date", "2015", &long), None);

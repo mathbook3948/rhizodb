@@ -1271,11 +1271,56 @@ fn version_three_adds_points_and_only_a_dump_with_one_takes_it() {
     assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":3,"#));
     run(&db, "MATCH ()-[r:SEES]->() DELETE r");
     run(&db, "MATCH (n) WHERE n.at IS NOT NULL DETACH DELETE n");
-    assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":2,"#));
+    assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":3,"#));
 }
 
 #[test]
-fn version_four_adds_uuids_and_only_a_dump_with_one_takes_it() {
+fn every_write_that_stores_a_newer_value_raises_the_dump_version() {
+    let version = |db: &Database| {
+        let dump = exported(db);
+        dump[..dump.find(",\"next_node_id\"").unwrap()]
+            .rsplit(':')
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    for (value, expected) in [
+        ("point({x: 1, y: 2})", "3"),
+        ("uuid('550e8400-e29b-41d4-a716-446655440000')", "4"),
+        ("vector([1, 2], 2, INT8)", "5"),
+    ] {
+        for query in [
+            "CREATE ({at: VALUE})",
+            "CREATE ({at: [1, VALUE]})",
+            "CREATE (n) SET n.at = VALUE",
+            "CREATE (n) SET n += {at: VALUE}",
+            "CREATE ()-[:R {at: VALUE}]->()",
+            "CREATE ()-[r:R]->() SET r.at = VALUE",
+            "CREATE ()-[r:R]->() SET r += {at: [VALUE]}",
+            "MERGE (n {at: VALUE})",
+        ] {
+            if value.starts_with("vector(") && query.contains("VALUE]") {
+                continue;
+            }
+            let query = query.replace("VALUE", value);
+            let db = db();
+            run(&db, "CREATE ({at: 1})-[:R {at: [2]}]->()");
+            assert_eq!(version(&db), "1", "{query}");
+            run(&db, &query);
+            assert_eq!(version(&db), expected, "{query}");
+            assert_eq!(version(&imported(&exported(&db))), expected, "{query}");
+        }
+    }
+    let db = db();
+    let mut tx = db.begin_write().unwrap();
+    tx.execute("CREATE ({at: point({x: 1, y: 2})})", &Parameters::new())
+        .unwrap();
+    drop(tx);
+    assert_eq!(version(&db), "1");
+}
+
+#[test]
+fn version_four_adds_uuids_and_a_database_that_stored_one_keeps_it() {
     let db = imported(WITH_UUIDS);
     assert_eq!(
         single(&db, "MATCH (n:Place) RETURN n.id"),
@@ -1283,11 +1328,14 @@ fn version_four_adds_uuids_and_only_a_dump_with_one_takes_it() {
     );
     assert_eq!(exported(&db), WITH_UUIDS);
     run(&db, "MATCH (n:Place) REMOVE n.id");
-    assert_eq!(exported(&db), WITH_POINTS);
+    assert_eq!(
+        exported(&db),
+        WITH_POINTS.replacen("\"version\":3", "\"version\":4", 1)
+    );
 }
 
 #[test]
-fn version_five_adds_vectors_and_only_a_dump_with_one_takes_it() {
+fn version_five_adds_vectors_and_a_database_that_stored_one_keeps_it() {
     let db = imported(WITH_VECTORS);
     assert_eq!(
         run(&db, "MATCH (n:Doc) RETURN n.embedding, n.grades"),
@@ -1300,5 +1348,8 @@ fn version_five_adds_vectors_and_only_a_dump_with_one_takes_it() {
     );
     assert_eq!(exported(&db), WITH_VECTORS);
     run(&db, "MATCH (n:Doc) REMOVE n.embedding, n.grades");
-    assert_eq!(exported(&db), WITH_UUIDS);
+    assert_eq!(
+        exported(&db),
+        WITH_UUIDS.replacen("\"version\":4", "\"version\":5", 1)
+    );
 }

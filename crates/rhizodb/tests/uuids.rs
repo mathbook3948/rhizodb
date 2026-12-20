@@ -97,6 +97,16 @@ fn uuids_display_compare_sort_and_have_their_own_type() {
     );
     assert_eq!(single(&db, &format!("RETURN {}", uuid(ID))), uuid(ID));
     assert_eq!(
+        single(
+            &db,
+            "RETURN valueType([1, uuid(0, 1), point({x: 1, y: 2}), 'a', true])"
+        ),
+        Value::from(
+            "LIST<BOOLEAN NOT NULL | STRING NOT NULL | UUID NOT NULL | INTEGER NOT NULL | POINT NOT NULL> NOT NULL"
+        ),
+        "Neo4j orders a union's types with UUID between STRING and INTEGER"
+    );
+    assert_eq!(
         run(
             &db,
             "WITH uuid(0, 1) AS low, uuid(0, -1) AS high RETURN low < high, low = uuid(0, 1), \
@@ -227,5 +237,8 @@ fn uuids_survive_a_dump_in_version_four() {
     run(&db, "MATCH (n) REMOVE n.id, n.ids");
     let mut points_only = Vec::new();
     db.export(&mut points_only).unwrap();
-    assert!(points_only.starts_with(br#"{"type":"header","format":"rhizodb-dump","version":3,"#));
+    assert!(
+        points_only.starts_with(br#"{"type":"header","format":"rhizodb-dump","version":4,"#),
+        "the database once stored a UUID"
+    );
 }

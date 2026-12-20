@@ -40,13 +40,34 @@ pub(crate) struct Reading {
     pub(crate) zone: Option<Zone>,
 }
 
+/// A pattern ready to read text by.
+pub(crate) struct ReadPattern<'a> {
+    text: &'a str,
+    elements: Vec<Element>,
+}
+
+impl<'a> ReadPattern<'a> {
+    /// The pattern `text` is, or why no text can be read by it.
+    pub(crate) fn new(text: &'a str) -> Result<Self, PatternError> {
+        Ok(Self {
+            text,
+            elements: compile(&tokens(text)?, &instant_element)?,
+        })
+    }
+
+    /// The pattern as it was written.
+    pub(crate) fn text(&self) -> &'a str {
+        self.text
+    }
+}
+
 /// Reads `text` by `pattern`.
-pub(crate) fn read(text: &str, pattern: &str) -> Result<Reading, PatternError> {
-    let elements = compile(&tokens(pattern)?, &instant_element)?;
+pub(crate) fn read(text: &str, pattern: &ReadPattern<'_>) -> Result<Reading, PatternError> {
+    let elements = &pattern.elements;
     let chars: Vec<char> = text.chars().collect();
     let mut state = State::default();
     let unreadable = || mistake("the text does not match the pattern");
-    let end = scan(&elements, &chars, 0, &mut state).map_err(|_| unreadable())?;
+    let end = scan(elements, &chars, 0, &mut state).map_err(|_| unreadable())?;
     if end != chars.len() {
         return Err(unreadable());
     }

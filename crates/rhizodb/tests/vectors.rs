@@ -169,6 +169,17 @@ fn vectors_compare_sort_convert_and_measure() {
             string("LIST<VECTOR<INTEGER8 NOT NULL>(2)> NOT NULL"),
         ]
     );
+    run(&db, "CREATE ()-[:R]->()");
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (n)-[r]->() RETURN valueType([vector([1], 1, INT8), r, n, point({x: 1, y: 2})])"
+        ),
+        string(
+            "LIST<POINT NOT NULL | NODE NOT NULL | RELATIONSHIP NOT NULL | VECTOR<INTEGER8 NOT NULL>(1) NOT NULL> NOT NULL"
+        ),
+        "Neo4j orders a union's types with VECTOR after RELATIONSHIP"
+    );
     let sorted: Vec<String> = run(
         &db,
         "UNWIND [point({x: 1, y: 2}), vector([3], 1, FLOAT), [1], vector([2, 1], 2, INTEGER8), \
@@ -375,5 +386,8 @@ fn vectors_survive_a_dump_in_version_five() {
     run(&db, "MATCH (n) REMOVE n.a, n.b, n.c, n.d");
     let mut uuids_only = Vec::new();
     db.export(&mut uuids_only).unwrap();
-    assert!(uuids_only.starts_with(br#"{"type":"header","format":"rhizodb-dump","version":4,"#));
+    assert!(
+        uuids_only.starts_with(br#"{"type":"header","format":"rhizodb-dump","version":5,"#),
+        "the database once stored a vector"
+    );
 }
