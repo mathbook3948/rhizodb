@@ -1,6 +1,7 @@
 use crate::storage::ReadTransaction;
 use crate::storage::Table;
 use crate::storage::WriteTransaction;
+use crate::value::ValueKinds;
 
 use super::ColumnReader;
 use super::GraphError;
@@ -33,6 +34,21 @@ impl<T: ReadTransaction> GraphTx<T> {
         {
             Some(_) => Err(GraphError::ImportIncomplete),
             None => Ok(()),
+        }
+    }
+
+    /// Every kind of value the graph ever stored, including values deleted since.
+    pub(crate) fn value_kinds(&self) -> Result<ValueKinds, GraphError> {
+        match self
+            .transaction
+            .get(Table::Metadata, keys::VALUE_KINDS_KEY)?
+            .as_deref()
+        {
+            Some(&[bits]) => Ok(ValueKinds::from_bits(bits)),
+            Some(_) => Err(GraphError::Corrupt(
+                "the stored value kinds are not one byte",
+            )),
+            None => Ok(ValueKinds::NONE),
         }
     }
 
@@ -118,6 +134,32 @@ impl<T: WriteTransaction> GraphTx<T> {
                 "a relationship was created under another ID",
             ))
         }
+    }
+
+    /// Records that the transaction stores values of `kinds`, so that
+    /// [`GraphTx::value_kinds`] names them from its commit on.
+    pub(crate) fn note_kinds(&mut self, kinds: ValueKinds) -> Result<(), GraphError> {
+        if kinds == ValueKinds::NONE {
+            return Ok(());
+        }
+        self.add_kinds(kinds)
+    }
+
+    #[cold]
+    fn add_kinds(&mut self, kinds: ValueKinds) -> Result<(), GraphError> {
+        let known = match self.value_kinds {
+            Some(known) => known,
+            None => self.value_kinds()?,
+        };
+        if !known.contains(kinds) {
+            self.transaction.put(
+                Table::Metadata,
+                keys::VALUE_KINDS_KEY,
+                &[known.union(kinds).bits()],
+            )?;
+        }
+        self.value_kinds = Some(known.union(kinds));
+        Ok(())
     }
 
     /// Records that an import has begun, which every open refuses until

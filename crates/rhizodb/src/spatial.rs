@@ -69,11 +69,23 @@ impl Crs {
             .find(|system| i64::from(system.srid()) == srid)
     }
 
-    /// The system with this name, in any letter case.
+    /// The system with this name, or with the 2D name `wgs-84-2d` or `cartesian-2d`, in any
+    /// letter case.
     pub fn from_name(name: &str) -> Option<Self> {
-        SYSTEMS
-            .into_iter()
-            .find(|system| system.name().eq_ignore_ascii_case(name))
+        SYSTEMS.into_iter().find(|system| {
+            system.name().eq_ignore_ascii_case(name)
+                || system
+                    .two_d_name()
+                    .is_some_and(|alias| alias.eq_ignore_ascii_case(name))
+        })
+    }
+
+    fn two_d_name(self) -> Option<&'static str> {
+        match self {
+            Self::Wgs84 => Some("wgs-84-2d"),
+            Self::Cartesian => Some("cartesian-2d"),
+            Self::Wgs84_3d | Self::Cartesian3d => None,
+        }
     }
 
     pub(crate) fn code(self) -> u8 {
@@ -89,6 +101,28 @@ impl Crs {
         SYSTEMS.get(usize::from(code)).copied()
     }
 }
+
+/// Why coordinates cannot make a [`Point`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PointError {
+    message: String,
+}
+
+impl PointError {
+    fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for PointError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for PointError {}
 
 /// A 2D or 3D point of Cypher's `POINT` type: finite coordinates in a coordinate reference
 /// system.
@@ -118,26 +152,37 @@ pub struct Point {
 
 impl Point {
     /// A point of `crs` at `coordinates`, which hold as many values as the system has
-    /// dimensions, or `None` when they do not, when one is not finite, or when a geographic
+    /// dimensions, or an error when they do not, when one is not finite, or when a geographic
     /// latitude lies outside -90 to 90 degrees.
     ///
     /// A geographic longitude outside -180 to 180 degrees is wrapped around into that range, so
     /// 190 becomes -170.
-    pub fn new(crs: Crs, coordinates: &[f64]) -> Option<Self> {
-        if coordinates.len() != crs.dimensions() || coordinates.iter().any(|c| !c.is_finite()) {
-            return None;
+    pub fn new(crs: Crs, coordinates: &[f64]) -> Result<Self, PointError> {
+        if coordinates.len() != crs.dimensions() {
+            return Err(PointError::new(format!(
+                "a {} point has {} coordinates, not {}",
+                crs.name(),
+                crs.dimensions(),
+                coordinates.len()
+            )));
+        }
+        if coordinates.iter().any(|coordinate| !coordinate.is_finite()) {
+            return Err(PointError::new("a point's coordinates must be finite"));
         }
         let mut stored = [0.0; 3];
         stored[..coordinates.len()].copy_from_slice(coordinates);
         if crs.is_geographic() {
             if !(-90.0..=90.0).contains(&stored[1]) {
-                return None;
+                return Err(PointError::new(format!(
+                    "the latitude {} lies outside -90 to 90 degrees",
+                    stored[1]
+                )));
             }
             if !(-180.0..=180.0).contains(&stored[0]) {
                 stored[0] = (stored[0] + 180.0).rem_euclid(360.0) - 180.0;
             }
         }
-        Some(Self {
+        Ok(Self {
             crs,
             coordinates: stored,
         })
