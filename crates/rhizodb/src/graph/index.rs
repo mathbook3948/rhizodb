@@ -857,9 +857,12 @@ impl IndexKind {
                 dimension,
                 metric,
             } => {
+                let wanted = usize::try_from(*dimension).ok()?;
                 let vector = match values.get(property)? {
-                    PropertyValue::Vector(vector) => vector.to_floats(),
-                    PropertyValue::List(items) => items
+                    PropertyValue::Vector(vector) if vector.dimension() == wanted => {
+                        vector.to_floats()
+                    }
+                    PropertyValue::List(items) if items.len() == wanted => items
                         .iter()
                         .map(|item| match item {
                             PropertyValue::Integer(value) => Some(*value as f64),
@@ -869,9 +872,6 @@ impl IndexKind {
                         .collect::<Option<Vec<f64>>>()?,
                     _ => return None,
                 };
-                if usize::try_from(*dimension).ok() != Some(vector.len()) {
-                    return None;
-                }
                 metric.admits(&vector).then_some(Entry::Vector(vector))
             }
             IndexKind::Property { property, .. } => {

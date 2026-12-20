@@ -170,6 +170,8 @@ GQL is the reference language, but the only public conformance suite is the open
 - A `datetime` read by a pattern with both a zone and an offset is the instant that offset gives, seen in that zone.
 - A pattern that reads no whole date for a type with a date, or no hour for a type with a time, fails with `ErrorKind::InvalidTemporalValue`, as does a text the pattern does not match.
 - A pattern given with an input that is not a string fails with `ErrorKind::InvalidArgumentValue`.
+- A constructor given a null pattern reads its text as it does without one, since the pattern's default is null.
+- A pattern a constructor cannot read by fails with `ErrorKind::InvalidArgumentValue`, as in `format()`, and the letters `z`, `v`, and `B` are refused there too.
 - A query that is one schema command creates or drops an index as Neo4j writes it: `CREATE [RANGE] INDEX` makes a property index, `CREATE CONSTRAINT` with `REQUIRE x.p IS [NODE | RELATIONSHIP | REL] UNIQUE` a unique index, `CREATE FULLTEXT INDEX` with `ON EACH [x.p, x.q]` a keyword index, and `CREATE VECTOR INDEX` a vector index, over one label or relationship type, and `DROP INDEX` and `DROP CONSTRAINT` drop one.
 - A schema command shares its query with no other clause.
 - A schema command needs the index name, written as a name or a string parameter, since every index of rhizodb has one, and a name that holds another value fails with `ErrorKind::TypeMismatch`.

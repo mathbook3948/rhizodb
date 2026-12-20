@@ -66,6 +66,7 @@ pub use snapshot::Snapshot;
 pub use snapshot::SnapshotReader;
 pub use spatial::Crs;
 pub use spatial::Point;
+pub use spatial::PointError;
 pub use statement::Rows;
 pub use statement::Statement;
 pub use temporal::Date;

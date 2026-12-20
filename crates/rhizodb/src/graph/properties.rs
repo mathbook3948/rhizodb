@@ -7,6 +7,7 @@ use crate::storage::StorageError;
 use crate::storage::Table;
 use crate::storage::WriteTransaction;
 use crate::value::PropertyValue;
+use crate::value::ValueKinds;
 
 use super::CheckedPart;
 use super::GraphError;
@@ -685,6 +686,9 @@ impl<T: WriteTransaction> GraphTx<T> {
         slot: usize,
         value: Option<PropertyValue>,
     ) -> Result<(), GraphError> {
+        if let Some(value) = &value {
+            self.note_kinds(value.kinds())?;
+        }
         self.columns_edit(group)?.set(slot, token, value);
         Ok(())
     }
@@ -703,7 +707,12 @@ impl<T: WriteTransaction> GraphTx<T> {
         slot: usize,
         values: impl IntoIterator<Item = (Token<PropertyKey>, PropertyValue)>,
     ) -> Result<(), GraphError> {
-        self.columns_edit(group)?.create(slot, values)
+        let mut kinds = ValueKinds::NONE;
+        let values = values
+            .into_iter()
+            .inspect(|(_, value)| kinds = kinds.union(value.kinds()));
+        self.columns_edit(group)?.create(slot, values)?;
+        self.note_kinds(kinds)
     }
 
     /// Reads through the write transaction's own reader, which keeps the stored columns it

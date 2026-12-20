@@ -180,7 +180,7 @@ fn point(rng: &mut Rng) -> Point {
         .map(|_| (rng.below(721) as f64 - 360.0) / 4.0 + *rng.pick(&[0.0, -0.0, 0.125]))
         .collect();
     Point::new(crs, &coordinates)
-        .unwrap_or_else(|| Point::new(Crs::Cartesian, &[1.5, -0.0]).unwrap())
+        .unwrap_or_else(|_| Point::new(Crs::Cartesian, &[1.5, -0.0]).unwrap())
 }
 
 fn vector(rng: &mut Rng) -> Vector {

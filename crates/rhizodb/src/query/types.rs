@@ -68,6 +68,7 @@ fn rank(name: &str) -> usize {
     const ORDER: [&str; 18] = [
         "BOOLEAN",
         "STRING",
+        "UUID",
         "INTEGER",
         "FLOAT",
         "DATE",
@@ -77,11 +78,10 @@ fn rank(name: &str) -> usize {
         "ZONED DATETIME",
         "DURATION",
         "POINT",
-        "UUID",
-        "VECTOR",
         "BYTES",
         "NODE",
         "RELATIONSHIP",
+        "VECTOR",
         "MAP",
         "PATH",
     ];
