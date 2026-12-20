@@ -193,7 +193,9 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
         },
         Expr::Reduce(reduce) => Parts {
             always: vec![&reduce.init, &reduce.source],
-            sometimes: vec![&reduce.body],
+            sometimes: std::iter::once(&reduce.body)
+                .chain(&reduce.predicate)
+                .collect(),
             bound: vec![reduce.accumulator, reduce.slot],
             ..Parts::default()
         },
@@ -483,6 +485,7 @@ pub(super) fn kind_of(expr: &ast::Expr, scope: &Scope) -> Kind {
         | ast::Expr::Exists(_)
         | ast::Expr::Count(_)
         | ast::Expr::CountStar => Kind::Value,
+        ast::Expr::Reduce(reduce) if reduce.predicate.is_some() => Kind::Value,
         _ => Kind::Unknown,
     }
 }
@@ -1318,7 +1321,9 @@ impl Binder<'_> {
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<Expr, Error> {
-        if contains_aggregate(&reduce.body) {
+        if contains_aggregate(&reduce.body)
+            || reduce.predicate.as_ref().is_some_and(contains_aggregate)
+        {
             return Err(per_element_aggregate());
         }
         if reduce.accumulator == reduce.variable {
@@ -1335,12 +1340,18 @@ impl Binder<'_> {
         inner.insert(&reduce.accumulator.0, accumulator, Kind::Unknown);
         inner.insert(&reduce.variable.0, slot, Kind::Unknown);
         let body = self.expr(&reduce.body, &inner, mode)?;
+        let predicate = reduce
+            .predicate
+            .as_ref()
+            .map(|predicate| self.expr(predicate, &inner, mode))
+            .transpose()?;
         Ok(Expr::Reduce(Box::new(Reduce {
             accumulator,
             init,
             slot,
             source,
             body,
+            predicate,
         })))
     }
 

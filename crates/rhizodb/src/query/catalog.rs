@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 175] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 176] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -17,6 +17,11 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 175] = [
         "Predicate",
         "all(variable :: VARIABLE IN list :: LIST<ANY> WHERE predicate :: ANY) :: BOOLEAN",
         "Returns true if the predicate holds for all elements of the list.",
+    ),
+    (
+        "Predicate",
+        "allReduce(accumulator :: VARIABLE = initial :: ANY, stepVariable :: VARIABLE IN list :: LIST<ANY> | reductionFunction :: ANY, predicate :: BOOLEAN) :: BOOLEAN",
+        "Returns true if the predicate holds for the accumulated value after each element of the list.",
     ),
     (
         "Predicate",
