@@ -8,26 +8,13 @@ A host often needs several queries to read one state of the graph or to take eff
 
 ## Decisions
 
-- `Database::execute` runs each query in its own transaction, which commits when the query succeeds.
-- A query with `CALL { ... } IN TRANSACTIONS` is the exception, and commits each batch of that call and each stretch of clauses around it in a transaction of its own.
-- The host can also begin a read transaction or a write transaction and run several queries in it.
-- A read transaction sees the graph as it was committed when the transaction began, whatever commits after.
-- A write transaction sees its own writes, and other transactions see them only once it commits.
-- One write transaction is open at a time, and beginning another waits until the open one ends.
-- Beginning a write on the thread that holds the open write transaction fails with its own error kind instead of waiting for itself.
-- A write transaction cannot move to another thread, so the thread that holds it is always the one that began it.
-- A write transaction that is dropped without a commit is rolled back.
-- An updating query in a read transaction fails with its own error kind before it reads data.
-- A query that fails in a read transaction leaves the transaction usable.
-- A query that fails while it runs, or panics, in a write transaction rolls back the whole transaction.
-- A query that fails before it runs, while it is parsed or bound or its parameters are read, leaves the write transaction as it was, since it has changed nothing.
-- A write transaction that a failed query rolled back refuses every later query and its commit with its own error kind.
-- A transaction borrows the `Database` it began on, so a host that shares one runs each transaction within the scope of its reference, such as an `Arc<Database>` it holds.
-- Owned transactions, if they come, are types of their own beside the borrowing ones.
-- The `transaction` clock reads the instant the transaction began, for every query in it.
-- The `statement` clock reads the instant each query began.
-- Under multi-process access, beginning a write transaction waits without a bound while a write in another process is open, as it waits for one on another thread, so a stopped process that holds the write lock holds back every writer of the session.
-- No time limit on that wait is part of the API yet, and one that fails with its own error kind may come once a host asks for it.
+- A read transaction reads one snapshot of the graph as committed when it began, whatever commits after.
+- One write transaction is open at a time, across threads and processes, and beginning another waits until it ends, rather than running writers optimistically and failing them at commit.
+- A write transaction stays on the thread that began it, so a second write begun on that thread fails instead of waiting for itself.
+- A query that fails while it runs rolls back the whole write transaction, not only its own changes, while one that fails before it runs leaves the transaction as it was.
+- A transaction borrows the `Database` it began on, and owned transactions, if they come, are types of their own beside the borrowing ones.
+- The `transaction` clock reads the instant the transaction began, and the `statement` clock the instant each query began.
+- Beginning a write transaction waits without a bound while a write in another process is open, so a stopped process that holds the write lock holds back every writer of the session, and a time limit on that wait comes only once a host asks for one.
 
 ## Open
 
