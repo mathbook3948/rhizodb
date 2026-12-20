@@ -113,7 +113,7 @@ use upgrade::UpgradeBudget;
 use written::Recorded;
 use written::Written;
 
-pub(crate) const FORMAT_VERSION: u32 = 22;
+pub(crate) const FORMAT_VERSION: u32 = 23;
 
 /// The node and relationship counters never pass this, so every ID and next ID that a query
 /// returns or a dump writes fits a 64-bit signed integer, and the highest ID is one below it.

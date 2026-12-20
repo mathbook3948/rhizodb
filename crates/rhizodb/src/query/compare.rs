@@ -53,6 +53,7 @@ fn scalar_equal(a: &Datum, b: &Datum) -> bool {
         (Datum::Path(a), Datum::Path(b)) => a == b,
         (Datum::Temporal(a), Datum::Temporal(b)) => a.order(b) == Ordering::Equal,
         (Datum::Point(a), Datum::Point(b)) => a.order(b) == Ordering::Equal,
+        (Datum::Uuid(a), Datum::Uuid(b)) => a == b,
         _ => false,
     }
 }
@@ -73,11 +74,12 @@ pub(crate) fn compare(a: &Datum, b: &Datum) -> Option<Comparison> {
             Some(Comparison::Ordered(a.as_str().cmp(b.as_str())))
         }
         (Datum::Boolean(a), Datum::Boolean(b)) => Some(Comparison::Ordered(a.cmp(b))),
+        (Datum::Uuid(a), Datum::Uuid(b)) => (a == b).then_some(Comparison::Identical),
         (Datum::Temporal(a), Datum::Temporal(b)) => a.compare(b).map(Comparison::Ordered),
         (Datum::List(a), Datum::List(b)) => {
             for (x, y) in a.iter().zip(b.iter()) {
                 match compare(x, y)? {
-                    Comparison::Ordered(Ordering::Equal) => {}
+                    Comparison::Ordered(Ordering::Equal) | Comparison::Identical => {}
                     decided => return Some(decided),
                 }
             }
@@ -96,6 +98,9 @@ pub(crate) fn compare(a: &Datum, b: &Datum) -> Option<Comparison> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Comparison {
     Ordered(Ordering),
+    /// The values are equal but have no order, as two equal UUIDs: `<=` and `>=` hold, and
+    /// `<` and `>` are null.
+    Identical,
     Unordered,
 }
 
@@ -155,7 +160,7 @@ fn integer_float(integer: i64, float: f64) -> Option<Ordering> {
 }
 
 /// The global sort order used by `ORDER BY`: maps, nodes, relationships, lists, paths, points,
-/// temporal values, strings, byte strings, booleans, numbers, then null. NaN sorts above every other number.
+/// temporal values, strings, byte strings, booleans, UUIDs, numbers, then null. NaN sorts above every other number.
 ///
 /// Two values are equivalent for `DISTINCT` and grouping exactly when this returns `Equal`.
 /// How `a` sorts before or after `b` in `direction`, where nulls go first or last whichever way
@@ -209,6 +214,7 @@ pub(crate) fn order(a: &Datum, b: &Datum) -> Ordering {
         (Datum::LongString(a), Datum::String(b)) => a.as_str().cmp(b.as_str()),
         (Datum::Bytes(a), Datum::Bytes(b)) => a.cmp(b),
         (Datum::Boolean(a), Datum::Boolean(b)) => a.cmp(b),
+        (Datum::Uuid(a), Datum::Uuid(b)) => a.cmp(b),
         _ => match (number(a), number(b)) {
             (Some(a), Some(b)) => a.total(b),
             _ => Ordering::Equal,
@@ -251,8 +257,9 @@ fn rank(value: &Datum) -> u8 {
         Datum::String(_) | Datum::LongString(_) => 7,
         Datum::Bytes(_) => 8,
         Datum::Boolean(_) => 9,
-        Datum::Integer(_) | Datum::Float(_) => 10,
-        Datum::Null => 11,
+        Datum::Uuid(_) => 10,
+        Datum::Integer(_) | Datum::Float(_) => 11,
+        Datum::Null => 12,
     }
 }
 

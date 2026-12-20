@@ -27,6 +27,8 @@ use super::string_functions::StringFunction;
 use super::temporals::Moment;
 use super::temporals::TemporalFunction;
 use super::types;
+use super::uuids;
+use super::uuids::UuidFunction;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::NormalForm;
 use crate::temporal::arithmetic::Span;
@@ -122,6 +124,7 @@ pub(crate) enum Function {
     Coll(CollFunction),
     String(StringFunction),
     Spatial(SpatialFunction),
+    Uuid(UuidFunction),
 }
 
 type Accepted = &'static [Shape];
@@ -153,9 +156,12 @@ const STRING_CONVERTIBLE: Accepted = &[
     Shape::DateTime,
     Shape::Duration,
     Shape::Point,
+    Shape::Uuid,
 ];
 const MAP: Accepted = &[Shape::Map];
 const POINT: Accepted = &[Shape::Point];
+const UUID: Accepted = &[Shape::Uuid];
+const UUID_SOURCE: Accepted = &[Shape::String, Shape::Integer];
 const DATE_SOURCE: Accepted = &[
     Shape::String,
     Shape::Map,
@@ -218,7 +224,7 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 146] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 149] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -247,6 +253,27 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 146] = [
         1,
         1,
         &[MAP],
+    ),
+    (
+        "uuid",
+        Function::Uuid(UuidFunction::Construct),
+        0,
+        2,
+        &[UUID_SOURCE, INTEGER],
+    ),
+    (
+        "uuid.mostsignificantbits",
+        Function::Uuid(UuidFunction::MostSignificantBits),
+        1,
+        1,
+        &[UUID],
+    ),
+    (
+        "uuid.leastsignificantbits",
+        Function::Uuid(UuidFunction::LeastSignificantBits),
+        1,
+        1,
+        &[UUID],
     ),
     (
         "point.distance",
@@ -731,6 +758,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 | Function::Exists
                 | Function::ValueType
                 | Function::RandomUuid
+                | Function::Uuid(_)
                 | Function::Timestamp
                 | Function::Temporal(_)
         ) && first.is_null()
@@ -1037,6 +1065,10 @@ impl<T: ReadTransaction> Env<'_, T> {
             Function::String(string) => {
                 let all = std::iter::once(first).chain(second).chain(third);
                 self.call_string(string, all.collect())
+            }
+            Function::Uuid(uuid) => {
+                let all = std::iter::once(first).chain(second).chain(third);
+                uuids::call(uuid, all.take(count).collect())
             }
             Function::Spatial(spatial) => {
                 let all = std::iter::once(first).chain(second).chain(third);
@@ -1485,6 +1517,7 @@ fn to_string(value: Datum) -> Result<Datum, Error> {
         Datum::Boolean(value) => Ok(Datum::String(value.to_string())),
         Datum::Temporal(value) => Ok(Datum::string(value.to_string())),
         Datum::Point(value) => Ok(Datum::string(value.to_string())),
+        Datum::Uuid(value) => Ok(Datum::string(value.to_string())),
         other => Err(invalid_value(Function::ToString, &other)),
     }
 }

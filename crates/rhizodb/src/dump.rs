@@ -36,6 +36,7 @@ use crate::temporal::LocalDateTime;
 use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
 use crate::temporal::Time;
+use crate::uuid::Uuid;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 use crate::value::ValueKinds;
@@ -44,7 +45,8 @@ use self::json::Json;
 
 pub(crate) mod json;
 
-pub(crate) const VERSION: i64 = 3;
+pub(crate) const VERSION: i64 = 4;
+const POINT_VERSION: i64 = 3;
 const UNIQUE_VERSION: i64 = 2;
 const FIRST_VERSION: i64 = 1;
 const FORMAT: &str = "rhizodb-dump";
@@ -72,18 +74,18 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     let mut line = String::new();
     let (next_node, next_relationship) = tx.next_ids()?;
     let indexes = tx.indexes()?;
-    let version = if tx.value_kinds()?.contains(ValueKinds::POINT) {
-        VERSION
-    } else if indexes.iter().any(|(_, index)| {
+    let unique = indexes.iter().any(|(_, index)| {
         matches!(
             index.definition.kind,
             IndexKind::Property { unique: true, .. }
         )
-    }) {
+    });
+    let indexed = if unique {
         UNIQUE_VERSION
     } else {
         FIRST_VERSION
     };
+    let version = kinds_version(tx.value_kinds()?).max(indexed);
     let _ = write!(
         line,
         "{{\"type\":\"header\",\"format\":\"{FORMAT}\",\"version\":{version},\
@@ -154,6 +156,16 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     );
     emit(&mut out, &mut line).map_err(io_error)?;
     out.flush().map_err(io_error)
+}
+
+fn kinds_version(kinds: ValueKinds) -> i64 {
+    if kinds.contains(ValueKinds::UUID) {
+        VERSION
+    } else if kinds.contains(ValueKinds::POINT) {
+        POINT_VERSION
+    } else {
+        FIRST_VERSION
+    }
 }
 
 fn emit(out: &mut impl Write, line: &mut String) -> io::Result<()> {
@@ -279,6 +291,9 @@ pub(crate) fn write_value(out: &mut String, value: &PropertyValue) {
         }
         PropertyValue::Temporal(value) => write_temporal(out, value),
         PropertyValue::Point(point) => write_point(out, point),
+        PropertyValue::Uuid(uuid) => {
+            let _ = write!(out, "{{\"$uuid\":\"{uuid}\"}}");
+        }
     }
 }
 
@@ -487,6 +502,14 @@ fn read_tagged(tag: &str, inner: Json) -> Result<PropertyValue, String> {
                 .filter(|value| !value.is_finite())
                 .ok_or_else(malformed)?;
             return Ok(PropertyValue::Float(value));
+        }
+        "$uuid" => {
+            return text
+                .parse::<Uuid>()
+                .ok()
+                .filter(|uuid| uuid.to_string() == text)
+                .map(PropertyValue::Uuid)
+                .ok_or_else(malformed);
         }
         "$bytes" => {
             return parse_hex(&text)

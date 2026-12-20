@@ -8,200 +8,29 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 
 ## Decisions
 
-- Node and relationship IDs are separate `u64` counters that only grow.
-- Each counter stops at 2^63 − 1, and creating a node or relationship when it is there fails with `IdSpaceExhausted`, so every ID and next ID fits the signed 64-bit integer that GQL and a dump hold.
+- The graph layer is written once over an ordered key-value store with a fixed set of tables.
+- Node and relationship IDs are separate counters that only grow and stop below 2^63, so every ID fits the signed 64-bit integer that GQL and a dump hold.
 - A deleted ID is never reused.
-- Labels, relationship types, and property keys are interned to `u32` tokens in a dictionary table.
-- Each kind of token has its own token space.
-- The database remembers each committed token that a read transaction looks up, by name and by ID, and a write transaction never adds to that memory.
-- A write transaction remembers the tokens it looks up or creates only until it ends.
-- A query keeps the committed token of each name it reads once a run finds it, and every later run of that query, in any transaction, takes the kept token without looking the name up.
-- The storage trait is an ordered key-value store over a fixed set of tables, and the graph layer is written once on top of it.
-- Keys of the relationship chunk and adjacency tables are fixed-width big-endian integers, so key order matches ID order.
-- Each relationship is listed twice in adjacency, under its source node for outgoing scans and under its target node for incoming scans.
-- An adjacency entry holds the relationship ID and the node at the other end, so a traversal reads no relationship record.
-- A relationship record holds its type, its source and target node IDs, its property count, and each property key as varints, each key followed by its tagged value.
-- An integer property of a relationship takes a tag of its own and a zigzag varint when that fits in eight bytes, and a record written before still reads its fixed-width integers as they are.
-- Relationship records are stored in chunks of 32 consecutive IDs, one entry per chunk under the chunk's number, so a load writes one entry per 32 relationships.
-- A chunk holds a layout byte, a checksum, a bitmap of the slots that hold a relationship, and those relationships in columns: their types, sources, and targets, and one column per property key the chunk's relationships hold.
-- A column of numbers packs each number in the fewest bits that hold its distance from the column's least, so reading one relationship reads one place of each column.
-- A property key's column holds a bitmap of the slots whose relationship holds the key, and its values packed when all are integers or each in its tagged value encoding otherwise.
-- A write transaction holds the records of a chunk it puts a record into whole, as a relationship record encodes them, holds a chunk that only loses relationships as stored with the slots it keeps, and lays out the columns when it writes the chunk.
-- A write transaction keeps the records of such a chunk in one buffer, each at the range of its slot, and packs the buffer again once the bytes of replaced records outnumber the records' own, so putting a record allocates nothing of its own and the buffer stays within twice its records.
-- Every read of a relationship chunk from storage checks its checksum, so a damaged chunk fails as corruption instead of reading as other records.
-- A query keeps the chunk it read last, checked, and reads another relationship of that chunk from it, until its transaction writes chunks out.
-- A relationship chunk's checksum covers its key, so a chunk read under another key is reported as corruption.
-- Relationship chunk checksums are CRC-32, like the node meta, column, and adjacency checksums of the graph layer.
-- A chunk without relationships is not stored.
-- A chunk stays one value however long its records make it, and a chunk longer than 1 KiB but no longer than a quarter of a block cache shard is read from the block cache once a read has loaded its run, until the cache evicts it, so chunks need no cut into parts the way columns and adjacency segments have.
-- A write transaction loads a chunk the first time it changes it and writes the chunks it changed at commit, or all of them earlier once they hold more than 4 MiB of records.
-- A write transaction looks for the chunk of a relationship among its held chunks at the last one first, since it gives new relationships ascending IDs.
-- A read of a whole relationship record decodes it from the chunk's columns, as a read of one property does, without first encoding it as a record.
-- The metadata table keeps the number of relationships of each type under one key per type, and a type without relationships has no key.
-- A write transaction adds up its changes to each type's count in memory and writes each count it changed once, at commit, so a commit writes one key per type it touched however many relationships it creates or deletes.
-- Counting the relationships of one type, or of every type, reads only those keys, with the reading transaction's own changes.
-- The integrity check compares each type's count with the relationships of that type and flags a stored count of zero, over windows of a fixed number of types, as it does for label sets.
-- The upgrade to graph format 21 counts the relationships of each type chunk by chunk, adding each commit's counts to the stored ones, so it needs no memory beyond one count per type.
-- `DETACH DELETE` collects the relationships of all its nodes through one adjacency reader, so nodes whose adjacency shares a segment read it once.
-- A `DELETE` whose result no later clause reads decodes only the type and ends of each relationship it deletes, and the whole record only for a type an index covers, since only the index entries need its properties.
-- Deleting a node so reads only its labels and the properties its labels' indexes cover.
-- Opening a database written before relationship chunks moves every relationship record into its chunk as a step of the upgrade, in commits of bounded size like its other steps.
-- Opening a database written before relationship chunk checksums rewrites each chunk in the current layout with its checksum as a step of the upgrade, after checking the checksum of a chunk that already carries one, and leaves a chunk already in the current layout as it is.
-- That upgrade fails on a chunk whose records do not decode instead of sealing damage under a valid checksum.
-- Opening a database written before chunk columns rewrites each chunk in columns as a step of the upgrade, and that step leaves a chunk already in columns as it is.
-- `Database::check` checks every relationship chunk against its checksum while the file holds the current graph format with no upgrade under way, and skips them while it holds an older format or an unfinished upgrade.
-- `Database::check` then checks that the graph's tables agree with each other, as the integrity check that tests run does, and reports the same violations, except while the database waits for an upgrade of its graph format or tokenizer, whose older layout it does not read.
-- That check holds a fixed number of row groups, relationship chunks, adjacency segments, names, and label sets at once and reads every table in batches of a fixed size, so its memory does not grow with the database, and a single adjacency part, which holds one slot's relationships however many, is held whole.
-- It checks each row group's node meta and columns together, each relationship chunk against the nodes and adjacency it names, and each adjacency segment against the relationships it lists, reading what an element names by point lookups rather than holding a table.
-- It looks up the relationships of a fixed number of adjacency edges at a time in the order of their IDs, so it decodes each relationship chunk once per batch however the segments interleave them, and it finds a relationship in an adjacency segment it holds by its slot and ID rather than by walking the segment.
-- It looks up the endpoints of a fixed number of relationships at a time in the order of their row groups, holding only each group's live slots for that, and finds a relationship's adjacency entry by reading the one slot that holds it, checking an adjacency segment whole only when that segment's own check reports a violation or when more such segments turn up than the check holds, so how far apart a relationship's endpoints lie does not change what checking it loads.
-- It checks every index entry an element calls for by its key, and scans an index table for entries no element calls for only when the table holds more entries than the elements call for that it found, or when two indexes share an ID, so a consistent file needs no lookup from an index entry back to its element.
-- It counts the row groups that name each label set over windows of a fixed number of label sets, reading node meta twice per window, once to choose the window and once to count.
-- Tests keep the integrity check that holds the whole graph as the oracle for this one, and each of its runs on committed state requires both to report the same violations.
-- Adjacency is stored per row group, side, run of 16 slots, and relationship type, as one segment in compressed sparse row form, so reading one node's adjacency of one type usually meets one part.
-- An adjacency key holds the side, the group, the segment, the relationship type, and the entry, so the segments of one run of slots of every type are one run of keys.
-- A segment lists each slot's relationships in ascending ID order, each ID after the first as its distance from the one before and each far node as a varint, all varints in their shortest form.
-- A segment is stored as parts that each cover the same run of slots, the longest under which every part stays small enough that several parts with their keys share a page, or one slot when none does, and a part without relationships is not stored.
-- A part's key holds its run of slots and its index, so a reader finds the part that holds a slot from the keys of one prefix scan.
-- A part holds the end offset of each of its slots but the last, two bytes each, or four when its relationships take 64 KiB or more.
-- Reading a node's adjacency of one type is one prefix scan of the segment, and of every type one prefix scan of the run of slots.
-- A read reads the value of a part larger than a part may be, which holds one slot and lives apart from its key, only when it reads that slot, so reading a hub's neighbour never reads the hub's part.
-- A query that reads the same adjacency prefix twice in a row keeps its entries for its next reads on that side, and still checks each entry only where a read meets it.
-- A slot's relationships come out by type and then by ID, outgoing ones before incoming ones.
-- A hop keeps a stored slot of more than 256 encoded bytes encoded, with the delta that amends it, and decodes its relationships only as the match takes them, so a `LIMIT` or `EXISTS` over a node with many relationships decodes only the ones it reaches.
-- A hop decodes a stored slot of at most 256 encoded bytes when it reads it, since keeping it encoded costs about as much as decoding it.
-- A search whose matches are all taken at once, as by a plain `RETURN` or an aggregate, decodes every slot of every hop when it reads it, since it never stops early and so reads every relationship anyway.
-- A hop holds the slots it keeps encoded apart from its decoded relationships, so a hop over a node with few relationships, which keeps none, holds and moves no more than its decoded list.
-- A commit that changes a few slots of a segment with stored parts writes one delta per changed slot, which lists the relationships it removes from the parts and the ones it adds.
-- Deltas sort before the parts of their segment, so a read of one slot meets its delta before its part and merges them in one pass.
-- A segment keeps at most 4 deltas.
-- A delta of a slot that shares its part holds at most half a part, and one of a slot with a part larger than a part may be at most half a part or the square root of eight times that part's bytes, whichever is larger, so a hub that gains one relationship a commit rewrites its part ever more rarely as it grows.
-- A commit that would leave more deltas, or a larger one, lays the segment out again and deletes every delta but those within their bound of slots with a part larger than a part may be, at most 4 and the largest parts first.
-- Laying a segment out again copies the encoded relationships of each slot no change touched as they are stored, and writes only the parts whose bytes differ, so a change beside a hub does not rewrite the hub's part.
-- A commit that leaves a segment without relationships deletes its parts and deltas.
-- A write transaction loads a segment, with its deltas, the first time it changes it, and keeps each changed slot as its change against the stored parts until commit.
-- A write transaction keeps the changes of a segment in an array of its 16 slots, and the slots it touched and the slots with a stored delta as bit sets, rather than in ordered maps.
-- A transaction keeps the relationships a changed slot removes and adds in ordered collections rather than sorted lists, so each relationship of a node it adds or deletes costs logarithmic time, and deleting the many relationships of one node that it made is not quadratic.
-- The relationships a slot adds stay in a vector while each comes after the last, as a transaction's own new relationships do, and move to an ordered map the first time one comes out of order or a held one other than the last is deleted.
-- Removing a relationship from a slot reads nothing, and the commit checks that the slot held it where it decodes the slot anyway, or reads the slot to check it only when it writes the slot's delta, so a damaged adjacency still fails as corruption.
-- A write transaction reads a part larger than a part may be only to read, remove from, or fold its slot, so a commit beside a hub, or one that adds to the hub's delta, never reads the hub's part.
-- A commit writes the segments it changed in key order.
-- Each adjacency part and delta carries a CRC-32 that covers its key, so a damaged entry or one read under another key is reported as corruption.
-- Nodes fall into row groups of 4096 consecutive IDs.
-- Each row group with a live node has one node meta chunk, keyed by the group, that holds a live bitmap and each live node's label set.
-- A node's labels live only in node meta, and its properties live only in property columns.
-- Each distinct set of labels is interned once to a `u32` label set ID in two tables, one by ID and one by labels.
-- Label set ID 0 is the empty set and has no stored entry.
-- A label set's entry by its labels also counts the row groups whose node meta chunk or deltas name the set, and a commit that leaves no group naming a set deletes both its entries, so a graph whose labels change keeps only the sets it names.
-- A group counts for a set while its chunk or a delta names the set, not only while a live node has it, since a read resolves every set a chunk names, and a chunk keeps naming a set its deltas moved every node off until a rewrite.
-- A commit writes a set's count only when a group starts or stops naming the set, so a commit that changes nodes of groups that already name their sets writes no count.
-- A label set ID is never reused, so an ID in a cache or an older snapshot keeps naming the same labels, and a write transaction looks a set up by its labels in its own reads rather than in the shared cache, since another process, or the writer a replica followed, may have deleted it.
-- The integrity check compares each label set's count with the groups that name it, and flags a stored count of zero, so a set no group names is a violation even where its count agrees.
-- The upgrade to graph format 17 counts the groups that name each label set and deletes the sets no group names, so a file that earlier versions wrote passes that check.
-- Tokens are never deleted, since index definitions, keyword postings, column, adjacency, and property index keys, and relationship chunks store token IDs, and counting their uses would cost every commit that writes them.
-- A write transaction stores only the label sets its live nodes have at commit, so a set a node passes through between clauses or statements never reaches the file.
-- A node meta chunk lists the label sets its group uses and stores each slot's position in that list, with no positions when the group uses one label set.
-- A node meta chunk keeps the live count of its group and of each label in its group.
-- Counting the nodes of one label, or all nodes, reads only the counts of each group.
-- A count trusts each delta's state in the chunk, and every other read of a delta checks it against the chunk.
-- A label scan walks the node meta chunks in group order and yields node IDs in ascending order.
-- There is no table from label to node ID.
-- A write transaction edits node meta in memory and writes it once, at commit.
-- A commit leaves each group's node meta as it stored it, chunk and deltas, in memory for the next writer of this process, up to a fixed budget of bytes, so a run of small writes to one group reads the group from storage once rather than in every transaction.
-- A writer takes the node meta a commit left only while no write outside this process's commits changed the graph since, as for the delta counts of property columns.
-- A write transaction decodes all slots of a group only when it rewrites the group's chunk or a read needs every slot.
-- A commit that changes a few slots of a group with a stored chunk writes one small delta per changed slot beside the chunk instead of rewriting it.
-- A delta holds its slot's state in the chunk and its state now, so a count applies it without reading the chunk's slots.
-- A group keeps at most 64 deltas, and a commit that would leave more rewrites the chunk and deletes them.
-- A node meta chunk keeps one checksum over its counts and dictionary and one over its slots, so a count checks only the first.
-- A node meta chunk holds its group inside its first checksum, and a delta's checksum covers its key, so an entry read under another key is reported as corruption.
-- Node meta checksums are CRC-32, which needs no dependency outside the allowed licenses.
-- A write transaction reads each ID and token counter once and writes it once, at commit.
-- Each row group keeps one property column per property key that a live node of the group holds, stored as segments of 64 slots.
-- A segment is stored as one or more parts, keyed by a kind byte, the group and the key, each as its length and its fewest big-endian bytes, then the segment and the part, one byte each.
-- A part stays small enough that the storage engine packs four or more parts with their keys into one page, unless it holds a single value, so reading one value copies little.
-- A segment that does not fit one part is split into parts that each cover the same run of slots, the longest run under which every part fits, or one slot when none does, with the last part ending at the end of the segment.
-- A part records the run of slots each part of its segment covers, and the first part of a split segment is stored even without values, so a reader finds the part that holds a slot with at most two reads.
-- A part longer than a part may be and at most 64 KiB is stored as chunks of even size, each no longer than a part may be, the first under the part's key behind a marker byte no layout version takes and the number of chunks, and each other under the part's key and its index, so the storage engine packs a value of a few KiB into its pages instead of rounding it up to whole blocks of its own.
-- A longer part is stored whole, where the blocks it takes cost a small share of its size.
-- A reader takes a part stored whole under its key and one stored in chunks alike, so a file that earlier builds wrote keeps its parts until a write changes them.
-- The part's checksum covers its bytes put back together, so a missing, stray, reordered, or damaged chunk is reported as corruption.
-- A part holds a presence bitmap of its slots and the values of the present slots in slot order.
-- A part whose values all have one type stores them in that type's encoding: booleans as bits, integers and floats as eight bytes each, strings as end offsets and one byte heap.
-- A part whose values differ in type, or are of another type, stores each value in its tagged value encoding.
-- A value of one of the four column types in a mixed segment reads back as that type, so a segment re-encoded from its values is the same bytes.
-- Deleting a node writes no column change: its values stay in the group's segments and deltas until they are erased.
-- A read of one node property that finds a value in a group with an erase mark returns it only once node meta says the node is live, so a node that an earlier commit deleted reads no property however the query came to hold it, and a group without a mark costs that read no node meta.
-- Whether a group has an erase mark travels with the group's delta count: a commit records the count its mark holds after it, a load of the group's deltas learns it, and a query keeps it with the deltas it holds of the group, so a read that finds a value takes no lock and no storage access to learn it, and a write transaction, which does not share counts, reads a group's mark only when such a read needs it.
-- A commit that leaves values of a deleted node in a group stores an erase mark for the group, a delta key at the slot past the group's last, whose value is the CRC-32 of the key, so the mark sorts after the group's deltas and a damaged mark is corruption.
-- A fold keeps the mark, and `Database::compact` removes the values of the group's dead slots from its segments and deltas, then deletes the mark, so a large delete rewrites no segment, and compaction still leaves no byte of a deleted value.
-- The mark counts the deleted nodes that may keep values, and a commit that leaves that count above the group's live nodes erases them at once and deletes the mark, so erasing rewrites at most about twice the values it removes, and a file that lost most of its nodes still shrinks by the time it closes.
-- A node created in a transaction and deleted in it leaves nothing to erase, so its commit writes no mark.
-- A segment with no value is not stored.
-- A commit that deletes a group's last node deletes every column entry of the group, its segments and its deltas, so a file whose nodes come and go keeps no columns for groups that hold no node.
-- The integrity check reports a column entry of a group that holds no node, since a value a delta masks would otherwise go unseen, and a value of a dead slot in a group without an erase mark.
-- The upgrade to graph format 17 deletes the column entries that earlier versions left for groups that hold no node, so an upgraded file passes that check.
-- Every step of the upgrade to graph format 17 runs on every older file, a file of format 16 included, since builds between releases wrote format 16 without them, and the steps that delete the column entries of groups without nodes and count the uses of label sets touch disjoint tables, so their order does not matter.
-- Each node with properties that differ from its group's segments keeps one delta, keyed by the group and the slot, that holds each such property's value now or that it holds none.
-- Deltas sort before every segment, so a load that fills groups in order writes each segment past the end of the column table, where the storage engine packs entries into full pages, and a scan of one column's segments reads no delta.
-- A commit writes the column entries of all its groups in key order.
-- A commit that creates or changes a few nodes of a group writes or replaces one delta per node and leaves the segments as they are, except for the values the next line names.
-- A created or changed value too large to share a part with another, or one that replaces such a value in the segments, goes straight to its segment instead of a delta, so no delta masks or holds a value that large, a read of a group's deltas never loads one, and rewriting large values leaves one copy of each.
-- The upgrade to graph format 17 folds each group whose deltas hold a value too large to share a part, so a file that earlier versions wrote keeps no such delta.
-- That step runs last of the graph format's steps, before only a keyword index rebuild, after the column entries of groups without nodes are gone, so it folds only groups that hold nodes, and a file that an earlier build left in the middle of its upgrade runs it too.
-- That step reads a delta stored apart from its key only when it is longer than a part, and folds a group only when one of its deltas holds a value too large to share a part.
-- `Database::compact` folds every group that keeps a delta or an erase mark, in commits of bounded size, before it takes the maintenance lock, so no segment keeps a value that a delta replaced or removed, or a deleted node's value, and no delta holds a value too large to share a part.
-- A compaction of a file that keeps no delta commits nothing, and a graph that refuses writes, as a replica or a fenced writer does, leaves its deltas to its writer.
-- A segment rewrite that keeps a value too large to share a part, in a segment whose positions already each have a part of their own, writes only the parts of the positions it changes and reads no other part.
-- A segment rewrite whose positions each have a part of their own, and that keeps no value too large to share a part, reads no stored part whose only position it replaces, except the segment's first part, which it reads to find the segment's layout.
-- A node created in a transaction holds no stored value, so its delta is written without reading the segments, and only a value of it that goes straight to its segment rewrites one.
-- A transaction keeps the properties of the nodes it creates encoded in one buffer per group until it commits, so a large load holds few allocations.
-- A delta entry whose value is the segment's value again is dropped, with values compared bit for bit, so `-0.0` and `0.0` differ, and a delta left with no entry is deleted.
-- A group keeps at most 64 deltas, and a commit whose changed nodes and the group's stored deltas together number more than 64 folds them into the segments they touch, without first comparing each change with the segments, and deletes the deltas with one range delete.
-- A write transaction takes the number of deltas a group stores from the count this process holds in memory, which the last commit that changed the group left or a read that loaded the group's newest deltas recorded, and scans the group's delta keys only for a group whose count it does not hold, as for one that neither a commit nor such a read touched since the database opened or the counts last started over.
-- A commit holds the counts while the storage commits, so the next writer cannot read the counts from before it.
-- A commit that fails forgets every count, since the storage may hold either side of it.
-- The counts record the position in the log of each commit that changed them, and a dropped set of counts starts over from the position the store reads then.
-- A read snapshot trusts a group's count when its position is at or past both where the counts started over and the group's last recorded change, and a count of zero lets it read the group's values without looking for deltas.
-- A read snapshot that finds no count it can trust loads the group's deltas once and records their number, when its position is at or past the group's last recorded change.
-- Starting the counts over reads the store's position while holding them, since a commit publishes while it holds them.
-- Applying changes outside a graph transaction, as a replica's `apply` does, leaves no count for a reader to trust while the changes publish, and starts the counts over once they have.
-- While several works outside graph transactions overlap, such as an `apply` and a read following a catch-up, the counts start over only when the last of them ends.
-- A write transaction, a store without log positions, and a read snapshot that trusts a nonzero count look up each node's delta on its first read, and a query that reads a second node of a group loads all of the group's deltas once, so a point read beside scattered updates reads one delta instead of the group's.
-- A query that reads many values of one column of a group loads and checks its segments once, with one prefix scan, and a query that reads only a few, as a traversal does, reads each in place, except that a reader of committed state copies each segment part it reads once to share with later statements.
-- A query holds what it loaded of columns, deltas, and node meta up to a fixed budget of bytes per kind, and drops what it used longest ago, so its memory does not grow with the groups it reaches.
-- A column or node meta chunk the budget dropped is read in place for the rest of the query, since loading it again would copy it over and over when a traversal reaches more groups than the budget holds.
-- Readers of committed state share the node meta that one statement loaded with later statements, up to a fixed budget of bytes per graph, and take it only when no commit they do not see changed that group's node meta since, so short traversals do not load the same groups' node meta in every statement.
-- Readers of committed state share the segment parts of property columns that one statement read the same way, up to a fixed budget of bytes per graph, and take a part only when no commit they do not see changed that group's columns since, so a short traversal reads and checks each part a neighbour's properties live in once rather than in every statement.
-- A write transaction records the row groups whose property columns or node meta each of its writes touches, at the write to storage itself, so a commit marks every group it changed whatever code wrote it, and a write of a range that spans groups starts what readers share over from its position.
-- A shared part is checked once, when a statement first reads it, and statements that take it later read its cells without checking it again, since the bytes they share cannot change.
-- A traversal that reads more columns in random group order than the budget holds pays for bounded memory with reads in place, since a larger budget only helps once it holds most of the columns the traversal reads.
-- A query reads only the columns of the properties it reads.
-- Listing a node's properties seeks to the first segment of each column of its group and reads the node's delta.
-- Listing a node's or a relationship's property keys, its labels, or a relationship's type decodes no property value.
-- A part's checksum covers its key, and a delta's checksum covers its key, so an entry read under another key is reported as corruption.
-- Setting a property updates only the indexes on a label of the node that cover that property, and changing a label updates only the indexes on that label.
-- Stored property values are null-free.
-- Setting a property to null removes it.
-- A stored value is a boolean, integer, float, string, byte string, temporal value, point, or a list of stored values.
-- Maps, nodes, relationships, and paths exist only while a query runs.
-- The temporal values are the openCypher ones: date, local time, time, local datetime, datetime, and duration.
-- Temporal values have nanosecond precision on the proleptic Gregorian calendar, with years from -999,999,999 to 999,999,999.
-- A time keeps its UTC offset.
-- A datetime keeps its instant and either a UTC offset or an IANA zone name.
-- The offset of a datetime in a named zone is derived from the zone's rules at its instant.
-- A duration keeps months, days, seconds, and nanoseconds apart.
-- The nanoseconds of a duration are always below one second, so a negative duration has negative seconds and a non-negative fraction.
-- Time-zone rules come from the IANA database that the jiff crate bundles into the build, so results do not depend on the host.
-- A temporal value is stored as its tag and fixed-width big-endian fields: a date as its day number from 1970-01-01, a time of day as nanoseconds since midnight, an offset as signed seconds, an instant as seconds from the Unix epoch and nanoseconds, a zone name as UTF-8 text.
-- A point keeps its coordinate reference system and two or three finite 64-bit floats.
-- A geographic point keeps its latitude within -90 to 90 and its longitude within -180 to 180.
-- A point is stored as a tag for its dimensions, one byte for its coordinate reference system, and its coordinates as big-endian float bits.
-- Graph format 22 adds points.
-- Adding a stored value type changes the format version, so an older build refuses the database instead of failing on an unknown tag.
-- A non-empty list whose items are all floats that single precision holds bit for bit is stored as four bytes a float.
-- Stored lists have a fixed nesting limit, enforced on write as well as on read.
-- The database records one format version in a metadata table.
+- Labels, relationship types, and property keys are interned to tokens, each kind in its own space, and a token is never deleted, since counting its uses would cost every commit that writes it.
+- Keys hold IDs as fixed-width big-endian integers, so key order matches ID order.
+- Nodes fall into row groups of consecutive IDs, and each group stores its live bitmap and label sets as node meta and its properties as one column per property key.
+- A node's labels live only in node meta and its properties only in columns, and there is no table from label to node, so a label scan walks node meta in ID order.
+- Each distinct set of labels is interned once, a label set ID is never reused, and a set no group names any more is deleted.
+- Relationship records are stored in column chunks of consecutive IDs, so a load writes one entry per chunk rather than per relationship.
+- Each relationship is listed in adjacency under both its ends, with the node at the other end, so a traversal reads no relationship record.
+- Adjacency is stored per row group, run of slots, and relationship type in compressed sparse row form, cut into small parts, and a hub's large slot lives apart from its key, so reading a hub's neighbour never reads the hub's relationships.
+- A commit that changes a few slots of a stored node meta chunk, column segment, or adjacency segment writes a small delta per slot beside it, and folds the deltas once a group holds more than a fixed number, so small writes do not rewrite large entries.
+- Node meta keeps live counts per group and per label, and metadata keeps a count per relationship type, so counting reads only counts.
+- Deleting a node writes no column change and marks its group for erasure, and the values are erased once deleted nodes outnumber live ones or at the next `compact`, so a large delete rewrites no segment and compaction still leaves no byte of a deleted value.
+- Every stored chunk, part, and delta carries a checksum that covers its key, so damage or an entry read under another key is reported as corruption.
+- A query holds what it loaded up to a fixed budget per kind, so its memory does not grow with the groups it reaches, and readers of committed state share what one statement loaded with later ones.
+- `Database::check` checks every table against the others in bounded memory, and tests require it to report the same violations as a check that holds the whole graph.
+- Stored property values are null-free, and setting a property to null removes it.
+- A stored value is a boolean, integer, float, string, byte string, temporal value, point, UUID, or a list of stored values, and maps, nodes, relationships, and paths exist only while a query runs.
+- Temporal values follow openCypher, with nanosecond precision on the proleptic Gregorian calendar.
+- A datetime keeps its instant and either a UTC offset or an IANA zone name, and derives a named zone's offset from the zone's rules at its instant.
+- Time-zone rules come from the IANA database bundled into the build, so results do not depend on the host.
+- A point keeps its coordinate reference system and two or three finite coordinates, and a geographic point keeps its latitude and longitude in range rather than wrapping them.
 
 ## Open
 

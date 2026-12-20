@@ -4,25 +4,22 @@ use std::sync::Arc;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::uuid::Uuid;
 
 use super::datum::Datum;
 
-/// A random version 4 UUID in its hyphenated lowercase form.
-pub(crate) fn random_uuid() -> Datum {
+/// The bits of a random version 4 UUID, which is not fit for cryptographic use.
+pub(crate) fn random_bits() -> u128 {
     let state = RandomState::new();
     let now = std::time::SystemTime::now();
     let high = u128::from(state.hash_one((now, 0u8)));
     let low = u128::from(state.hash_one((now, 1u8)));
-    let bits = ((high << 64) | low) & !(0xf << 76) & !(0x3 << 62) | (0x4 << 76) | (0x2 << 62);
-    let hex = format!("{bits:032x}");
-    Datum::string(format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    ))
+    ((high << 64) | low) & !(0xf << 76) & !(0x3 << 62) | (0x4 << 76) | (0x2 << 62)
+}
+
+/// A random version 4 UUID in its hyphenated lowercase form.
+pub(crate) fn random_uuid() -> Datum {
+    Datum::string(Uuid::from_u128(random_bits()).to_string())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

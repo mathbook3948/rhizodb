@@ -10,6 +10,7 @@ use crate::temporal::LocalDateTime;
 use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
 use crate::temporal::Time;
+use crate::uuid::Uuid;
 
 pub(crate) const MAX_DEPTH: usize = 64;
 
@@ -30,6 +31,7 @@ const TAG_SINGLE_FLOATS: u8 = 13;
 const TAG_VARINT_INTEGER: u8 = 14;
 const TAG_PLANAR_POINT: u8 = 15;
 const TAG_SPATIAL_POINT: u8 = 16;
+const TAG_UUID: u8 = 17;
 
 /// A stored property value. Null is never stored: setting a property to null removes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +44,7 @@ pub(crate) enum PropertyValue {
     List(Vec<PropertyValue>),
     Temporal(Temporal),
     Point(Point),
+    Uuid(Uuid),
 }
 
 /// A set of the kinds of value that only a newer dump version holds, one bit each.
@@ -51,6 +54,7 @@ pub(crate) struct ValueKinds(u8);
 impl ValueKinds {
     pub(crate) const NONE: Self = Self(0);
     pub(crate) const POINT: Self = Self(1);
+    pub(crate) const UUID: Self = Self(2);
 
     /// The set a stored byte names, keeping bits this build does not know.
     pub(crate) fn from_bits(bits: u8) -> Self {
@@ -121,6 +125,7 @@ impl PropertyValue {
     pub(crate) fn kinds(&self) -> ValueKinds {
         match self {
             Self::Point(_) => ValueKinds::POINT,
+            Self::Uuid(_) => ValueKinds::UUID,
             Self::List(items) => items
                 .iter()
                 .fold(ValueKinds::NONE, |kinds, item| kinds.union(item.kinds())),
@@ -186,6 +191,10 @@ impl PropertyValue {
                 for coordinate in point.coordinates() {
                     out.extend_from_slice(&coordinate.to_bits().to_be_bytes());
                 }
+            }
+            Self::Uuid(uuid) => {
+                out.push(TAG_UUID);
+                out.extend_from_slice(&uuid.to_bytes());
             }
         }
     }
@@ -275,6 +284,7 @@ fn fixed_width(tag: u8) -> Option<usize> {
         TAG_DURATION => Some(28),
         TAG_PLANAR_POINT => Some(17),
         TAG_SPATIAL_POINT => Some(25),
+        TAG_UUID => Some(16),
         _ => None,
     }
 }
@@ -439,6 +449,12 @@ impl<'a> Reader<'a> {
             tag @ TAG_DATE..=TAG_DURATION => self.temporal(tag).map(PropertyValue::Temporal),
             TAG_PLANAR_POINT => self.point(2).map(PropertyValue::Point),
             TAG_SPATIAL_POINT => self.point(3).map(PropertyValue::Point),
+            TAG_UUID => {
+                let bytes = self.take(16)?;
+                let mut bits = [0; 16];
+                bits.copy_from_slice(bytes);
+                Ok(PropertyValue::Uuid(Uuid::from_bytes(bits)))
+            }
             tag => Err(DecodeError::UnknownTag(tag)),
         }
     }

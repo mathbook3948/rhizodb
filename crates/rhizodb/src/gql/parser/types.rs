@@ -5,7 +5,7 @@ use crate::gql::ast::TypeMember;
 use crate::gql::ast::ValueType;
 use crate::gql::lexer::Punct;
 
-const NAMES: [(&[&str], ValueType); 33] = [
+const NAMES: [(&[&str], ValueType); 34] = [
     (&["BOOLEAN"], ValueType::Boolean),
     (&["BOOL"], ValueType::Boolean),
     (&["STRING"], ValueType::String),
@@ -35,6 +35,7 @@ const NAMES: [(&[&str], ValueType); 33] = [
     ),
     (&["DURATION"], ValueType::Duration),
     (&["POINT"], ValueType::Point),
+    (&["UUID"], ValueType::Uuid),
     (&["BYTES"], ValueType::Bytes),
     (&["MAP"], ValueType::Map),
     (&["RECORD"], ValueType::Map),

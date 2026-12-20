@@ -56,13 +56,15 @@ fn base_type(value: &Datum) -> Option<ValueType> {
             Temporal::Duration(_) => ValueType::Duration,
         },
         Datum::Point(_) => ValueType::Point,
+        Datum::Uuid(_) => ValueType::Uuid,
     })
 }
 
 fn rank(name: &str) -> usize {
-    const ORDER: [&str; 16] = [
+    const ORDER: [&str; 17] = [
         "BOOLEAN",
         "STRING",
+        "UUID",
         "INTEGER",
         "FLOAT",
         "DATE",
@@ -100,6 +102,7 @@ fn type_word(value_type: &ValueType) -> &'static str {
         ValueType::ZonedDateTime => "ZONED DATETIME",
         ValueType::Duration => "DURATION",
         ValueType::Point => "POINT",
+        ValueType::Uuid => "UUID",
         ValueType::Bytes => "BYTES",
         ValueType::Map => "MAP",
         ValueType::Node => "NODE",
@@ -198,7 +201,8 @@ impl<T: ReadTransaction> Env<'_, T> {
                 | Datum::Integer(_)
                 | Datum::Float(_)
                 | Datum::Temporal(_)
-                | Datum::Point(_),
+                | Datum::Point(_)
+                | Datum::Uuid(_),
             ) => self.call(Function::ToString, vec![value.clone()])?,
             (ValueType::Integer, Datum::Float(_) | Datum::String(_) | Datum::LongString(_)) => {
                 self.call(Function::ToInteger, vec![value.clone()])?

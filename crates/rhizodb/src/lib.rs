@@ -21,6 +21,7 @@ mod temporal;
 #[cfg(test)]
 mod test_scale;
 mod transaction;
+mod uuid;
 mod value;
 
 #[cfg(all(test, windows))]
@@ -76,6 +77,8 @@ pub use temporal::Temporal;
 pub use temporal::Time;
 pub use transaction::ReadTransaction;
 pub use transaction::WriteTransaction;
+pub use uuid::ParseUuidError;
+pub use uuid::Uuid;
 #[cfg(fuzzing)]
 #[doc(hidden)]
 pub use value::read_value_for_fuzzing;

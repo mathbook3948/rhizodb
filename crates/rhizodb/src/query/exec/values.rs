@@ -29,6 +29,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             ),
             Datum::Temporal(value) => Value::Temporal(value),
             Datum::Point(value) => Value::Point(value),
+            Datum::Uuid(value) => Value::Uuid(value),
             Datum::List(items) => Value::List(self.list_value(owned(items), graveyard)?),
             Datum::Map(entries) => Value::Map(self.map_value(owned(entries), graveyard)?),
             Datum::Node(id) => Value::Node(self.node_value(id, graveyard)?),

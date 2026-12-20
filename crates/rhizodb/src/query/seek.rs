@@ -29,6 +29,7 @@ use super::plan::SeekTest;
 use super::plan::Slot;
 use super::temporals::Moment;
 use super::temporals::TemporalFunction;
+use super::uuids::UuidFunction;
 
 const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
 
@@ -332,7 +333,7 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
         }
         Expr::List(items) => all(items),
         Expr::Map(entries) => entries.iter().all(|(_, value)| reads_only(value, readable)),
-        Expr::Call(function, args) => deterministic(*function) && all(args),
+        Expr::Call(function, args) => deterministic(*function, args.len()) && all(args),
         Expr::Case(case) => {
             maybe(case.scrutinee.as_ref())
                 && maybe(case.otherwise.as_ref())
@@ -366,12 +367,15 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
     }
 }
 
-fn deterministic(function: Function) -> bool {
+fn deterministic(function: Function, arguments: usize) -> bool {
     !matches!(
-        function,
-        Function::Rand
-            | Function::RandomUuid
-            | Function::Temporal(TemporalFunction::Clock(_, Moment::Realtime))
+        (function, arguments),
+        (Function::Rand | Function::RandomUuid, _)
+            | (Function::Uuid(UuidFunction::Construct), 0)
+            | (
+                Function::Temporal(TemporalFunction::Clock(_, Moment::Realtime)),
+                _
+            )
     )
 }
 
@@ -671,6 +675,7 @@ fn stored(value: &Datum) -> Option<PropertyValue> {
         Datum::Bytes(value) => PropertyValue::Bytes(Vec::clone(value)),
         Datum::Temporal(value) => PropertyValue::Temporal(value.clone()),
         Datum::Point(value) => PropertyValue::Point(*value),
+        Datum::Uuid(value) => PropertyValue::Uuid(*value),
         Datum::List(items) => PropertyValue::List(items.iter().map(stored).collect::<Option<_>>()?),
         Datum::Null | Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_) | Datum::Path(_) => {
             return None;
