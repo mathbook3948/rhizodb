@@ -17,6 +17,8 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A `MATCH` of several pattern parts tests a condition of its `WHERE` once the parts it reads are matched, before it searches the parts after them, when the condition is one of the operands that `AND` joins at the top of the `WHERE` and cannot fail.
 - A pattern part after the first that is a lone node pattern, whose labels and properties read nothing its `MATCH` binds, keeps the nodes it matches at its second search and gives those again afterwards, up to a bound, unless an index looks the part up from an earlier part.
 - A part whose start nodes a lookup finds tests conditions early only from its second match, so a match whose every part a lookup finds once does no extra work.
+- The nodes a part keeps are bounded so that a search holds a fixed amount of memory for it, and a part that matches more is searched each time.
+- Only the first sixteen parts of a `MATCH` test conditions early or keep nodes, since the search tracks them in a small set of bits, and the parts after them wait for whole matches.
 - Testing a condition early and keeping the nodes of a part change neither the rows of a match nor their order.
 - A match that a condition drops early is never completed, so a value error in another condition or in a later part is raised only for the matches that reach it.
 
