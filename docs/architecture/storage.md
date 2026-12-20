@@ -4,52 +4,49 @@ Decides how RhizoDB keeps data on disk.
 
 ## Background
 
-The graph layer needs ordered key-value tables that survive a crash. A storage trait between them keeps the graph layer independent of how the tables are stored.
+The graph layer needs ordered key-value tables that survive a crash. An off-the-shelf B-tree store sets a floor under the cost of a put and the growth of the file that no change to the graph layout removes, so RhizoDB has its own engine, and leaves room for replication and for spreading data over several disks and servers.
 
 ## Decisions
 
-- RhizoDB's own engine, decided in the storage engine doc, stores every database.
-- The storage layer sits behind a trait so it can be swapped.
-- A scan of the storage trait can leave each value the store keeps apart from its key unread and give its length instead, for a read that needs few of a range's large values.
-- Values are stored as bytes in a format RhizoDB defines, and the format carries a version.
-- Each format version can hold everything the older versions hold.
-- Opening a path with no file, or an empty one with no log beside it, writes the new database under a staging name in the same directory, syncs it, and moves it into place, so a power loss during creation leaves either no database or a whole empty one.
-- The staging file's own lock decides which of several concurrent opens creates the database, and the others wait for it instead of replacing it.
-- Opening an existing file that the engine cannot read never rewrites it, since it may be a damaged database.
-- Opening a database written in an older format version as its writer upgrades it before anything else reads it, in a sequence of steps that each run in commits of bounded size, so a file of any size upgrades within bounded memory and log records.
-- Each commit of an upgrade records the format version it upgrades to, the step, and the cursor it reached, so an upgrade cut off by a crash resumes there at the next open.
-- A build refuses as a newer format an upgrade that records a newer target than its own, and resumes one of an older target with its own plan, since a step keeps its code and its cursor's meaning in every build.
-- Resuming an upgrade of an older target starts at the first step that target lacked when that step comes before the one recorded, since every step can restart from its beginning.
-- A step charges its budget with the bytes each element stages, its index rows and the growth of the posting blocks it holds, so a commit stays near its budget however many terms a text holds.
-- While an upgrade is under way the format version holds a mark of the version it started from, which no build reads as a graph, so no build ever reads a graph half moved to a newer layout.
-- The last commit of an upgrade removes its progress and records the current format version and tokenizer.
-- A step is a function from a cursor and a byte budget to the next cursor, so a later format adds its migration as one more step.
-- Opening a database written in a newer format version fails.
-- Opening a database written in a format version older than the first one RhizoDB's own engine wrote fails the same way.
-- Opening a database whose keyword indexes another tokenizer built rebuilds them as the last step of the upgrade, before anything else reads them.
-- The rebuild clears an index by deleting its entries one key at a time in commits of bounded size, since a range delete marks every key it covers within one commit.
-- Each commit of that clear starts from the last key the commit before it deleted, which its cursor names with the table, so the clear never reads back over the deletions already committed.
-- Opening a database written in an older format version does not rebuild its keyword indexes for the upgrade alone.
-- Opening a database written before posting blocks moves each posting into its block as a step of the upgrade, without tokenizing again.
-- Adding a kind of index changes the format version, so an older build refuses the database instead of failing on an unknown definition.
-- `Database::backup_to` copies every table of one read snapshot into a new database file of the same backend, so restoring a backup is opening it.
-- A backup copies through the storage trait, and each backend writes the new file itself and returns once that one file holds the copy durably.
-- A backup leaves out the legacy tables, which only the upgrade of an older format reads.
-- A backup commits its copy in write transactions of a bounded size, so its memory does not grow with the database.
-- A backup takes no write lock, so writers carry on while it runs and their commits stay out of the copy.
-- A backup is written under a staging name that holds the target's file name, the process, and a counter, in the target's directory, synced, and renamed into place with a rename that fails when the target exists, so the target holds nothing or the whole copy, and never has two names.
-- A backup never replaces an existing file or directory, and fails with `BackupTargetExists` instead.
-- On Windows that rename is `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING`, whose unsafe call lives in `rhizodb-shm`, since `std::fs::rename` replaces the target there, and it is atomic, not durable on return.
-- That call takes both paths absolute in the verbatim `\\?\` form, as `std::fs` passes a long path, so a path past `MAX_PATH` is renamed instead of falling back to a link.
-- A backup on a file system without such a rename is hard-linked into place and its staging name removed, and fails as a storage error where there are no hard links either.
-- Once the link exists, the backup removes its staging name again a few times with a growing pause while that removal fails, and leaves the staging name behind after the last failure rather than fail, since the copy is whole at the target and a failed backup would make a retry refuse the target as existing.
-- A backup whose directory fails to sync once the copy lies at the target removes the target again while it is still the copy, by its volume, file number, change time, and length read just after it took the name, and fails, so a retry is not refused as one whose target exists, and it leaves a target that is not the copy.
-- An open that refuses a file with more than one hard link names the file's other names in its directory, found by comparing file identities rather than name patterns, so a live backup's staging file, a leftover copy, and a name in another letter case are never mistaken for the second link.
-- A failed backup removes its staging file, and a crashed one leaves behind for the host to delete its staging file, the staging file's log segments, which are named after it with `-wal-` and a sequence number, and the file that creates the staging file, which is named `.` and the staging name and `.creating`.
-- No backup removes the staging files of another, since a backup's copy holds no lock on its staging file between closing the copy and moving it into place, so a backup cannot tell a crashed backup's staging file from a live one's.
-- The own engine closes its copy before moving it into place, which checkpoints the whole log into the file, and fails the backup when a log segment is left.
-- When the own engine fails its copy, it removes the copy's log segments too, since they belong to a staging file that no later open finds.
+- RhizoDB's own engine is the only storage backend, on disk and in memory, and the graph layer reaches it only through a storage trait so it can be swapped.
+- A database at rest is one file, beside the log segments it keeps for its peers.
+- An open holds an exclusive lock on the file, so a second open fails in any process until the first closes, unless both ask for the multi-process access that `multi-process.md` decides.
+- Read-only opens share the file and never create, write, rename, or remove a file other than their session's side file, so they refuse a file that needs an upgrade or, where only a writable handle can flush, a recovery.
+- Opening an existing file that the engine cannot read never rewrites it, since it may be a damaged database: an open writes nothing until it has read and replayed everything.
+- A new database is written under a staging name, synced, and moved into place, so a power loss during creation leaves no database or a whole empty one, and opens that race to create one take turns on the staging file's lock.
+- An open resolves the path to the file it reaches and names the log after the name the directory stores, so every path to one file finds the same log, and it refuses a file with more than one hard link.
+- An open moves a log that an older release named after the symlink it was given to the file's name, and refuses when the two logs do not continue each other.
+- The stored format carries a version, each version holds everything older ones hold, and a build refuses a newer version.
+- Adding a stored value type or a kind of index changes the format version, so an older build refuses the database instead of failing on an unknown tag.
+- The writer upgrades an older format on open, before anything else reads it, in resumable steps of bounded size, so a file of any size upgrades in bounded memory, a crash resumes the upgrade, and no build reads a half-upgraded graph.
+- An upgrade does not rebuild keyword indexes unless another tokenizer built them.
+- The write-ahead log holds the logical key-value operations of each commit, and each segment carries the database id and its first LSN, so a segment can be shipped to another node and replayed there on its own.
+- A commit returns only after its log record is durable, and after a crash the database holds a prefix of the commits that includes every acknowledged one.
+- A failed fsync makes the engine refuse every later commit until the database is reopened, since the operating system may have dropped the unsynced pages.
+- An open after an unclean shutdown checkpoints the replayed commits under a new header before it accepts a commit, so no commit rests on log records or a header that only the page cache held.
+- All I/O goes through a file-access trait of whole fixed-size blocks, so a mirror, stripe, or parity layer over several files or devices fits below the engine unnoticed.
+- Every page and log record carries a checksum seeded with the database id and the place it was written for, and a mismatch is reported as corruption, never returned as data.
+- The database file is copy-on-write: a checkpoint never overwrites a block that a durable header or an open snapshot reaches, and two header slots are written in turn.
+- Each reader reads a registered snapshot of LSN-versioned memtables over the last checkpoint's tree, so commits and checkpoints go on while it reads.
+- Checkpoints run on a background thread, and an inline mode runs them on the committing thread for deterministic tests.
+- A checkpoint makes a large rewrite durable in stages, so rewriting most of the file does not double it.
+- The engine compacts the file on its own once it holds much more than its live data, so a file that lost most of its data gives the space back by the time it closes.
+- Once `compact` returns, no file of the database holds a value that an earlier commit removed or replaced, except token names, the log kept for a peer, and pages a live snapshot holds.
+- The engine maps no file into memory and reads through its own block cache, and a long scan cannot push the hot working set out of that cache.
+- `OpenOptions` exposes few engine settings, so the rest of the engine's tuning stays internal.
+- Fault tests run on a deterministic simulated file system that keeps only synced writes across a crash, tears unsynced sectors, loses unsynced names, and treats a failed fsync as Linux does.
+- `Database::backup_to` copies one read snapshot into a new database file, so restoring a backup is opening it, and it takes no write lock and holds bounded memory.
+- A backup never replaces an existing file, and lands with a rename that fails when the target exists, so the target holds nothing or the whole copy.
+- A crashed backup leaves its staging files for the host to delete, since no backup can tell a crashed backup's staging file from a live one's.
 
 ## Open
 
-None
+- How the engine's reader registration, commit, freeze, checkpoint, and slot reuse are explored across thread interleavings, beyond the randomized tests that run them on real threads.
+- How a cleaner moves the live blocks of partly live extents without copying the whole file, so an automatic compaction does not stall writers of a large database.
+- How a write set larger than the memtable is ingested.
+- How a scan warms a block cache full of entries nobody reads any more, since a scan read past its first MiB evicts nothing, not even an entry whose used flag is clear.
+- How the extent table is written when rewriting it whole at every checkpoint costs too much.
+- How a point read that overlaps a background checkpoint keeps its speed, since the checkpoint's memory traffic slows it.
+- Where extents are placed across files, disks, and servers.
+- How data is replicated, erasure-coded, and partitioned across servers.
+- How an open makes a header that only the page cache held durable without risking the one durable header, since the open's clean header goes to that header's slot, and a torn write there falls back to an older header and loses acknowledged commits without an error.
