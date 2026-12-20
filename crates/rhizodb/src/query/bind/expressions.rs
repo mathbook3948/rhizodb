@@ -45,6 +45,7 @@ use super::free::names_of;
 use super::is_simple_key;
 use super::join;
 use super::patterns::pattern_variables;
+use super::patterns::with_element_filters;
 use super::projection::ordered_input;
 use super::projection::same_meaning;
 
@@ -1361,14 +1362,6 @@ impl Binder<'_> {
         scope: &Scope,
         mode: &mut Mode<'_>,
     ) -> Result<Expr, Error> {
-        if comprehension
-            .filter
-            .iter()
-            .chain(std::iter::once(&comprehension.projection))
-            .any(|body| contains_aggregate(body))
-        {
-            return Err(per_element_aggregate());
-        }
         let part = ast::PatternPart {
             path_variable: comprehension.path_variable.clone(),
             selector: None,
@@ -1376,10 +1369,23 @@ impl Binder<'_> {
         };
         let mut inner =
             self.pattern_scope(scope, names_of(pattern_variables(&part.element)), mode)?;
+        let written = with_element_filters(
+            std::slice::from_ref(&part),
+            comprehension.filter.as_deref(),
+            &inner,
+            &[],
+        )?;
+        if written
+            .iter()
+            .chain(std::iter::once(&*comprehension.projection))
+            .any(contains_aggregate)
+        {
+            return Err(per_element_aggregate());
+        }
         let mut introduced = Vec::new();
         let pattern =
             self.pattern_part(&part, &mut inner, PatternUse::Predicate, &mut introduced)?;
-        let filter = match &comprehension.filter {
+        let filter = match &written {
             Some(filter) => Some(self.filter(filter, &inner, mode)?),
             None => None,
         };
@@ -1446,6 +1452,8 @@ impl Binder<'_> {
         mode: &mut Mode<'_>,
     ) -> Result<PatternQuery, Error> {
         let mut inner = scope.clone();
+        let written = with_element_filters(patterns, filter, &inner, &[])?;
+        let filter = written.as_ref();
         let mut introduced = Vec::new();
         let mut bound = Vec::new();
         for part in patterns {

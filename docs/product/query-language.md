@@ -207,6 +207,18 @@ GQL is the reference language, but the only public conformance suite is the open
 - `<~>` and `<~[]~>` are syntax errors.
 - An edge, full or abbreviated, takes a GQL quantifier after it that reads as a variable length: `+` as `*1..`, `*` as `*0..`, `{n}` as `*n`, `{m,n}` as `*m..n`, `{m,}` as `*m..`, and `{,n}` as `*0..n`, so its variable binds the list of relationships and the path is a trail.
 - A quantifier on an edge that already has a length, an empty `{}`, and `{m,n}` with `n` below `m` are syntax errors.
+- A node or relationship pattern takes `WHERE predicate` after its labels, as in `(n:Person WHERE n.age > 30)` and `-[r:KNOWS WHERE r.since < 2000]->`.
+- A `WHERE` inside a pattern element is joined with `AND` to the `WHERE` of its `MATCH`, pattern comprehension, pattern predicate, or `EXISTS` or `COUNT` pattern.
+- A `WHERE` inside an element of a `MATCH` with `SEARCH` filters after the search, as the `WHERE` of that `MATCH` does.
+- A `WHERE` inside a quantified relationship holds for each relationship of the list it binds.
+- A `WHERE` inside a pattern element reads its own element and variables bound before the pattern.
+- A `WHERE` inside a pattern element that reads another element of the pattern fails with `ErrorKind::UndefinedVariable`.
+- `(WHERE predicate)` is an anonymous node with a filter, while `(WHERE)` and `(WHERE:Label)` name a node `WHERE`.
+- A `WHERE` inside a pattern element that also has a property map is a syntax error.
+- A `WHERE` inside a `*` variable-length relationship is a syntax error.
+- A `WHERE` inside a pattern that creates or merges is a syntax error.
+- A `WHERE` inside an anonymous quantified relationship is unsupported.
+- A `WHERE` inside an element of a shortest path pattern is unsupported.
 - `ANY SHORTEST` and `ALL SHORTEST` at the head of a pattern part keep, between each start and end node, one of its shortest matches or all of them, and Cypher's `shortestPath(...)` and `allShortestPaths(...)` mean the same.
 - A selector applies only to a part of one variable-length relationship between two nodes whose lower bound is 0 or 1, and other selectors, path modes, and longer parts are reported as unsupported.
 - A selector may head a pattern part of `MATCH` or of a pattern subquery such as `EXISTS { ... }`, but not one that creates.

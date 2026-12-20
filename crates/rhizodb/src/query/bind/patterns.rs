@@ -3,6 +3,7 @@ use crate::error::ErrorKind;
 use crate::gql::ast;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelQuantifier;
+use crate::gql::error::SyntaxErrorKind;
 use crate::query::orient;
 use crate::query::plan::Expr;
 use crate::query::plan::Hops;
@@ -24,6 +25,7 @@ use super::Mode;
 use super::PatternUse;
 use super::Scope;
 use super::error;
+use super::free::free_variables;
 
 #[derive(Default)]
 pub(super) struct MatchPatterns {
@@ -39,6 +41,94 @@ pub(super) fn pattern_variables(element: &ast::PatternElement) -> impl Iterator<
             .iter()
             .flat_map(|step| step.relationship.variable.iter().chain(&step.node.variable)),
     )
+}
+
+fn has_filters(element: &ast::PatternElement) -> bool {
+    element.start.filter.is_some()
+        || element
+            .steps
+            .iter()
+            .any(|step| step.node.filter.is_some() || step.relationship.filter.is_some())
+}
+
+pub(super) fn with_element_filters(
+    parts: &[ast::PatternPart],
+    filter: Option<&ast::Expr>,
+    scope: &Scope,
+    hidden: &[&str],
+) -> Result<Option<ast::Expr>, Error> {
+    let mut conditions: Vec<ast::Expr> = filter.into_iter().cloned().collect();
+    let others: Vec<&str> = parts
+        .iter()
+        .flat_map(|part| pattern_variables(&part.element).chain(&part.path_variable))
+        .map(|name| name.0.as_str())
+        .filter(|name| scope.get(name).is_none())
+        .chain(hidden.iter().copied())
+        .collect();
+    for part in parts {
+        let element = &part.element;
+        let nodes =
+            std::iter::once(&element.start).chain(element.steps.iter().map(|step| &step.node));
+        let mut found = Vec::new();
+        for node in nodes {
+            if let Some(predicate) = &node.filter {
+                found.push((node.variable.as_ref(), predicate, None));
+            }
+        }
+        for step in &element.steps {
+            let relationship = &step.relationship;
+            if let Some(predicate) = &relationship.filter {
+                found.push((
+                    relationship.variable.as_ref(),
+                    predicate,
+                    relationship.length,
+                ));
+            }
+        }
+        if found.is_empty() {
+            continue;
+        }
+        if part.selector.is_some() {
+            return Err(error(
+                ErrorKind::Syntax(SyntaxErrorKind::UnsupportedFeature),
+                "a WHERE inside an element of a shortest path pattern is not supported",
+            ));
+        }
+        for (own, predicate, length) in found {
+            let own = own.map(|name| name.0.as_str());
+            if let Some(other) = free_variables(predicate)
+                .into_iter()
+                .find(|name| Some(*name) != own && others.contains(name))
+            {
+                return Err(error(
+                    ErrorKind::UndefinedVariable,
+                    format!(
+                        "a WHERE inside a pattern element reads only its own element, not `{other}`"
+                    ),
+                ));
+            }
+            conditions.push(match (length, own) {
+                (None, _) => predicate.clone(),
+                (Some(_), Some(own)) => ast::Expr::ListPredicate(ast::ListPredicate {
+                    quantifier: ast::Quantifier::All,
+                    variable: ast::Name::new(own),
+                    source: Box::new(ast::Expr::Variable(ast::Name::new(own))),
+                    predicate: Box::new(predicate.clone()),
+                }),
+                (Some(_), None) => {
+                    return Err(error(
+                        ErrorKind::Syntax(SyntaxErrorKind::UnsupportedFeature),
+                        "a WHERE inside a quantified relationship needs a variable for it",
+                    ));
+                }
+            });
+        }
+    }
+    Ok(conditions.into_iter().reduce(|lhs, rhs| ast::Expr::Binary {
+        op: ast::BinaryOp::And,
+        lhs: Box::new(lhs),
+        rhs: Box::new(rhs),
+    }))
 }
 
 impl Binder<'_> {
@@ -119,6 +209,12 @@ impl Binder<'_> {
             return Err(error(
                 ErrorKind::VariableAlreadyBound,
                 format!("variable `{}` is already bound", path.0),
+            ));
+        }
+        if matches!(usage, PatternUse::Create | PatternUse::Merge) && has_filters(&part.element) {
+            return Err(error(
+                ErrorKind::Syntax(SyntaxErrorKind::UnexpectedToken),
+                "a pattern that creates cannot hold a WHERE inside an element",
             ));
         }
         let start = self.node_pattern(&part.element.start, scope, usage, introduced)?;

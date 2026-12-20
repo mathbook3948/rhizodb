@@ -151,22 +151,42 @@ impl Parser {
         let variable = self.element_variable()?;
         let labels = self.pattern_labels(true)?;
         let properties = self.properties()?;
+        let filter = self.element_filter(properties.is_some())?;
         self.expect_punct(Punct::RParen)?;
         Ok(NodePattern {
             variable,
             labels,
             properties,
+            filter,
         })
     }
 
     fn element_variable(&mut self) -> ParseResult<Option<Name>> {
         let variable_named_is = self.keyword_at(1, "IS") && self.label_starts_at(2);
         let starts_labels = self.at_keyword("IS") && !variable_named_is && self.label_starts_at(1);
-        if self.at_word() && !starts_labels {
+        let starts_filter = self.at_keyword("WHERE")
+            && !self.punct_at(1, Punct::RParen)
+            && !self.punct_at(1, Punct::RBracket)
+            && !self.punct_at(1, Punct::Colon)
+            && !self.punct_at(1, Punct::LBrace)
+            && !self.keyword_at(1, "IS")
+            && !matches!(self.kind_at(1), Some(TokenKind::Parameter(_)));
+        if self.at_word() && !starts_labels && !starts_filter {
             Ok(Some(self.name()?))
         } else {
             Ok(None)
         }
+    }
+
+    fn element_filter(&mut self, has_properties: bool) -> ParseResult<Option<Expr>> {
+        if !self.at_keyword("WHERE") {
+            return Ok(None);
+        }
+        if has_properties {
+            return Err(self.unexpected());
+        }
+        self.pos += 1;
+        Ok(Some(self.predicate()?))
     }
 
     fn properties(&mut self) -> ParseResult<Option<Properties>> {
@@ -192,6 +212,7 @@ impl Parser {
             labels: None,
             length: None,
             properties: None,
+            filter: None,
             direction: Direction::Any,
         };
         if self.eat_punct(Punct::LBracket) {
@@ -283,6 +304,10 @@ impl Parser {
             return Err(self.invalid_relationship_pattern());
         }
         relationship.properties = self.properties()?;
+        if relationship.length.is_some() && self.at_keyword("WHERE") {
+            return Err(self.invalid_relationship_pattern());
+        }
+        relationship.filter = self.element_filter(relationship.properties.is_some())?;
         Ok(())
     }
 

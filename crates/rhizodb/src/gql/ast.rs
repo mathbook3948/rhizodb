@@ -559,6 +559,8 @@ pub(crate) struct NodePattern {
     /// `None` accepts any node.
     pub labels: Option<LabelExpr>,
     pub properties: Option<Properties>,
+    /// The predicate of `(n WHERE predicate)`.
+    pub filter: Option<Expr>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -568,6 +570,9 @@ pub(crate) struct RelationshipPattern {
     pub labels: Option<LabelExpr>,
     pub length: Option<Length>,
     pub properties: Option<Properties>,
+    /// The predicate of `-[r WHERE predicate]-`, which each relationship of a quantified
+    /// relationship must satisfy.
+    pub filter: Option<Expr>,
     pub direction: Direction,
 }
 
