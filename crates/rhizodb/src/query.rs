@@ -41,6 +41,7 @@ mod sort;
 pub(crate) mod stop;
 mod stream;
 pub(crate) mod string;
+mod string_functions;
 mod taint;
 mod temporals;
 mod types;

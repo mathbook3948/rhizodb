@@ -39,5 +39,5 @@ fn a_pattern_read_on_every_row_stays_compiled_while_others_come_and_go() {
         );
     }
     let compiled = patterns.compiled.borrow();
-    assert!(compiled.iter().any(|(pattern, _)| pattern == "h.t"));
+    assert!(compiled.iter().any(|(pattern, ..)| pattern == "h.t"));
 }

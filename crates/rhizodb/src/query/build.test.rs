@@ -187,6 +187,9 @@ fn a_stop_reaches_every_builder() {
         "RETURN size($long + 1)",
         "RETURN size(1.5 + $long)",
         "RETURN size(split($long, ''))",
+        "RETURN size(string.regexReplace($long, '', '-'))",
+        "RETURN size(string.regexReplace($long, 'Σ', 'x'))",
+        "RETURN size(string.join([s IN split($long, '') | s], ''))",
     ] {
         db.interrupt_after(Some(STEPPED_ITEMS as i64 * 4));
         let error = db.execute(query, &parameters).unwrap_err();

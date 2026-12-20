@@ -21,6 +21,7 @@ use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
 use super::string::StringValue;
+use super::string_functions::StringFunction;
 use super::temporals::Moment;
 use super::temporals::TemporalFunction;
 use super::types;
@@ -117,6 +118,7 @@ pub(crate) enum Function {
     EuclideanSimilarity,
     Temporal(TemporalFunction),
     Coll(CollFunction),
+    String(StringFunction),
 }
 
 type Accepted = &'static [Shape];
@@ -195,11 +197,15 @@ const fn coll(function: CollFunction) -> Function {
     Function::Coll(function)
 }
 
+const fn string(function: StringFunction) -> Function {
+    Function::String(function)
+}
+
 const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 139] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 142] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -342,6 +348,27 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 139] = [
     ),
     ("coll.sort", coll(CollFunction::Sort), 1, 1, &[LIST]),
     ("coll.zip", coll(CollFunction::Zip), 2, usize::MAX, &[LIST]),
+    (
+        "string.indexof",
+        string(StringFunction::IndexOf),
+        2,
+        2,
+        &[STRING],
+    ),
+    (
+        "string.join",
+        string(StringFunction::Join),
+        2,
+        2,
+        &[LIST, STRING],
+    ),
+    (
+        "string.regexreplace",
+        string(StringFunction::RegexReplace),
+        3,
+        3,
+        &[STRING],
+    ),
     (
         "vector.similarity.cosine",
         Function::CosineSimilarity,
@@ -966,6 +993,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                 self.call_temporal(temporal, args.take(count).collect())
             }
             Function::Split => self.call_split(function, first, second),
+            Function::String(string) => {
+                let all = std::iter::once(first).chain(second).chain(third);
+                self.call_string(string, all.collect())
+            }
             Function::Coll(coll) => {
                 let all = std::iter::once(first)
                     .chain(second)
