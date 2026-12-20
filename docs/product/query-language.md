@@ -370,6 +370,12 @@ GQL is the reference language, but the only public conformance suite is the open
 - Two points are equal when their systems and coordinates are, with `0.0` equal to `-0.0`.
 - `<`, `<=`, `>`, and `>=` give null for points.
 - `ORDER BY` sorts points by SRID, then by x, y, and z.
+- `point.distance(from, to)` gives the Euclidean distance between Cartesian points.
+- Between WGS-84 points it gives meters by the haversine formula on a sphere of radius 6,378,140 meters, as Neo4j does.
+- Between WGS-84-3D points it takes the haversine distance at the points' average height and adds their height difference by Pythagoras.
+- `point.withinBBox(point, lowerLeft, upperRight)` is true when each coordinate of the point lies between those of the two corners, bounds included.
+- For geographic points a `lowerLeft` longitude east of the `upperRight` one makes the box cross the 180th meridian, and a `lowerLeft` latitude north of the `upperRight` one makes it empty.
+- `point.distance` and `point.withinBBox` give null for a null argument or points of different systems, and fail on a value that is not a point with `ErrorKind::InvalidArgumentValue`, or with `ErrorKind::InvalidArgumentType` when the query text shows it.
 - A point and lists of points can be stored as properties, and property indexes serve equality on them.
 - `toString` and `CAST(point AS STRING)` give the `point()` call that builds the point, such as `point({x: 1.0, y: 2.0, crs: 'cartesian'})`.
 - The type name of a point is `POINT`, which `valueType` lists after `DURATION`.

@@ -353,3 +353,119 @@ fn points_survive_a_dump() {
         assert_eq!(error.kind(), ErrorKind::InvalidDump, "{bad}");
     }
 }
+
+#[test]
+fn distance_is_euclidean_or_haversine_as_in_neo4j() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "RETURN point.distance(point({x: 2.3, y: 4.5}), point({x: 1.1, y: 5.4})), \
+             point.distance(point({x: 0, y: 0, z: 0}), point({x: 2, y: 3, z: 6})), \
+             point.distance(point({longitude: 12.78, latitude: 56.7, height: 100}), \
+                            point({latitude: 56.71, longitude: 12.79, height: 100})), \
+             round(point.distance(point({longitude: 12.564590, latitude: 55.672874}), \
+                                  point({longitude: 12.994341, latitude: 55.611784}))), \
+             toInteger(point.distance(point({latitude: toFloat('13.43'), longitude: toFloat('56.21')}), \
+                                      point({latitude: toFloat('13.10'), longitude: toFloat('56.41')})) / 1000)"
+        )[0],
+        [
+            float(1.5),
+            float(7.0),
+            float(1269.9148706779097),
+            float(27842.0),
+            int(42),
+        ]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "WITH point({x: 3, y: 0}) AS p2d, point({x: 0, y: 4, z: 1}) AS p3d \
+             RETURN point.distance(p2d, p3d), point.distance(p2d, point({x: p3d.x, y: p3d.y})), \
+             point.distance(null, p2d), point.distance(p2d, null), \
+             point.distance(point({longitude: 0, latitude: 0}), point({longitude: 180, latitude: 0})), \
+             point.distance(point({longitude: 0, latitude: 0.0225}), point({longitude: 180, latitude: -0.0225}))"
+        )[0],
+        [
+            Value::Null,
+            float(5.0),
+            Value::Null,
+            Value::Null,
+            float(std::f64::consts::PI * 6_378_140.0),
+            float(std::f64::consts::PI * 6_378_140.0),
+        ]
+    );
+    assert_eq!(
+        error_kind(
+            &db,
+            "WITH 1 AS one RETURN point.distance(point({x: 1, y: 2}), one)"
+        ),
+        ErrorKind::InvalidArgumentValue
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN point.distance(point({x: 1, y: 2}), 1)"),
+        ErrorKind::InvalidArgumentType
+    );
+}
+
+#[test]
+fn within_bbox_checks_each_coordinate_and_crosses_the_antimeridian() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "WITH point({x: 0, y: 0}) AS low, point({x: 10, y: 10}) AS high \
+             RETURN point.withinBBox(point({x: 5, y: 5}), low, high), \
+             point.withinBBox(point({x: 10, y: 0}), low, high), \
+             point.withinBBox(point({x: 10.5, y: 5}), low, high), \
+             point.withinBBox(point({x: 5, y: 5}), high, low), \
+             point.withinBBox(point({x: 5, y: 5, z: 5}), point({x: 0, y: 0, z: 0}), point({x: 9, y: 9, z: 4})), \
+             point.withinBBox(point({x: 5, y: 5, crs: 'wgs-84'}), low, high), \
+             point.withinBBox(null, low, high)"
+        )[0],
+        [
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            Value::Boolean(false),
+            Value::Null,
+            Value::Null,
+        ]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "WITH point({longitude: 179, latitude: 55.66}) AS low, point({longitude: -179, latitude: 55.70}) AS high \
+             RETURN point.withinBBox(point({longitude: 180, latitude: 55.66}), low, high), \
+             point.withinBBox(point({longitude: -179.5, latitude: 55.68}), low, high), \
+             point.withinBBox(point({longitude: 0, latitude: 55.68}), low, high), \
+             point.withinBBox(point({longitude: 0, latitude: 55.68}), \
+                              point({longitude: -179, latitude: 55.66}), point({longitude: 179, latitude: 55.70})), \
+             point.withinBBox(point({longitude: 0, latitude: 55.68}), high, low), \
+             point.withinBBox(point({longitude: 0, latitude: 55.68}), \
+                              point({longitude: -1, latitude: 56}), point({longitude: 1, latitude: 55}))"
+        )[0],
+        [
+            Value::Boolean(true),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Boolean(true),
+            Value::Boolean(false),
+            Value::Boolean(false),
+        ]
+    );
+    run(
+        &db,
+        "CREATE (:Station {at: point({longitude: 12.564590, latitude: 55.672874})}), \
+         (:Station {at: point({longitude: 12.994341, latitude: 55.611784})})",
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (t:Station) WHERE point.withinBBox(t.at, point({longitude: 12.53, latitude: 55.66}), \
+             point({longitude: 12.614, latitude: 55.70})) RETURN count(t)"
+        ),
+        int(1)
+    );
+}
