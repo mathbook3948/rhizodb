@@ -9,7 +9,7 @@ English | [한국어](https://github.com/mathbook3948/rhizodb/blob/main/README.k
 
 An embedded, schemaless property graph database for Rust.
 
-RhizoDB runs inside your program, with no server to set up. A database is a single file plus its write-ahead log, or can live entirely in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with GQL. Cypher's `CREATE` works too.
+RhizoDB runs inside your program, with no server to set up. A database lives in a file or entirely in memory. You store nodes, relationships, and their properties without declaring a schema first, and query them with GQL. Cypher's `CREATE` works too.
 
 ```rust
 use rhizodb::Database;
@@ -50,19 +50,16 @@ cargo add rhizodb
 
 ## Features
 
-* Queries: `MATCH`, `OPTIONAL MATCH`, `INSERT`, `SET`, `REMOVE`, `DELETE`, `MERGE`, `FILTER`, `LET`, `FINISH`, variable-length paths, label expressions, every GQL edge orientation, aggregation, ordering with `NULLS FIRST` and `NULLS LAST`, and simple `CASE` branches with lists of values and comparisons.
-* Subqueries and query composition: `EXISTS`, `COUNT`, and `COLLECT` subqueries, `CALL { ... }` subqueries, `UNION`, `EXCEPT`, `INTERSECT`, and `OTHERWISE`.
-* Values: strings with `||` concatenation and regular expression matching, lists, byte strings, dates, times, datetimes with zones, and durations.
-* ACID transactions: one writer and snapshot readers that never block each other, through `begin_read`, `begin_write`, or a one-shot `execute`.
-* Crash safe by default: a commit returns only once it is on disk, and tests cut power and kill writers mid-write to check it.
+* GQL queries, with subqueries, variable-length paths, and aggregation.
+* ACID transactions: one writer and snapshot readers that never block each other.
+* Crash safe by default: a commit returns only once it is on disk.
 * Corruption is reported, never served: a damaged file fails with `ErrorKind::CorruptData`.
-* Property and unique indexes, BM25 keyword indexes with phrases and prefixes, and exact vector indexes, all updated in the same transaction as the data they index.
-* Online backups, and a versioned JSON Lines export and import.
-* Replication that your program wires up: one writer, replicas that apply and relay its changes, a writer handover that loses no write, and new replicas seeded while writes go on.
-* Several processes on one machine can share a database with `OpenOptions::multi_process`. It needs a local file system with byte-range locks and shared mappings.
-* Per-query limits on the rows held in memory (1 GiB by default), running time, and stack, so a runaway query fails with an error instead of taking down your program. `Database::interrupt` stops running queries.
-* Procedures your program registers, called from queries with `CALL`.
-* No `unsafe` code in the `rhizodb` crate. The few unsafe calls for shared memory and file locks live in the small `rhizodb-shm` crate.
+* Property, unique, keyword, and vector indexes, updated in the same transaction as the data they index.
+* Online backups, and export and import.
+* Replication that your program wires up.
+* Several processes on one machine can share a database with `OpenOptions::multi_process`, on a local file system.
+* Limits on each query's memory and running time, so a runaway query fails with an error instead of taking down your program.
+* Procedures your program registers, called from queries.
 
 ## Benchmarks
 
@@ -106,7 +103,7 @@ mise install
 mise run check
 ```
 
-`mise run check` runs what CI runs on every pull request: formatting, lints, the tests (including the openCypher TCK), the examples, and the repository guards. Slower randomized, crash, and stress tests run with `mise run random`.
+`mise run check` runs what CI runs on every pull request.
 Design decisions are in [`docs/`](https://github.com/mathbook3948/rhizodb/blob/main/docs/README.md).
 Read [CONTRIBUTING](https://github.com/mathbook3948/rhizodb/blob/main/.github/CONTRIBUTING.md) before contributing, and report security problems as the [security policy](https://github.com/mathbook3948/rhizodb/blob/main/.github/SECURITY.md) describes.
 

@@ -6,9 +6,7 @@ The servers, Neo4j, Memgraph, and FalkorDB, run from pinned images on the same m
 Every run checks that all engines return the same rows, and each engine loads through its own fastest path.
 
 `mise run bench-servers start` starts the servers and prints the variables that name them, and `mise run bench-engines` measures again and rewrites this table.
-Without those variables the table holds the embedded engines only.
 The vector index workloads are left out by default, since CozoDB's HNSW index build takes longer than every other workload together, and `BENCH_ENGINES_SKIP=` runs them too.
-`mise run bench-servers stop` removes the servers.
 This table comes from its own run, apart from the README's, so a row the two share can differ between them.
 
 <!-- engines-table:start -->
