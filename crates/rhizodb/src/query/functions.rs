@@ -155,6 +155,7 @@ const STRING_CONVERTIBLE: Accepted = &[
     Shape::Point,
 ];
 const MAP: Accepted = &[Shape::Map];
+const POINT: Accepted = &[Shape::Point];
 const DATE_SOURCE: Accepted = &[
     Shape::String,
     Shape::Map,
@@ -217,7 +218,7 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 144] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 146] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -246,6 +247,20 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 144] = [
         1,
         1,
         &[MAP],
+    ),
+    (
+        "point.distance",
+        Function::Spatial(SpatialFunction::Distance),
+        2,
+        2,
+        &[POINT],
+    ),
+    (
+        "point.withinbbox",
+        Function::Spatial(SpatialFunction::WithinBBox),
+        3,
+        3,
+        &[POINT],
     ),
     (
         "toboolean",

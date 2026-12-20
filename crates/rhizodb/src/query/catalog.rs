@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 178] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 180] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -547,6 +547,16 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 178] = [
         "Spatial",
         "point(input :: MAP) :: POINT",
         "Returns a 2D or 3D point object, given two or respectively three coordinate values in the Cartesian coordinate system or WGS 84 geographic coordinate system.",
+    ),
+    (
+        "Spatial",
+        "point.distance(from :: POINT, to :: POINT) :: FLOAT",
+        "Returns a FLOAT representing the distance between any two points in the same CRS. If the points are in the WGS 84 CRS, the function returns the geodesic distance (i.e., the shortest path along the curved surface of the Earth). If the points are in a Cartesian CRS, the function returns the Euclidean distance (i.e., the shortest straight-line distance in a flat, planar space).",
+    ),
+    (
+        "Spatial",
+        "point.withinBBox(point :: POINT, lowerLeft :: POINT, upperRight :: POINT) :: BOOLEAN",
+        "Returns true if the provided point is within the bounding box defined by the two provided points, lowerLeft and upperRight.",
     ),
     (
         "Numeric",

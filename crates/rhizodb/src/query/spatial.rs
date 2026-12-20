@@ -13,6 +13,8 @@ use super::functions::invalid_value;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SpatialFunction {
     Point,
+    Distance,
+    WithinBBox,
 }
 
 const KEYS: [&str; 8] = [
@@ -32,10 +34,10 @@ fn invalid(message: impl Into<String>) -> Error {
 
 /// Applies `function` to `args`, whose types the call already admitted, the first not null.
 pub(crate) fn call(function: SpatialFunction, args: Vec<Datum>) -> Result<Datum, Error> {
-    let first = args.into_iter().next().unwrap_or(Datum::Null);
+    let called = Function::Spatial(function);
     match function {
-        SpatialFunction::Point => match first {
-            Datum::Map(entries) => {
+        SpatialFunction::Point => match args.into_iter().next() {
+            Some(Datum::Map(entries)) => {
                 let mut fields: [Option<&Datum>; 8] = [None; 8];
                 for (key, value) in entries.iter() {
                     let Some(at) = KEYS.iter().position(|known| *known == &**key) else {
@@ -48,9 +50,38 @@ pub(crate) fn call(function: SpatialFunction, args: Vec<Datum>) -> Result<Datum,
                 }
                 build(fields).map(Datum::Point)
             }
-            other => Err(invalid_value(Function::Spatial(function), &other)),
+            other => Err(invalid_value(called, &other.unwrap_or(Datum::Null))),
         },
+        SpatialFunction::Distance => Ok(match same_system::<2>(called, &args)? {
+            Some([from, to]) => Datum::Float(distance(&from, &to)),
+            None => Datum::Null,
+        }),
+        SpatialFunction::WithinBBox => Ok(match same_system::<3>(called, &args)? {
+            Some([point, lower, upper]) => Datum::Boolean(within(&point, &lower, &upper)),
+            None => Datum::Null,
+        }),
     }
+}
+
+fn same_system<const N: usize>(
+    called: Function,
+    args: &[Datum],
+) -> Result<Option<[Point; N]>, Error> {
+    let mut points = Vec::with_capacity(N);
+    for arg in args {
+        match arg {
+            Datum::Null => return Ok(None),
+            Datum::Point(point) => points.push(*point),
+            other => return Err(invalid_value(called, other)),
+        }
+    }
+    let Ok(points) = <[Point; N]>::try_from(points) else {
+        return Ok(None);
+    };
+    Ok(points
+        .iter()
+        .all(|point| point.crs() == points[0].crs())
+        .then_some(points))
 }
 
 fn coordinate(name: &str, value: Option<&Datum>) -> Result<Option<f64>, Error> {
@@ -153,6 +184,52 @@ fn build(fields: [Option<&Datum>; 8]) -> Result<Point, Error> {
         )));
     }
     Point::new(crs, coordinates).map_err(|error| invalid(error.to_string()))
+}
+
+const EARTH_RADIUS_METERS: f64 = 6_378_140.0;
+
+fn distance(from: &Point, to: &Point) -> f64 {
+    if !from.crs().is_geographic() {
+        let squares: f64 = from
+            .coordinates()
+            .iter()
+            .zip(to.coordinates())
+            .map(|(a, b)| (b - a) * (b - a))
+            .sum();
+        return squares.sqrt();
+    }
+    let (from_latitude, to_latitude) = (from.y().to_radians(), to.y().to_radians());
+    let latitude = to_latitude - from_latitude;
+    let longitude = to.x().to_radians() - from.x().to_radians();
+    let half_latitude = (latitude / 2.0).sin();
+    let half_longitude = (longitude / 2.0).sin();
+    let a = (half_latitude * half_latitude
+        + from_latitude.cos() * to_latitude.cos() * half_longitude * half_longitude)
+        .min(1.0);
+    let angle = 2.0 * a.sqrt().atan2((1.0 - a).sqrt());
+    match (from.z(), to.z()) {
+        (Some(from_height), Some(to_height)) => {
+            let arc = angle * (EARTH_RADIUS_METERS + (from_height + to_height) / 2.0);
+            let rise = to_height - from_height;
+            (arc * arc + rise * rise).sqrt()
+        }
+        _ => angle * EARTH_RADIUS_METERS,
+    }
+}
+
+fn within(point: &Point, lower: &Point, upper: &Point) -> bool {
+    let mut axes = point
+        .coordinates()
+        .iter()
+        .zip(lower.coordinates().iter().zip(upper.coordinates()))
+        .enumerate();
+    axes.all(|(axis, (value, (low, high)))| {
+        if axis == 0 && point.crs().is_geographic() && low > high {
+            value >= low || value <= high
+        } else {
+            low <= value && value <= high
+        }
+    })
 }
 
 /// The component `key` of `point`, as a property access such as `p.x` reads it.
