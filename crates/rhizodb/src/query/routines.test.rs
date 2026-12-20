@@ -126,3 +126,15 @@ fn the_functions_are_listed_once_each_in_order_of_name() {
     sorted.dedup();
     assert_eq!(signatures, sorted);
 }
+
+#[test]
+fn each_deprecated_function_and_its_replacement_are_listed() {
+    let names: Vec<&str> = FUNCTIONS
+        .iter()
+        .map(|(_, signature, _)| parsed(signature).0)
+        .collect();
+    for (deprecated, replacement) in DEPRECATED {
+        assert!(names.contains(&deprecated), "{deprecated}");
+        assert!(names.contains(&replacement), "{replacement}");
+    }
+}
