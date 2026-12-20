@@ -352,18 +352,34 @@ GQL is the reference language, but the only public conformance suite is the open
 - Durations do not compare.
 - Two times or two datetimes are equal when they have the same instant and the same offset or zone.
 - Two durations are equal when their months, days, seconds, and nanoseconds are.
-- `ORDER BY` places temporal values after paths and before strings.
+- `ORDER BY` places points after paths and temporal values after points and before strings.
 - `ORDER BY` sorts temporal types in the order datetime, local datetime, date, time, local time, duration.
 - Within a temporal type, `ORDER BY` sorts by instant or by value, and then by offset and zone.
 - A temporal argument that does not parse, a map key a temporal function does not know or cannot combine, and a component outside its range fail with their own error kind.
 - That error kind depends on values and never on the query text alone.
+- Points follow Cypher's `POINT` type, with the coordinate reference systems WGS-84 (SRID 4326), WGS-84-3D (4979), Cartesian (7203), and Cartesian-3D (9157).
+- `point(map)` builds a point from `x`, `y`, and `z`, or `longitude`, `latitude`, and `height`, with an optional `crs` name in any letter case or `srid`.
+- Without `crs` or `srid`, geographic keys give WGS-84 and the others give Cartesian, each in 3D when the map has `z` or `height`.
+- `point()` also reads the names `wgs-84-2d` and `cartesian-2d`, as Neo4j does.
+- `point()` gives null for a null map or a null value under any key it reads.
+- `point()` fails with `ErrorKind::InvalidArgumentValue` on an unknown key, a key and its geographic twin together, a `crs` and `srid` that disagree, coordinates that do not match the system's dimensions, geographic keys in a Cartesian system, a coordinate that is not a finite number, or a latitude outside -90 to 90.
+- `point()` wraps a longitude outside -180 to 180 into that range.
+- `point()` reads map keys in lowercase only.
+- A point's `x`, `y`, `z`, `crs`, and `srid` read as properties, and so do `longitude`, `latitude`, and `height` of a geographic point.
+- Reading a component that the point's system does not have fails with `ErrorKind::InvalidArgumentValue`.
+- Two points are equal when their systems and coordinates are, with `0.0` equal to `-0.0`.
+- `<`, `<=`, `>`, and `>=` give null for points.
+- `ORDER BY` sorts points by SRID, then by x, y, and z.
+- A point and lists of points can be stored as properties, and property indexes serve equality on them.
+- `toString` and `CAST(point AS STRING)` give the `point()` call that builds the point, such as `point({x: 1.0, y: 2.0, crs: 'cartesian'})`.
+- The type name of a point is `POINT`, which `valueType` lists after `DURATION`.
 - `IS TYPED type` and Cypher's `IS :: type` test whether a value belongs to a type, and never give null.
 - A type is a name from GQL or Cypher, such as `INTEGER`, `INT`, `STRING`, `ZONED DATETIME`, or `TIMESTAMP WITH TIME ZONE`, `LIST<type>` or `type LIST`, `ANY`, `NOTHING`, or `NULL`, optionally followed by `NOT NULL`.
 - A type may be a union joined by `|` or written `ANY<...>`, and a union at the top of a comprehension filter needs parentheses, as a label disjunction does.
 - Null belongs to every type not declared `NOT NULL` except `NOTHING`, and a list belongs to `LIST<type>` when every item belongs to `type`.
 - `valueType(value)` gives the name of the most specific type of a value, in Cypher's form such as `INTEGER NOT NULL` or `LIST<INTEGER | STRING> NOT NULL`.
 - `valueType` lists the item types of a list in a fixed order set in code, marks them `NOT NULL` when the list holds no null, and gives `LIST<NOTHING>` for an empty list.
-- `CAST(value AS type)` keeps null and a value of the target type, and converts numbers, booleans, and temporal values to text, text to numbers, booleans, and temporal values, integers to floats, floats to integers toward zero, temporal values to other temporal types, and lists item by item.
+- `CAST(value AS type)` keeps null and a value of the target type, and converts numbers, booleans, temporal values, and points to text, text to numbers, booleans, and temporal values, integers to floats, floats to integers toward zero, temporal values to other temporal types, and lists item by item.
 - `CAST` of any other value, or of text that does not read as the target type, fails with `ErrorKind::InvalidCast`, except that malformed temporal text fails as an invalid temporal value.
 - `CAST` reads text as the conversion function of the target type does, such as `toInteger` for `INTEGER` and `date` for `DATE`.
 - `IS TRUE`, `IS FALSE`, and `IS UNKNOWN` test a boolean, where null is unknown, never give null, and fail on any other type.

@@ -20,6 +20,8 @@ use super::shape::INSTANT;
 use super::shape::NUMBER;
 use super::shape::Shape;
 use super::shape::admits;
+use super::spatial;
+use super::spatial::SpatialFunction;
 use super::string::StringValue;
 use super::string_functions::StringFunction;
 use super::temporals::Moment;
@@ -119,6 +121,7 @@ pub(crate) enum Function {
     Temporal(TemporalFunction),
     Coll(CollFunction),
     String(StringFunction),
+    Spatial(SpatialFunction),
 }
 
 type Accepted = &'static [Shape];
@@ -149,6 +152,7 @@ const STRING_CONVERTIBLE: Accepted = &[
     Shape::LocalDateTime,
     Shape::DateTime,
     Shape::Duration,
+    Shape::Point,
 ];
 const MAP: Accepted = &[Shape::Map];
 const DATE_SOURCE: Accepted = &[
@@ -213,7 +217,7 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 143] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 144] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -236,6 +240,13 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 143] = [
     ),
     ("tofloat", Function::ToFloat, 1, 1, &[FLOAT_CONVERTIBLE]),
     ("tostring", Function::ToString, 1, 1, &[STRING_CONVERTIBLE]),
+    (
+        "point",
+        Function::Spatial(SpatialFunction::Point),
+        1,
+        1,
+        &[MAP],
+    ),
     (
         "toboolean",
         Function::ToBoolean,
@@ -1012,6 +1023,10 @@ impl<T: ReadTransaction> Env<'_, T> {
                 let all = std::iter::once(first).chain(second).chain(third);
                 self.call_string(string, all.collect())
             }
+            Function::Spatial(spatial) => {
+                let all = std::iter::once(first).chain(second).chain(third);
+                spatial::call(spatial, all.collect())
+            }
             Function::Coll(coll) => {
                 let all = std::iter::once(first)
                     .chain(second)
@@ -1454,6 +1469,7 @@ fn to_string(value: Datum) -> Result<Datum, Error> {
         Datum::Float(value) => Ok(Datum::string(float_text(value))),
         Datum::Boolean(value) => Ok(Datum::String(value.to_string())),
         Datum::Temporal(value) => Ok(Datum::string(value.to_string())),
+        Datum::Point(value) => Ok(Datum::string(value.to_string())),
         other => Err(invalid_value(Function::ToString, &other)),
     }
 }

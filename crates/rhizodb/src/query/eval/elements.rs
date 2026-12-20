@@ -23,6 +23,7 @@ use crate::graph::Token;
 use crate::graph::TokenKind;
 use crate::query::datum::Datum;
 use crate::query::plan::Labels;
+use crate::query::spatial;
 use crate::query::temporals;
 use crate::storage::ReadTransaction;
 
@@ -289,6 +290,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 Ok(self.element_property(value, key)?.unwrap_or(Datum::Null))
             }
             Datum::Temporal(value) => temporals::component(value, key),
+            Datum::Point(point) => spatial::component(point, key),
             other => Err(Error::new(
                 ErrorKind::PropertyAccessOnNonEntity,
                 format!("cannot read property `{key}` of {}", other.type_phrase()),

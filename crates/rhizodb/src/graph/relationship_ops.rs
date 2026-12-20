@@ -708,6 +708,11 @@ impl<T: WriteTransaction> GraphTx<T> {
         id: RelationshipId,
         record: Option<&RelationshipRecord>,
     ) -> Result<(), GraphError> {
+        if let Some(record) = record {
+            for value in record.properties.values() {
+                self.note_kinds(value.kinds())?;
+            }
+        }
         let (chunk, slot) = relationships::locate(id);
         let ascending = self
             .relationship_chunks

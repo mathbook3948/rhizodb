@@ -652,6 +652,7 @@ fn stored(value: &Datum) -> Option<PropertyValue> {
         Datum::LongString(value) => PropertyValue::String(value.to_string()),
         Datum::Bytes(value) => PropertyValue::Bytes(Vec::clone(value)),
         Datum::Temporal(value) => PropertyValue::Temporal(value.clone()),
+        Datum::Point(value) => PropertyValue::Point(*value),
         Datum::List(items) => PropertyValue::List(items.iter().map(stored).collect::<Option<_>>()?),
         Datum::Null | Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_) | Datum::Path(_) => {
             return None;

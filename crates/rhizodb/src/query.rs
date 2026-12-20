@@ -38,6 +38,7 @@ mod shape;
 mod shortest;
 mod show;
 mod sort;
+mod spatial;
 pub(crate) mod stop;
 mod stream;
 pub(crate) mod string;

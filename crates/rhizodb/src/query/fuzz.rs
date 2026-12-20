@@ -12,6 +12,8 @@ use crate::result::Parameters;
 use crate::result::Path;
 use crate::result::Relationship;
 use crate::result::Value;
+use crate::spatial::Crs;
+use crate::spatial::Point;
 use crate::temporal::Date;
 use crate::temporal::Duration;
 use crate::temporal::Temporal;
@@ -95,7 +97,7 @@ impl Bytes<'_> {
 
     fn value(&mut self, depth: usize) -> Value {
         let nested = depth < 4;
-        match self.byte() % 15 {
+        match self.byte() % 16 {
             0 => Value::Null,
             1 => Value::Boolean(self.byte() % 2 == 1),
             2 => Value::Integer(i64::from(self.byte() as i8)),
@@ -139,6 +141,13 @@ impl Bytes<'_> {
                 duration.map_or(Value::Null, |duration| {
                     Value::Temporal(Temporal::Duration(duration))
                 })
+            }
+            15 => {
+                let crs = Crs::from_code(self.byte() % 4).unwrap_or(Crs::Cartesian);
+                let coordinates: Vec<f64> = (0..crs.dimensions())
+                    .map(|_| f64::from(self.byte() as i8) * 1.5)
+                    .collect();
+                Point::new(crs, &coordinates).map_or(Value::Null, Value::Point)
             }
             _ => {
                 let mut value = Value::Integer(0);

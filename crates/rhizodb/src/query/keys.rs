@@ -265,6 +265,10 @@ fn hash_value(value: &Datum, hasher: &mut impl Hasher) {
             12u8.hash(hasher);
             value.hash_order(hasher);
         }
+        Datum::Point(value) => {
+            13u8.hash(hasher);
+            value.hash_order(hasher);
+        }
     }
 }
 

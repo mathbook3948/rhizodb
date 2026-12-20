@@ -31,6 +31,8 @@ A backup file only opens in a build that reads its storage format, and a host th
 - A datetime is `{"$datetime":...}`, its local date and time, its offset, and `[zone]` for a datetime in a named zone.
 - An import takes the instant of a datetime from its local time and offset, and the zone name from the brackets, so a later change of the zone's rules keeps the instant.
 - A duration is `{"$duration":{"months":..,"days":..,"seconds":..,"nanoseconds":..}}`, with the parts as stored and nanoseconds below one second.
+- A point is `{"$point":{"srid":..,"x":..,"y":..}}`, with `"z"` after `"y"` for a 3D point and the coordinates written as floats.
+- Import refuses a point whose coordinates do not match its SRID's dimensions or lie outside the stored ranges, so it never wraps a longitude.
 - Every JSON object in a value position is one of these tagged values, since a property never holds a map.
 - Export writes one canonical form, so exporting a dump that export wrote, once imported, gives its bytes back.
 - Import reads any JSON spelling of that grammar, whatever its field order, spacing, or escapes, refuses an unknown or repeated field, and accepts a carriage return before each line feed and a missing final line feed.
@@ -56,12 +58,15 @@ A backup file only opens in a build that reads its storage format, and a host th
 - Any open that is not a replica's refuses the mark, a fenced writer's included, since a writer that began a newer term reopens fenced.
 - An export and a promotion refuse a database with the mark, on a replica too, so a partial import neither becomes a dump that passes for whole nor a writer.
 - Export reads one snapshot and takes no write lock.
+- The graph keeps one metadata byte with every kind of newer value it ever stored, set by the write that first stores one, so export picks the version without reading the properties.
+- The byte never clears, so a database that stored a point and deleted it still writes version 3, which a reader of that version reads the same.
 - A malformed or cut dump fails as an invalid dump, a newer version as an unsupported dump version, a used database as not empty, a database with an unfinished import as an incomplete import, and a failing reader or writer as an I/O error.
 - An import into a database that takes no write fails as any write there does, read-only or not the writer, before it reads the dump.
 - The version is a positive integer that counts up from one whenever the format changes.
 - A build reads every dump version up to its own and refuses a newer one.
 - A new version only adds, such as a value tag or a line type, so every older dump keeps its meaning.
-- A build writes the oldest version that holds the dump: version 2 when the database holds a unique index, and version 1 otherwise, so a dump that needs nothing newer still imports into an older build.
+- Version 3 adds points.
+- A build writes the oldest version that holds the dump: version 3 when the database ever stored a point, version 2 when the database holds a unique index, and version 1 otherwise, so a dump that needs nothing newer still imports into an older build.
 
 ## Open
 

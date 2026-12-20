@@ -183,7 +183,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Setting a property updates only the indexes on a label of the node that cover that property, and changing a label updates only the indexes on that label.
 - Stored property values are null-free.
 - Setting a property to null removes it.
-- A stored value is a boolean, integer, float, string, byte string, temporal value, or a list of stored values.
+- A stored value is a boolean, integer, float, string, byte string, temporal value, point, or a list of stored values.
 - Maps, nodes, relationships, and paths exist only while a query runs.
 - The temporal values are the openCypher ones: date, local time, time, local datetime, datetime, and duration.
 - Temporal values have nanosecond precision on the proleptic Gregorian calendar, with years from -999,999,999 to 999,999,999.
@@ -194,6 +194,10 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - The nanoseconds of a duration are always below one second, so a negative duration has negative seconds and a non-negative fraction.
 - Time-zone rules come from the IANA database that the jiff crate bundles into the build, so results do not depend on the host.
 - A temporal value is stored as its tag and fixed-width big-endian fields: a date as its day number from 1970-01-01, a time of day as nanoseconds since midnight, an offset as signed seconds, an instant as seconds from the Unix epoch and nanoseconds, a zone name as UTF-8 text.
+- A point keeps its coordinate reference system and two or three finite 64-bit floats.
+- A geographic point keeps its latitude within -90 to 90 and its longitude within -180 to 180.
+- A point is stored as a tag for its dimensions, one byte for its coordinate reference system, and its coordinates as big-endian float bits.
+- Graph format 22 adds points.
 - Adding a stored value type changes the format version, so an older build refuses the database instead of failing on an unknown tag.
 - A non-empty list whose items are all floats that single precision holds bit for bit is stored as four bytes a float.
 - Stored lists have a fixed nesting limit, enforced on write as well as on read.

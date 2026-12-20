@@ -57,6 +57,13 @@ fn temporal() -> impl Strategy<Value = Temporal> {
     ]
 }
 
+fn point() -> impl Strategy<Value = Point> {
+    (0u8..4, prop::array::uniform3(-200.0f64..200.0)).prop_filter_map("point", |(code, xyz)| {
+        let crs = Crs::from_code(code)?;
+        Point::new(crs, &xyz[..crs.dimensions()]).ok()
+    })
+}
+
 pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
     let leaf = prop_oneof![
         any::<bool>().prop_map(PropertyValue::Boolean),
@@ -65,6 +72,7 @@ pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
         any::<String>().prop_map(PropertyValue::String),
         prop::collection::vec(any::<u8>(), 0..32).prop_map(PropertyValue::Bytes),
         temporal().prop_map(PropertyValue::Temporal),
+        point().prop_map(PropertyValue::Point),
     ];
     leaf.prop_recursive(4, 32, 6, |inner| {
         prop::collection::vec(inner, 0..6).prop_map(PropertyValue::List)
@@ -74,6 +82,13 @@ pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
 pub(crate) fn same_bits(left: &PropertyValue, right: &PropertyValue) -> bool {
     match (left, right) {
         (PropertyValue::Float(a), PropertyValue::Float(b)) => a.to_bits() == b.to_bits(),
+        (PropertyValue::Point(a), PropertyValue::Point(b)) => {
+            a.crs() == b.crs()
+                && a.coordinates()
+                    .iter()
+                    .zip(b.coordinates())
+                    .all(|(x, y)| x.to_bits() == y.to_bits())
+        }
         (PropertyValue::List(a), PropertyValue::List(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_bits(x, y))
         }
@@ -328,5 +343,42 @@ fn a_zoned_datetime_keeps_its_zone_name() {
             )
             .unwrap()
         )
+    );
+}
+
+#[test]
+fn points_round_trip_and_invalid_ones_are_rejected() {
+    let planar = Point::new(Crs::Wgs84, &[-180.0, 90.0]).unwrap();
+    let spatial = Point::new(Crs::Cartesian3d, &[-0.0, 1e300, -2.5]).unwrap();
+    for point in [planar, spatial] {
+        let bytes = PropertyValue::Point(point).encode();
+        assert_eq!(bytes.len(), 2 + 8 * point.crs().dimensions());
+        let decoded = PropertyValue::decode(&bytes).unwrap();
+        assert!(same_bits(&decoded, &PropertyValue::Point(point)));
+    }
+    let encoded = |tag: u8, code: u8, coordinates: &[f64]| {
+        let mut bytes = vec![tag, code];
+        for coordinate in coordinates {
+            bytes.extend_from_slice(&coordinate.to_bits().to_be_bytes());
+        }
+        PropertyValue::decode(&bytes)
+    };
+    for (tag, code, coordinates) in [
+        (TAG_PLANAR_POINT, 1, [1.0, 2.0].as_slice()),
+        (TAG_SPATIAL_POINT, 0, &[1.0, 2.0, 3.0]),
+        (TAG_PLANAR_POINT, 4, &[1.0, 2.0]),
+        (TAG_PLANAR_POINT, 0, &[190.0, 2.0]),
+        (TAG_PLANAR_POINT, 0, &[1.0, 91.0]),
+        (TAG_PLANAR_POINT, 2, &[f64::NAN, 2.0]),
+        (TAG_SPATIAL_POINT, 3, &[1.0, 2.0, f64::INFINITY]),
+    ] {
+        assert_eq!(
+            encoded(tag, code, coordinates),
+            Err(DecodeError::InvalidPoint)
+        );
+    }
+    assert_eq!(
+        encoded(TAG_PLANAR_POINT, 2, &[1.0]),
+        Err(DecodeError::UnexpectedEnd)
     );
 }

@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 177] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 178] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -544,6 +544,11 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 177] = [
         "Returns the mathematical constant pi.",
     ),
     (
+        "Spatial",
+        "point(input :: MAP) :: POINT",
+        "Returns a 2D or 3D point object, given two or respectively three coordinate values in the Cartesian coordinate system or WGS 84 geographic coordinate system.",
+    ),
+    (
         "Numeric",
         "power(base :: INTEGER | FLOAT, exponent :: INTEGER | FLOAT) :: FLOAT",
         "Returns the base raised to the exponent.",
@@ -826,7 +831,7 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 177] = [
     (
         "String",
         "toString(input :: ANY) :: STRING",
-        "Converts a number, boolean, string, or temporal value to a string, failing on other values.",
+        "Converts a number, boolean, string, temporal value, or point to a string, failing on other values.",
     ),
     (
         "List",
