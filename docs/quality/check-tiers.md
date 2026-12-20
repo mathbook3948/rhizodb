@@ -11,6 +11,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - Every pull request runs the deterministic check on Linux, macOS, and Windows, and merges only when it passes.
 - A deterministic test stays in the pull request check however long it takes.
 - A test that samples random cases, kills or crashes a process, races threads, asserts on elapsed time, or measures heap growth is left out of the pull request check and runs on every push to `main`.
+- Randomized runs on every push to `main` use Linux and Windows, and macOS repeats them in the nightly run, since the account has only five macOS runners for every repository and its pull request checks.
 - Randomized runs on `main` go one at a time, and a newer push replaces a run still waiting, so the next run tests the latest `main`.
 - Fuzz targets build once and then run side by side, one per CPU, for the same time each as when they ran one after another.
 - A nightly run repeats the storage and integration tests at many times the cases, beside soak, fuzz, loom, advisory, and every-engine benchmark jobs.
