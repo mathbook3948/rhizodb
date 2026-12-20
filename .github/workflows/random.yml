@@ -3,13 +3,15 @@ name: random
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: "47 2 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: random-${{ github.ref }}
+  group: random-${{ github.ref }}-${{ github.event_name == 'push' && 'push' || 'all' }}
 
 env:
   MISE_TASK_RUN_AUTO_INSTALL: "false"
