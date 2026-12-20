@@ -47,6 +47,7 @@ mod taint;
 mod temporals;
 mod types;
 mod update;
+mod uuids;
 
 use std::sync::Arc;
 use std::sync::PoisonError;

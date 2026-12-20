@@ -200,6 +200,7 @@ fn holds(bound: Bound, stored: &Datum, value: &Datum) -> bool {
             Bound::Greater => ordering.is_gt(),
             Bound::GreaterEqual => ordering.is_ge(),
         },
+        Some(Comparison::Identical) => matches!(bound, Bound::LessEqual | Bound::GreaterEqual),
         _ => false,
     }
 }

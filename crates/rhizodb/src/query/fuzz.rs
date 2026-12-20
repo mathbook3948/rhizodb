@@ -17,6 +17,7 @@ use crate::spatial::Point;
 use crate::temporal::Date;
 use crate::temporal::Duration;
 use crate::temporal::Temporal;
+use crate::uuid::Uuid;
 
 const SETUP: &str = "UNWIND range(0, 9) AS i INSERT (:A {i: i, s: 'word ' + toString(i), v: [toFloat(i), 1.0]})-[:R {w: i}]->(:B {i: -i})";
 
@@ -97,7 +98,7 @@ impl Bytes<'_> {
 
     fn value(&mut self, depth: usize) -> Value {
         let nested = depth < 4;
-        match self.byte() % 16 {
+        match self.byte() % 17 {
             0 => Value::Null,
             1 => Value::Boolean(self.byte() % 2 == 1),
             2 => Value::Integer(i64::from(self.byte() as i8)),
@@ -149,6 +150,7 @@ impl Bytes<'_> {
                     .collect();
                 Point::new(crs, &coordinates).map_or(Value::Null, Value::Point)
             }
+            16 => Value::Uuid(Uuid::from_bits(self.u64() as i64, self.u64() as i64)),
             _ => {
                 let mut value = Value::Integer(0);
                 for _ in 0..self.byte() {

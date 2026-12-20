@@ -73,6 +73,7 @@ pub(crate) fn property_value() -> impl Strategy<Value = PropertyValue> {
         prop::collection::vec(any::<u8>(), 0..32).prop_map(PropertyValue::Bytes),
         temporal().prop_map(PropertyValue::Temporal),
         point().prop_map(PropertyValue::Point),
+        any::<u128>().prop_map(|bits| PropertyValue::Uuid(crate::uuid::Uuid::from_u128(bits))),
     ];
     leaf.prop_recursive(4, 32, 6, |inner| {
         prop::collection::vec(inner, 0..6).prop_map(PropertyValue::List)

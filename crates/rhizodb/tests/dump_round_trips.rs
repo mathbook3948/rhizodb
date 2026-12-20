@@ -21,6 +21,7 @@ use rhizodb::Parameters;
 use rhizodb::Point;
 use rhizodb::Temporal;
 use rhizodb::Time;
+use rhizodb::Uuid;
 use rhizodb::Value;
 use rhizodb::VectorMetric;
 use support::*;
@@ -183,6 +184,9 @@ fn point(rng: &mut Rng) -> Point {
 fn value(rng: &mut Rng, depth: u32) -> Value {
     if rng.chance(1, 12) {
         return Value::Point(point(rng));
+    }
+    if rng.chance(1, 12) {
+        return Value::Uuid(Uuid::from_bits(integer(rng), integer(rng)));
     }
     match rng.below(if depth < 3 { 9 } else { 8 }) {
         0 => Value::Boolean(rng.chance(1, 2)),

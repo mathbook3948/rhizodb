@@ -379,13 +379,21 @@ GQL is the reference language, but the only public conformance suite is the open
 - A point and lists of points can be stored as properties, and property indexes serve equality on them.
 - `toString` and `CAST(point AS STRING)` give the `point()` call that builds the point, such as `point({x: 1.0, y: 2.0, crs: 'cartesian'})`.
 - The type name of a point is `POINT`, which `valueType` lists after `DURATION`.
+- UUIDs follow Cypher's `UUID` type: 128 bits that read and display as 32 hexadecimal digits in the groups `8-4-4-4-12`.
+- `uuid()` gives a random version 4 UUID, `uuid(text)` reads the `8-4-4-4-12` form in either letter case, and `uuid(most, least)` builds one from two integers in two's complement.
+- `uuid.mostSignificantBits(u)` and `uuid.leastSignificantBits(u)` give the upper and lower 64 bits as integers in two's complement.
+- The UUID functions give null for a null argument, and `uuid(text)` fails with `ErrorKind::InvalidArgumentValue` on text of another form.
+- `<` and `>` give null for UUIDs, and `<=` and `>=` give true for equal UUIDs and null otherwise, as in Neo4j.
+- `ORDER BY` sorts UUIDs by their bits as an unsigned number and places them after booleans and before numbers.
+- A UUID and lists of UUIDs can be stored as properties, and property indexes serve `=`, `<=`, and `>=` on them.
+- `toString` and `CAST(uuid AS STRING)` give the lowercase `8-4-4-4-12` text, and the type name `UUID` follows `POINT` in `valueType`.
 - `IS TYPED type` and Cypher's `IS :: type` test whether a value belongs to a type, and never give null.
 - A type is a name from GQL or Cypher, such as `INTEGER`, `INT`, `STRING`, `ZONED DATETIME`, or `TIMESTAMP WITH TIME ZONE`, `LIST<type>` or `type LIST`, `ANY`, `NOTHING`, or `NULL`, optionally followed by `NOT NULL`.
 - A type may be a union joined by `|` or written `ANY<...>`, and a union at the top of a comprehension filter needs parentheses, as a label disjunction does.
 - Null belongs to every type not declared `NOT NULL` except `NOTHING`, and a list belongs to `LIST<type>` when every item belongs to `type`.
 - `valueType(value)` gives the name of the most specific type of a value, in Cypher's form such as `INTEGER NOT NULL` or `LIST<INTEGER | STRING> NOT NULL`.
 - `valueType` lists the item types of a list in a fixed order set in code, marks them `NOT NULL` when the list holds no null, and gives `LIST<NOTHING>` for an empty list.
-- `CAST(value AS type)` keeps null and a value of the target type, and converts numbers, booleans, temporal values, and points to text, text to numbers, booleans, and temporal values, integers to floats, floats to integers toward zero, temporal values to other temporal types, and lists item by item.
+- `CAST(value AS type)` keeps null and a value of the target type, and converts numbers, booleans, temporal values, points, and UUIDs to text, text to numbers, booleans, and temporal values, integers to floats, floats to integers toward zero, temporal values to other temporal types, and lists item by item.
 - `CAST` of any other value, or of text that does not read as the target type, fails with `ErrorKind::InvalidCast`, except that malformed temporal text fails as an invalid temporal value.
 - `CAST` reads text as the conversion function of the target type does, such as `toInteger` for `INTEGER` and `date` for `DATE`.
 - `IS TRUE`, `IS FALSE`, and `IS UNKNOWN` test a boolean, where null is unknown, never give null, and fail on any other type.

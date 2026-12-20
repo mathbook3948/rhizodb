@@ -29,6 +29,7 @@ use super::plan::SeekTest;
 use super::plan::Slot;
 use super::temporals::Moment;
 use super::temporals::TemporalFunction;
+use super::uuids::UuidFunction;
 
 const TWO_TO_63: f64 = 9_223_372_036_854_775_808.0;
 
@@ -353,6 +354,7 @@ fn deterministic(function: Function) -> bool {
         function,
         Function::Rand
             | Function::RandomUuid
+            | Function::Uuid(UuidFunction::Construct)
             | Function::Temporal(TemporalFunction::Clock(_, Moment::Realtime))
     )
 }
@@ -653,6 +655,7 @@ fn stored(value: &Datum) -> Option<PropertyValue> {
         Datum::Bytes(value) => PropertyValue::Bytes(Vec::clone(value)),
         Datum::Temporal(value) => PropertyValue::Temporal(value.clone()),
         Datum::Point(value) => PropertyValue::Point(*value),
+        Datum::Uuid(value) => PropertyValue::Uuid(*value),
         Datum::List(items) => PropertyValue::List(items.iter().map(stored).collect::<Option<_>>()?),
         Datum::Null | Datum::Map(_) | Datum::Node(_) | Datum::Relationship(_) | Datum::Path(_) => {
             return None;

@@ -10,6 +10,7 @@ use crate::temporal::LocalDateTime;
 use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
 use crate::temporal::Time;
+use crate::uuid::Uuid;
 
 pub(crate) const MAX_DEPTH: usize = 64;
 
@@ -30,6 +31,7 @@ const TAG_SINGLE_FLOATS: u8 = 13;
 const TAG_VARINT_INTEGER: u8 = 14;
 const TAG_PLANAR_POINT: u8 = 15;
 const TAG_SPATIAL_POINT: u8 = 16;
+const TAG_UUID: u8 = 17;
 
 /// A stored property value. Null is never stored: setting a property to null removes it.
 #[derive(Clone, Debug, PartialEq)]
@@ -42,6 +44,7 @@ pub(crate) enum PropertyValue {
     List(Vec<PropertyValue>),
     Temporal(Temporal),
     Point(Point),
+    Uuid(Uuid),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +153,10 @@ impl PropertyValue {
                     out.extend_from_slice(&coordinate.to_bits().to_be_bytes());
                 }
             }
+            Self::Uuid(uuid) => {
+                out.push(TAG_UUID);
+                out.extend_from_slice(&uuid.to_bytes());
+            }
         }
     }
 
@@ -238,6 +245,7 @@ fn fixed_width(tag: u8) -> Option<usize> {
         TAG_DURATION => Some(28),
         TAG_PLANAR_POINT => Some(17),
         TAG_SPATIAL_POINT => Some(25),
+        TAG_UUID => Some(16),
         _ => None,
     }
 }
@@ -402,6 +410,12 @@ impl<'a> Reader<'a> {
             tag @ TAG_DATE..=TAG_DURATION => self.temporal(tag).map(PropertyValue::Temporal),
             TAG_PLANAR_POINT => self.point(2).map(PropertyValue::Point),
             TAG_SPATIAL_POINT => self.point(3).map(PropertyValue::Point),
+            TAG_UUID => {
+                let bytes = self.take(16)?;
+                let mut bits = [0; 16];
+                bits.copy_from_slice(bytes);
+                Ok(PropertyValue::Uuid(Uuid::from_bytes(bits)))
+            }
             tag => Err(DecodeError::UnknownTag(tag)),
         }
     }

@@ -37,6 +37,7 @@ use crate::temporal::LocalDateTime;
 use crate::temporal::LocalTime;
 use crate::temporal::Temporal;
 use crate::temporal::Time;
+use crate::uuid::Uuid;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 
@@ -44,7 +45,8 @@ use self::json::Json;
 
 pub(crate) mod json;
 
-pub(crate) const VERSION: i64 = 3;
+pub(crate) const VERSION: i64 = 4;
+const POINT_VERSION: i64 = 3;
 const UNIQUE_VERSION: i64 = 2;
 const FIRST_VERSION: i64 = 1;
 const FORMAT: &str = "rhizodb-dump";
@@ -72,18 +74,18 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     let mut line = String::new();
     let (next_node, next_relationship) = tx.next_ids()?;
     let indexes = tx.indexes()?;
-    let version = if holds_point(tx)? {
-        VERSION
-    } else if indexes.iter().any(|(_, index)| {
+    let unique = indexes.iter().any(|(_, index)| {
         matches!(
             index.definition.kind,
             IndexKind::Property { unique: true, .. }
         )
-    }) {
+    });
+    let indexed = if unique {
         UNIQUE_VERSION
     } else {
         FIRST_VERSION
     };
+    let version = values_version(tx)?.max(indexed);
     let _ = write!(
         line,
         "{{\"type\":\"header\",\"format\":\"{FORMAT}\",\"version\":{version},\
@@ -156,31 +158,40 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     out.flush().map_err(io_error)
 }
 
-fn is_point(value: &PropertyValue) -> bool {
+fn value_version(value: &PropertyValue) -> i64 {
     match value {
-        PropertyValue::Point(_) => true,
-        PropertyValue::List(items) => items.iter().any(is_point),
-        _ => false,
+        PropertyValue::Uuid(_) => VERSION,
+        PropertyValue::Point(_) => POINT_VERSION,
+        PropertyValue::List(items) => items
+            .iter()
+            .map(value_version)
+            .max()
+            .unwrap_or(FIRST_VERSION),
+        _ => FIRST_VERSION,
     }
 }
 
-fn holds_point<T: ReadTransaction>(tx: &GraphTx<T>) -> Result<bool, Error> {
-    let found = Cell::new(false);
+fn values_version<T: ReadTransaction>(tx: &GraphTx<T>) -> Result<i64, Error> {
+    let needed = Cell::new(FIRST_VERSION);
     let look = |properties: &Properties| {
-        if properties.iter().any(|(_, value)| is_point(value)) {
-            found.set(true);
-            return Err(GraphError::Corrupt("a point ends the search"));
+        let version = properties
+            .values()
+            .map(value_version)
+            .max()
+            .unwrap_or(FIRST_VERSION);
+        needed.set(needed.get().max(version));
+        if version == VERSION {
+            return Err(GraphError::Corrupt("the newest value ends the search"));
         }
         Ok(())
     };
     let searched = tx
         .visit_nodes(|_, _, properties| look(&properties))
         .and_then(|()| tx.visit_relationships(|_, record| look(&record.properties)));
-    if found.get() {
-        return Ok(true);
+    if needed.get() < VERSION {
+        searched?;
     }
-    searched?;
-    Ok(false)
+    Ok(needed.get())
 }
 
 fn emit(out: &mut impl Write, line: &mut String) -> io::Result<()> {
@@ -306,6 +317,9 @@ pub(crate) fn write_value(out: &mut String, value: &PropertyValue) {
         }
         PropertyValue::Temporal(value) => write_temporal(out, value),
         PropertyValue::Point(point) => write_point(out, point),
+        PropertyValue::Uuid(uuid) => {
+            let _ = write!(out, "{{\"$uuid\":\"{uuid}\"}}");
+        }
     }
 }
 
@@ -514,6 +528,14 @@ fn read_tagged(tag: &str, inner: Json) -> Result<PropertyValue, String> {
                 .filter(|value| !value.is_finite())
                 .ok_or_else(malformed)?;
             return Ok(PropertyValue::Float(value));
+        }
+        "$uuid" => {
+            return text
+                .parse::<Uuid>()
+                .ok()
+                .filter(|uuid| uuid.to_string() == text)
+                .map(PropertyValue::Uuid)
+                .ok_or_else(malformed);
         }
         "$bytes" => {
             return parse_hex(&text)

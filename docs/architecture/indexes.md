@@ -126,6 +126,7 @@ A host that keeps people, places, and tasks for years must find them by words, b
 - A time is keyed by its instant and then its offset, and a datetime by its instant, then its offset, then its zone.
 - A list is keyed by the keys of its items and an end marker.
 - A point is keyed by its coordinate reference system and then each coordinate in order, with `-0.0` keyed as `0.0`, and `<` on a point uses no index range since it is never true.
+- A UUID is keyed by its 16 bytes, most significant first, and `<=` or `>=` on one uses the range of its own key.
 - Queries never name a property index, and a query uses one whenever its conditions allow.
 - A `MATCH` or `MERGE` pattern part uses a property index over the label of its start node or the type of its first relationship, and a `MATCH` part may start at any of its nodes, as `docs/architecture/pattern-starts.md` decides.
 - A pattern part that uses an index over a relationship type starts at the ends of the relationships the index returns.

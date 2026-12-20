@@ -2,7 +2,7 @@
 
 /// Each function the engine provides, as its category, its signature, and its description, one
 /// entry for each number of arguments it takes, ordered by name.
-pub(crate) const FUNCTIONS: [(&str, &str, &str); 180] = [
+pub(crate) const FUNCTIONS: [(&str, &str, &str); 185] = [
     (
         "Numeric",
         "abs(input :: INTEGER | FLOAT) :: INTEGER | FLOAT",
@@ -877,6 +877,31 @@ pub(crate) const FUNCTIONS: [(&str, &str, &str); 180] = [
         "String",
         "upper(input :: STRING) :: STRING",
         "Returns a string in uppercase.",
+    ),
+    (
+        "UUID",
+        "uuid() :: UUID",
+        "Returns a randomly generated UUID.",
+    ),
+    (
+        "UUID",
+        "uuid(mostSigBits :: INTEGER, leastSigBits :: INTEGER) :: UUID",
+        "Converts two INTEGER values to a UUID.",
+    ),
+    (
+        "UUID",
+        "uuid(name :: STRING) :: UUID",
+        "Converts a STRING value to a UUID.",
+    ),
+    (
+        "UUID",
+        "uuid.leastSignificantBits(uuid :: UUID) :: INTEGER",
+        "Returns the least significant bits from the given UUID.",
+    ),
+    (
+        "UUID",
+        "uuid.mostSignificantBits(uuid :: UUID) :: INTEGER",
+        "Returns the most significant bits from the given UUID.",
     ),
     (
         "Scalar",

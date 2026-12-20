@@ -29,6 +29,7 @@ use support::*;
 const FIXTURE: &str = include_str!("fixtures/dump-v2.jsonl");
 const VERSION_ONE: &str = include_str!("fixtures/dump-v1.jsonl");
 const WITH_POINTS: &str = include_str!("fixtures/dump-v3.jsonl");
+const WITH_UUIDS: &str = include_str!("fixtures/dump-v4.jsonl");
 
 fn imported(text: &str) -> Database {
     let db = db();
@@ -398,7 +399,7 @@ fn a_malformed_dump_fails_as_invalid() {
 
 #[test]
 fn a_newer_version_fails_with_its_own_kind() {
-    let newer = WITH_POINTS.replacen("\"version\":3", "\"version\":4", 1);
+    let newer = WITH_UUIDS.replacen("\"version\":4", "\"version\":5", 1);
     assert_eq!(import_error(&newer), ErrorKind::UnsupportedDumpVersion);
 }
 
@@ -1268,4 +1269,16 @@ fn version_three_adds_points_and_only_a_dump_with_one_takes_it() {
     run(&db, "MATCH ()-[r:SEES]->() DELETE r");
     run(&db, "MATCH (n) WHERE n.at IS NOT NULL DETACH DELETE n");
     assert!(exported(&db).starts_with(r#"{"type":"header","format":"rhizodb-dump","version":2,"#));
+}
+
+#[test]
+fn version_four_adds_uuids_and_only_a_dump_with_one_takes_it() {
+    let db = imported(WITH_UUIDS);
+    assert_eq!(
+        single(&db, "MATCH (n:Place) RETURN n.id"),
+        Value::Uuid("550e8400-e29b-41d4-a716-446655440000".parse().unwrap())
+    );
+    assert_eq!(exported(&db), WITH_UUIDS);
+    run(&db, "MATCH (n:Place) REMOVE n.id");
+    assert_eq!(exported(&db), WITH_POINTS);
 }
