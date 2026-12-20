@@ -159,6 +159,17 @@ GQL is the reference language, but the only public conformance suite is the open
 - A `format()` pattern for a duration takes the letters of Neo4j's component groups: years, quarters, and months, then weeks and days, then hours, minutes, seconds, milliseconds `A`, and nanoseconds `N`.
 - Each duration letter of `format()` takes what is left of its group after the larger units the pattern names, rounded toward zero, and the smaller units it does not name are dropped.
 - The duration letters `n` and `S` of `format()` give the nanoseconds below one second, and `S` writes their digits without a sign.
+- Cypher 25's temporal constructors `date`, `localtime`, `time`, `localdatetime`, and `datetime`, and their GQL aliases, take a second argument, a pattern that reads the string first argument by the pattern letters of `format()`.
+- A pattern reads as Java's `DateTimeFormatter.ofPattern(pattern, Locale.US)` parses with its smart resolver.
+- A pattern reads names case-sensitively.
+- A number field that runs straight into fixed-width number fields leaves them their digits, as in `uuuuMMdd`.
+- A day a pattern reads past the end of its month moves back to the month's last day.
+- A time of `24:00` read by a pattern is the start of the next day.
+- A value read by a pattern takes midnight where the text gives no time of day, and UTC where it gives no zone or offset.
+- A `time` read by a pattern keeps the offset it read, or takes the offset of its named zone on the date it read, or on the statement's date.
+- A `datetime` read by a pattern with both a zone and an offset is the instant that offset gives, seen in that zone.
+- A pattern that reads no whole date for a type with a date, or no hour for a type with a time, fails with `ErrorKind::InvalidTemporalValue`, as does a text the pattern does not match.
+- A pattern given with an input that is not a string fails with `ErrorKind::InvalidArgumentValue`.
 - A query that is one schema command creates or drops an index as Neo4j writes it: `CREATE [RANGE] INDEX` makes a property index, `CREATE CONSTRAINT` with `REQUIRE x.p IS [NODE | RELATIONSHIP | REL] UNIQUE` a unique index, `CREATE FULLTEXT INDEX` with `ON EACH [x.p, x.q]` a keyword index, and `CREATE VECTOR INDEX` a vector index, over one label or relationship type, and `DROP INDEX` and `DROP CONSTRAINT` drop one.
 - A schema command shares its query with no other clause.
 - A schema command needs the index name, written as a name or a string parameter, since every index of rhizodb has one, and a name that holds another value fails with `ErrorKind::TypeMismatch`.

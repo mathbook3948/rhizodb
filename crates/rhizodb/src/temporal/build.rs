@@ -22,6 +22,7 @@ use super::calendar::quarter_of_month;
 use super::calendar::week_year_start;
 use super::calendar::weeks_in_year;
 use super::parse;
+use super::scan;
 use super::write_offset;
 use super::zone::NamedZone;
 
@@ -182,6 +183,66 @@ pub(crate) fn parsed(kind: Kind, text: &str) -> Result<Temporal, TemporalError> 
         },
     };
     value.ok_or_else(|| invalid(format!("'{text}' is not a valid {}", kind.name())))
+}
+
+/// The value of `kind` that `text` holds when it is read by `pattern`. A missing time of day is
+/// midnight, and a missing zone is UTC. A time keeps the offset it read, or takes the offset of
+/// its named zone on the date read, or on the date of `now`.
+pub(crate) fn read_by_pattern(
+    kind: Kind,
+    text: &str,
+    pattern: &str,
+    now: &DateTime,
+) -> Result<Temporal, TemporalError> {
+    let reading = scan::read(text, pattern)
+        .map_err(|error| invalid(format!("'{text}' cannot be read by '{pattern}': {error}")))?;
+    let needs_date = || invalid(format!("'{text}' read by '{pattern}' gives no date"));
+    let needs_time = || invalid(format!("'{text}' read by '{pattern}' gives no time of day"));
+    let date = reading.days.and_then(Date::from_days);
+    let time = reading.nanos.and_then(LocalTime::from_nanos);
+    let zone = match (reading.zone, reading.offset) {
+        (Some(zone), _) => Some((zone, reading.offset)),
+        (None, Some(offset)) => Some((Zone::Offset(offset), Some(offset))),
+        (None, None) => None,
+    };
+    let at = |local: LocalDateTime| -> Result<DateTime, TemporalError> {
+        let datetime =
+            match &zone {
+                Some((zone, Some(offset))) => local
+                    .second()
+                    .checked_sub(i64::from(*offset))
+                    .and_then(|instant| {
+                        DateTime::from_instant(instant, local.time.nanos % NANOS_PER_SECOND, zone)
+                    }),
+                Some((zone, None)) => DateTime::from_local(local, zone, None),
+                None => DateTime::from_local(local, &Zone::UTC, None),
+            };
+        datetime.ok_or_else(out_of_range)
+    };
+    Ok(match kind {
+        Kind::Date => Temporal::Date(date.ok_or_else(needs_date)?),
+        Kind::LocalTime => Temporal::LocalTime(time.ok_or_else(needs_time)?),
+        Kind::LocalDateTime => Temporal::LocalDateTime(LocalDateTime::new(
+            date.ok_or_else(needs_date)?,
+            time.unwrap_or(LocalTime::MIDNIGHT),
+        )),
+        Kind::DateTime => Temporal::DateTime(at(LocalDateTime::new(
+            date.ok_or_else(needs_date)?,
+            time.unwrap_or(LocalTime::MIDNIGHT),
+        ))?),
+        Kind::Time => {
+            let time = time.ok_or_else(needs_time)?;
+            if let Some(offset) = reading.offset {
+                return Ok(Temporal::Time(Time { time, offset }));
+            }
+            let reference = date.unwrap_or(now.local().date);
+            let datetime = at(LocalDateTime::new(reference, time))?;
+            Temporal::Time(Time {
+                time: datetime.local().time,
+                offset: datetime.offset,
+            })
+        }
+    })
 }
 
 /// The duration that `text` spells in ISO 8601.

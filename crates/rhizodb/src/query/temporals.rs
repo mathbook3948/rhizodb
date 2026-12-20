@@ -109,6 +109,17 @@ impl<T: ReadTransaction> Env<'_, T> {
         let second = args.next().unwrap_or(Datum::Null);
         let third = args.next().unwrap_or(Datum::Null);
         let value = match function {
+            TemporalFunction::Construct(kind) if !second.is_null() => {
+                match (first.text(), second.text()) {
+                    (Some(text), Some(pattern)) => {
+                        build::read_by_pattern(kind, text, pattern, &self.now.statement)
+                    }
+                    (None, _) => return Err(invalid_value(Function::Temporal(function), &first)),
+                    (_, None) => {
+                        return Err(invalid_value(Function::Temporal(function), &second));
+                    }
+                }
+            }
             TemporalFunction::Construct(kind) => match &first {
                 text if let Some(text) = text.text() => build::parsed(kind, text),
                 Datum::Map(_) => build::from_fields(kind, &fields(&first)?, &self.now.statement),
@@ -170,8 +181,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         let Some(pattern) = pattern.text() else {
             return Err(invalid_value(called, pattern));
         };
-        let text = format::format(value, pattern)
-            .map_err(|error| Error::new(ErrorKind::InvalidArgumentValue, error.to_string()))?;
+        let text = format::format(value, pattern).map_err(|error| {
+            Error::new(ErrorKind::InvalidArgumentValue, format!("format() {error}"))
+        })?;
         self.limits.check_bytes(text.len())?;
         Ok(Datum::string(text))
     }

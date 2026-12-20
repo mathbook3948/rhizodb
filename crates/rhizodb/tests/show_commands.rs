@@ -392,16 +392,25 @@ fn show_functions_lists_each_function_with_its_signature() {
             "SHOW FUNCTIONS YIELD name, argumentDescription WHERE name = 'date' \
              RETURN argumentDescription"
         ),
-        [vec![list([map(&[
-            ("default", string("DEFAULT_TEMPORAL_ARGUMENT")),
-            (
-                "description",
-                string("input = DEFAULT_TEMPORAL_ARGUMENT :: ANY")
-            ),
-            ("isDeprecated", Value::Boolean(false)),
-            ("name", string("input")),
-            ("type", string("ANY")),
-        ])])]]
+        [vec![list([
+            map(&[
+                ("default", string("DEFAULT_TEMPORAL_ARGUMENT")),
+                (
+                    "description",
+                    string("input = DEFAULT_TEMPORAL_ARGUMENT :: ANY")
+                ),
+                ("isDeprecated", Value::Boolean(false)),
+                ("name", string("input")),
+                ("type", string("ANY")),
+            ]),
+            map(&[
+                ("default", string("null")),
+                ("description", string("pattern = null :: STRING")),
+                ("isDeprecated", Value::Boolean(false)),
+                ("name", string("pattern")),
+                ("type", string("STRING")),
+            ]),
+        ])]]
     );
     assert_eq!(
         run(
