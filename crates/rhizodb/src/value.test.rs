@@ -60,7 +60,7 @@ fn temporal() -> impl Strategy<Value = Temporal> {
 fn point() -> impl Strategy<Value = Point> {
     (0u8..4, prop::array::uniform3(-200.0f64..200.0)).prop_filter_map("point", |(code, xyz)| {
         let crs = Crs::from_code(code)?;
-        Point::new(crs, &xyz[..crs.dimensions()])
+        Point::new(crs, &xyz[..crs.dimensions()]).ok()
     })
 }
 

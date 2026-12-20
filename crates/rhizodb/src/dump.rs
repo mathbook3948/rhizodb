@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io;
@@ -39,6 +38,7 @@ use crate::temporal::Temporal;
 use crate::temporal::Time;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
+use crate::value::ValueKinds;
 
 use self::json::Json;
 
@@ -72,7 +72,7 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     let mut line = String::new();
     let (next_node, next_relationship) = tx.next_ids()?;
     let indexes = tx.indexes()?;
-    let version = if holds_point(tx)? {
+    let version = if tx.value_kinds()?.contains(ValueKinds::POINT) {
         VERSION
     } else if indexes.iter().any(|(_, index)| {
         matches!(
@@ -154,33 +154,6 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     );
     emit(&mut out, &mut line).map_err(io_error)?;
     out.flush().map_err(io_error)
-}
-
-fn is_point(value: &PropertyValue) -> bool {
-    match value {
-        PropertyValue::Point(_) => true,
-        PropertyValue::List(items) => items.iter().any(is_point),
-        _ => false,
-    }
-}
-
-fn holds_point<T: ReadTransaction>(tx: &GraphTx<T>) -> Result<bool, Error> {
-    let found = Cell::new(false);
-    let look = |properties: &Properties| {
-        if properties.iter().any(|(_, value)| is_point(value)) {
-            found.set(true);
-            return Err(GraphError::Corrupt("a point ends the search"));
-        }
-        Ok(())
-    };
-    let searched = tx
-        .visit_nodes(|_, _, properties| look(&properties))
-        .and_then(|()| tx.visit_relationships(|_, record| look(&record.properties)));
-    if found.get() {
-        return Ok(true);
-    }
-    searched?;
-    Ok(false)
 }
 
 fn emit(out: &mut impl Write, line: &mut String) -> io::Result<()> {
@@ -547,6 +520,7 @@ fn read_point(inner: Json) -> Result<Point, String> {
     }
     fields.finish()?;
     Point::new(crs, &coordinates)
+        .ok()
         .filter(|point| point.coordinates() == coordinates.as_slice())
         .ok_or_else(|| "the point's coordinates are out of range".to_owned())
 }

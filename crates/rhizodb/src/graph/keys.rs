@@ -33,6 +33,9 @@ pub(crate) const NEXT_INDEX_ID_KEY: &[u8] = b"next_index_id";
 pub(crate) const TOKENIZER_KEY: &[u8] = b"tokenizer";
 pub(crate) const UPGRADE_PROGRESS_KEY: &[u8] = b"upgrade_progress";
 pub(crate) const IMPORT_IN_PROGRESS_KEY: &[u8] = b"import_in_progress";
+/// The key of one byte that holds every [`ValueKinds`](crate::value::ValueKinds) the graph
+/// ever stored.
+pub(crate) const VALUE_KINDS_KEY: &[u8] = b"value_kinds";
 
 /// The start of the keys that count the relationships of each type, so a scan of this prefix
 /// lists every type that has a relationship.
