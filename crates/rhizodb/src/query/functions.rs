@@ -98,6 +98,7 @@ pub(crate) enum Function {
     Cosh,
     Tanh,
     Cot,
+    Coth,
     BTrim,
     ToStringOrNull,
     ToIntegerOrNull,
@@ -198,7 +199,7 @@ const fn between(span: Span) -> Function {
     Function::Temporal(TemporalFunction::Between(span))
 }
 
-const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 133] = [
+const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 139] = [
     ("id", Function::Id, 1, 1, &[ELEMENT]),
     ("labels", Function::Labels, 1, 1, &[NODE]),
     ("type", Function::Type, 1, 1, &[RELATIONSHIP]),
@@ -279,6 +280,7 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 133] = [
     ("cosh", Function::Cosh, 1, 1, &[NUMBER]),
     ("tanh", Function::Tanh, 1, 1, &[NUMBER]),
     ("cot", Function::Cot, 1, 1, &[NUMBER]),
+    ("coth", Function::Coth, 1, 1, &[NUMBER]),
     ("tostringornull", Function::ToStringOrNull, 1, 1, &[ANY]),
     ("tointegerornull", Function::ToIntegerOrNull, 1, 1, &[ANY]),
     ("tofloatornull", Function::ToFloatOrNull, 1, 1, &[ANY]),
@@ -539,6 +541,29 @@ const SIGNATURES: [(&str, Function, usize, usize, &[Accepted]); 133] = [
         &[DURATION_SOURCE],
     ),
     ("duration.between", between(Span::Whole), 2, 2, &[INSTANT]),
+    ("duration_between", between(Span::Whole), 2, 2, &[INSTANT]),
+    (
+        "zoned_datetime",
+        construct(Kind::DateTime),
+        0,
+        1,
+        &[DATETIME_SOURCE],
+    ),
+    (
+        "local_datetime",
+        construct(Kind::LocalDateTime),
+        0,
+        1,
+        &[DATETIME_SOURCE],
+    ),
+    (
+        "local_time",
+        construct(Kind::LocalTime),
+        0,
+        1,
+        &[TIME_SOURCE],
+    ),
+    ("zoned_time", construct(Kind::Time), 0, 1, &[TIME_SOURCE]),
     ("duration.inmonths", between(Span::Months), 2, 2, &[INSTANT]),
     ("duration.indays", between(Span::Days), 2, 2, &[INSTANT]),
     (
@@ -862,6 +887,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             | Function::Cosh
             | Function::Tanh
             | Function::Cot
+            | Function::Coth
             | Function::Sin
             | Function::Cos
             | Function::Tan
@@ -891,6 +917,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                     Function::Cosh => value.cosh(),
                     Function::Tanh => value.tanh(),
                     Function::Cot => 1.0 / value.tan(),
+                    Function::Coth => 1.0 / value.tanh(),
                     Function::Sin => value.sin(),
                     Function::Cos => value.cos(),
                     Function::Tan => value.tan(),

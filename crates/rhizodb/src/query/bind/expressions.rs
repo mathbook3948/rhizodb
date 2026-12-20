@@ -263,6 +263,13 @@ fn aggregate_function(name: &str) -> Option<AggregateFunction> {
         ("stdevp", AggregateFunction::StDevP),
         ("percentilecont", AggregateFunction::PercentileCont),
         ("percentiledisc", AggregateFunction::PercentileDisc),
+        ("collect_list", AggregateFunction::Collect),
+        ("stddev_samp", AggregateFunction::StDev),
+        ("stdev_samp", AggregateFunction::StDev),
+        ("stddev_pop", AggregateFunction::StDevP),
+        ("stdev_pop", AggregateFunction::StDevP),
+        ("percentile_cont", AggregateFunction::PercentileCont),
+        ("percentile_disc", AggregateFunction::PercentileDisc),
     ];
     functions
         .iter()
