@@ -47,6 +47,33 @@ pub(crate) enum PropertyValue {
     Uuid(Uuid),
 }
 
+/// A set of the kinds of value that only a newer dump version holds, one bit each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ValueKinds(u8);
+
+impl ValueKinds {
+    pub(crate) const NONE: Self = Self(0);
+    pub(crate) const POINT: Self = Self(1);
+    pub(crate) const UUID: Self = Self(2);
+
+    /// The set a stored byte names, keeping bits this build does not know.
+    pub(crate) fn from_bits(bits: u8) -> Self {
+        Self(bits)
+    }
+
+    pub(crate) fn bits(self) -> u8 {
+        self.0
+    }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub(crate) fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DecodeError {
     UnexpectedEnd,
@@ -94,6 +121,18 @@ fn single_floats(items: &[PropertyValue]) -> Option<impl Iterator<Item = f32>> {
 }
 
 impl PropertyValue {
+    /// The kinds of value this value holds, in itself or in a list item.
+    pub(crate) fn kinds(&self) -> ValueKinds {
+        match self {
+            Self::Point(_) => ValueKinds::POINT,
+            Self::Uuid(_) => ValueKinds::UUID,
+            Self::List(items) => items
+                .iter()
+                .fold(ValueKinds::NONE, |kinds, item| kinds.union(item.kinds())),
+            _ => ValueKinds::NONE,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
@@ -509,6 +548,7 @@ impl<'a> Reader<'a> {
         }
         let coordinates = &coordinates[..dimensions];
         Point::new(crs, coordinates)
+            .ok()
             .filter(|point| {
                 point
                     .coordinates()

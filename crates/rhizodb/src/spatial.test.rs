@@ -25,16 +25,28 @@ fn systems_have_their_srids_names_and_codes() {
     }
     assert_eq!(Crs::from_srid(0), None);
     assert_eq!(Crs::from_name("wgs84"), None);
+    assert_eq!(Crs::from_name("WGS-84-2D"), Some(Crs::Wgs84));
+    assert_eq!(Crs::from_name("cartesian-2d"), Some(Crs::Cartesian));
+    assert_eq!(Crs::from_name("cartesian-3d-2d"), None);
     assert_eq!(Crs::from_code(4), None);
 }
 
 #[test]
 fn new_checks_dimensions_finiteness_and_latitude_and_wraps_longitude() {
-    assert!(Point::new(Crs::Cartesian, &[1.0]).is_none());
-    assert!(Point::new(Crs::Cartesian, &[1.0, 2.0, 3.0]).is_none());
-    assert!(Point::new(Crs::Cartesian, &[f64::NAN, 2.0]).is_none());
-    assert!(Point::new(Crs::Cartesian3d, &[1.0, 2.0, f64::NEG_INFINITY]).is_none());
-    assert!(Point::new(Crs::Wgs84, &[0.0, -90.5]).is_none());
+    assert!(Point::new(Crs::Cartesian, &[1.0]).is_err());
+    assert!(Point::new(Crs::Cartesian, &[1.0, 2.0, 3.0]).is_err());
+    assert!(Point::new(Crs::Cartesian, &[f64::NAN, 2.0]).is_err());
+    assert!(Point::new(Crs::Cartesian3d, &[1.0, 2.0, f64::NEG_INFINITY]).is_err());
+    assert_eq!(
+        Point::new(Crs::Wgs84, &[0.0, -90.5])
+            .unwrap_err()
+            .to_string(),
+        "the latitude -90.5 lies outside -90 to 90 degrees"
+    );
+    assert_eq!(
+        Point::new(Crs::Cartesian, &[1.0]).unwrap_err().to_string(),
+        "a cartesian point has 2 coordinates, not 1"
+    );
     assert_eq!(
         Point::new(Crs::Cartesian, &[500.0, -500.0])
             .unwrap()

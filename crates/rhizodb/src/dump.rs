@@ -1,4 +1,3 @@
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io;
@@ -40,6 +39,7 @@ use crate::temporal::Time;
 use crate::uuid::Uuid;
 use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
+use crate::value::ValueKinds;
 
 use self::json::Json;
 
@@ -85,7 +85,7 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     } else {
         FIRST_VERSION
     };
-    let version = values_version(tx)?.max(indexed);
+    let version = kinds_version(tx.value_kinds()?).max(indexed);
     let _ = write!(
         line,
         "{{\"type\":\"header\",\"format\":\"{FORMAT}\",\"version\":{version},\
@@ -158,40 +158,14 @@ pub(crate) fn export<T: ReadTransaction>(tx: &GraphTx<T>, out: impl Write) -> Re
     out.flush().map_err(io_error)
 }
 
-fn value_version(value: &PropertyValue) -> i64 {
-    match value {
-        PropertyValue::Uuid(_) => VERSION,
-        PropertyValue::Point(_) => POINT_VERSION,
-        PropertyValue::List(items) => items
-            .iter()
-            .map(value_version)
-            .max()
-            .unwrap_or(FIRST_VERSION),
-        _ => FIRST_VERSION,
+fn kinds_version(kinds: ValueKinds) -> i64 {
+    if kinds.contains(ValueKinds::UUID) {
+        VERSION
+    } else if kinds.contains(ValueKinds::POINT) {
+        POINT_VERSION
+    } else {
+        FIRST_VERSION
     }
-}
-
-fn values_version<T: ReadTransaction>(tx: &GraphTx<T>) -> Result<i64, Error> {
-    let needed = Cell::new(FIRST_VERSION);
-    let look = |properties: &Properties| {
-        let version = properties
-            .values()
-            .map(value_version)
-            .max()
-            .unwrap_or(FIRST_VERSION);
-        needed.set(needed.get().max(version));
-        if version == VERSION {
-            return Err(GraphError::Corrupt("the newest value ends the search"));
-        }
-        Ok(())
-    };
-    let searched = tx
-        .visit_nodes(|_, _, properties| look(&properties))
-        .and_then(|()| tx.visit_relationships(|_, record| look(&record.properties)));
-    if needed.get() < VERSION {
-        searched?;
-    }
-    Ok(needed.get())
 }
 
 fn emit(out: &mut impl Write, line: &mut String) -> io::Result<()> {
@@ -569,6 +543,7 @@ fn read_point(inner: Json) -> Result<Point, String> {
     }
     fields.finish()?;
     Point::new(crs, &coordinates)
+        .ok()
         .filter(|point| point.coordinates() == coordinates.as_slice())
         .ok_or_else(|| "the point's coordinates are out of range".to_owned())
 }

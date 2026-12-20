@@ -315,7 +315,7 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
         }
         Expr::List(items) => all(items),
         Expr::Map(entries) => entries.iter().all(|(_, value)| reads_only(value, readable)),
-        Expr::Call(function, args) => deterministic(*function) && all(args),
+        Expr::Call(function, args) => deterministic(*function, args.len()) && all(args),
         Expr::Case(case) => {
             maybe(case.scrutinee.as_ref())
                 && maybe(case.otherwise.as_ref())
@@ -349,13 +349,15 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
     }
 }
 
-fn deterministic(function: Function) -> bool {
+fn deterministic(function: Function, arguments: usize) -> bool {
     !matches!(
-        function,
-        Function::Rand
-            | Function::RandomUuid
-            | Function::Uuid(UuidFunction::Construct)
-            | Function::Temporal(TemporalFunction::Clock(_, Moment::Realtime))
+        (function, arguments),
+        (Function::Rand | Function::RandomUuid, _)
+            | (Function::Uuid(UuidFunction::Construct), 0)
+            | (
+                Function::Temporal(TemporalFunction::Clock(_, Moment::Realtime)),
+                _
+            )
     )
 }
 

@@ -23,6 +23,7 @@ use crate::storage::Table;
 use crate::storage::WriteTransaction;
 use crate::value::DecodeError;
 use crate::value::Reader;
+use crate::value::ValueKinds;
 
 mod adjacency;
 mod budget;
@@ -1152,6 +1153,7 @@ pub(crate) struct GraphTx<T> {
     counters: Vec<(Vec<u8>, u64)>,
     relationship_counts: BTreeMap<u32, i64>,
     unique_values: BTreeSet<(u32, Vec<u8>)>,
+    value_kinds: Option<ValueKinds>,
 }
 
 #[derive(Debug, Default)]
@@ -1202,6 +1204,7 @@ impl<T> GraphTx<T> {
             counters: Vec::new(),
             relationship_counts: BTreeMap::new(),
             unique_values: BTreeSet::new(),
+            value_kinds: None,
         }
     }
 
