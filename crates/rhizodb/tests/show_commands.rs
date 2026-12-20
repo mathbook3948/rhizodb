@@ -411,6 +411,21 @@ fn show_functions_lists_each_function_with_its_signature() {
         [vec![int(3)]],
         "one row for each signature"
     );
+    assert_eq!(
+        run(
+            &db,
+            "SHOW FUNCTIONS YIELD name, isDeprecated, deprecatedBy \
+             WHERE isDeprecated OR name IN ['elementId', 'stDev'] \
+             RETURN name, deprecatedBy"
+        ),
+        [
+            vec![string("elementId"), Value::Null],
+            vec![string("id"), string("elementId")],
+            vec![string("stDev"), Value::Null],
+            vec![string("stdev_pop"), string("stdDev_pop")],
+            vec![string("stdev_samp"), string("stdDev_samp")],
+        ]
+    );
     assert!(run(&db, "SHOW USER DEFINED FUNCTIONS").is_empty());
     assert_eq!(
         run(

@@ -81,6 +81,12 @@ fn described(builtin: Builtin) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+const DEPRECATED: [(&str, &str); 3] = [
+    ("id", "elementId"),
+    ("stdev_pop", "stdDev_pop"),
+    ("stdev_samp", "stdDev_samp"),
+];
+
 /// One row for each function of the engine that `kind` takes, ordered by name.
 pub(crate) fn function_rows(kind: FunctionListing) -> Rows {
     if kind == FunctionListing::UserDefined {
@@ -90,6 +96,10 @@ pub(crate) fn function_rows(kind: FunctionListing) -> Rows {
         .iter()
         .map(|&(category, signature, description)| {
             let (name, arguments, returns) = parsed(signature);
+            let replacement = DEPRECATED
+                .iter()
+                .find(|(deprecated, _)| *deprecated == name)
+                .map(|(_, replacement)| *replacement);
             vec![
                 text(name),
                 text(category),
@@ -106,8 +116,8 @@ pub(crate) fn function_rows(kind: FunctionListing) -> Rows {
                 Datum::Boolean(category == "Aggregating"),
                 Datum::Null,
                 Datum::Null,
-                Datum::Boolean(false),
-                Datum::Null,
+                Datum::Boolean(replacement.is_some()),
+                replacement.map_or(Datum::Null, text),
             ]
         })
         .collect()
