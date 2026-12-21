@@ -76,11 +76,15 @@ jobs:
           sudo umount "$RUNNER_TEMP/smb" || true
           sudo umount "$RUNNER_TEMP/fuse" || true
           sudo systemctl stop smbd || true
-      - if: failure()
+      - shell: bash
+        run: touch passed
+      - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: log-foreign-file-systems
-          path: foreign.log
+          path: |
+            foreign.log
+            passed
           if-no-files-found: ignore
 
   windows:
@@ -113,11 +117,15 @@ jobs:
         if: always()
         shell: pwsh
         run: Remove-SmbShare -Name rhizodb -Force -ErrorAction SilentlyContinue
-      - if: failure()
+      - shell: bash
+        run: touch passed
+      - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: log-foreign-file-systems-windows
-          path: foreign.log
+          path: |
+            foreign.log
+            passed
           if-no-files-found: ignore
 
   macos:
@@ -155,16 +163,20 @@ jobs:
         run: |
           sudo umount "$RUNNER_TEMP/nfs" || true
           sudo nfsd disable || true
-      - if: failure()
+      - shell: bash
+        run: touch passed
+      - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: log-foreign-file-systems-macos
-          path: foreign.log
+          path: |
+            foreign.log
+            passed
           if-no-files-found: ignore
 
   report:
     needs: [linux, windows, macos]
-    if: failure() && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       issues: write

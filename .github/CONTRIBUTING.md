@@ -37,7 +37,7 @@ The randomized, crash at every point, kill, stress, timing, and heap growth test
 mise run random
 ```
 
-CI runs it on every push to `main` and opens an issue for each test that fails there, with the seed it ran. Mark a new test of that kind `#[ignore = "left out of mise run check, run by mise run random"]`.
+CI runs it on every push to `main` and opens an issue for each test that fails there, with the seed it ran, and closes the issue once the test passes again. Mark a new test of that kind `#[ignore = "left out of mise run check, run by mise run random"]`.
 
 `mise run differential` compares query results with LadybugDB. It needs CMake, a C++ compiler, and OpenSSL, and runs in its own CI workflow, so you can leave it to CI.
 

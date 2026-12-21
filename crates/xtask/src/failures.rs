@@ -1,14 +1,11 @@
 use std::collections::BTreeMap;
-use std::error::Error;
-use std::fs;
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::fmt;
 
 const OUTPUT_LINES: usize = 60;
 const OUTPUT_BYTES: usize = 6_000;
 const TAIL_LINES: usize = 40;
 const SEED_KEY: &str = "RHIZODB_TEST_SEED=";
-const SEPARATE_REPORTS: usize = 5;
-pub const MAX_BODY: usize = 60_000;
 
 #[derive(Debug, PartialEq)]
 pub struct Failure {
@@ -18,10 +15,25 @@ pub struct Failure {
     pub output: Vec<String>,
 }
 
-#[derive(Debug, PartialEq)]
-pub struct Report {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Key {
+    Test { binary: String, test: String },
+    Crash { binary: String },
+    Job { job: String },
+    Run { workflow: String },
+}
+
+pub struct Job {
+    pub name: String,
+    pub log: String,
+    pub passed: bool,
+}
+
+pub struct Failed {
     pub title: String,
-    pub body: String,
+    pub header: String,
+    pub sections: Vec<String>,
+    pub jobs: BTreeSet<String>,
 }
 
 fn header_binary(line: &str) -> Option<String> {
@@ -130,92 +142,160 @@ fn failure_index(failures: &mut Vec<Failure>, binary: &str, test: &str) -> usize
     }
 }
 
-fn subject(binary: &str, test: Option<&str>) -> String {
-    match test {
-        Some(test) => format!("{binary}: {test} fails on main"),
-        None => format!("{binary} dies without a test result on main"),
-    }
-}
-
-fn fit(header: String, sections: &[String]) -> String {
-    let mut body = header;
-    let mut left_out = 0;
-    for section in sections {
-        if body.len() + section.len() + 200 <= MAX_BODY {
-            body.push_str(section);
-        } else {
-            left_out += 1;
+impl Key {
+    pub fn parse(text: &str) -> Option<Key> {
+        let (kind, rest) = text.split_once(' ')?;
+        let rest = rest.to_owned();
+        match kind {
+            "test" => {
+                let (binary, test) = rest.split_once('|')?;
+                Some(Key::Test {
+                    binary: binary.to_owned(),
+                    test: test.to_owned(),
+                })
+            }
+            "crash" => Some(Key::Crash { binary: rest }),
+            "job" => Some(Key::Job { job: rest }),
+            "run" => Some(Key::Run { workflow: rest }),
+            _ => None,
         }
     }
-    if left_out > 0 {
-        body.push_str(&format!(
-            "\n{left_out} more sections were left out to fit one issue, and the run's logs hold them.\n"
-        ));
+
+    pub fn passes_in(&self, job: &Job, passed: &BTreeSet<Key>) -> bool {
+        job.passed || passed.contains(self)
     }
-    body
+
+    pub fn name(&self) -> &str {
+        match self {
+            Key::Test { test, .. } => test,
+            Key::Crash { binary } => binary,
+            Key::Job { job } => job,
+            Key::Run { workflow } => workflow,
+        }
+    }
 }
 
-pub fn reports(workflow: &str, logs: &[(String, String)]) -> Vec<Report> {
-    if logs.is_empty() {
-        return vec![Report {
-            title: format!("{workflow} fails on main"),
-            body: "No job of the run uploaded a log, so the run page holds the failure.\n"
-                .to_owned(),
-        }];
+impl fmt::Display for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Key::Test { binary, test } => write!(f, "test {binary}|{test}"),
+            Key::Crash { binary } => write!(f, "crash {binary}"),
+            Key::Job { job } => write!(f, "job {job}"),
+            Key::Run { workflow } => write!(f, "run {workflow}"),
+        }
     }
-    let mut by_test: BTreeMap<(String, Option<String>), Vec<String>> = BTreeMap::new();
-    let mut reports = Vec::new();
-    for (job, log) in logs {
-        let failures = parse(log);
-        if failures.is_empty() {
-            let lines: Vec<&str> = log.lines().collect();
-            let tail = cut(&lines[lines.len().saturating_sub(TAIL_LINES)..]);
-            reports.push(Report {
-                title: format!("{workflow} job {job} fails on main"),
-                body: format!(
-                    "The log of `{job}` names no failing test. Its last lines:\n\n```\n{tail}\n```\n"
-                ),
+}
+
+impl Failure {
+    fn key(&self) -> Key {
+        match &self.test {
+            Some(test) => Key::Test {
+                binary: self.binary.clone(),
+                test: test.clone(),
+            },
+            None => Key::Crash {
+                binary: self.binary.clone(),
+            },
+        }
+    }
+}
+
+pub fn passed(log: &str) -> BTreeSet<Key> {
+    let mut binary = String::new();
+    let mut passed = BTreeSet::new();
+    for line in log.lines().map(|line| line.trim_end_matches('\r')) {
+        if let Some(name) = header_binary(line) {
+            binary = name;
+        } else if let Some(test) = line
+            .strip_prefix("test ")
+            .and_then(|rest| rest.strip_suffix(" ... ok"))
+        {
+            passed.insert(Key::Test {
+                binary: binary.clone(),
+                test: test.to_owned(),
             });
+        } else if line.starts_with("test result: ok.") {
+            passed.insert(Key::Crash {
+                binary: binary.clone(),
+            });
+        }
+    }
+    passed
+}
+
+pub fn title(key: &Key) -> String {
+    match key {
+        Key::Test { binary, test } => format!("{binary}: {test} fails on main"),
+        Key::Crash { binary } => format!("{binary} dies without a test result on main"),
+        Key::Job { job } => format!("job {job} fails on main"),
+        Key::Run { workflow } => format!("{workflow} fails on main"),
+    }
+}
+
+pub fn failed(workflow: &str, jobs: &[Job]) -> BTreeMap<Key, Failed> {
+    let mut failed: BTreeMap<Key, Failed> = BTreeMap::new();
+    let mut add = |key: Key, header: String, job: &str, section: String| {
+        let entry = failed.entry(key.clone()).or_insert_with(|| Failed {
+            title: title(&key),
+            header,
+            sections: Vec::new(),
+            jobs: BTreeSet::new(),
+        });
+        entry.sections.push(section);
+        entry.jobs.insert(job.to_owned());
+    };
+    for job in jobs {
+        let failures = parse(&job.log);
+        if failures.is_empty() && !job.passed {
+            let lines: Vec<&str> = job.log.lines().collect();
+            let tail = cut(&lines[lines.len().saturating_sub(TAIL_LINES)..]);
+            add(
+                Key::Job {
+                    job: job.name.clone(),
+                },
+                format!("Job `{}` failed in {workflow}.\n", job.name),
+                &job.name,
+                format!(
+                    "\nThe log of `{}` names no failing test. Its last lines:\n\n```\n{tail}\n```\n",
+                    job.name
+                ),
+            );
         }
         for failure in failures {
-            by_test
-                .entry((failure.binary.clone(), failure.test.clone()))
-                .or_default()
-                .push(job_section(job, &failure));
+            let header = match &failure.test {
+                Some(test) => format!("`{test}` in `{}` failed in {workflow}.\n", failure.binary),
+                None => format!(
+                    "`{}` exited without reporting a failed test in {workflow}, as a crash or abort does.\n",
+                    failure.binary
+                ),
+            };
+            add(
+                failure.key(),
+                header,
+                &job.name,
+                job_section(&job.name, &failure),
+            );
         }
     }
-    let separate = by_test.len() <= SEPARATE_REPORTS;
-    let mut combined = Vec::new();
-    for ((binary, test), sections) in &by_test {
-        let header = match test {
-            Some(test) => format!("`{test}` in `{binary}` failed in {workflow}.\n"),
-            None => format!(
-                "`{binary}` exited without reporting a failed test in {workflow}, as a crash or abort does.\n"
-            ),
-        };
-        if separate {
-            reports.push(Report {
-                title: subject(binary, test.as_deref()),
-                body: fit(header, sections),
-            });
-        } else {
-            combined.push(format!(
-                "\n## {}\n\n{header}{}",
-                test.as_deref().unwrap_or(binary),
-                sections.concat()
-            ));
-        }
+    if jobs.is_empty() {
+        failed.insert(
+            Key::Run {
+                workflow: workflow.to_owned(),
+            },
+            Failed {
+                title: title(&Key::Run {
+                    workflow: workflow.to_owned(),
+                }),
+                header: format!("{workflow} failed.\n"),
+                sections: vec![
+                    "No job of the run uploaded a log, so the run page holds the failure.\n"
+                        .to_owned(),
+                ],
+                jobs: BTreeSet::new(),
+            },
+        );
     }
-    if !separate {
-        reports.push(Report {
-            title: format!("{workflow}: several tests fail on main"),
-            body: fit(
-                format!("{} tests failed in {workflow}.\n", by_test.len()),
-                &combined,
-            ),
-        });
-    }
-    reports
+    failed
 }
 
 fn cut(lines: &[impl AsRef<str>]) -> String {
@@ -260,39 +340,6 @@ fn job_section(job: &str, failure: &Failure) -> String {
     };
     let output = cut(&failure.output);
     format!("\n### {job}\n\nSeed: {seeds}\n\n```\n{output}```\n")
-}
-
-pub fn run(
-    logs: Option<&str>,
-    out: Option<&str>,
-    workflow: Option<&str>,
-) -> Result<Vec<String>, Box<dyn Error>> {
-    let (Some(logs), Some(out), Some(workflow)) = (logs, out, workflow) else {
-        return Err("usage: xtask failures <logs directory> <reports directory> <workflow>".into());
-    };
-    let mut collected = Vec::new();
-    if Path::new(logs).is_dir() {
-        let mut jobs: Vec<_> = fs::read_dir(logs)?.collect::<Result<_, _>>()?;
-        jobs.sort_by_key(|entry| entry.file_name());
-        for job in jobs {
-            let name = job.file_name().to_string_lossy().into_owned();
-            let name = name.strip_prefix("log-").unwrap_or(&name).to_owned();
-            let mut files: Vec<_> = fs::read_dir(job.path())?.collect::<Result<_, _>>()?;
-            files.sort_by_key(|entry| entry.file_name());
-            for file in files {
-                let bytes = fs::read(file.path())?;
-                collected.push((name.clone(), String::from_utf8_lossy(&bytes).into_owned()));
-            }
-        }
-    }
-    fs::create_dir_all(out)?;
-    for (index, report) in reports(workflow, &collected).iter().enumerate() {
-        fs::write(
-            Path::new(out).join(format!("{index}.md")),
-            format!("{}\n{}", report.title, report.body),
-        )?;
-    }
-    Ok(Vec::new())
 }
 
 #[cfg(test)]

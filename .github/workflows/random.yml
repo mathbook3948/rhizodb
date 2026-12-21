@@ -37,11 +37,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       - shell: bash
         run: mise run random 2>&1 | tee random.log
-      - if: failure()
+      - shell: bash
+        run: touch passed
+      - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: log-random-${{ matrix.os }}
-          path: random.log
+          path: |
+            random.log
+            passed
           if-no-files-found: ignore
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -54,7 +58,7 @@ jobs:
 
   report:
     needs: random
-    if: failure() && github.ref == 'refs/heads/main'
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
       issues: write
