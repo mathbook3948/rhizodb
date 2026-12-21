@@ -10,33 +10,46 @@ permissions:
 jobs:
   issues:
     runs-on: ubuntu-latest
+    concurrency:
+      group: report-issues
+      cancel-in-progress: false
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: log-*
           path: logs
-      - run: cargo run --quiet --package xtask -- failures logs reports "$WORKFLOW"
+      - name: Read the issues this report opened before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir issues
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&labels=bug&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | {number, state, closed_at, body} | tojson' | while read -r issue; do
+            jq -r '"\(.state) \(if .closed_at then (.closed_at | fromdateiso8601) else 0 end)", (.body // "")' <<< "$issue" > "issues/$(jq -r .number <<< "$issue")"
+          done
+      - run: cargo run --quiet --package xtask -- failures logs issues actions "$WORKFLOW" "$GITHUB_SHA" "$RUN_URL"
         env:
           WORKFLOW: ${{ github.workflow }}
-      - name: Open an issue for each failure or comment on the open one
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Open, update, comment on, reopen, or close each issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          gh issue list --state open --label bug --limit 500 --json number,title > open.json
-          for report in reports/*.md; do
-            title="$(head -n 1 "$report")"
-            { tail -n +2 "$report"; printf '\nRun: %s\nCommit: %s\n' "$RUN_URL" "$GITHUB_SHA"; } > body.md
-            number="$(jq -r --arg title "$title" '[.[] | select(.title == $title)][0].number // empty' open.json)"
-            if [ -n "$number" ]; then
-              gh issue comment "$number" --body-file body.md
-            else
-              gh issue create --title "$title" --label bug --body-file body.md
-            fi
+          shopt -s nullglob
+          for action in actions/*.md; do
+            IFS=- read -r _ kind number <<< "$(basename "$action" .md)"
+            case "$kind" in
+              create) tail -n +2 "$action" | gh issue create --title "$(head -n 1 "$action")" --label bug --body-file - ;;
+              reopen) gh issue reopen "$number" ;;
+              body) gh issue edit "$number" --body-file "$action" ;;
+              comment) gh issue comment "$number" --body-file "$action" ;;
+              close) gh issue close "$number" --reason completed ;;
+            esac
           done

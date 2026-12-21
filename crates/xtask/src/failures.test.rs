@@ -123,67 +123,125 @@ fn a_passing_log_has_no_failures() {
     assert!(parse("test a ... ok\n\ntest result: ok. 1 passed\n").is_empty());
 }
 
+fn job(name: &str, log: &str, passed: bool) -> Job {
+    Job {
+        name: name.to_owned(),
+        log: log.to_owned(),
+        passed,
+    }
+}
+
+fn breaks() -> Key {
+    Key::Test {
+        binary: "rhizodb".to_owned(),
+        test: "engine::tests::breaks".to_owned(),
+    }
+}
+
 #[test]
-fn one_report_holds_every_job_a_test_failed_in_and_names_its_binary() {
-    let logs = vec![
-        ("random-ubuntu-latest".to_owned(), LOG.to_owned()),
-        ("random-windows-latest".to_owned(), LOG.to_owned()),
+fn one_failure_holds_every_job_a_test_failed_in_and_names_its_binary() {
+    let jobs = [
+        job("random-ubuntu-latest", LOG, false),
+        job("random-windows-latest", LOG, false),
     ];
 
-    let reports = reports("random", &logs);
+    let failed = failed("random", &jobs);
 
-    assert_eq!(reports.len(), 2);
-    let report = reports
-        .iter()
-        .find(|report| report.title == "rhizodb: engine::tests::breaks fails on main")
-        .unwrap();
-    assert!(report.body.contains("### random-ubuntu-latest"));
-    assert!(report.body.contains("### random-windows-latest"));
-    assert!(report.body.contains("`RHIZODB_TEST_SEED=7`"));
+    assert_eq!(failed.len(), 2);
+    let breaks = &failed[&breaks()];
+    assert_eq!(breaks.title, "rhizodb: engine::tests::breaks fails on main");
+    let sections = breaks.sections.concat();
+    assert!(sections.contains("### random-ubuntu-latest"));
+    assert!(sections.contains("### random-windows-latest"));
+    assert!(sections.contains("`RHIZODB_TEST_SEED=7`"));
+    assert_eq!(breaks.jobs.len(), 2);
 }
 
 #[test]
 fn a_binary_that_dies_gets_a_title_of_its_own() {
-    let reports = reports(
-        "random",
-        &[("random-ubuntu-latest".to_owned(), CRASH.to_owned())],
-    );
+    let failed = failed("random", &[job("random-ubuntu-latest", CRASH, false)]);
 
+    let crash = Key::Crash {
+        binary: "resource_limits".to_owned(),
+    };
     assert_eq!(
-        reports[0].title,
+        failed[&crash].title,
         "resource_limits dies without a test result on main"
     );
 }
 
 #[test]
-fn a_log_without_a_failing_test_reports_the_job_with_its_tail() {
-    let logs = vec![(
-        "fuzz".to_owned(),
-        "building\nerror: crash in parse\n".to_owned(),
-    )];
+fn a_failed_log_without_a_failing_test_reports_the_job_with_its_tail() {
+    let failed = failed(
+        "nightly",
+        &[job("fuzz", "building\nerror: crash in parse\n", false)],
+    );
 
-    let reports = reports("nightly", &logs);
+    let fuzz = &failed[&Key::Job {
+        job: "fuzz".to_owned(),
+    }];
+    assert_eq!(fuzz.title, "job fuzz fails on main");
+    assert!(fuzz.sections.concat().contains("error: crash in parse"));
+}
 
-    assert_eq!(reports[0].title, "nightly job fuzz fails on main");
-    assert!(reports[0].body.contains("error: crash in parse"));
+#[test]
+fn a_passed_job_reports_nothing() {
+    let log = "test a ... ok\n\ntest result: ok. 1 passed\n";
+
+    assert!(failed("random", &[job("random-ubuntu-latest", log, true)]).is_empty());
 }
 
 #[test]
 fn a_run_without_logs_reports_the_workflow() {
-    let reports = reports("random", &[]);
+    let failed = failed("random", &[]);
 
-    assert_eq!(reports[0].title, "random fails on main");
+    let run = Key::Run {
+        workflow: "random".to_owned(),
+    };
+    assert_eq!(failed[&run].title, "random fails on main");
 }
 
 #[test]
-fn many_failing_tests_share_one_report_whose_title_holds_no_count() {
-    let log: String = (0..6).map(|n| format!("test t{n} ... FAILED\n")).collect();
+fn passing_tests_and_binaries_that_finish_are_named() {
+    let named = passed(LOG);
 
-    let reports = reports("random", &[("random-macos-latest".to_owned(), log)]);
+    assert!(named.contains(&Key::Test {
+        binary: "rhizodb".to_owned(),
+        test: "engine::tests::fine".to_owned(),
+    }));
+    assert!(!named.contains(&breaks()));
+    assert!(!named.contains(&Key::Crash {
+        binary: "rhizodb".to_owned(),
+    }));
+    let finished =
+        passed("     Running tests/a.rs (target/debug/deps/a-1f)\ntest result: ok. 3 passed\n");
+    assert!(finished.contains(&Key::Crash {
+        binary: "a".to_owned(),
+    }));
+}
 
-    assert_eq!(reports.len(), 1);
-    assert_eq!(reports[0].title, "random: several tests fail on main");
-    assert!(reports[0].body.contains("## t5"));
+#[test]
+fn every_key_reads_back_from_its_text() {
+    let keys = [
+        breaks(),
+        Key::Test {
+            binary: "rhizodb doctests".to_owned(),
+            test: "src/lib.rs - guide (line 10)".to_owned(),
+        },
+        Key::Crash {
+            binary: "resource_limits".to_owned(),
+        },
+        Key::Job {
+            job: "fuzz".to_owned(),
+        },
+        Key::Run {
+            workflow: "random".to_owned(),
+        },
+    ];
+
+    for key in keys {
+        assert_eq!(Key::parse(&key.to_string()), Some(key));
+    }
 }
 
 #[test]
@@ -193,33 +251,9 @@ fn a_long_output_is_cut_and_says_how_much() {
         log.push_str(&format!("output line {line} {}\n", "x".repeat(100)));
     }
 
-    let reports = reports("random", &[("random-ubuntu-latest".to_owned(), log)]);
+    let failed = failed("random", &[job("random-ubuntu-latest", &log, false)]);
 
-    assert!(reports[0].body.len() <= MAX_BODY);
-    assert!(reports[0].body.contains("more lines of output were cut"));
-}
-
-#[test]
-fn every_report_fits_an_issue_however_many_tests_fail() {
-    let mut log = String::new();
-    for test in 0..40 {
-        log.push_str(&format!("---- t{test} stdout ----\n"));
-        for line in 0..2000 {
-            log.push_str(&format!("t{test} line {line} {}\n", "y".repeat(200)));
-        }
-        log.push_str("failures:\n");
-    }
-    let logs: Vec<(String, String)> = ["ubuntu", "macos", "windows"]
-        .iter()
-        .map(|os| (format!("random-{os}-latest"), log.clone()))
-        .collect();
-
-    let reports = reports("random", &logs);
-
-    assert!(reports.iter().all(|report| report.body.len() <= MAX_BODY));
-    assert!(
-        reports
-            .iter()
-            .any(|report| report.body.contains("left out to fit one issue"))
-    );
+    let section = failed.values().next().unwrap().sections.concat();
+    assert!(section.len() <= OUTPUT_BYTES + 1_000);
+    assert!(section.contains("more lines of output were cut"));
 }

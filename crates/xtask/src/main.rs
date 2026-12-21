@@ -6,6 +6,7 @@ mod hooks;
 mod readme;
 mod scaled;
 mod tasks;
+mod tracker;
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -24,10 +25,12 @@ fn main() -> ExitCode {
         "docs" => docs::check(&workspace_root),
         "docs-write" => docs::write(&workspace_root),
         "hooks" => hooks::check(&workspace_root),
-        "failures" => failures::run(
-            argument.as_deref(),
-            rest.first().map(String::as_str),
-            rest.get(1).map(String::as_str),
+        "failures" => tracker::run(
+            &argument
+                .iter()
+                .chain(&rest)
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
         ),
         "readme" => readme::check(&workspace_root),
         "scaled" => scaled::check(&workspace_root),

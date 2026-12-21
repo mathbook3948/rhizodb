@@ -17,7 +17,9 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - A nightly run repeats the storage and integration tests at many times the cases, beside soak, fuzz, loom, advisory, and every-engine benchmark jobs.
 - Benchmark engines whose C++ builds take too long for every pull request run only nightly.
 - Every task that checks the code runs from some workflow, and only tasks that measure the engine or rewrite repository files run on demand.
-- A failed randomized or nightly run on `main` opens or updates an issue for each failing test, with the seed it ran.
+- Randomized and nightly runs on `main` keep one issue per failing test, with the seed it ran, and reopen that issue when the test fails again.
+- A run that passes a test in every job that last failed it closes the test's issue.
+- A failure from a commit older than the one its test last passed at only comments on the closed issue, since runs on `main` can finish out of order.
 - A failure found on `main` is fixed in a new pull request.
 - On Windows the crate's unit tests use mimalloc, since the system heap slows many threads copying large buffers to a crawl, while the library leaves the allocator to its host.
 - On Windows test jobs keep temporary files on the runner's temporary drive, since syncs on the system drive are far slower.
