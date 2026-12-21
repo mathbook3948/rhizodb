@@ -1793,3 +1793,23 @@ fn a_projection_or_let_of_many_names_binds_in_time_that_grows_with_its_names() {
     assert_eq!(last.unwrap(), vec![vec![Value::Integer(199_999)]]);
     assert_eq!(again.unwrap_err().kind(), ErrorKind::VariableAlreadyBound);
 }
+
+#[test]
+fn a_match_that_one_condition_drops_raises_no_error_of_another_condition() {
+    let db = db();
+    run(&db, "UNWIND range(0, 9) AS i CREATE (:P {id: i, zero: 0})");
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (a:P), (b:P) WHERE a.id < 0 AND 1 / b.zero = 1 RETURN count(*)"
+        ),
+        int(0)
+    );
+    assert_eq!(
+        error_kind(
+            &db,
+            "MATCH (a:P), (b:P) WHERE a.id < 1 AND 1 / b.zero = 1 RETURN count(*)"
+        ),
+        ErrorKind::DivisionByZero
+    );
+}

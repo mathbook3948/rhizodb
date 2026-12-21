@@ -95,6 +95,8 @@ fn first_hop(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart 
         left: 1,
         seeks: Vec::new(),
         others: Vec::new(),
+        settles: Vec::new(),
+        repeats: None,
     }
 }
 
@@ -127,6 +129,8 @@ fn anchored(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart {
         left: at,
         seeks: Vec::new(),
         others: Vec::new(),
+        settles: Vec::new(),
+        repeats: None,
     }
 }
 

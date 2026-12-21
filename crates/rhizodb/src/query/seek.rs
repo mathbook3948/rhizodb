@@ -228,6 +228,24 @@ fn reaches_start(relationship: &RelationshipPattern) -> bool {
         && relationship.length.is_none_or(|hops| hops.min >= 1)
 }
 
+/// The operands of the conjunction `filter`, in order, or `filter` itself.
+pub(crate) fn conjuncts(filter: &Expr) -> Vec<&Expr> {
+    let mut conjuncts = Vec::new();
+    collect_conjuncts(filter, &mut conjuncts);
+    conjuncts
+}
+
+/// Whether no lookup of `part` reads a slot of `bound`.
+pub(crate) fn seeks_independent(part: &PatternPart, bound: &[Slot]) -> bool {
+    part.seeks.iter().all(|seek| {
+        seek.tests.iter().all(|test| match test {
+            SeekTest::Equal(value) | SeekTest::In(value) | SeekTest::Compare(_, value) => {
+                independent(value, bound)
+            }
+        })
+    })
+}
+
 fn collect_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     match expr {
         Expr::Binary(BinaryOp::And, left, right) => {
