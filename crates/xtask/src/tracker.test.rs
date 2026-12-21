@@ -401,6 +401,11 @@ fn a_thousand_failing_tests_share_one_issue_kept_by_binary() {
     let again = tracker.run("c2", 0, &jobs);
     assert_eq!(kinds(&again), ["body", "comment"]);
 
+    let fewer = "     Running tests/b3.rs (target/debug/deps/b3-1f)\ntest a_rather_long_test_name_that_fills_the_marks_3_7 ... FAILED\n";
+    let shrunk = tracker.run("c2", 0, &[job("random-ubuntu-latest", fewer)]);
+    assert_eq!(kinds(&shrunk), ["body", "comment"]);
+    assert_eq!(tracker.issues.len(), 1);
+
     let passing: Vec<Job> = ["ubuntu", "macos", "windows"]
         .iter()
         .map(|os| whole(&format!("random-{os}-latest"), ""))

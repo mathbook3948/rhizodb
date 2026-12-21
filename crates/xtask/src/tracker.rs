@@ -169,6 +169,13 @@ fn tracking<'a>(issues: &'a [Issue], key: &Key) -> Option<&'a Issue> {
         .filter(|issue| issue.open)
         .max_by_key(|issue| issue.number);
     open.or_else(|| carrying.max_by_key(|issue| issue.number))
+        .or_else(|| {
+            let coarse = key.coarse();
+            issues
+                .iter()
+                .filter(|issue| issue.open && coarse != *key && issue.keys.contains(&coarse))
+                .max_by_key(|issue| issue.number)
+        })
 }
 
 fn stale(issue: &Issue, run: &Run, history: &impl History) -> Result<bool, Box<dyn Error>> {
