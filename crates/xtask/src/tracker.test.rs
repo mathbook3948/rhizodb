@@ -43,9 +43,9 @@ impl Tracker {
     fn issues(&self) -> Vec<Issue> {
         self.issues
             .iter()
-            .map(|(number, (open, closed_at, text))| {
-                let state = if *open { "OPEN" } else { "CLOSED" };
-                Issue::parse(*number, &format!("{state} {closed_at}\n{text}")).unwrap()
+            .map(|(number, (open, closed_at, body))| {
+                let state = if *open { "open" } else { "closed" };
+                Issue::parse(*number, &format!("{state} {closed_at}\n{body}")).unwrap()
             })
             .collect()
     }
@@ -63,17 +63,15 @@ impl Tracker {
                     let number = self.issues.len() as u64 + 1;
                     self.issues.insert(number, (true, 0, body.clone()));
                 }
-                Action::Comment { number, body } => self.issues.get_mut(number).unwrap().2 += body,
-                Action::Reopen { number, body } => {
-                    let issue = self.issues.get_mut(number).unwrap();
-                    issue.0 = true;
-                    issue.2 += body;
+                Action::Reopen { number } => self.issues.get_mut(number).unwrap().0 = true,
+                Action::Body { number, body } => {
+                    self.issues.get_mut(number).unwrap().2 = body.clone()
                 }
-                Action::Close { number, body } => {
+                Action::Comment { .. } => {}
+                Action::Close { number } => {
                     let issue = self.issues.get_mut(number).unwrap();
                     issue.0 = false;
                     issue.1 = closes_at;
-                    issue.2 += body;
                 }
             }
         }
@@ -83,6 +81,16 @@ impl Tracker {
     fn open(&self, number: u64) -> bool {
         self.issues[&number].0
     }
+}
+
+fn comment(actions: &[Action]) -> &str {
+    actions
+        .iter()
+        .find_map(|action| match action {
+            Action::Comment { body, .. } => Some(body.as_str()),
+            _ => None,
+        })
+        .unwrap()
 }
 
 fn job(name: &str, log: &str) -> Job {
@@ -105,8 +113,9 @@ fn kinds(actions: &[Action]) -> Vec<&'static str> {
         .iter()
         .map(|action| match action {
             Action::Create { .. } => "create",
-            Action::Comment { .. } => "comment",
             Action::Reopen { .. } => "reopen",
+            Action::Body { .. } => "body",
+            Action::Comment { .. } => "comment",
             Action::Close { .. } => "close",
         })
         .collect()
@@ -136,7 +145,8 @@ fn the_same_failure_again_comments_on_its_open_issue() {
 
     let actions = tracker.run("c2", 0, &[job("random-windows-latest", FAILING)]);
 
-    assert_eq!(kinds(&actions), ["comment"]);
+    assert_eq!(kinds(&actions), ["body", "comment"]);
+    assert_eq!(tracker.issues()[0].records.len(), 2);
     assert_eq!(tracker.issues.len(), 1);
 }
 
@@ -161,7 +171,7 @@ fn a_later_run_that_passes_in_every_failing_job_closes_the_issue() {
         ],
     );
 
-    assert_eq!(kinds(&actions), ["close"]);
+    assert_eq!(kinds(&actions), ["body", "comment", "close"]);
     assert!(!tracker.open(1));
 }
 
@@ -178,14 +188,11 @@ fn a_pass_in_one_job_keeps_the_issue_open_until_the_other_job_passes() {
     );
 
     let first = tracker.run("c2", 0, &[whole("random-ubuntu-latest", PASSING)]);
-    let Action::Comment { body, .. } = &first[0] else {
-        panic!("{first:?}");
-    };
-    assert!(body.contains("still fails in `random-macos-latest`"));
+    assert!(comment(&first).contains("still fails in `random-macos-latest`"));
     assert!(tracker.open(1));
 
     let second = tracker.run("c3", 30, &[whole("random-macos-latest", PASSING)]);
-    assert_eq!(kinds(&second), ["close"]);
+    assert_eq!(kinds(&second), ["body", "comment", "close"]);
 }
 
 #[test]
@@ -207,10 +214,8 @@ fn a_failure_from_a_commit_before_the_pass_that_closed_it_comments_and_stays_clo
 
     let actions = tracker.run("c2", 0, &[job("random-windows-latest", FAILING)]);
 
-    let Action::Comment { body, .. } = &actions[0] else {
-        panic!("{actions:?}");
-    };
-    assert!(body.contains("stays closed"));
+    assert_eq!(kinds(&actions), ["comment"]);
+    assert!(comment(&actions).contains("stays closed"));
     assert!(!tracker.open(1));
     assert_eq!(tracker.issues.len(), 1);
 }
@@ -223,7 +228,7 @@ fn a_failure_after_the_pass_that_closed_it_reopens_the_same_issue() {
 
     let actions = tracker.run("c2", 0, &[job("random-ubuntu-latest", FAILING)]);
 
-    assert_eq!(kinds(&actions), ["reopen"]);
+    assert_eq!(kinds(&actions), ["reopen", "body", "comment"]);
     assert!(tracker.open(1));
     assert_eq!(tracker.issues.len(), 1);
 }
@@ -241,7 +246,7 @@ fn an_issue_closed_by_hand_takes_failures_of_older_commits_as_comments() {
     assert!(!tracker.open(1));
 
     let newer = tracker.run("c6", 0, &[job("random-ubuntu-latest", FAILING)]);
-    assert_eq!(kinds(&newer), ["reopen"]);
+    assert_eq!(kinds(&newer), ["reopen", "body", "comment"]);
 }
 
 #[test]
@@ -251,7 +256,7 @@ fn a_job_that_passes_whole_closes_a_failure_its_log_no_longer_names() {
 
     let actions = tracker.run("c2", 20, &[whole("random-ubuntu-latest", "")]);
 
-    assert_eq!(kinds(&actions), ["close"]);
+    assert_eq!(kinds(&actions), ["body", "comment", "close"]);
 }
 
 #[test]
@@ -260,10 +265,10 @@ fn a_failed_job_without_a_named_test_closes_once_the_job_passes() {
     tracker.run("c1", 0, &[job("fuzz", "error: crash in parse\n")]);
 
     let still = tracker.run("c2", 0, &[job("fuzz", "error: crash in parse\n")]);
-    assert_eq!(kinds(&still), ["comment"]);
+    assert_eq!(kinds(&still), ["body", "comment"]);
 
     let actions = tracker.run("c3", 30, &[whole("fuzz", "done\n")]);
-    assert_eq!(kinds(&actions), ["close"]);
+    assert_eq!(kinds(&actions), ["body", "comment", "close"]);
 }
 
 #[test]
@@ -285,11 +290,14 @@ fn many_new_failures_share_one_issue_that_closes_when_all_pass() {
         .chain(["test other ... FAILED\n".to_owned()])
         .collect();
     let partly = tracker.run("c2", 0, &[job("random-macos-latest", &some)]);
-    assert_eq!(kinds(&partly), ["create", "comment"]);
+    assert_eq!(kinds(&partly), ["body", "comment", "create"]);
     assert!(tracker.open(1));
 
     let all = tracker.run("c3", 30, &[whole("random-macos-latest", &passing)]);
-    assert_eq!(kinds(&all), ["close", "close"]);
+    assert_eq!(
+        kinds(&all),
+        ["body", "comment", "close", "body", "comment", "close"]
+    );
 }
 
 #[test]
@@ -316,4 +324,46 @@ fn every_body_fits_an_issue_however_many_tests_fail() {
     assert!(body.len() <= MAX_BODY);
     assert!(body.contains("left out to fit one issue"));
     assert_eq!(tracker.issues()[0].keys.len(), 40);
+}
+
+#[test]
+fn an_open_issue_whose_record_shows_every_job_passing_closes_on_the_next_run() {
+    let mut tracker = Tracker::default();
+    tracker.run("c1", 0, &[job("random-ubuntu-latest", FAILING)]);
+    tracker.run("c2", 20, &[whole("random-ubuntu-latest", PASSING)]);
+    tracker.issues.get_mut(&1).unwrap().0 = true;
+
+    let actions = tracker.run("c3", 30, &[whole("random-windows-latest", PASSING)]);
+
+    assert_eq!(kinds(&actions), ["close"]);
+}
+
+#[test]
+fn an_issue_closed_by_hand_stays_closed_while_nothing_fails() {
+    let mut tracker = Tracker::default();
+    tracker.run("c1", 0, &[job("random-ubuntu-latest", FAILING)]);
+    tracker.issues.get_mut(&1).unwrap().0 = false;
+
+    let actions = tracker.run("c2", 0, &[job("random-ubuntu-latest", "error: other\n")]);
+
+    assert_eq!(kinds(&actions), ["create"]);
+    assert!(!tracker.open(1));
+}
+
+#[test]
+fn the_record_keeps_only_the_last_result_of_each_job_however_often_it_fails() {
+    let mut tracker = Tracker::default();
+    tracker.run("c1", 0, &[job("random-ubuntu-latest", FAILING)]);
+    let first = tracker.issues[&1].2.len();
+
+    for commit in 2..50 {
+        tracker.run(
+            &format!("c{commit}"),
+            0,
+            &[job("random-ubuntu-latest", FAILING)],
+        );
+    }
+
+    assert!(tracker.issues[&1].2.len() <= first + 2);
+    assert_eq!(tracker.issues()[0].records.len(), 1);
 }

@@ -10,6 +10,9 @@ permissions:
 jobs:
   issues:
     runs-on: ubuntu-latest
+    concurrency:
+      group: report-issues
+      cancel-in-progress: false
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -24,19 +27,17 @@ jobs:
       - name: Read the issues this report opened before
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
         run: |
-          gh issue list --state all --label bug --limit 1000 --json number,state,closedAt,body,comments > issues.json
           mkdir issues
-          jq -r '.[].number' issues.json | while read -r number; do
-            jq -r --argjson number "$number" '.[] | select(.number == $number)
-              | "\(.state) \(if .closedAt then (.closedAt | fromdateiso8601) else 0 end)", .body, .comments[].body' issues.json > "issues/$number"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&labels=bug&creator=github-actions%5Bbot%5D&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | {number, state, closed_at, body} | tojson' | while read -r issue; do
+            jq -r '"\(.state) \(if .closed_at then (.closed_at | fromdateiso8601) else 0 end)", (.body // "")' <<< "$issue" > "issues/$(jq -r .number <<< "$issue")"
           done
       - run: cargo run --quiet --package xtask -- failures logs issues actions "$WORKFLOW" "$GITHUB_SHA" "$RUN_URL"
         env:
           WORKFLOW: ${{ github.workflow }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      - name: Open, comment on, reopen, or close each issue
+      - name: Open, update, comment on, reopen, or close each issue
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -46,8 +47,9 @@ jobs:
             IFS=- read -r _ kind number <<< "$(basename "$action" .md)"
             case "$kind" in
               create) tail -n +2 "$action" | gh issue create --title "$(head -n 1 "$action")" --label bug --body-file - ;;
+              reopen) gh issue reopen "$number" ;;
+              body) gh issue edit "$number" --body-file "$action" ;;
               comment) gh issue comment "$number" --body-file "$action" ;;
-              reopen) gh issue reopen "$number" && gh issue comment "$number" --body-file "$action" ;;
-              close) gh issue comment "$number" --body-file "$action" && gh issue close "$number" --reason completed ;;
+              close) gh issue close "$number" --reason completed ;;
             esac
           done

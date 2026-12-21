@@ -11,7 +11,8 @@ use crate::failures::Job;
 use crate::failures::Key;
 
 const SEPARATE_ISSUES: usize = 5;
-pub const MAX_BODY: usize = 60_000;
+pub const MAX_BODY: usize = 65_000;
+const STATE_MARK: &str = "<!-- ci-state -->";
 const KEY_MARK: &str = "<!-- ci-key ";
 const FAILED_MARK: &str = "<!-- ci-failed ";
 const PASSED_MARK: &str = "<!-- ci-passed ";
@@ -30,8 +31,9 @@ pub struct Issue {
     pub number: u64,
     pub open: bool,
     pub closed_at: u64,
-    pub keys: BTreeSet<Key>,
+    pub report: String,
     pub records: Vec<Record>,
+    pub keys: BTreeSet<Key>,
 }
 
 pub struct Run<'a> {
@@ -48,77 +50,115 @@ pub trait History {
 #[derive(Debug, PartialEq)]
 pub enum Action {
     Create { title: String, body: String },
+    Reopen { number: u64 },
+    Body { number: u64, body: String },
     Comment { number: u64, body: String },
-    Reopen { number: u64, body: String },
-    Close { number: u64, body: String },
+    Close { number: u64 },
 }
 
 impl Issue {
     pub fn parse(number: u64, text: &str) -> Option<Issue> {
-        let mut lines = text.lines();
-        let (state, closed_at) = lines.next()?.split_once(' ')?;
-        let mut issue = Issue {
-            number,
-            open: state == "OPEN",
-            closed_at: closed_at.trim().parse().ok()?,
-            keys: BTreeSet::new(),
-            records: Vec::new(),
-        };
-        for line in lines {
+        let (state, body) = text.split_once('\n').unwrap_or((text, ""));
+        let (state, closed_at) = state.split_once(' ')?;
+        let (report, marks) = body.split_once(STATE_MARK).unwrap_or((body, ""));
+        let mut keys: BTreeMap<&str, Key> = BTreeMap::new();
+        let mut records = Vec::new();
+        for line in marks.lines() {
             let Some(mark) = line.trim_end_matches('\r').strip_suffix(MARK_END) else {
                 continue;
             };
-            if let Some(key) = mark.strip_prefix(KEY_MARK).and_then(Key::parse) {
-                issue.keys.insert(key);
-            } else if let Some(record) = mark.strip_prefix(FAILED_MARK).and_then(record) {
-                issue.records.push(record);
-            } else if let Some(record) = mark.strip_prefix(PASSED_MARK).and_then(record) {
-                issue.records.push(Record {
-                    passed: true,
-                    ..record
-                });
+            if let Some((index, key)) = mark
+                .strip_prefix(KEY_MARK)
+                .and_then(|rest| rest.split_once(' '))
+            {
+                if let Some(key) = Key::parse(key) {
+                    keys.insert(index, key);
+                }
+            } else if let Some(fields) = mark.strip_prefix(FAILED_MARK) {
+                records.extend(parse_records(fields, &keys, false)?);
+            } else if let Some(fields) = mark.strip_prefix(PASSED_MARK) {
+                records.extend(parse_records(fields, &keys, true)?);
             }
         }
-        Some(issue)
+        Some(Issue {
+            number,
+            open: state == "open",
+            closed_at: closed_at.trim().parse().ok()?,
+            report: report.trim_end().to_owned(),
+            records,
+            keys: keys.into_values().collect(),
+        })
     }
 
     fn failing(&self) -> Vec<&Record> {
-        let mut last: BTreeMap<(&str, &Key), &Record> = BTreeMap::new();
-        for record in &self.records {
-            last.insert((&record.job, &record.key), record);
+        self.records
+            .iter()
+            .filter(|record| !record.passed)
+            .collect()
+    }
+
+    fn with(&self, keys: &[&Key], new: Vec<Record>) -> String {
+        let mut latest: BTreeMap<(String, Key), Record> = BTreeMap::new();
+        for record in self.records.iter().cloned().chain(new) {
+            latest.insert((record.job.clone(), record.key.clone()), record);
         }
-        last.into_values().filter(|record| !record.passed).collect()
+        let mut all: BTreeSet<&Key> = self.keys.iter().collect();
+        all.extend(keys.iter().copied());
+        let records: Vec<Record> = latest.into_values().collect();
+        body(&self.report, &all, &records)
     }
 }
 
-fn record(fields: &str) -> Option<Record> {
+fn parse_records(fields: &str, keys: &BTreeMap<&str, Key>, passed: bool) -> Option<Vec<Record>> {
     let (job, rest) = fields.strip_prefix("job=")?.split_once(' ')?;
-    let (commit, key) = rest.strip_prefix("commit=")?.split_once(' ')?;
-    Some(Record {
-        job: job.to_owned(),
-        commit: commit.to_owned(),
-        key: Key::parse(key.strip_prefix("key=")?)?,
-        passed: false,
-    })
+    let (commit, indexes) = rest.strip_prefix("commit=")?.split_once(' ')?;
+    indexes
+        .strip_prefix("keys=")?
+        .split(',')
+        .map(|index| {
+            Some(Record {
+                job: job.to_owned(),
+                commit: commit.to_owned(),
+                key: keys.get(index)?.clone(),
+                passed,
+            })
+        })
+        .collect()
 }
 
 fn marks(keys: &BTreeSet<&Key>, records: &[Record]) -> String {
-    let mut marks: String = keys
-        .iter()
-        .map(|key| format!("{KEY_MARK}{key}{MARK_END}\n"))
-        .collect();
+    let index: BTreeMap<&Key, usize> = keys.iter().copied().zip(0..).collect();
+    let mut marks = format!("{STATE_MARK}\n");
+    for (key, number) in &index {
+        marks.push_str(&format!("{KEY_MARK}{number} {key}{MARK_END}\n"));
+    }
+    let mut grouped: BTreeMap<(bool, &str, &str), Vec<usize>> = BTreeMap::new();
     for record in records {
-        let mark = if record.passed {
-            PASSED_MARK
-        } else {
-            FAILED_MARK
-        };
+        grouped
+            .entry((record.passed, &record.job, &record.commit))
+            .or_default()
+            .push(index[&record.key]);
+    }
+    for ((passed, job, commit), numbers) in grouped {
+        let mark = if passed { PASSED_MARK } else { FAILED_MARK };
+        let numbers: Vec<String> = numbers.iter().map(usize::to_string).collect();
         marks.push_str(&format!(
-            "{mark}job={} commit={} key={}{MARK_END}\n",
-            record.job, record.commit, record.key
+            "{mark}job={job} commit={commit} keys={}{MARK_END}\n",
+            numbers.join(",")
         ));
     }
     marks
+}
+
+fn body(report: &str, keys: &BTreeSet<&Key>, records: &[Record]) -> String {
+    let marks = marks(keys, records);
+    if report.len() + marks.len() + 2 <= MAX_BODY {
+        return format!("{report}\n\n{marks}");
+    }
+    let first = report.lines().next().unwrap_or_default();
+    format!(
+        "{first}\n\nThe first report was cut to make room for the failure record, and the comments hold every report.\n\n{marks}"
+    )
 }
 
 fn tracking<'a>(issues: &'a [Issue], key: &Key) -> Option<&'a Issue> {
@@ -165,26 +205,28 @@ fn fit(header: String, sections: &[String], room: usize) -> String {
     body
 }
 
-fn report(run: &Run, keys: &[&Key], failed: &BTreeMap<Key, Failed>, note: &str) -> String {
-    let records: Vec<Record> = keys
-        .iter()
+fn failures_of(run: &Run, keys: &[&Key], failed: &BTreeMap<Key, Failed>) -> Vec<Record> {
+    keys.iter()
         .flat_map(|key| {
-            failed[*key].jobs.iter().map(|job| Record {
-                job: job.clone(),
+            let jobs = &failed[*key].jobs;
+            let jobs: Vec<&str> = if jobs.is_empty() {
+                vec![run.workflow]
+            } else {
+                jobs.iter().map(String::as_str).collect()
+            };
+            jobs.into_iter().map(|job| Record {
+                job: job.to_owned(),
                 commit: run.commit.to_owned(),
                 key: (*key).clone(),
                 passed: false,
             })
         })
-        .collect();
-    let keyset: BTreeSet<&Key> = keys.iter().copied().collect();
-    let tail = format!(
-        "{note}\nRun: {}\nCommit: {}\n\n{}",
-        run.url,
-        run.commit,
-        marks(&keyset, &records)
-    );
-    let room = MAX_BODY - tail.len();
+        .collect()
+}
+
+fn report(run: &Run, keys: &[&Key], failed: &BTreeMap<Key, Failed>, room: usize) -> String {
+    let tail = format!("\nRun: {}\nCommit: {}\n", run.url, run.commit);
+    let room = room.saturating_sub(tail.len());
     let body = match keys {
         [key] => fit(failed[*key].header.clone(), &failed[*key].sections, room),
         _ => {
@@ -217,6 +259,42 @@ fn listed(jobs: &BTreeSet<&str>) -> String {
         .join(", ")
 }
 
+fn create(run: &Run, keys: &[&Key], failed: &BTreeMap<Key, Failed>, title: String) -> Action {
+    let records = failures_of(run, keys, failed);
+    let keyset: BTreeSet<&Key> = keys.iter().copied().collect();
+    let room = MAX_BODY - marks(&keyset, &records).len() - 2;
+    let report = report(run, keys, failed, room);
+    Action::Create {
+        title,
+        body: body(report.trim_end(), &keyset, &records),
+    }
+}
+
+fn passes(
+    run: &Run,
+    issue: &Issue,
+    jobs: &[Job],
+    passed: &[BTreeSet<Key>],
+    history: &impl History,
+) -> Result<Vec<Record>, Box<dyn Error>> {
+    let mut passes = Vec::new();
+    for record in issue.failing() {
+        let Some(index) = jobs.iter().position(|job| job.name == record.job) else {
+            continue;
+        };
+        if record.key.passes_in(&jobs[index], &passed[index])
+            && history.contains(run.commit, &record.commit)?
+        {
+            passes.push(Record {
+                commit: run.commit.to_owned(),
+                passed: true,
+                ..record.clone()
+            });
+        }
+    }
+    Ok(passes)
+}
+
 pub fn plan(
     run: &Run,
     jobs: &[Job],
@@ -224,78 +302,49 @@ pub fn plan(
     history: &impl History,
 ) -> Result<Vec<Action>, Box<dyn Error>> {
     let failed = failures::failed(run.workflow, jobs);
+    let passed: Vec<BTreeSet<Key>> = jobs.iter().map(|job| failures::passed(&job.log)).collect();
     let mut actions = Vec::new();
-    let mut targets: BTreeMap<u64, (&Issue, Vec<&Key>)> = BTreeMap::new();
+    let mut targets: BTreeMap<u64, Vec<&Key>> = BTreeMap::new();
     let mut new = Vec::new();
     for key in failed.keys() {
         match tracking(issues, key) {
-            Some(issue) => targets
-                .entry(issue.number)
-                .or_insert((issue, Vec::new()))
-                .1
-                .push(key),
+            Some(issue) => targets.entry(issue.number).or_default().push(key),
             None => new.push(key),
         }
     }
-    for (number, (issue, keys)) in &targets {
-        let number = *number;
-        if issue.open {
-            let body = report(run, keys, &failed, "");
-            actions.push(Action::Comment { number, body });
-        } else if stale(issue, run, history)? {
-            let note = format!(
-                "\nThis run tested commit {}, which comes before the commit this last passed at or before the issue closed, so the issue stays closed.\n",
-                run.commit
-            );
-            let body = report(run, keys, &failed, &note);
-            actions.push(Action::Comment { number, body });
-        } else {
-            let body = report(run, keys, &failed, "");
-            actions.push(Action::Reopen { number, body });
-        }
-    }
-    if new.len() <= SEPARATE_ISSUES {
-        for key in new {
-            let body = report(run, &[key], &failed, "");
-            actions.push(Action::Create {
-                title: failed[key].title.clone(),
-                body,
-            });
-        }
-    } else {
-        let body = report(run, &new, &failed, "");
-        actions.push(Action::Create {
-            title: format!("{}: several tests fail on main", run.workflow),
-            body,
-        });
-    }
-    let passed: Vec<BTreeSet<Key>> = jobs.iter().map(|job| failures::passed(&job.log)).collect();
     for issue in issues {
-        if !issue.open || targets.contains_key(&issue.number) {
-            continue;
-        }
-        let failing = issue.failing();
-        let mut passes = Vec::new();
-        for record in &failing {
-            let Some(index) = jobs.iter().position(|job| job.name == record.job) else {
-                continue;
-            };
-            if record.key.passes_in(&jobs[index], &passed[index])
-                && history.contains(run.commit, &record.commit)?
-            {
-                passes.push(Record {
-                    commit: run.commit.to_owned(),
-                    passed: true,
-                    ..(*record).clone()
+        let number = issue.number;
+        if let Some(keys) = targets.get(&number) {
+            let report = report(run, keys, &failed, MAX_BODY);
+            if !issue.open && stale(issue, run, history)? {
+                let note = format!(
+                    "This run tested commit {}, which comes before the commit this last passed at or before the issue closed, so the issue stays closed.\n\n",
+                    run.commit
+                );
+                actions.push(Action::Comment {
+                    number,
+                    body: note + &report,
                 });
+                continue;
             }
-        }
-        if passes.is_empty() {
+            if !issue.open {
+                actions.push(Action::Reopen { number });
+            }
+            let body = issue.with(keys, failures_of(run, keys, &failed));
+            actions.push(Action::Body { number, body });
+            actions.push(Action::Comment {
+                number,
+                body: report,
+            });
             continue;
         }
-        let passing: BTreeSet<&str> = passes.iter().map(|pass| pass.job.as_str()).collect();
-        let still: BTreeSet<&str> = failing
-            .iter()
+        if !issue.open {
+            continue;
+        }
+        let passes = passes(run, issue, jobs, &passed, history)?;
+        let still: BTreeSet<&str> = issue
+            .failing()
+            .into_iter()
             .filter(|record| {
                 !passes
                     .iter()
@@ -303,24 +352,39 @@ pub fn plan(
             })
             .map(|record| record.job.as_str())
             .collect();
-        let tail = format!("\nRun: {}\n\n{}", run.url, marks(&BTreeSet::new(), &passes));
-        let number = issue.number;
-        if still.is_empty() {
-            let body = format!(
-                "Passes at commit {} in {}, every job it last failed in, so this closes.\n{tail}",
-                run.commit,
-                listed(&passing)
-            );
-            actions.push(Action::Close { number, body });
-        } else {
-            let body = format!(
-                "Passes at commit {} in {}. It still fails in {} as last reported.\n{tail}",
+        if !passes.is_empty() {
+            let passing: BTreeSet<&str> = passes.iter().map(|pass| pass.job.as_str()).collect();
+            let what = if still.is_empty() {
+                "every job it last failed in, so this closes".to_owned()
+            } else {
+                format!("but it still fails in {} as last reported", listed(&still))
+            };
+            let comment = format!(
+                "Passes at commit {} in {}, {what}.\n\nRun: {}\n",
                 run.commit,
                 listed(&passing),
-                listed(&still)
+                run.url
             );
-            actions.push(Action::Comment { number, body });
+            actions.push(Action::Body {
+                number,
+                body: issue.with(&[], passes),
+            });
+            actions.push(Action::Comment {
+                number,
+                body: comment,
+            });
         }
+        if still.is_empty() && !issue.records.is_empty() {
+            actions.push(Action::Close { number });
+        }
+    }
+    if new.len() <= SEPARATE_ISSUES {
+        for key in new {
+            actions.push(create(run, &[key], &failed, failed[key].title.clone()));
+        }
+    } else {
+        let title = format!("{}: several tests fail on main", run.workflow);
+        actions.push(create(run, &new, &failed, title));
     }
     Ok(actions)
 }
@@ -414,9 +478,10 @@ pub fn run(args: &[&str]) -> Result<Vec<String>, Box<dyn Error>> {
             Action::Create { title, body } => {
                 (format!("{index:03}-create"), format!("{title}\n{body}"))
             }
+            Action::Reopen { number } => (format!("{index:03}-reopen-{number}"), String::new()),
+            Action::Body { number, body } => (format!("{index:03}-body-{number}"), body),
             Action::Comment { number, body } => (format!("{index:03}-comment-{number}"), body),
-            Action::Reopen { number, body } => (format!("{index:03}-reopen-{number}"), body),
-            Action::Close { number, body } => (format!("{index:03}-close-{number}"), body),
+            Action::Close { number } => (format!("{index:03}-close-{number}"), String::new()),
         };
         fs::write(Path::new(out).join(format!("{name}.md")), text)?;
     }
