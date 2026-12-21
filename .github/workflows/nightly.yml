@@ -94,74 +94,43 @@ jobs:
             crates/rhizodb/tests/*.proptest-regressions
 
   macos:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - task: storage-deep-database
+            log: storage-database
+          - task: storage-deep-layers
+            log: storage-layers
+          - task: random-deep
+            log: random-deep
     runs-on: macos-latest
-    timeout-minutes: 350
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
-      - if: ${{ !cancelled() }}
-        id: database
-        timeout-minutes: 120
-        shell: bash
-        run: mkdir database && mise run storage-deep-database 2>&1 | tee database/deep.log
-      - if: ${{ !cancelled() && steps.database.outcome == 'success' }}
-        shell: bash
-        run: touch database/passed
+      - shell: bash
+        env:
+          TASK: ${{ matrix.task }}
+        run: mise run "$TASK" 2>&1 | tee deep.log
+      - shell: bash
+        run: touch passed
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: log-storage-database-macos-latest
-          path: database
-          if-no-files-found: ignore
-      - if: ${{ always() && steps.database.outcome != 'success' && steps.database.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: proptest-regressions-storage-database-macos-latest
+          name: log-${{ matrix.log }}-macos-latest
           path: |
-            crates/rhizodb/proptest-regressions
-            crates/rhizodb/tests/*.proptest-regressions
-      - if: ${{ !cancelled() }}
-        id: layers
-        timeout-minutes: 120
-        shell: bash
-        run: mkdir layers && mise run storage-deep-layers 2>&1 | tee layers/deep.log
-      - if: ${{ !cancelled() && steps.layers.outcome == 'success' }}
-        shell: bash
-        run: touch layers/passed
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: log-storage-layers-macos-latest
-          path: layers
+            deep.log
+            passed
           if-no-files-found: ignore
-      - if: ${{ always() && steps.layers.outcome != 'success' && steps.layers.outcome != 'skipped' }}
+      - if: failure() || cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: proptest-regressions-storage-layers-macos-latest
-          path: |
-            crates/rhizodb/proptest-regressions
-            crates/rhizodb/tests/*.proptest-regressions
-      - if: ${{ !cancelled() }}
-        id: random
-        timeout-minutes: 120
-        shell: bash
-        run: mkdir random && mise run random-deep 2>&1 | tee random/deep.log
-      - if: ${{ !cancelled() && steps.random.outcome == 'success' }}
-        shell: bash
-        run: touch random/passed
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: log-random-deep-macos-latest
-          path: random
-          if-no-files-found: ignore
-      - if: ${{ always() && steps.random.outcome != 'success' && steps.random.outcome != 'skipped' }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: proptest-regressions-random-macos-latest
+          name: proptest-regressions-${{ matrix.log }}-macos-latest
           path: |
             crates/rhizodb/proptest-regressions
             crates/rhizodb/tests/*.proptest-regressions
