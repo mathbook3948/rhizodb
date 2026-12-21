@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
         part: [database, layers]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'windows-latest' && 180 || 120 }}
     steps:
@@ -89,6 +89,48 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: proptest-regressions-random-${{ matrix.os }}
+          path: |
+            crates/rhizodb/proptest-regressions
+            crates/rhizodb/tests/*.proptest-regressions
+
+  macos:
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - task: storage-deep-database
+            log: storage-database
+          - task: storage-deep-layers
+            log: storage-layers
+          - task: random-deep
+            log: random-deep
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - shell: bash
+        env:
+          TASK: ${{ matrix.task }}
+        run: mise run "$TASK" 2>&1 | tee deep.log
+      - shell: bash
+        run: touch passed
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: log-${{ matrix.log }}-macos-latest
+          path: |
+            deep.log
+            passed
+          if-no-files-found: ignore
+      - if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: proptest-regressions-${{ matrix.log }}-macos-latest
           path: |
             crates/rhizodb/proptest-regressions
             crates/rhizodb/tests/*.proptest-regressions
@@ -216,7 +258,7 @@ jobs:
           if-no-files-found: ignore
 
   report:
-    needs: [storage, random, soak, advisories, fuzz, loom, bench]
+    needs: [storage, random, macos, soak, advisories, fuzz, loom, bench]
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
     permissions:
       contents: read
