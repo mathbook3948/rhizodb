@@ -367,3 +367,44 @@ fn the_record_keeps_only_the_last_result_of_each_job_however_often_it_fails() {
     assert!(tracker.issues[&1].2.len() <= first + 2);
     assert_eq!(tracker.issues()[0].records.len(), 1);
 }
+
+#[test]
+fn a_thousand_failing_tests_share_one_issue_kept_by_binary() {
+    let log: String = (0..10)
+        .flat_map(|binary| {
+            std::iter::once(format!(
+                "     Running tests/b{binary}.rs (target/debug/deps/b{binary}-1f)\n"
+            ))
+            .chain((0..100).map(move |test| {
+                format!(
+                    "test a_rather_long_test_name_that_fills_the_marks_{binary}_{test} ... FAILED\n"
+                )
+            }))
+        })
+        .collect();
+    let jobs: Vec<Job> = ["ubuntu", "macos", "windows"]
+        .iter()
+        .map(|os| job(&format!("random-{os}-latest"), &log))
+        .collect();
+    let mut tracker = Tracker::default();
+
+    let actions = tracker.run("c1", 0, &jobs);
+
+    let Action::Create { title, body } = &actions[0] else {
+        panic!("{actions:?}");
+    };
+    assert_eq!(actions.len(), 1);
+    assert_eq!(title, "random: several tests fail on main");
+    assert!(body.len() <= MAX_BODY);
+    assert_eq!(tracker.issues()[0].keys.len(), 10);
+
+    let again = tracker.run("c2", 0, &jobs);
+    assert_eq!(kinds(&again), ["body", "comment"]);
+
+    let passing: Vec<Job> = ["ubuntu", "macos", "windows"]
+        .iter()
+        .map(|os| whole(&format!("random-{os}-latest"), ""))
+        .collect();
+    let closed = tracker.run("c3", 30, &passing);
+    assert_eq!(kinds(&closed), ["body", "comment", "close"]);
+}

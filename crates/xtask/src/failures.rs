@@ -161,6 +161,15 @@ impl Key {
         }
     }
 
+    pub fn coarse(&self) -> Key {
+        match self {
+            Key::Test { binary, .. } => Key::Crash {
+                binary: binary.clone(),
+            },
+            key => key.clone(),
+        }
+    }
+
     pub fn passes_in(&self, job: &Job, passed: &BTreeSet<Key>) -> bool {
         job.passed || passed.contains(self)
     }

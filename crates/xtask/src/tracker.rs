@@ -11,6 +11,7 @@ use crate::failures::Job;
 use crate::failures::Key;
 
 const SEPARATE_ISSUES: usize = 5;
+const NAMED_TESTS: usize = 50;
 pub const MAX_BODY: usize = 65_000;
 const STATE_MARK: &str = "<!-- ci-state -->";
 const KEY_MARK: &str = "<!-- ci-key ";
@@ -157,7 +158,7 @@ fn body(report: &str, keys: &BTreeSet<&Key>, records: &[Record]) -> String {
     }
     let first = report.lines().next().unwrap_or_default();
     format!(
-        "{first}\n\nThe first report was cut to make room for the failure record, and the comments hold every report.\n\n{marks}"
+        "{first}\n\nThe report was cut to make room for the failure record, and the run's logs hold it.\n\n{marks}"
     )
 }
 
@@ -262,7 +263,7 @@ fn listed(jobs: &BTreeSet<&str>) -> String {
 fn create(run: &Run, keys: &[&Key], failed: &BTreeMap<Key, Failed>, title: String) -> Action {
     let records = failures_of(run, keys, failed);
     let keyset: BTreeSet<&Key> = keys.iter().copied().collect();
-    let room = MAX_BODY - marks(&keyset, &records).len() - 2;
+    let room = MAX_BODY.saturating_sub(marks(&keyset, &records).len() + 2);
     let report = report(run, keys, failed, room);
     Action::Create {
         title,
@@ -301,7 +302,30 @@ pub fn plan(
     issues: &[Issue],
     history: &impl History,
 ) -> Result<Vec<Action>, Box<dyn Error>> {
-    let failed = failures::failed(run.workflow, jobs);
+    let mut failed = failures::failed(run.workflow, jobs);
+    let untracked: Vec<Key> = failed
+        .keys()
+        .filter(|key| tracking(issues, key).is_none())
+        .cloned()
+        .collect();
+    if untracked.len() > NAMED_TESTS {
+        for key in untracked {
+            let coarse = key.coarse();
+            if coarse != key {
+                let detail = failed
+                    .remove(&key)
+                    .expect("an untracked key is a failed key");
+                let shared = failed.entry(coarse.clone()).or_insert_with(|| Failed {
+                    title: failures::title(&coarse),
+                    header: format!("Tests in `{}` failed in {}.\n", coarse.name(), run.workflow),
+                    sections: Vec::new(),
+                    jobs: BTreeSet::new(),
+                });
+                shared.sections.extend(detail.sections);
+                shared.jobs.extend(detail.jobs);
+            }
+        }
+    }
     let passed: Vec<BTreeSet<Key>> = jobs.iter().map(|job| failures::passed(&job.log)).collect();
     let mut actions = Vec::new();
     let mut targets: BTreeMap<u64, Vec<&Key>> = BTreeMap::new();
