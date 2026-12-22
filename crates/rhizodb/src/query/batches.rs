@@ -24,6 +24,7 @@ use crate::storage::ReadTransaction;
 use crate::storage::Storage;
 use crate::temporal::Clocks;
 
+use super::budget::rows_bytes;
 use super::datum::Datum;
 use super::datum::Limits;
 use super::eval::Env;
@@ -76,7 +77,7 @@ pub(crate) fn run<S: Storage>(
             from.split_first()
         else {
             return committed(graph, |tx| {
-                let rows = run_of.rows(tx, &mut deleted, |writer| {
+                let rows = run_of.rows(tx, &mut deleted, 0, |writer| {
                     exec::part_outputs(part, writer.run(before, rows)?, &now.stop)
                 })?;
                 run_of.results(&*tx, &deleted, rows)
@@ -86,7 +87,7 @@ pub(crate) fn run<S: Storage>(
             return Ok(QueryResult::new(program.columns.clone(), Vec::new()));
         };
         let (input, size, retry) = committed(graph, |tx| {
-            let input = run_of.rows(tx, &mut deleted, |writer| writer.run(before, rows))?;
+            let input = run_of.rows(tx, &mut deleted, 0, |writer| writer.run(before, rows))?;
             let size = constant(&run_of, &*tx, &deleted, |env, row| {
                 match env.count(&batch.rows, row, "the rows of a transaction")? {
                     0 => Err(Error::new(
@@ -120,6 +121,8 @@ pub(crate) fn run<S: Storage>(
         })?;
         deleted.settle();
         let mut output = Rows::new();
+        let mut waiting = rows_bytes(&input);
+        let mut given = 0usize;
         let mut input = input.into_iter();
         let mut broken = false;
         loop {
@@ -127,6 +130,9 @@ pub(crate) fn run<S: Storage>(
             if rows.is_empty() {
                 break;
             }
+            let read = rows_bytes(&rows);
+            waiting = waiting.saturating_sub(read);
+            let held = waiting.saturating_add(given);
             if broken {
                 let rest = rows.into_iter().chain(input.by_ref()).collect();
                 output.extend(reported(rest, batch.status, Status::NotStarted));
@@ -135,20 +141,24 @@ pub(crate) fn run<S: Storage>(
             let kept = (batch.on_error != OnError::Fail).then(|| rows.clone());
             let ran = match retry {
                 None => committed(graph, |tx| {
-                    run_of.rows(tx, &mut deleted, |writer| writer.apply(clause, rows))
+                    run_of.rows(tx, &mut deleted, held, |writer| writer.apply(clause, rows))
                 }),
                 Some(time) => retried(time, &now.stop, &mut deleted, |deleted| {
                     committed(graph, |tx| {
-                        run_of.rows(tx, deleted, |writer| writer.apply(clause, rows.clone()))
+                        run_of.rows(tx, deleted, held, |writer| {
+                            writer.apply(clause, rows.clone())
+                        })
                     })
                 }),
             };
             match (ran, kept) {
                 (Ok(rows), _) => {
+                    given = given.saturating_add(rows_bytes(&rows));
                     deleted.settle();
                     output.extend(reported(rows, batch.status, Status::Committed));
                 }
                 (Err(error), Some(kept)) if caught(&error) => {
+                    given = given.saturating_add(read);
                     deleted.forget();
                     output.extend(reported(kept, batch.status, Status::Failed(&error)));
                     broken = batch.on_error == OnError::Break;

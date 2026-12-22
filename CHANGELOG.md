@@ -29,6 +29,12 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - An aggregate in the `WHERE` of `EXISTS { pattern }`, `COUNT { pattern }`, or a pattern test fails as `InvalidAggregation` also when the projection around it aggregates, as in `RETURN n, count(*) + COUNT { (n)-->() WHERE count(n) > 0 }`, where it used to be computed as an aggregate of that projection.
 - `coalesce()` evaluates its arguments one at a time and stops at the first that is not null, as `CASE` does, so `coalesce(p.name, toString(1 / p.n))` no longer fails for a row whose `name` is set and whose `n` is 0. It used to evaluate every argument first, so an error in an argument it never needed failed the query.
 
+
+
+- A query that would hold more than `max_query_bytes` fails with `QueryMemoryExceeded` as soon as it holds that much, wherever its rows come from. A `MATCH` answered by a scan of a label or of every node, such as `UNWIND $items AS x MATCH (m:Item) SET m.seen = x`, used to gather all its rows before it counted any, so its memory grew with the rows it would give, and `MERGE` and a `CALL` subquery that updates never counted the rows they gave, so the query could succeed while holding hundreds of times its limit. `DISTINCT` with `ORDER BY` and `LIMIT` now counts the rows it has seen too.
+- A `DELETE` whose deleted elements a later clause returns counts the records it keeps for that toward `max_query_bytes`, and a `DETACH DELETE` counts the relationships it finds until it has deleted them. A query with a small limit that deletes and returns more than fits now fails with `QueryMemoryExceeded`, where it used to hold the records without counting them.
+- `ANY SHORTEST`, `ALL SHORTEST`, `shortestPath`, and `allShortestPaths` over a pattern that takes at least one relationship, such as `(a)-[:KNOWS*]->(b)`, keep the shortest path that comes back to its own start when `a` and `b` are the same node, as the pattern without a selector matches it. They used to give no row for that pair. A path that follows relationships either way never comes back over the relationship it left by.
+
 ## 0.6.1
 
 Released on 2026-12-22.

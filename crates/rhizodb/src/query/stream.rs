@@ -1011,7 +1011,8 @@ impl<'s, 'e> Stream<'s, 'e> {
 }
 
 /// Ranks a row whose items `projection` evaluated, unless `DISTINCT` drops it or a sort key
-/// failed on an earlier row.
+/// failed on an earlier row. The outputs `DISTINCT` keeps count toward what the query may hold
+/// as [`first_seen`] counts them, since they stay however few rows the sort keeps.
 #[inline(never)]
 pub(crate) fn sort_row<T: ReadTransaction>(
     env: &Env<'_, T>,
@@ -1019,6 +1020,9 @@ pub(crate) fn sort_row<T: ReadTransaction>(
     sorted: &mut Sorted,
     row: Row,
 ) {
+    if sorted.failed.is_some() {
+        return;
+    }
     if let Some(seen) = &mut sorted.seen {
         let outputs: Vec<Datum> = projection
             .outputs
@@ -1028,9 +1032,11 @@ pub(crate) fn sort_row<T: ReadTransaction>(
         if !seen.insert(&outputs) {
             return;
         }
-    }
-    if sorted.failed.is_some() {
-        return;
+        if let Err(error) = env.hold(&outputs) {
+            sorted.failed = Some(error);
+            sorted.clear();
+            return;
+        }
     }
     sorted.keys.clear();
     for (expr, _) in &projection.order_by {

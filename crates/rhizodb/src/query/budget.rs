@@ -44,7 +44,8 @@ pub(crate) fn rows_bytes(rows: &[Row]) -> usize {
     })
 }
 
-fn check(limits: Limits, held: usize) -> Result<(), Error> {
+/// Fails when `held` bytes are more than a query may hold.
+pub(crate) fn within(limits: Limits, held: usize) -> Result<(), Error> {
     if held > limits.query_bytes {
         return Err(Error::new(
             ErrorKind::QueryMemoryExceeded,
@@ -64,13 +65,13 @@ impl<T: ReadTransaction> Env<'_, T> {
         let held = self.held.get().saturating_add(bytes);
         self.held.set(held);
         self.charged.set(self.charged.get().saturating_add(bytes));
-        check(self.limits, held.saturating_add(self.now.ledger.live()))
+        within(self.limits, held.saturating_add(self.now.ledger.live()))
     }
 
     /// Fails when the query could not also hold `bytes` that a step keeps only while it runs,
     /// without counting them.
     pub(crate) fn fits(&self, bytes: usize) -> Result<(), Error> {
-        check(
+        within(
             self.limits,
             self.held
                 .get()
@@ -167,12 +168,47 @@ impl<T: ReadTransaction> Env<'_, T> {
     #[cold]
     #[inline(never)]
     pub(crate) fn exceeded<R>(&self) -> Result<R, Error> {
-        Err(check(self.limits, usize::MAX).err().unwrap_or_else(|| {
+        Err(within(self.limits, usize::MAX).err().unwrap_or_else(|| {
             Error::new(
                 ErrorKind::QueryMemoryExceeded,
                 "a query held too many bytes of rows",
             )
         }))
+    }
+}
+
+const RUN: u32 = 64;
+
+/// The bytes of the rows a scan keeps, counted toward what the query may hold a run of rows at
+/// a time, so keeping a row costs an addition and the query holds at most one run of 64 rows
+/// that it has not counted.
+#[derive(Debug, Default)]
+pub(crate) struct Tally {
+    bytes: usize,
+    rows: u32,
+}
+
+impl Tally {
+    /// Adds the `bytes` of one row kept, and counts the run it ends, as [`Env::charge`] does.
+    #[inline(always)]
+    pub(crate) fn keep<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        bytes: usize,
+    ) -> Result<(), Error> {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.rows += 1;
+        if self.rows < RUN {
+            return Ok(());
+        }
+        self.count(env)
+    }
+
+    /// Counts the rows kept since the last run ended.
+    #[inline(never)]
+    pub(crate) fn count<T: ReadTransaction>(&mut self, env: &Env<'_, T>) -> Result<(), Error> {
+        self.rows = 0;
+        env.charge(std::mem::take(&mut self.bytes))
     }
 }
 
