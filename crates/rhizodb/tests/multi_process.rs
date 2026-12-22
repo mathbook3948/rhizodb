@@ -230,7 +230,7 @@ impl Drop for Peer {
 fn readers_beside_a_writer_killed_at_random_points_read_whole_prefixes_and_lose_no_commit() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
-    let mut seed = seed();
+    let mut rng = Rng::new(seed());
     let mut reported = 0;
     for life in 0..4 {
         let (mut writer, start) = Peer::spawn(&path, "write");
@@ -240,7 +240,7 @@ fn readers_beside_a_writer_killed_at_random_points_read_whole_prefixes_and_lose_
         );
         let mut readers = Vec::new();
         for _ in 0..3 {
-            writer.wait_for_commits(1 + (next(&mut seed) % 20) as usize);
+            writer.wait_for_commits(1 + rng.below(20) as usize);
             let before = writer.committed.last().copied().unwrap_or(start - 1);
             let (reader, seen) = Peer::spawn(&path, "read");
             assert!(
@@ -254,10 +254,10 @@ fn readers_beside_a_writer_killed_at_random_points_read_whole_prefixes_and_lose_
         let joined = writer_options().open(&path).unwrap();
         assert!(rounds(&joined) >= writer.committed.len() as i64);
         drop(joined);
-        std::thread::sleep(Duration::from_millis(next(&mut seed) % 30));
+        std::thread::sleep(Duration::from_millis(rng.below(30)));
         let committed = writer.kill();
         reported = committed.last().map_or(reported, |last| last + 1);
-        let victim = (next(&mut seed) % readers.len() as u64) as usize;
+        let victim = rng.below(readers.len() as u64) as usize;
         readers.swap_remove(victim).0.kill();
         for (reader, seen) in readers {
             let caught_up = reader.close_reader();
@@ -277,7 +277,7 @@ fn a_writer_keeps_writing_and_reusing_space_while_readers_come_and_die() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
     let writer = writer_options().open(&path).unwrap();
-    let mut seed = seed();
+    let mut rng = Rng::new(seed());
     let mut readers = Vec::new();
     for round in 0..300 {
         run(
@@ -296,7 +296,7 @@ fn a_writer_keeps_writing_and_reusing_space_while_readers_come_and_die() {
             readers.push((reader, seen));
         }
         if round % 40 == 39 && !readers.is_empty() {
-            let victim = (next(&mut seed) % readers.len() as u64) as usize;
+            let victim = rng.below(readers.len() as u64) as usize;
             readers.swap_remove(victim).0.kill();
         }
     }
@@ -476,12 +476,12 @@ fn compactions_beside_an_idle_process_shrink_the_file_as_far_as_one_alone() {
         alone = alone.max(db.stats().unwrap().file_bytes);
     }
     let (mut peer, _) = Peer::spawn(&path, "idle");
-    let mut seed = seed();
+    let mut rng = Rng::new(seed());
     let mut seen = Vec::new();
     for round in 3..11 {
         rewrite_values(&db, round);
         peer.wait_caught_up(round);
-        std::thread::sleep(Duration::from_millis(next(&mut seed) % 100));
+        std::thread::sleep(Duration::from_millis(rng.below(100)));
         db.compact().unwrap();
         seen.push(db.stats().unwrap().file_bytes);
     }

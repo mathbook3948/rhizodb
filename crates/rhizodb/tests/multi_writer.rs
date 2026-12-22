@@ -462,7 +462,7 @@ fn kill_writers_at_random(lives: u64) {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("graph.rhizodb");
     drop(writer_options().open(&path).unwrap());
-    let mut seed = seed();
+    let mut rng = Rng::new(seed());
     let mut reported: BTreeMap<i64, i64> = BTreeMap::new();
     let mut writers: Vec<(i64, Peer)> = (0..3)
         .map(|tag| (tag, spawn_writer(&path, tag, &[]).0))
@@ -470,10 +470,10 @@ fn kill_writers_at_random(lives: u64) {
     let mut readers = Vec::new();
     for life in 0..lives {
         for (_, writer) in &mut writers {
-            writer.wait_for_commits(1 + (next(&mut seed) % 6) as usize);
+            writer.wait_for_commits(1 + rng.below(6) as usize);
         }
-        std::thread::sleep(Duration::from_millis(next(&mut seed) % 40));
-        let victim = (next(&mut seed) % writers.len() as u64) as usize;
+        std::thread::sleep(Duration::from_millis(rng.below(40)));
+        let victim = rng.below(writers.len() as u64) as usize;
         let (tag, writer) = writers.swap_remove(victim);
         let committed = writer.kill();
         if let Some(last) = committed.last() {
@@ -491,7 +491,7 @@ fn kill_writers_at_random(lives: u64) {
         assert!(seen >= sum, "life {life}: a reader read {seen} of {sum}");
         readers.push((reader, seen));
         if readers.len() > 2 {
-            let victim = (next(&mut seed) % readers.len() as u64) as usize;
+            let victim = rng.below(readers.len() as u64) as usize;
             readers.swap_remove(victim).0.kill();
         }
     }

@@ -332,12 +332,12 @@ fn kill_while_opening(path: &Path, delay: Duration) {
 fn read_only_processes_killed_at_any_point_leave_the_session_to_the_rest_and_then_to_a_writer() {
     let (directory, path) = graph_file();
     let before = files(directory.path());
-    let mut seed = seed();
+    let mut rng = Rng::new(seed());
     let mut holders: Vec<Holder> = (0..3).map(|_| Holder::spawn(&path, "read")).collect();
     for round in 0..8 {
-        let victim = (next(&mut seed) % holders.len() as u64) as usize;
+        let victim = rng.below(holders.len() as u64) as usize;
         holders.swap_remove(victim).kill();
-        kill_while_opening(&path, Duration::from_millis(next(&mut seed) % 40));
+        kill_while_opening(&path, Duration::from_millis(rng.below(40)));
         holders.push(Holder::spawn(&path, "read"));
         assert_eq!(
             count(&read_only().open(&path).unwrap()),
@@ -354,7 +354,7 @@ fn read_only_processes_killed_at_any_point_leave_the_session_to_the_rest_and_the
     for holder in holders {
         holder.kill();
     }
-    kill_while_opening(&path, Duration::from_millis(next(&mut seed) % 40));
+    kill_while_opening(&path, Duration::from_millis(rng.below(40)));
     assert_eq!(files(directory.path()), before);
     assert_eq!(count(&Database::open(&path).unwrap()), 100);
 }
