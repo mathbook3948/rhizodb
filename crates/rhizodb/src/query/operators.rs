@@ -293,20 +293,80 @@ pub(crate) fn number_text(value: &Datum) -> String {
 }
 
 pub(crate) fn float_text(value: f64) -> String {
-    java_text(value, format!("{value}"), format!("{value:e}"), || {
-        format!("{value:.1e}")
-    })
+    let (plain, scientific) =
+        tie_to_even(value, format!("{value}"), format!("{value:e}"), |text| {
+            text.parse() == Ok(value)
+        });
+    java_text(value, plain, scientific, || format!("{value:.1e}"))
 }
 
 /// Formats a single-precision number the way Java's `Float.toString` does, with the shortest
 /// digits that read back as the same single-precision number.
 pub(crate) fn float32_text(value: f32) -> String {
-    java_text(
+    let (plain, scientific) = tie_to_even(
         f64::from(value),
         format!("{value}"),
         format!("{value:e}"),
-        || format!("{value:.1e}"),
-    )
+        |text| text.parse() == Ok(value),
+    );
+    java_text(f64::from(value), plain, scientific, || {
+        format!("{value:.1e}")
+    })
+}
+
+// ast-grep-ignore
+// The shortest digits of a number are those of the decimal nearest to it, and where the number lies exactly halfway between two decimals of that length Java takes the one whose last digit is even, while the standard library takes the upper one. Only an odd last digit can be the wrong one. With `places` digits after the point, the number is such a midpoint exactly when it is an odd integer over two to the power `places + 1` and twice the number times ten to the power `places`, an integer, lies one from twice the digits. The other decimal is taken only when it reads back as the number, which the lower one beside a power of two may not.
+fn tie_to_even(
+    value: f64,
+    plain: String,
+    scientific: String,
+    reads_back: impl Fn(&str) -> bool,
+) -> (String, String) {
+    let even = (|| {
+        let (mantissa, exponent) = scientific.split_once('e')?;
+        let last = mantissa.bytes().last()?.checked_sub(b'0')?;
+        if last % 2 == 0 {
+            return None;
+        }
+        let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+        let places = (digits.len() as i32 - 1).checked_sub(exponent.parse().ok()?)?;
+        let bits = value.abs().to_bits();
+        let (fraction, biased) = (bits & ((1 << 52) - 1), (bits >> 52) as i32);
+        let (whole, power) = if biased == 0 {
+            (fraction, -1074)
+        } else {
+            (fraction | (1 << 52), biased - 1075)
+        };
+        let power = power + whole.trailing_zeros() as i32;
+        if !(1..=24).contains(&places) || power != -places - 1 {
+            return None;
+        }
+        let twice = u128::from(whole >> whole.trailing_zeros()) * 5_u128.pow(places as u32);
+        let twice_digits = 2 * digits.parse::<u128>().ok()?;
+        let even = if twice == twice_digits - 1 {
+            last - 1
+        } else if twice == twice_digits + 1 && last < 9 {
+            last + 1
+        } else {
+            return None;
+        };
+        let with_even = |text: &str, end: usize| {
+            let odd = char::from(b'0' + last);
+            text[..end].strip_suffix(odd).map(|kept| {
+                let kept = kept.len();
+                format!(
+                    "{}{}{}",
+                    &text[..kept],
+                    char::from(b'0' + even),
+                    &text[end..]
+                )
+            })
+        };
+        let scientific = with_even(&scientific, mantissa.len())?;
+        let plain = with_even(&plain, plain.len()).unwrap_or_else(|| plain.clone());
+        reads_back(&scientific).then_some((plain, scientific))
+    })();
+    even.unwrap_or((plain, scientific))
 }
 
 fn java_text(
