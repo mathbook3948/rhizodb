@@ -36,10 +36,43 @@ pub fn main(engine: Arc<dyn Engine>, suite: &Path, ratchet_path: &Path) -> ExitC
             return ExitCode::FAILURE;
         }
     };
+    let trials = cases
+        .into_iter()
+        .map(|case| {
+            let engine = Arc::clone(&engine);
+            let vendor = vendor.clone();
+            Ratcheted {
+                name: case.name.clone(),
+                ignored: case.tags.contains("ignore"),
+                verdict: Box::new(move || evaluate(engine.as_ref(), &case, &vendor)),
+            }
+        })
+        .collect();
+    ratcheted("tck", "scenario", &args, bless, ratchet_path, trials)
+}
+
+/// One case of a suite that a ratchet judges.
+pub(crate) struct Ratcheted {
+    pub(crate) name: String,
+    pub(crate) ignored: bool,
+    pub(crate) verdict: Box<dyn FnOnce() -> Verdict + Send>,
+}
+
+/// Runs `cases` as libtest trials judged by the ratchet at `ratchet_path`, or with `bless`
+/// rewrites that ratchet with the cases that pass. `tag` starts every line this prints and
+/// `noun` names one case in them.
+pub(crate) fn ratcheted(
+    tag: &str,
+    noun: &str,
+    args: &Arguments,
+    bless: bool,
+    ratchet_path: &Path,
+    cases: Vec<Ratcheted>,
+) -> ExitCode {
     let ratchet = match fs::read_to_string(ratchet_path) {
         Ok(text) => Ratchet::parse(&text),
         Err(error) => {
-            eprintln!("tck: cannot read {}: {error}", ratchet_path.display());
+            eprintln!("{tag}: cannot read {}: {error}", ratchet_path.display());
             return ExitCode::FAILURE;
         }
     };
@@ -47,7 +80,7 @@ pub fn main(engine: Arc<dyn Engine>, suite: &Path, ratchet_path: &Path) -> ExitC
     let stale = ratchet.stale(&existing);
     if !bless && !stale.is_empty() {
         for name in stale {
-            eprintln!("tck: passing.txt lists a scenario that does not exist: {name}");
+            eprintln!("{tag}: passing.txt lists a {noun} that does not exist: {name}");
         }
         return ExitCode::FAILURE;
     }
@@ -58,14 +91,10 @@ pub fn main(engine: Arc<dyn Engine>, suite: &Path, ratchet_path: &Path) -> ExitC
     let trials: Vec<Trial> = cases
         .into_iter()
         .map(|case| {
-            let ignored = case.tags.contains("ignore");
-            let name = case.name.clone();
-            let engine = Arc::clone(&engine);
             let ratchet = Arc::clone(&ratchet);
             let passing = Arc::clone(&passing);
-            let vendor = vendor.clone();
-            Trial::test(name, move || {
-                let verdict = evaluate(engine.as_ref(), &case, &vendor);
+            Trial::test(case.name.clone(), move || {
+                let verdict = (case.verdict)();
                 if verdict == Verdict::Passed {
                     passing
                         .lock()
@@ -80,27 +109,27 @@ pub fn main(engine: Arc<dyn Engine>, suite: &Path, ratchet_path: &Path) -> ExitC
                 }
                 ratchet.judge(&case.name, &verdict).map_err(Failed::from)
             })
-            .with_ignored_flag(ignored)
+            .with_ignored_flag(case.ignored)
         })
         .collect();
 
-    let conclusion = libtest_mimic::run(&args, trials);
+    let conclusion = libtest_mimic::run(args, trials);
     let passing = passing
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    println!("tck: {}/{total} scenarios passing", passing.len());
+    println!("{tag}: {}/{total} {noun}s passing", passing.len());
     if !bless {
         return conclusion.exit_code();
     }
     if conclusion.has_failed() {
-        eprintln!("tck: not writing passing.txt because of harness errors");
+        eprintln!("{tag}: not writing passing.txt because of harness errors");
         return ExitCode::FAILURE;
     }
     match fs::write(ratchet_path, Ratchet::from_passing(passing).render()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("tck: cannot write {}: {error}", ratchet_path.display());
+            eprintln!("{tag}: cannot write {}: {error}", ratchet_path.display());
             ExitCode::FAILURE
         }
     }

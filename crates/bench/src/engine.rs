@@ -292,12 +292,26 @@ pub trait Session {
     /// Parses and plans `text` ahead of time where the engine can, so a later run skips that.
     fn prepare(&mut self, text: &str) -> Result<(), EngineError>;
 
+    /// Runs one query, walks every row it returns, and fingerprints them. With `ids`, also
+    /// pushes the integer in the first column of every row.
+    fn walk(
+        &mut self,
+        query: &Query<'_>,
+        ids: Option<&mut Vec<i64>>,
+    ) -> Result<Fingerprint, EngineError>;
+
     /// Runs one query, walks every row it returns, and fingerprints them.
-    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError>;
+    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError> {
+        self.walk(query, None)
+    }
 
     /// Runs one query and returns the integer in the first column of every row, in the order
     /// the rows came back.
-    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError>;
+    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError> {
+        let mut ids = Vec::new();
+        self.walk(query, Some(&mut ids))?;
+        Ok(ids)
+    }
 
     /// Starts a write transaction that every later query joins until [`Session::commit`].
     fn begin(&mut self) -> Result<(), EngineError>;

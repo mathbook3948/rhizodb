@@ -256,30 +256,6 @@ impl Session for CozoSession<'_> {
         Ok(())
     }
 
-    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError> {
-        self.walk(query, None)
-    }
-
-    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError> {
-        let mut ids = Vec::new();
-        self.walk(query, Some(&mut ids))?;
-        Ok(ids)
-    }
-
-    fn begin(&mut self) -> Result<(), EngineError> {
-        self.transaction = Some(self.db.multi_transaction(true));
-        Ok(())
-    }
-
-    fn commit(&mut self) -> Result<(), EngineError> {
-        match self.transaction.take() {
-            Some(transaction) => transaction.commit().map_err(failed),
-            None => Ok(()),
-        }
-    }
-}
-
-impl CozoSession<'_> {
     fn walk(
         &mut self,
         query: &Query<'_>,
@@ -317,6 +293,18 @@ impl CozoSession<'_> {
             fingerprint.absorb(hasher);
         }
         Ok(fingerprint)
+    }
+
+    fn begin(&mut self) -> Result<(), EngineError> {
+        self.transaction = Some(self.db.multi_transaction(true));
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), EngineError> {
+        match self.transaction.take() {
+            Some(transaction) => transaction.commit().map_err(failed),
+            None => Ok(()),
+        }
     }
 }
 

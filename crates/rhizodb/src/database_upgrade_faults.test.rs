@@ -171,15 +171,9 @@ fn points(operations: u64, seed: u64) -> Vec<u64> {
     if wanted >= operations || wanted >= 600 {
         return (0..operations).collect();
     }
-    let mut state = seed;
+    let mut rng = test_scale::Rng(seed);
     let mut points: Vec<u64> = (0..wanted.saturating_sub(2))
-        .map(|_| {
-            state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-            let mut mixed = state;
-            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-            (mixed ^ (mixed >> 31)) % operations
-        })
+        .map(|_| rng.next() % operations)
         .chain([0, operations - 1])
         .collect();
     points.sort_unstable();
