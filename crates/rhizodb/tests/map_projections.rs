@@ -4,6 +4,7 @@ mod support;
 
 use rhizodb::ErrorKind;
 use rhizodb::Value;
+use support::boolean;
 use support::db;
 use support::error_kind;
 use support::int;
@@ -132,5 +133,56 @@ fn projections_nest_and_read_like_any_map() {
             "MATCH (a:P) WHERE a {.n}.n > 1 RETURN a.n ORDER BY a.n"
         ),
         [[int(2)], [int(3)]]
+    );
+}
+
+#[test]
+fn a_variable_named_like_a_subquery_keyword_takes_a_projection() {
+    let db = db();
+    for name in ["value", "count", "collect", "exists", "VALUE", "Count"] {
+        assert_eq!(
+            run(
+                &db,
+                &format!(
+                    "WITH {{id: 1, name: 'x'}} AS {name}, 2 AS other \
+                     RETURN {name} {{.id, .name}}, {name} {{.*}}, {name} {{}}, {name} {{other}}, \
+                     {name} {{other, .id}}, {name} {{match: other}}, {name} {{return: 1, .id}}"
+                )
+            ),
+            [[
+                map(&[("id", int(1)), ("name", string("x"))]),
+                map(&[("id", int(1)), ("name", string("x"))]),
+                map(&[]),
+                map(&[("other", int(2))]),
+                map(&[("other", int(2)), ("id", int(1))]),
+                map(&[("match", int(2))]),
+                map(&[("return", int(1)), ("id", int(1))]),
+            ]],
+            "{name}"
+        );
+    }
+    run(&db, "INSERT (:P {n: 1})-[:K]->(:P {n: 2})");
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (count:P {n: 1}) \
+             RETURN count {.n}, COUNT { (count)-->() }, COUNT { MATCH (count)-->(x) RETURN x }, \
+             EXISTS { (count)-->() }, EXISTS { MATCH (count) }, COLLECT { RETURN 1 }, \
+             VALUE { RETURN 2 }, COUNT { p = (count)-->() }"
+        ),
+        [[
+            map(&[("n", int(1))]),
+            int(1),
+            int(1),
+            boolean(true),
+            boolean(true),
+            list([int(1)]),
+            int(2),
+            int(1),
+        ]]
+    );
+    assert_eq!(
+        error_kind(&db, "RETURN EXISTS { FINISH }"),
+        ErrorKind::InvalidClauseComposition
     );
 }

@@ -46,9 +46,13 @@ const FOREACH_CLAUSE_KEYWORDS: [&str; 8] = [
 
 impl Parser {
     pub(super) fn at_clause_start(&self) -> bool {
+        self.clause_starts_at(0)
+    }
+
+    pub(super) fn clause_starts_at(&self, ahead: usize) -> bool {
         CLAUSE_KEYWORDS
             .iter()
-            .any(|keyword| self.at_keyword(keyword))
+            .any(|keyword| self.keyword_at(ahead, keyword))
     }
 
     pub(super) fn clause(&mut self) -> ParseResult<Clause> {

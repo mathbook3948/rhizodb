@@ -650,6 +650,7 @@ impl Parser {
                 && ["EXISTS", "COUNT", "COLLECT", "VALUE"]
                     .iter()
                     .any(|keyword| is(keyword))
+                && !self.brace_starts_projection()
             {
                 return self.braced(text);
             }
@@ -670,6 +671,18 @@ impl Parser {
             return self.map_projection(variable);
         }
         Ok(variable)
+    }
+
+    fn brace_starts_projection(&self) -> bool {
+        match self.kind_at(2) {
+            Some(TokenKind::Punct(Punct::Dot | Punct::RBrace)) => true,
+            Some(TokenKind::Word { .. }) => {
+                self.punct_at(3, Punct::Colon)
+                    || self.punct_at(3, Punct::Comma)
+                    || self.punct_at(3, Punct::RBrace) && !self.clause_starts_at(2)
+            }
+            _ => false,
+        }
     }
 
     fn map_projection(&mut self, base: Expr) -> ParseResult<Expr> {
