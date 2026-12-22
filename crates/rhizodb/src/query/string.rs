@@ -241,7 +241,8 @@ pub(crate) struct Counter {
 }
 
 impl Counter {
-    fn new(bytes: usize) -> Self {
+    /// A counter of `bytes` that no ledger counts yet.
+    pub(crate) fn new(bytes: usize) -> Self {
         Self {
             ledger: OnceLock::new(),
             bytes,

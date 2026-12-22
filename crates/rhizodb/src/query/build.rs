@@ -10,6 +10,8 @@ use super::datum::Datum;
 use super::datum::Measure;
 use super::datum::Measured;
 use super::eval::Env;
+use super::members::SOUGHT_ITEMS;
+use super::members::Table;
 use super::operators::binary;
 use super::operators::number_text;
 use super::operators::slice_range;
@@ -33,7 +35,7 @@ pub(crate) fn built_in_steps(op: BinaryOp, lhs: &Datum, rhs: &Datum) -> bool {
         return false;
     }
     match (op, lhs, rhs) {
-        (BinaryOp::In, _, Datum::List(items)) => items.len() >= STEPPED_ITEMS,
+        (BinaryOp::In, _, Datum::List(items)) => items.len() >= SOUGHT_ITEMS,
         (BinaryOp::Add | BinaryOp::Concat, Datum::List(a), Datum::List(b)) => {
             a.len().saturating_add(b.len()) >= STEPPED_ITEMS
         }
@@ -396,25 +398,66 @@ impl<T: ReadTransaction> Env<'_, T> {
         Ok(out)
     }
 
-    fn membership(&self, needle: &Datum, items: &[Datum]) -> Result<Datum, Error> {
+    fn membership(&self, needle: &Datum, items: &Measured<Vec<Datum>>) -> Result<Datum, Error> {
+        let keyed = !matches!(needle, Datum::Null | Datum::List(_) | Datum::Map(_));
+        if keyed && let Some(table) = self.sought(items)? {
+            return Ok(table.holds(needle, items));
+        }
         let mut unknown = false;
+        let mut tried = 0;
         for chunk in items.chunks(STEPPED_ITEMS) {
-            for item in chunk {
-                match equals(needle, item) {
-                    Some(true) => return Ok(Datum::Boolean(true)),
-                    None => unknown = true,
-                    Some(false) => {}
+            tried += chunk.len();
+            if chunk.iter().any(|item| match equals(needle, item) {
+                Some(true) => true,
+                None => {
+                    unknown = true;
+                    false
                 }
+                Some(false) => false,
+            }) {
+                if keyed {
+                    items.sought().tried(tried);
+                }
+                return Ok(Datum::Boolean(true));
             }
-            if self.stops(STEP) {
+            if self.stops(chunk.len() as u32) {
                 return self.stopped();
             }
+        }
+        if keyed {
+            items.sought().tried(tried);
         }
         Ok(if unknown {
             Datum::Null
         } else {
             Datum::Boolean(false)
         })
+    }
+
+    fn sought<'l>(&self, items: &'l Measured<Vec<Datum>>) -> Result<Option<&'l Table>, Error> {
+        let sought = items.sought();
+        if let Some(table) = sought.table() {
+            return Ok(Some(table));
+        }
+        if !sought.due(items.len()) {
+            return Ok(None);
+        }
+        let Some(bytes) = Table::bytes(items.len()) else {
+            return Ok(None);
+        };
+        if self.fits(bytes).is_err() {
+            return Ok(None);
+        }
+        let mut table = Table::new(bytes);
+        for start in (0..items.len()).step_by(STEPPED_ITEMS) {
+            let end = items.len().min(start + STEPPED_ITEMS);
+            table.add(items, start..end);
+            if self.stops((end - start) as u32) {
+                return self.stopped();
+            }
+        }
+        table.count();
+        Ok(Some(sought.keep(table)))
     }
 
     fn measured(&self, list: &Measured<Vec<Datum>>) -> Result<(), Error> {

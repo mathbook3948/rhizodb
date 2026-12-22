@@ -19,6 +19,7 @@ use crate::value::MAX_DEPTH;
 use crate::value::PropertyValue;
 use crate::vector::Vector;
 
+use super::members::Sought;
 use super::shape::Shape;
 use super::string::Counted;
 use super::string::Shared;
@@ -63,6 +64,7 @@ pub(crate) struct PathIds {
 pub(crate) struct Measured<T> {
     value: T,
     measure: OnceLock<Measure>,
+    sought: Sought,
 }
 
 impl<T> Measured<T> {
@@ -70,7 +72,13 @@ impl<T> Measured<T> {
         Self {
             value,
             measure: OnceLock::new(),
+            sought: Sought::default(),
         }
+    }
+
+    /// What `IN` keeps with this value.
+    pub(crate) fn sought(&self) -> &Sought {
+        &self.sought
     }
 
     pub(crate) fn into_inner(self) -> T {
@@ -114,6 +122,7 @@ impl<T> Deref for Measured<T> {
 impl<T> DerefMut for Measured<T> {
     fn deref_mut(&mut self) -> &mut T {
         self.measure.take();
+        self.sought.forget();
         &mut self.value
     }
 }

@@ -21,6 +21,7 @@ mod join;
 mod keys;
 mod lookup;
 mod matcher;
+mod members;
 mod operators;
 mod orient;
 mod packed;
