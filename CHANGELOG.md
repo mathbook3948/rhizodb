@@ -4,6 +4,10 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ## Unreleased
 
+### Changed
+
+- A variable-length relationship with no upper bound, such as `MATCH (a:Person {id: $id})-[:KNOWS*]->(b) RETURN DISTINCT b` or `WHERE EXISTS { (a)-[:PART_OF*]->(b) }`, reads each relationship once when the query only asks which nodes the walks end at. It used to walk every trail, whose number grows exponentially with the relationships in a graph with cycles, so a query over 20,000 people who each know 10 others did not finish in 20 seconds and now takes about 90 ms. This applies when the `MATCH` holds no other relationship, names neither the relationships nor a path, and its rows go to `DISTINCT`, to aggregates that are each `DISTINCT`, `min`, or `max`, or to `EXISTS`. The rows and their order stay the same.
+
 ## 0.6.1
 
 Released on 2026-12-22.

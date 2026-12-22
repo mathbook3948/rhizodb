@@ -408,6 +408,9 @@ pub(crate) struct RelationshipPattern {
     pub(crate) labels: Option<Labels>,
     pub(crate) direction: Direction,
     pub(crate) length: Option<Hops>,
+    /// Set on a variable-length relationship when each node its walks end at is given once,
+    /// since nothing tells two walks to the same node apart.
+    pub(crate) distinct_ends: bool,
     pub(crate) properties: Option<Expr>,
     /// The nodes around each relationship of a quantified path pattern.
     pub(crate) group: Option<Box<Group>>,

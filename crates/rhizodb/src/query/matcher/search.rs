@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use crate::error::Error;
+use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::Selector;
 use crate::graph::Adjacent;
@@ -20,6 +21,8 @@ use crate::query::plan::Hops;
 use crate::query::plan::PatternPart;
 use crate::query::plan::RelationshipPattern;
 use crate::query::plan::Step;
+use crate::query::reach::Arrival;
+use crate::query::reach::Reach;
 use crate::query::shortest::Shortest;
 use crate::query::stream::Sure;
 use crate::storage::ReadTransaction;
@@ -48,6 +51,15 @@ struct Search<'s> {
     live: u16,
     began: u16,
     eager: u16,
+}
+
+#[inline(always)]
+fn ends_once(relationship: &RelationshipPattern) -> bool {
+    #[cfg(test)]
+    if crate::query::reach::tests::every_trail() {
+        return false;
+    }
+    relationship.distinct_ends
 }
 
 #[inline(always)]
@@ -95,6 +107,7 @@ struct Trail<'s> {
     relationships: Vec<RelationshipId>,
     split: usize,
     settling: Option<Settling<'s>>,
+    reach: Option<Box<Reach>>,
 }
 
 #[derive(Debug)]
@@ -164,6 +177,16 @@ enum Frame {
         node: NodeId,
         state: WalkState,
     },
+    /// One node that the walks of a variable-length relationship end at, of a step that gives
+    /// each end once. `give` is set while the node is yet to be given as an end, and `adjacents`
+    /// are its relationships not tried yet, until a frame above takes them to go on from there.
+    Reach {
+        index: usize,
+        step_index: usize,
+        node: NodeId,
+        give: bool,
+        adjacents: Option<Hop>,
+    },
     /// The shortest walks of a variable-length relationship from a node, which began where the
     /// trail had `base` relationships, and the trail now ends with the `walked` of the walk given
     /// last.
@@ -202,6 +225,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                         relationships: Vec::new(),
                         split: 0,
                         settling: None,
+                        reach: None,
                     })
                     .collect(),
                 fixed: Fixed::default(),
@@ -436,6 +460,39 @@ impl Matches<'_> {
                             }
                             false
                         }
+                    }
+                }
+                Frame::Reach {
+                    index,
+                    step_index,
+                    node,
+                    give,
+                    adjacents,
+                } => {
+                    let (index, step_index, node) = (*index, *step_index, *node);
+                    if std::mem::take(give) {
+                        search.reach_end(env, index, step_index, node, row, frames)?
+                    } else {
+                        let next = match adjacents {
+                            Some(adjacents) => {
+                                search.next_reach(env, index, step_index, adjacents, row)?
+                            }
+                            None => None,
+                        };
+                        match next {
+                            Some(adjacent) => {
+                                search.reach(env, index, step_index, adjacent, row, frames)?
+                            }
+                            None => {
+                                if adjacents.is_some()
+                                    && let Some(reach) = &mut search.trails[index].reach
+                                {
+                                    reach.close(node);
+                                }
+                                search.recycle(frames.pop());
+                            }
+                        }
+                        false
                     }
                 }
                 Frame::Shortest {
@@ -734,6 +791,17 @@ impl<'s> Search<'s> {
                 adjacents: self.expand(env, current, &step.relationship, self.whole, row)?,
                 extended: false,
             },
+            Some(hops) if ends_once(&step.relationship) => {
+                let reach = self.trails[index].reach.get_or_insert_default();
+                reach.begin(current, frames.len(), hops.min == 0);
+                Frame::Reach {
+                    index,
+                    step_index,
+                    node: current,
+                    give: hops.min == 0,
+                    adjacents: Some(self.expand(env, current, &step.relationship, false, row)?),
+                }
+            }
             Some(_) if let Some(selector) = part.selector => {
                 let mut shortest = self.spare_shortest.take().unwrap_or_default();
                 shortest.begin(selector, current);
@@ -943,6 +1011,101 @@ impl<'s> Search<'s> {
         )
     }
 
+    fn next_reach<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        adjacents: &mut Hop,
+        row: &Row,
+    ) -> Result<Option<Adjacent>, Error> {
+        let part = self.trails[index].part;
+        let relationship = &part.steps[step_index].relationship;
+        let one_way = matches!(
+            relationship.direction,
+            Direction::Outgoing | Direction::Incoming
+        );
+        let Some(reach) = &mut self.trails[index].reach else {
+            return Ok(None);
+        };
+        if reach.done {
+            return Ok(None);
+        }
+        while let Some(adjacent) = adjacents.next()? {
+            if (one_way || reach.take(adjacent.relationship))
+                && env.relationship_matches(
+                    adjacent.relationship,
+                    relationship,
+                    row,
+                    &self.fixed,
+                )?
+            {
+                return Ok(Some(adjacent));
+            }
+        }
+        Ok(None)
+    }
+
+    fn reach<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        adjacent: Adjacent,
+        row: &Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<(), Error> {
+        let part = self.trails[index].part;
+        let node = adjacent.other;
+        let Some(reach) = &mut self.trails[index].reach else {
+            return Ok(());
+        };
+        let (give, adjacents) = match reach.arrive(node, frames.len()) {
+            Arrival::Closed => return Ok(()),
+            Arrival::New => {
+                env.fits(reach.bytes())?;
+                let relationship = &part.steps[step_index].relationship;
+                (
+                    true,
+                    Some(self.expand(env, node, relationship, false, row)?),
+                )
+            }
+            Arrival::Open { frame, give } => match frames.get_mut(frame) {
+                Some(Frame::Reach { adjacents, .. }) => (give, adjacents.take()),
+                _ => (give, None),
+            },
+        };
+        frames.push(Frame::Reach {
+            index,
+            step_index,
+            node,
+            give,
+            adjacents,
+        });
+        Ok(())
+    }
+
+    fn reach_end<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        index: usize,
+        step_index: usize,
+        node: NodeId,
+        row: &mut Row,
+        frames: &mut Vec<Frame>,
+    ) -> Result<bool, Error> {
+        let pattern = &self.trails[index].part.steps[step_index].node;
+        if pattern.bound {
+            if row.get(pattern.slot) != Some(&Datum::Node(node)) {
+                return Ok(false);
+            }
+            if let Some(reach) = &mut self.trails[index].reach {
+                reach.done = true;
+            }
+        }
+        self.arrive(env, index, step_index, node, row, frames)
+    }
+
     fn walk_origin(&self, index: usize, step_index: usize, base: usize) -> NodeId {
         let trail = &self.trails[index];
         if step_index == trail.part.left && step_index > 0 {
@@ -976,6 +1139,10 @@ impl<'s> Search<'s> {
             Some(
                 Frame::Hop { adjacents, .. }
                 | Frame::Last { adjacents, .. }
+                | Frame::Reach {
+                    adjacents: Some(adjacents),
+                    ..
+                }
                 | Frame::Walk {
                     state: WalkState::Expanding { adjacents, .. },
                     ..

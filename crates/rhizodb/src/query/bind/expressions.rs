@@ -19,6 +19,7 @@ use crate::query::plan::ReadClause;
 use crate::query::plan::Reduce;
 use crate::query::plan::Slot;
 use crate::query::plan::SubqueryKind;
+use crate::query::reach;
 use crate::query::shape::Shape;
 use crate::query::shape::binary_error;
 use crate::query::shape::index_error;
@@ -1176,7 +1177,7 @@ impl Binder<'_> {
             selector: None,
             element: element.clone(),
         };
-        Ok(Expr::Exists(Box::new(self.pattern_query(
+        Ok(Expr::Exists(Box::new(self.existence(
             std::slice::from_ref(&part),
             None,
             scope,
@@ -1197,11 +1198,20 @@ impl Binder<'_> {
                     .iter()
                     .flat_map(|part| pattern_variables(&part.element));
                 let scope = &self.pattern_scope(scope, names_of(names), mode)?;
-                let query = Box::new(self.pattern_query(patterns, filter.as_ref(), scope, mode)?);
                 Ok(if count {
-                    Expr::CountMatches(query)
+                    Expr::CountMatches(Box::new(self.pattern_query(
+                        patterns,
+                        filter.as_ref(),
+                        scope,
+                        mode,
+                    )?))
                 } else {
-                    Expr::Exists(query)
+                    Expr::Exists(Box::new(self.existence(
+                        patterns,
+                        filter.as_ref(),
+                        scope,
+                        mode,
+                    )?))
                 })
             }
             ast::Subquery::Query(query) => {
@@ -1442,6 +1452,18 @@ impl Binder<'_> {
             }
         }
         Ok(visible)
+    }
+
+    fn existence(
+        &mut self,
+        patterns: &[ast::PatternPart],
+        filter: Option<&ast::Expr>,
+        scope: &Scope,
+        mode: &mut Mode<'_>,
+    ) -> Result<PatternQuery, Error> {
+        let mut query = self.pattern_query(patterns, filter, scope, mode)?;
+        reach::exists(&mut query.patterns, query.filter.as_ref());
+        Ok(query)
     }
 
     fn pattern_query(

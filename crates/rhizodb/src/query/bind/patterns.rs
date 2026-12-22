@@ -542,6 +542,7 @@ impl Binder<'_> {
             labels,
             direction: relationship.direction,
             length,
+            distinct_ends: false,
             properties,
             group: None,
         })
