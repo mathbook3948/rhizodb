@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::collections::hash_map::Entry;
 use std::hash::BuildHasherDefault;
 use std::mem::size_of;
@@ -46,7 +47,16 @@ pub(crate) struct Shortest {
     pub(crate) end: Option<NodeId>,
     /// Set once no layer after this one can hold an end.
     pub(crate) last_layer: bool,
+    /// How many relationships the search read at the nodes it expanded.
+    pub(crate) scanned: usize,
+    /// The only node that can be an end, once a lookup found that there is at most one.
+    pub(crate) goal: Option<NodeId>,
+    kept: Option<Nodes>,
+    kept_bytes: usize,
 }
+
+/// A set of nodes.
+pub(crate) type Nodes = HashSet<NodeId, BuildHasherDefault<KeyHasher>>;
 
 impl Default for Shortest {
     fn default() -> Self {
@@ -62,6 +72,10 @@ impl Default for Shortest {
             chosen: Vec::new(),
             end: None,
             last_layer: false,
+            scanned: 0,
+            goal: None,
+            kept: None,
+            kept_bytes: 0,
         }
     }
 }
@@ -88,6 +102,54 @@ impl Shortest {
         self.chosen.clear();
         self.end = None;
         self.last_layer = false;
+        self.scanned = 0;
+        self.goal = None;
+        self.kept = None;
+        self.kept_bytes = 0;
+    }
+
+    /// Begins the search again from its start, to reach only the nodes of `kept` from then on.
+    /// The caller leaves out the relationships to nodes that [`Shortest::keeps`] refuses. When `kept` holds every node on a shortest walk from the start to the one end the search
+    /// is for, the search finds the same walks to that end, in the same order, as it does
+    /// unconfined: each node of `kept` is reached from the layer before only by nodes of
+    /// `kept`, so leaving the other nodes out changes neither the order of a layer's kept
+    /// nodes nor their links.
+    pub(crate) fn confine(&mut self, kept: Nodes) {
+        let goal = self.goal;
+        self.begin(self.selector, self.start);
+        self.goal = goal;
+        self.kept_bytes = kept.capacity().saturating_mul(size_of::<NodeId>() + 1);
+        self.kept = Some(kept);
+    }
+
+    /// Whether the search was [confined](Shortest::confine).
+    pub(crate) fn confined(&self) -> bool {
+        self.kept.is_some()
+    }
+
+    /// Whether a confined search may reach `node`.
+    pub(crate) fn keeps(&self, node: NodeId) -> bool {
+        self.kept.as_ref().is_none_or(|kept| kept.contains(&node))
+    }
+
+    /// The nodes of the current layer.
+    pub(crate) fn layer(&self) -> &[NodeId] {
+        &self.layer
+    }
+
+    /// How many relationships the shortest walks to `node` take, if the search reached it.
+    pub(crate) fn depth_of(&self, node: NodeId) -> Option<u64> {
+        self.reached.get(&node).map(|reach| reach.depth)
+    }
+
+    /// The nodes of the layer before that the kept links to `node` come from.
+    pub(crate) fn froms(&self, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        let mut link = self.reached.get(&node).map_or(NONE, |reach| reach.head);
+        std::iter::from_fn(move || {
+            let held = self.links.get(link as usize)?;
+            link = held.next;
+            Some(held.from)
+        })
     }
 
     /// The node the search began at.
@@ -159,6 +221,7 @@ impl Shortest {
             .capacity()
             .saturating_mul(size_of::<(NodeId, Reach)>() + 1)
             .saturating_add(self.links.capacity().saturating_mul(size_of::<Link>()))
+            .saturating_add(self.kept_bytes)
             .saturating_add(
                 (self.layer.capacity() + self.following.capacity() + self.chosen.capacity())
                     .saturating_mul(size_of::<NodeId>()),

@@ -154,6 +154,22 @@ pub(crate) enum HopRead {
     Nothing,
 }
 
+impl HopRead {
+    /// The read of the same relationships from their other ends.
+    pub(crate) fn reversed(self) -> Self {
+        let turned = |direction| match direction {
+            graph::Direction::Outgoing => graph::Direction::Incoming,
+            graph::Direction::Incoming => graph::Direction::Outgoing,
+            graph::Direction::Both => graph::Direction::Both,
+        };
+        match self {
+            Self::Stored(direction, rel_type) => Self::Stored(turned(direction), rel_type),
+            Self::Tested(direction) => Self::Tested(turned(direction)),
+            Self::Nothing => Self::Nothing,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Known {
     labels: bool,
@@ -575,6 +591,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     /// Appends the relationships at `node` that match `pattern`, read as `read` says, to `found`.
     /// A dynamic type of the pattern reads `row`.
+    #[inline]
     pub(crate) fn hop_into(
         &self,
         node: NodeId,

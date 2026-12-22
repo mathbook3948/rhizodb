@@ -30,6 +30,8 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A match that a condition drops early is never completed, so a value error in another condition or in a later part is raised only for the matches that reach it.
 - A variable-length relationship with no upper bound tries each relationship once and gives each end node once where the query cannot tell two walks to the same node apart: its `MATCH` holds no other relationship, names neither the walk nor a path, and feeds `DISTINCT`, aggregates that each ignore repeats, or a test that a match exists.
 - Those end nodes come in the order that walking every trail first reaches them, so the rows and their order are those of walking every trail.
+- A search for the shortest walks to one end node, which is bound already or is the only node a lookup of the end's pattern finds, also searches from that end once it has read more than a short search reads, and then begins again among the nodes on the shortest walks between the two, which gives the walks of the search from the start alone in the same order.
+- The search from both ends reads no more than the search from the start has read so far, and the two take turns, since the end may have far more relationships than the start and nothing says so before they are read.
 
 ## Open
 

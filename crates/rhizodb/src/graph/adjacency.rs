@@ -1310,6 +1310,16 @@ impl Reading {
 }
 
 impl Adjacents {
+    /// About how much there is to read: the relationships decoded already, and the bytes of
+    /// those still encoded, each of which takes at least one.
+    pub(crate) fn weight(&self) -> usize {
+        self.ready.len()
+            + self
+                .stored
+                .as_deref()
+                .map_or(0, |stored| stored.encoded.len())
+    }
+
     /// The next relationship, or `None` once every relationship was taken.
     pub(crate) fn next(&mut self) -> Result<Option<Adjacent>, GraphError> {
         let Some(stored) = self
