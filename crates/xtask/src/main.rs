@@ -5,6 +5,7 @@ mod forbidden_chars;
 mod hooks;
 mod readme;
 mod scaled;
+mod systems;
 mod tasks;
 mod tracker;
 
@@ -33,11 +34,12 @@ fn main() -> ExitCode {
                 .collect::<Vec<_>>(),
         ),
         "readme" => readme::check(&workspace_root),
+        "systems" => systems::run(&workspace_root),
         "scaled" => scaled::check(&workspace_root),
         "tasks" => tasks::check(&workspace_root),
         _ => {
             eprintln!(
-                "usage: xtask <commit-msg|commits|forbidden-chars|docs|docs-write|hooks|failures|readme|scaled|tasks>"
+                "usage: xtask <commit-msg|commits|forbidden-chars|docs|docs-write|hooks|failures|readme|systems|scaled|tasks>"
             );
             return ExitCode::from(2);
         }
