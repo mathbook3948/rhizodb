@@ -38,6 +38,8 @@ The graph layer needs ordered key-value tables that survive a crash. An off-the-
 - `Database::backup_to` copies one read snapshot into a new database file, so restoring a backup is opening it, and it takes no write lock and holds bounded memory.
 - A backup never replaces an existing file, and lands with a rename that fails when the target exists, so the target holds nothing or the whole copy.
 - A backup refuses a target that its source would take for one of the files it keeps beside its own, or that would take the source's file for one of its own, since an open removes such a file whatever it holds.
+- An open refuses a path that a database beside it takes for one of the files it keeps, and a path whose own side file or log segment name holds a database, telling a database by what the file holds, so a file that merely has such a name refuses nothing.
+- A file at the name a creation is staged under never refuses the database it was staged for, since an interrupted creation leaves a whole database file there, and no database is created under such a name instead.
 - A crashed backup leaves its staging files for the host to delete, since no backup can tell a crashed backup's staging file from a live one's.
 
 ## Open

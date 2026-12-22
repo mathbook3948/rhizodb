@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::ComparisonOp;
@@ -299,9 +300,9 @@ pub(crate) struct PatternPart {
     pub(crate) left: usize,
     /// Ways to find the start nodes without reading every node of the label, tried in order.
     pub(crate) seeks: Vec<Seek>,
-    /// The same pattern begun at each other node that an ID or index lookup may serve, which
-    /// the match picks from when it runs.
-    pub(crate) others: Vec<PatternPart>,
+    /// Each other node that an ID or index lookup may serve, which the match picks from when
+    /// it runs.
+    pub(crate) others: Vec<Other>,
     /// The conjuncts of the clause's `WHERE` that a match of this part settles, since they read
     /// something it binds and nothing a later part binds, besides those in `repeats`. The first
     /// part also takes those that read nothing the clause binds, and the last part takes none,
@@ -312,6 +313,19 @@ pub(crate) struct PatternPart {
     /// Set when equalities tie properties of the start node to values that differ from row to
     /// row, so a table of those properties finds the start nodes when no index does.
     pub(crate) join: Option<Box<Join>>,
+}
+
+/// Another node of a [`PatternPart`] that a match may begin at.
+#[derive(Clone, Debug)]
+pub(crate) struct Other {
+    /// The pattern begun at the node, cut after its first step, with the seeks of that start.
+    /// A lookup of the start reads no more of the pattern.
+    pub(crate) head: PatternPart,
+    /// How many steps lie between the pattern's leftmost node and the node.
+    pub(crate) at: usize,
+    /// The whole pattern begun at the node, made when a match first begins there, so that a
+    /// pattern does not hold a copy of itself for each node a lookup may serve.
+    pub(crate) walk: OnceLock<Box<PatternPart>>,
 }
 
 /// The equalities a [`PatternPart`] joins its start node by, and everything else the clause

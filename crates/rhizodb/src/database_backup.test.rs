@@ -218,6 +218,9 @@ fn a_backup_refuses_a_path_whose_database_would_keep_a_file_of_its_own_at_the_so
         (".copy.creating", "COPY"),
     ] {
         let source = directory.path().join(source);
+        let built = directory.path().join("built");
+        drop(Database::open(&built).unwrap());
+        std::fs::rename(built, &source).unwrap();
         let db = Database::open(&source).unwrap();
         run(&db, "INSERT (:A)");
         let before = names_in(directory.path());

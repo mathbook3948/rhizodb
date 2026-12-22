@@ -535,6 +535,32 @@ fn a_lone_node_part_is_searched_twice_however_many_matches_come_before_it() {
 }
 
 #[test]
+fn a_match_of_many_parts_tests_conditions_early_and_keeps_nodes_in_every_part() {
+    let db = pairs();
+    db.execute("INSERT (:S)", &Parameters::new()).unwrap();
+    let (people, cities) = (PEOPLE as usize, CITIES as usize);
+    for parts in [20, 80] {
+        let each: Vec<String> = (0..parts).map(|at| format!("(q{at}:Q)")).collect();
+        let tests: Vec<String> = (0..parts).map(|at| format!("q{at}.id = 3")).collect();
+        let filtered = format!(
+            "MATCH {} WHERE {} RETURN count(*)",
+            each.join(", "),
+            tests.join(" AND ")
+        );
+        assert_eq!(started_by(&db, &filtered), (1, parts * cities));
+        let ones: Vec<String> = (0..parts).map(|at| format!("(s{at}:S)")).collect();
+        let kept = format!(
+            "MATCH {}, (a:P), (b:Q) WHERE b.id = 3 RETURN count(*)",
+            ones.join(", ")
+        );
+        assert_eq!(
+            started_by(&db, &kept),
+            (PEOPLE, parts + people + 2 * cities + (people - 2))
+        );
+    }
+}
+
+#[test]
 fn a_part_that_reads_an_earlier_part_is_searched_for_each_match_before_it() {
     let db = pairs();
     for (query, found) in [

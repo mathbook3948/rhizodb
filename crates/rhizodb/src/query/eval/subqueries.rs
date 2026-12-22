@@ -1,10 +1,16 @@
+use std::mem::size_of;
+
 use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::BinaryOp;
 use crate::gql::ast::Quantifier;
+use crate::query::budget::Tally;
 use crate::query::build::built_in_steps;
 use crate::query::datum::Datum;
+use crate::query::datum::Holder;
+use crate::query::datum::Limits;
 use crate::query::datum::ListBuilder;
+use crate::query::datum::heap_bytes;
 use crate::query::operators::extended;
 use crate::query::operators::list_operand;
 use crate::query::operators::settle;
@@ -24,18 +30,60 @@ use super::Row;
 use super::from_truth;
 use super::set;
 
-/// Keeps the value of `row` that a subquery of `kind` returns, given that `row` is its
-/// `count`th row.
-pub(crate) fn keep(kind: SubqueryKind, kept: &mut Vec<Datum>, mut row: Row, count: usize) {
-    let slot = match kind {
-        SubqueryKind::Collect(slot) => slot,
-        SubqueryKind::Value(slot) if count == 1 => slot,
-        _ => return,
-    };
-    kept.push(
-        row.get_mut(slot)
-            .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null)),
-    );
+/// What a subquery keeps of the rows it gives: how many they are, the value of the one row a
+/// `VALUE` subquery may give, and the list a `COLLECT` subquery builds, whose items count
+/// toward what the query may hold while the subquery runs. A list that passes a limit is
+/// dropped at that row, and its error waits for the rows to end, since a row still to come may
+/// fail the subquery first.
+pub(crate) struct Kept {
+    count: usize,
+    value: Datum,
+    items: ListBuilder,
+    tally: Tally,
+    failed: Option<Error>,
+}
+
+impl Kept {
+    fn new(limits: Limits) -> Self {
+        Self {
+            count: 0,
+            value: Datum::Null,
+            items: ListBuilder::new(limits),
+            tally: Tally::default(),
+            failed: None,
+        }
+    }
+
+    fn keep<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        kind: SubqueryKind,
+        mut row: Row,
+    ) -> bool {
+        self.count += 1;
+        let slot = match kind {
+            SubqueryKind::Collect(slot) if self.failed.is_none() => slot,
+            SubqueryKind::Value(slot) if self.count == 1 => slot,
+            _ => return self.failed.is_none(),
+        };
+        let value = row
+            .get_mut(slot)
+            .map_or(Datum::Null, |value| std::mem::replace(value, Datum::Null));
+        if matches!(kind, SubqueryKind::Value(_)) {
+            self.value = value;
+            return true;
+        }
+        let bytes = size_of::<Datum>().saturating_add(heap_bytes(&value, Holder::Kept));
+        let kept = self
+            .items
+            .push(value)
+            .and_then(|()| self.tally.keep(env, bytes));
+        if let Err(error) = kept {
+            self.items = ListBuilder::new(env.limits);
+            self.failed = Some(error);
+        }
+        self.failed.is_none()
+    }
 }
 
 impl<T: ReadTransaction> Env<'_, T> {
@@ -170,13 +218,15 @@ impl<T: ReadTransaction> Env<'_, T> {
         clauses: &[ReadClause],
         row: &Row,
     ) -> Result<(Datum, Taint), Error> {
-        let (count, kept) = self.subquery_rows(kind, clauses, row)?;
-        Ok((self.subquery_value(kind, count, kept)?, Taint::Clean))
+        let mut kept = Kept::new(self.limits);
+        self.subquery_rows(kind, clauses, row, &mut kept)?;
+        Ok((self.subquery_value(kind, &mut kept)?, Taint::Clean))
     }
 
-    /// How many rows the subquery `clauses` gives from `row`, with the values `kind` keeps of
-    /// them. It streams the rows where it can, and `EXISTS` stops at the first one when no
-    /// later row could fail. Each nested subquery leaves this frame on the stack, so the work
+    /// Gives `kept` what the subquery `clauses` gives from `row`, as `kind` keeps it. It
+    /// streams the rows where it can, and stops at the first row that settles the result when
+    /// no later row could fail: any row of `EXISTS`, and the row that takes the list of
+    /// `COLLECT` past a limit. Each nested subquery leaves this frame on the stack, so the work
     /// before and after the rows is kept out of it.
     #[inline(never)]
     pub(crate) fn subquery_rows(
@@ -184,10 +234,9 @@ impl<T: ReadTransaction> Env<'_, T> {
         kind: SubqueryKind,
         clauses: &[ReadClause],
         row: &Row,
-    ) -> Result<(usize, Vec<Datum>), Error> {
+        kept: &mut Kept,
+    ) -> Result<(), Error> {
         let clauses: Vec<&ReadClause> = clauses.iter().collect();
-        let mut count = 0usize;
-        let mut kept = Vec::new();
         if self.streams()
             && !clauses
                 .iter()
@@ -196,53 +245,62 @@ impl<T: ReadTransaction> Env<'_, T> {
                 &clauses,
                 std::slice::from_ref(row),
                 &mut |next, may_stop| {
-                    count += 1;
-                    keep(kind, &mut kept, next, count);
-                    Ok(!(may_stop && matches!(kind, SubqueryKind::Exists)))
+                    let more = kept.keep(self, kind, next);
+                    Ok(!(may_stop && (!more || matches!(kind, SubqueryKind::Exists))))
                 },
             )?
         {
-            return Ok((count, kept));
+            return Ok(());
         }
-        self.subquery_in_turn(kind, &clauses, row)
+        self.subquery_in_turn(kind, &clauses, row, kept)
     }
 
-    /// [`Env::subquery_rows`] with each clause applied to every row in turn.
+    /// [`Env::subquery_rows`] with each clause applied to every row in turn, which starts
+    /// `kept` over.
     #[inline(never)]
     pub(crate) fn subquery_in_turn(
         &self,
         kind: SubqueryKind,
         clauses: &[&ReadClause],
         row: &Row,
-    ) -> Result<(usize, Vec<Datum>), Error> {
-        let mut count = 0usize;
-        let mut kept = Vec::new();
-        for next in self.in_turn(clauses, crate::query::rows::Rows::one(row.clone()))? {
-            count += 1;
-            keep(kind, &mut kept, next, count);
+        kept: &mut Kept,
+    ) -> Result<(), Error> {
+        *kept = Kept::new(self.limits);
+        let rows = self.in_turn(clauses, crate::query::rows::Rows::one(row.clone()))?;
+        let held = self.held.get();
+        for next in rows {
+            if !kept.keep(self, kind, next) {
+                break;
+            }
         }
-        Ok((count, kept))
+        self.held.set(held);
+        Ok(())
     }
 
-    /// The value of a subquery of `kind` that gave `count` rows and kept `kept` of them.
+    /// The value of a subquery of `kind` from what it `kept` of its rows, which it takes.
     #[inline(never)]
     pub(crate) fn subquery_value(
         &self,
         kind: SubqueryKind,
-        count: usize,
-        kept: Vec<Datum>,
+        kept: &mut Kept,
     ) -> Result<Datum, Error> {
+        if let Some(error) = kept.failed.take() {
+            return Err(error);
+        }
+        let count = kept.count;
         Ok(match kind {
             SubqueryKind::Exists => Datum::Boolean(count > 0),
             SubqueryKind::Count => Datum::Integer(i64::try_from(count).unwrap_or(i64::MAX)),
-            SubqueryKind::Collect(_) => self.limits.list(kept)?,
+            SubqueryKind::Collect(_) => {
+                std::mem::replace(&mut kept.items, ListBuilder::new(self.limits)).finish()
+            }
             SubqueryKind::Value(_) if count > 1 => {
                 return Err(Error::new(
                     ErrorKind::CardinalityViolation,
                     format!("a VALUE subquery returned {count} rows"),
                 ));
             }
-            SubqueryKind::Value(_) => kept.into_iter().next().unwrap_or(Datum::Null),
+            SubqueryKind::Value(_) => std::mem::replace(&mut kept.value, Datum::Null),
         })
     }
 

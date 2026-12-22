@@ -3,6 +3,7 @@ use crate::error::ErrorKind;
 use crate::procedure::Accepts;
 use crate::procedure::Procedure;
 use crate::procedure::ValueType;
+use crate::query::budget::rows_bytes;
 use crate::query::datum::Datum;
 use crate::query::datum::Paced;
 use crate::query::datum::dismantle;
@@ -92,14 +93,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         rows: Rows,
     ) -> Result<Rows, Error> {
         if call.table {
-            let mut parts = Vec::new();
-            for branch in &call.branches {
-                let mut inner = rows.clone();
-                for clause in &branch.clauses {
-                    inner = self.read_clause(clause, inner)?;
-                }
-                parts.push(branch_rows(branch, inner, &self.now.stop, self.ticks())?);
-            }
+            let parts = self.branch_parts(&call.branches, &rows)?;
             return table_rows(call, parts, self.slots, &self.now.stop, self.ticks());
         }
         let mut out = Rows::new();
@@ -120,15 +114,30 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         row: Row,
         out: &mut Rows,
     ) -> Result<(), Error> {
-        let mut parts = Vec::new();
-        for branch in self.chosen(call, &row)? {
-            let mut inner = Rows::one(row.clone());
+        let parts = self.branch_parts(self.chosen(call, &row)?, std::slice::from_ref(&row))?;
+        extend_row(call, row, parts, out, &self.now.stop, self.ticks())
+    }
+
+    fn branch_parts(
+        &self,
+        branches: &[Pipeline<ReadClause>],
+        rows: &[Row],
+    ) -> Result<Vec<Rows>, Error> {
+        let held = self.held.get();
+        let mut parts = Vec::with_capacity(branches.len());
+        for (at, branch) in branches.iter().enumerate() {
+            let mut inner: Rows = rows.iter().cloned().collect();
             for clause in &branch.clauses {
                 inner = self.read_clause(clause, inner)?;
             }
-            parts.push(branch_rows(branch, inner, &self.now.stop, self.ticks())?);
+            let part = branch_rows(branch, inner, &self.now.stop, self.ticks())?;
+            if at + 1 < branches.len() {
+                self.charge(rows_bytes(&part))?;
+            }
+            parts.push(part);
         }
-        extend_row(call, row, parts, out, &self.now.stop, self.ticks())
+        self.held.set(held);
+        Ok(parts)
     }
 
     /// The branches of `call` that run for `row`: every branch, or for a conditional query the
@@ -242,7 +251,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     fn call_host(&self, procedure: &Procedure, args: Vec<Datum>) -> Result<Rows, Error> {
         let args = args
             .into_iter()
-            .map(|arg| self.value(arg, self.graveyard))
+            .map(|arg| self.value::<false>(arg, self.graveyard))
             .collect::<Result<Vec<_>, _>>()?;
         let results = (procedure.body)(&args)
             .map_err(|source| {

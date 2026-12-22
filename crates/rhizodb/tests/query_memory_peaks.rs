@@ -83,3 +83,32 @@ fn a_long_string_each_row_reads_and_drops_is_freed() {
         );
     }
 }
+
+#[test]
+fn a_long_pattern_whose_elements_carry_properties_holds_memory_in_proportion_to_its_length() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    let db = OpenOptions::new().in_memory().unwrap();
+    let node_maps = |at: usize| format!("-[:R]->(n{at}:L {{k: 1}})");
+    let relationship_maps = |at: usize| format!("-[:R {{w: 2}}]->(n{at}:L)");
+    let conditions = |at: usize| format!("-[:R]->(n{at}:L WHERE n{at}.k = 1)");
+    let hops: [(&str, &dyn Fn(usize) -> String); 3] = [
+        ("node maps", &node_maps),
+        ("relationship maps", &relationship_maps),
+        ("conditions", &conditions),
+    ];
+    for (name, hop) in hops {
+        let held = |hops: usize| {
+            let steps: String = (0..hops).map(hop).collect();
+            let text = format!("MATCH (:L){steps} RETURN count(*)");
+            let (held, result) = heap::peak_growth(|| db.execute(&text, &Parameters::new()));
+            assert_eq!(result.unwrap().rows(), [[Value::Integer(0)]]);
+            held as usize
+        };
+        let (short, long) = (held(200), held(800));
+        assert!(
+            long <= 6 * short,
+            "{name}: a pattern of 800 hops held {long} bytes, more than 6 times the {short} \
+             bytes of one of 200 hops"
+        );
+    }
+}

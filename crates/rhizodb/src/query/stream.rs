@@ -1404,7 +1404,6 @@ impl<'q, 'e, T: ReadTransaction> Sure<'q, 'e, T> {
                                     .is_none_or(|filter| self.condition(filter, false))
                         })
                 })
-                && self.patterns(&part.others, once)
         })
     }
 

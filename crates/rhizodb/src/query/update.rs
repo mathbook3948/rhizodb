@@ -135,38 +135,52 @@ impl Graveyard {
 }
 
 fn node_bytes(record: &NodeRecord) -> usize {
-    size_of::<(NodeId, NodeRecord)>()
-        .saturating_add(
-            record
-                .labels
-                .len()
-                .saturating_mul(size_of::<Token<Label>>()),
-        )
-        .saturating_add(properties_bytes(&record.properties))
+    node_own_bytes(record.labels.len()).saturating_add(properties_bytes(&record.properties))
 }
 
 fn relationship_bytes(record: &RelationshipRecord) -> usize {
-    size_of::<(RelationshipId, RelationshipRecord)>()
-        .saturating_add(properties_bytes(&record.properties))
+    relationship_own_bytes().saturating_add(properties_bytes(&record.properties))
 }
 
 fn properties_bytes(properties: &Properties) -> usize {
     properties.values().fold(0, |bytes: usize, value| {
-        bytes
-            .saturating_add(size_of::<Token<PropertyKey>>())
-            .saturating_add(property_bytes(value))
+        bytes.saturating_add(property_entry_bytes(value))
     })
 }
 
+/// The bytes the record of a node with `labels` labels takes where a query keeps it, as what
+/// it deleted or in a result, besides its properties.
+pub(crate) fn node_own_bytes(labels: usize) -> usize {
+    size_of::<(NodeId, NodeRecord)>()
+        .saturating_add(labels.saturating_mul(size_of::<Token<Label>>()))
+}
+
+/// The bytes the record of a relationship takes where a query keeps it, besides its
+/// properties.
+pub(crate) fn relationship_own_bytes() -> usize {
+    size_of::<(RelationshipId, RelationshipRecord)>()
+}
+
+/// The bytes a property of `value` adds to the record a query keeps.
+#[inline(always)]
+pub(crate) fn property_entry_bytes(value: &PropertyValue) -> usize {
+    size_of::<Token<PropertyKey>>().saturating_add(property_bytes(value))
+}
+
+#[inline(always)]
 fn property_bytes(value: &PropertyValue) -> usize {
     size_of::<PropertyValue>().saturating_add(match value {
         PropertyValue::String(text) => text.len(),
         PropertyValue::Bytes(bytes) => bytes.len(),
         PropertyValue::Vector(vector) => vector.byte_size(),
-        PropertyValue::List(items) => items.iter().fold(0, |bytes: usize, item| {
-            bytes.saturating_add(property_bytes(item))
-        }),
+        PropertyValue::List(items) => items_bytes(items),
         _ => 0,
+    })
+}
+
+fn items_bytes(items: &[PropertyValue]) -> usize {
+    items.iter().fold(0, |bytes: usize, item| {
+        bytes.saturating_add(property_bytes(item))
     })
 }
 
@@ -366,15 +380,18 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     let from = out.len();
                     let given = row_bytes(&row, Holder::Row);
                     let mut parts = Vec::new();
-                    for branch in writer.env().chosen(call, &row)? {
+                    let branches = writer.env().chosen(call, &row)?;
+                    let held = writer.held;
+                    for (at, branch) in branches.iter().enumerate() {
                         let inner = writer.run(&branch.clauses, Rows::one(row.clone()))?;
-                        parts.push(branch_rows(
-                            branch,
-                            inner,
-                            &writer.now.stop,
-                            &writer.caches.ticks.0,
-                        )?);
+                        let part =
+                            branch_rows(branch, inner, &writer.now.stop, &writer.caches.ticks.0)?;
+                        if at + 1 < branches.len() {
+                            writer.hold_all(&part)?;
+                        }
+                        parts.push(part);
                     }
+                    writer.held = held;
                     extend_row(
                         call,
                         row,
@@ -406,7 +423,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
         )
     }
 
-    fn hold_all(&mut self, rows: &[Row]) -> Result<(), Error> {
+    /// Counts `rows`, which the statement holds from here on, toward what it may hold.
+    pub(crate) fn hold_all(&mut self, rows: &[Row]) -> Result<(), Error> {
         self.charge(rows_bytes(rows))
     }
 

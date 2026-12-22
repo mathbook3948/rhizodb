@@ -429,21 +429,23 @@ impl OpenOptions {
     /// How many bytes of rows one query may hold at once, which defaults to 1 GiB. A query that
     /// would hold more fails with
     /// [`ErrorKind::QueryMemoryExceeded`](crate::ErrorKind::QueryMemoryExceeded) instead of
-    /// exhausting the host's memory. A held row counts its slots and the bytes of its strings,
-    /// byte strings and paths, while a list or map in it counts as one slot, since rows share
-    /// lists and maps, and [`OpenOptions::max_value_items`] and
-    /// [`OpenOptions::max_value_bytes`] bound each one. So rows that each hold a list or map of
-    /// their own, such as `nodes(p)` of every path a match finds, can take more memory than
-    /// this counts. The rows of the result count every list and map in them in full, since the
-    /// result copies them. The rows a clause gives count as it gives them, alongside the rows it
-    /// reads, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an
-    /// aggregate with the values its aggregates keep, such as the items of `collect`, the values
-    /// a `DISTINCT` aggregate has seen, and the values of a percentile. An updating clause
-    /// counts the rows it gives the same way, and a `DELETE` counts the records of what it
-    /// deleted for as long as the query can still return them, and the relationships a
-    /// `DETACH DELETE` finds until it has deleted them. The tables that a query
-    /// builds to join nodes by a property with no index do not count, and take at most a quarter
-    /// of this in addition.
+    /// exhausting the host's memory. A held row counts its slots and the bytes of its strings, byte
+    /// strings and paths, while a list or map in it counts as one slot, since rows share lists and
+    /// maps, and [`OpenOptions::max_value_items`] and [`OpenOptions::max_value_bytes`] bound each
+    /// one. So rows that each hold a list or map of their own, such as `nodes(p)` of every path a
+    /// match finds, can take more memory than this counts. The rows of the result count every list
+    /// and map in them in full, since the result copies them, and the record of every node and
+    /// relationship in them, with its labels and properties. The rows a clause gives count as it
+    /// gives them, alongside the rows it reads, the sets of `DISTINCT`, the rows and keys of a
+    /// sort, and the groups of an aggregate with the values its aggregates keep, such as the items
+    /// of `collect`, the values a `DISTINCT` aggregate has seen, and the values of a percentile. A
+    /// `COLLECT { }` subquery counts the values it has gathered while it runs, and the rows that a
+    /// part of a `UNION` or another set operation gave count while the parts after it run. An
+    /// updating clause counts the rows it gives the same way, and a `DELETE` counts the records of
+    /// what it deleted for as long as the query can still return them, and the relationships a
+    /// `DETACH DELETE` finds until it has deleted them. The tables that a query builds to join
+    /// nodes by a property with no index do not count, and take at most a quarter of this in
+    /// addition.
     ///
     /// ```
     /// use rhizodb::ErrorKind;

@@ -52,9 +52,6 @@ struct Search<'s> {
     spare: Vec<Adjacents>,
     spare_shortest: Option<Box<Shortest>>,
     whole: bool,
-    live: u16,
-    began: u16,
-    eager: u16,
 }
 
 fn circuits(step: &Step, hops: Hops, start: NodeId, row: &Row) -> Circuits {
@@ -79,11 +76,6 @@ fn ends_once(relationship: &RelationshipPattern) -> bool {
         return false;
     }
     relationship.distinct_ends
-}
-
-#[inline(always)]
-fn bit(index: usize) -> u16 {
-    if index < 16 { 1 << index } else { 0 }
 }
 
 /// How many nodes a search holds for a pattern part that matches the same nodes each time.
@@ -130,6 +122,9 @@ struct Trail<'s> {
     split: usize,
     settling: Option<Settling<'s>>,
     reach: Option<Box<Reach>>,
+    live: bool,
+    began: bool,
+    eager: bool,
 }
 
 #[derive(Debug)]
@@ -288,6 +283,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     /// The extensions of `row` that match all `patterns`, read one at a time.
     #[inline(always)]
     pub(crate) fn matches<'s>(&self, patterns: &'s [PatternPart], row: Row) -> Matches<'s> {
+        let many = patterns.len() > 1;
         Matches {
             search: Search {
                 patterns,
@@ -301,6 +297,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                         split: 0,
                         settling: None,
                         reach: None,
+                        live: many && (part.repeats.is_some() || !part.settles.is_empty()),
+                        began: false,
+                        eager: false,
                     })
                     .collect(),
                 fixed: Fixed::default(),
@@ -308,16 +307,6 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
                 spare: Vec::new(),
                 spare_shortest: None,
                 whole: false,
-                live: match patterns {
-                    [] | [_] => 0,
-                    patterns => patterns
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, part)| part.repeats.is_some() || !part.settles.is_empty())
-                        .fold(0, |live, (index, _)| live | bit(index)),
-                },
-                began: 0,
-                eager: 0,
             },
             row,
             frames: Vec::new(),
@@ -388,7 +377,7 @@ impl Matches<'_> {
                     match candidates.next(env)? {
                         Some(id) => search.start(env, index, id, known, row, frames)?,
                         None => {
-                            if search.eager & bit(index) != 0 {
+                            if search.trails[index].eager {
                                 search.end_part(index);
                             }
                             frames.pop();
@@ -617,10 +606,10 @@ impl<'s> Search<'s> {
             crate::query::stream::produced();
             return Ok(true);
         };
-        let bit = self.live & bit(index);
-        let again = self.began & bit != 0;
+        let live = self.trails[index].live;
+        let again = live && self.trails[index].began;
         if again {
-            self.eager |= bit;
+            self.trails[index].eager = true;
         }
         let kept = match again {
             true => self.held(env, index)?,
@@ -655,10 +644,11 @@ impl<'s> Search<'s> {
             return Ok(false);
         }
         let (walked, candidates, known) = env.start_candidates(part, row)?;
-        self.trails[index].part = walked;
-        self.began |= bit;
-        if matches!(candidates, Candidates::Scanned { .. }) {
-            self.eager |= bit;
+        let trail = &mut self.trails[index];
+        trail.part = walked;
+        if live {
+            trail.began = true;
+            trail.eager |= matches!(candidates, Candidates::Scanned { .. });
         }
         frames.push(Frame::Part {
             index,
@@ -673,7 +663,12 @@ impl<'s> Search<'s> {
         env: &Env<'_, T>,
         index: usize,
     ) -> Result<&mut Settling<'s>, Error> {
-        let slot = &mut self.trails[index].settling;
+        let Trail {
+            settling: slot,
+            live,
+            eager,
+            ..
+        } = &mut self.trails[index];
         if let Some(settling) = slot {
             return Ok(settling);
         }
@@ -701,8 +696,8 @@ impl<'s> Search<'s> {
         };
         let settles: Vec<&Expr> = cannot_fail(&part.settles);
         if alone.is_empty() && settles.is_empty() && matches!(held, Held::Never) {
-            self.live &= !bit(index);
-            self.eager &= !bit(index);
+            *live = false;
+            *eager = false;
         }
         Ok(slot.insert(Settling {
             alone,
@@ -795,7 +790,7 @@ impl<'s> Search<'s> {
             return Ok(false);
         }
         set(row, start.slot, Datum::Node(id));
-        if self.eager & bit(index) != 0 && !self.keeps(env, index, id, row)? {
+        if self.trails[index].eager && !self.keeps(env, index, id, row)? {
             return Ok(false);
         }
         let trail = &mut self.trails[index];
@@ -844,10 +839,9 @@ impl<'s> Search<'s> {
             if let Some(path) = part.path {
                 set(row, path, Datum::Path(self.path(index)));
             }
-            let bit = self.live & bit(index);
-            if bit != 0 && !part.settles.is_empty() {
-                if self.eager & bit == 0 {
-                    self.eager |= bit;
+            if self.trails[index].live && !part.settles.is_empty() {
+                if !self.trails[index].eager {
+                    self.trails[index].eager = true;
                 } else if !self.settles(env, index, row)? {
                     return Ok(false);
                 }
@@ -1525,8 +1519,8 @@ impl<'s> Search<'s> {
             Some(goal) => goal,
             None => {
                 let sought = match part.others.first() {
-                    Some(other) if other.start.slot == step.node.slot => {
-                        env.seek_within(other, row, 1)?
+                    Some(other) if other.head.start.slot == step.node.slot => {
+                        env.seek_within(&other.head, row, 1)?
                     }
                     _ => None,
                 };

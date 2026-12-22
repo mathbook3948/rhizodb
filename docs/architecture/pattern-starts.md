@@ -28,7 +28,7 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A node the `MERGE` creates joins each table that would have held it, so a later row finds it without the table being built again.
 - A write of the `MERGE` that a table cannot follow, which is a property the table hashes or a label gained while a table holds the nodes of one label, drops the tables, and they are built again once enough nodes were tested since.
 - The nodes a part keeps are bounded so that a search holds a fixed amount of memory for it, and a part that matches more is searched each time.
-- Only the first sixteen parts of a `MATCH` test conditions early or keep nodes, since the search tracks them in a small set of bits, and the parts after them wait for whole matches.
+- Every part of a `MATCH` tests conditions early and keeps nodes, however many parts it has, since a cut-off would make the match after it a cross product.
 - Testing a condition early and keeping the nodes of a part change neither the rows of a match nor their order.
 - A match that a condition drops early is never completed, so a value error in another condition or in a later part is raised only for the matches that reach it.
 - A variable-length relationship with no upper bound tries each relationship once and gives each end node once where the query cannot tell two walks to the same node apart: its `MATCH` holds no other relationship, names neither the walk nor a path, and feeds `DISTINCT`, aggregates that each ignore repeats, or a test that a match exists.

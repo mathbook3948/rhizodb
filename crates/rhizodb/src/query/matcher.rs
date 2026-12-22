@@ -439,9 +439,9 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
             if fewest <= 1 {
                 break;
             }
-            if let Some(found) = self.seek_within(other, row, fewest - 1)? {
+            if let Some(found) = self.seek_within(&other.head, row, fewest - 1)? {
                 fewest = found.nodes.len();
-                chosen = (other, Some(found));
+                chosen = (other.walk(part), Some(found));
             }
         }
         Ok(chosen)
@@ -456,7 +456,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     /// Whether a lookup serves another start of `part`.
     pub(crate) fn others_served(&self, part: &PatternPart) -> Result<bool, Error> {
         for other in &part.others {
-            if self.seek_served(other)? {
+            if self.seek_served(&other.head)? {
                 return Ok(true);
             }
         }

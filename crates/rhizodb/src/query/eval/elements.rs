@@ -249,9 +249,22 @@ impl<T: ReadTransaction> Env<'_, T> {
         &self,
         properties: &crate::graph::Properties,
     ) -> Result<BTreeMap<Arc<str>, Datum>, Error> {
+        self.property_map_seeing(properties, |_| ())
+    }
+
+    /// The properties as a map by key name, with `see` shown each value as the map copies it.
+    #[inline]
+    pub(crate) fn property_map_seeing(
+        &self,
+        properties: &crate::graph::Properties,
+        mut see: impl FnMut(&crate::value::PropertyValue),
+    ) -> Result<BTreeMap<Arc<str>, Datum>, Error> {
         properties
             .iter()
-            .map(|(key, value)| Ok((self.tx.token_name(*key)?, Datum::from(value.clone()))))
+            .map(|(key, value)| {
+                see(value);
+                Ok((self.tx.token_name(*key)?, Datum::from(value.clone())))
+            })
             .collect()
     }
 

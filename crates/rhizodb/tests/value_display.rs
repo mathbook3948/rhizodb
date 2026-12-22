@@ -376,3 +376,43 @@ fn the_smallest_floats_display_with_the_two_digits_java_gives_them() {
         );
     }
 }
+
+/// Each of these numbers lies exactly halfway between the two shortest decimals that read back
+/// as it, as `2^50 + 0.25` lies between `1125899906842624.2` and `1125899906842624.3`, and
+/// `Double.toString` then takes the one whose last digit is even.
+#[test]
+fn a_float_halfway_between_its_two_shortest_texts_displays_the_one_with_the_even_last_digit() {
+    let db = db();
+    for (value, text) in [
+        (1_125_899_906_842_624.0 + 0.25, "1.1258999068426242E15"),
+        (1_125_899_906_842_624.0 + 0.75, "1.1258999068426248E15"),
+        (1_125_899_906_842_625.0 + 0.25, "1.1258999068426252E15"),
+        (1_125_899_906_842_625.0 + 0.75, "1.1258999068426258E15"),
+        (-(1_125_899_906_842_624.0 + 0.25), "-1.1258999068426242E15"),
+        (562_949_953_421_312.0 + 0.25, "5.629499534213122E14"),
+        (140_737_488_355_328.0 + 0.125, "1.4073748835532812E14"),
+        (140_737_488_355_328.0 + 0.375, "1.4073748835532838E14"),
+        (140_737_488_355_328.0 + 0.625, "1.4073748835532862E14"),
+    ] {
+        assert_eq!(Value::Float(value).to_string(), text);
+        let parameters = Parameters::from([("v", Value::Float(value))]);
+        let result = db.execute("RETURN toString($v)", &parameters).unwrap();
+        assert_eq!(result.rows()[0][0], string(text));
+        assert_eq!(single(&db, &format!("RETURN {text}")), Value::Float(value));
+    }
+    for (value, text) in [
+        (2_097_152.0_f32 + 0.25, "2097152.2"),
+        (2_097_152.0 + 0.75, "2097152.8"),
+        (2_097_153.0 + 0.25, "2097153.2"),
+        (262_144.0 + 0.125, "262144.12"),
+        (-(262_144.0 + 0.375), "-262144.38"),
+    ] {
+        let vector =
+            rhizodb::Vector::from_floats(&[f64::from(value)], rhizodb::CoordinateType::Float32)
+                .unwrap();
+        assert_eq!(
+            Value::Vector(vector).to_string(),
+            format!("vector([{text}], 1, FLOAT32 NOT NULL)")
+        );
+    }
+}
