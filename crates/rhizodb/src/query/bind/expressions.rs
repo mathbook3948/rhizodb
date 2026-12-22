@@ -996,6 +996,10 @@ impl Binder<'_> {
                 format!("function `{name}` got {} arguments", call.args.len()),
             ));
         }
+        if let (Function::Exists, [ast::Expr::Pattern(element)]) = (function, call.args.as_slice())
+        {
+            return self.pattern_predicate(element, scope, mode);
+        }
         let bound = self.exprs(&call.args, scope, mode)?;
         for (index, arg) in call.args.iter().enumerate() {
             self.expect_argument(

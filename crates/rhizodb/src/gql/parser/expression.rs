@@ -720,6 +720,22 @@ impl Parser {
     }
 
     fn function_call(&mut self) -> ParseResult<Expr> {
+        let start = self.offset();
+        match self.call()? {
+            Expr::Function(call)
+                if call.args.iter().any(|arg| matches!(arg, Expr::Pattern(_)))
+                    && !(call.args.len() == 1
+                        && call.namespace.is_empty()
+                        && call.name.0.eq_ignore_ascii_case("exists")) =>
+            {
+                Err(SyntaxError::new(start, SyntaxErrorKind::UnexpectedToken))
+            }
+            call => Ok(call),
+        }
+    }
+
+    #[inline(always)]
+    fn call(&mut self) -> ParseResult<Expr> {
         let mut namespace = vec![self.name()?];
         while self.eat_punct(Punct::Dot) {
             namespace.push(self.name()?);
@@ -781,7 +797,7 @@ impl Parser {
         let args = if self.at_punct(Punct::RParen) {
             Vec::new()
         } else {
-            self.comma_separated(Self::expression)?
+            self.comma_separated(Self::argument)?
         };
         self.expect_punct(Punct::RParen)?;
         Ok(Expr::Function(Box::new(FunctionCall {
@@ -790,6 +806,13 @@ impl Parser {
             distinct,
             args,
         })))
+    }
+
+    fn argument(&mut self) -> ParseResult<Expr> {
+        if !self.in_where && self.at_punct(Punct::LParen) && self.paren_starts_pattern() {
+            return Ok(Expr::Pattern(Box::new(self.pattern_element()?)));
+        }
+        self.expression()
     }
 
     #[inline(never)]

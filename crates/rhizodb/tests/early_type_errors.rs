@@ -158,6 +158,16 @@ impl Render<'_> {
         expr.as_ref().map(|expr| self.expr(expr, depth))
     }
 
+    /// The text of `expr` as an argument of a call, where a pattern is tested by `exists()`,
+    /// the one call that takes a pattern.
+    fn argument(&mut self, expr: &Expr, depth: usize) -> String {
+        let text = self.expr(expr, depth);
+        match expr {
+            Expr::PatternPredicate(_) => format!("exists({text})"),
+            _ => text,
+        }
+    }
+
     fn element(&mut self, property: &Option<Box<Expr>>, depth: usize, variable: bool) -> String {
         let name = if variable {
             format!("x{depth}")
@@ -225,12 +235,12 @@ impl Render<'_> {
                 format!("({}) IS{not} NULL", self.expr(operand, depth))
             }
             Expr::Call(function, args) => {
-                let args: Vec<String> = args.iter().map(|arg| self.expr(arg, depth)).collect();
+                let args: Vec<String> = args.iter().map(|arg| self.argument(arg, depth)).collect();
                 format!("{function}({})", args.join(", "))
             }
             Expr::Aggregate(function, distinct, arg) => {
                 let distinct = if *distinct { "DISTINCT " } else { "" };
-                format!("{function}({distinct}{})", self.expr(arg, depth))
+                format!("{function}({distinct}{})", self.argument(arg, depth))
             }
             Expr::CountStar => "count(*)".to_owned(),
             Expr::Case(scrutinee, branches, otherwise) => {
