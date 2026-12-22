@@ -887,9 +887,11 @@ impl<F: FileSystem + 'static> Engine<F> {
     }
 
     /// Keeps the log after `lsn` for `peer`, in place of what it kept for that peer before,
-    /// until the retained log passes the cap.
+    /// until the retained log passes the cap. An `lsn` past the last change this database holds
+    /// counts as that change, since no log lies past it to keep or to release.
     pub(crate) fn acknowledge(&self, peer: &[u8], lsn: u64) -> Result<(), EngineError> {
         self.writable("keep the log for a peer")?;
+        let lsn = lsn.min(lock(&self.shared.published).view.snapshot);
         {
             let mut retention = lock(&self.shared.retention);
             self.shared.change_peers(&mut retention, |peers| {

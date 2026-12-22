@@ -911,3 +911,62 @@ fn a_peer_behind_a_checkpoint_counts_the_log_it_keeps_and_forgetting_it_gives_th
         "forgetting the peer took the log from {before} to {after} bytes"
     );
 }
+
+fn count(db: &Database) -> i64 {
+    db.execute("MATCH (n:N) RETURN count(n)", &Parameters::new())
+        .unwrap()
+        .rows()[0][0]
+        .as_i64()
+        .unwrap()
+}
+
+fn restored_backup_writes_and_reopens(source: &Database, backup: &std::path::Path) {
+    source.backup_to(backup).unwrap();
+    let restored = Database::open(backup).unwrap();
+    assert_eq!(restored.role(), Role::Writer);
+    assert!(restored.history().entries().is_empty());
+    let held = count(&restored);
+    insert(&restored, 100);
+    restored.promote(1, b"restored").unwrap();
+    insert(&restored, 101);
+    drop(restored);
+    let reopened = Database::open(backup).unwrap();
+    assert_eq!(reopened.role(), Role::Fenced);
+    assert_eq!(reopened.history().entries().len(), 1);
+    assert_eq!(count(&reopened), held + 2);
+    reopened.check().unwrap();
+    drop(reopened);
+    OpenOptions::new().read_only(true).open(backup).unwrap();
+}
+
+#[test]
+fn a_backup_of_a_database_with_a_replication_history_is_a_new_writer_without_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = Database::open(dir.path().join("graph.rhizodb")).unwrap();
+    for k in 0..5 {
+        insert(&writer, k);
+    }
+    writer.promote(1, b"a").unwrap();
+    insert(&writer, 5);
+    restored_backup_writes_and_reopens(&writer, &dir.path().join("of-writer.rhizodb"));
+    writer.demote(WAIT).unwrap();
+    assert_eq!(writer.role(), Role::Replica);
+    restored_backup_writes_and_reopens(&writer, &dir.path().join("of-replica.rhizodb"));
+    assert_eq!(writer.history().entries().len(), 1);
+}
+
+#[test]
+fn a_peer_acknowledged_at_the_largest_lsn_does_not_stop_later_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let writer = Database::open(dir.path().join("graph.rhizodb")).unwrap();
+    insert(&writer, 0);
+    let mut bytes = writer.position().to_bytes();
+    bytes[25..33].copy_from_slice(&u64::MAX.to_le_bytes());
+    let far = Position::from_bytes(&bytes).unwrap();
+    assert_eq!(far.lsn(), u64::MAX);
+    writer.acknowledge(b"far", &far).unwrap();
+    insert(&writer, 1);
+    drop(writer);
+    let reopened = Database::open(dir.path().join("graph.rhizodb")).unwrap();
+    assert_eq!(count(&reopened), 2);
+}
