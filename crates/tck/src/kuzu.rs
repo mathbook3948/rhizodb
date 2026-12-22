@@ -10,17 +10,11 @@
 //! runner does not know, such as several connections, make the case fail with the directive
 //! named, so it stays out of `passing.txt`.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::sync::PoisonError;
 
 use libtest_mimic::Arguments;
-use libtest_mimic::Failed;
-use libtest_mimic::Trial;
 use rhizodb::Database;
 use rhizodb::IndexTarget;
 use rhizodb::Parameters;
@@ -28,7 +22,8 @@ use rhizodb::ReadTransaction;
 use rhizodb::Value;
 use rhizodb::WriteTransaction;
 
-use crate::ratchet::Ratchet;
+use crate::cli::Ratcheted;
+use crate::cli::ratcheted;
 use crate::suite::Verdict;
 
 /// What Kuzu expects a statement to give.
@@ -441,72 +436,21 @@ pub fn main(root: &Path, ratchet_path: &Path) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ratchet = match fs::read_to_string(ratchet_path) {
-        Ok(text) => Ratchet::parse(&text),
-        Err(error) => {
-            eprintln!("kuzu: cannot read {}: {error}", ratchet_path.display());
-            return ExitCode::FAILURE;
-        }
-    };
-    let existing: BTreeSet<&str> = cases.iter().map(|case| case.name.as_str()).collect();
-    let stale = ratchet.stale(&existing);
-    if !bless && !stale.is_empty() {
-        for name in stale {
-            eprintln!("kuzu: passing.txt lists a case that does not exist: {name}");
-        }
-        return ExitCode::FAILURE;
-    }
-    let total = cases.len();
-    let ratchet = Arc::new(ratchet);
-    let passing = Arc::new(Mutex::new(BTreeSet::new()));
-    let trials: Vec<Trial> = cases
+    let trials = cases
         .into_iter()
-        .map(|case| {
-            let ratchet = Arc::clone(&ratchet);
-            let passing = Arc::clone(&passing);
-            let skipped = case.skipped;
-            Trial::test(case.name.clone(), move || {
+        .map(|case| Ratcheted {
+            name: case.name.clone(),
+            ignored: case.skipped,
+            verdict: Box::new(move || {
                 let verdict = evaluate(&case);
                 if report && let Verdict::Failed(message) = &verdict {
                     eprintln!("kuzu: {} fails: {message}", case.name);
                 }
-                if verdict == Verdict::Passed {
-                    passing
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .insert(case.name.clone());
-                }
-                if bless {
-                    return match verdict {
-                        Verdict::HarnessError(message) => Err(Failed::from(message)),
-                        Verdict::Passed | Verdict::Failed(_) => Ok(()),
-                    };
-                }
-                ratchet.judge(&case.name, &verdict).map_err(Failed::from)
-            })
-            .with_ignored_flag(skipped)
+                verdict
+            }),
         })
         .collect();
-    let conclusion = libtest_mimic::run(&args, trials);
-    let passing = passing
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
-    println!("kuzu: {}/{total} cases passing", passing.len());
-    if !bless {
-        return conclusion.exit_code();
-    }
-    if conclusion.has_failed() {
-        eprintln!("kuzu: not writing passing.txt because of harness errors");
-        return ExitCode::FAILURE;
-    }
-    match fs::write(ratchet_path, Ratchet::from_passing(passing).render()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("kuzu: cannot write {}: {error}", ratchet_path.display());
-            ExitCode::FAILURE
-        }
-    }
+    ratcheted("kuzu", "case", &args, bless, ratchet_path, trials)
 }
 
 #[cfg(test)]
