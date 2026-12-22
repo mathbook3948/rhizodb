@@ -4,13 +4,9 @@
 //! names that do not exist. Every scenario runs in one test, since other tests on other threads
 //! would move the count.
 
+#[path = "support/heap.rs"]
+mod heap;
 mod support;
-
-use std::alloc::GlobalAlloc;
-use std::alloc::Layout;
-use std::alloc::System;
-use std::sync::atomic::AtomicIsize;
-use std::sync::atomic::Ordering;
 
 use rhizodb::Database;
 use rhizodb::IndexTarget;
@@ -18,39 +14,8 @@ use rhizodb::Parameters;
 use rhizodb::Value;
 use support::cases;
 
-struct Counting;
-
-static LIVE: AtomicIsize = AtomicIsize::new(0);
-
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() {
-            LIVE.fetch_add(layout.size() as isize, Ordering::Relaxed);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) };
-        LIVE.fetch_sub(layout.size() as isize, Ordering::Relaxed);
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let moved = unsafe { System.realloc(pointer, layout, size) };
-        if !moved.is_null() {
-            LIVE.fetch_add(size as isize - layout.size() as isize, Ordering::Relaxed);
-        }
-        moved
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Counting = Counting;
-
-fn live() -> isize {
-    LIVE.load(Ordering::Relaxed)
-}
+static ALLOCATOR: heap::Counting = heap::Counting;
 
 fn none() -> Parameters {
     Parameters::new()
@@ -63,15 +28,15 @@ fn levels_off(name: &str, steps: u64, slack: isize, mut step: impl FnMut(u64)) -
     for i in 0..steps {
         step(i);
     }
-    let start = live();
+    let start = heap::live();
     for i in steps..2 * steps {
         step(i);
     }
-    let middle = live();
+    let middle = heap::live();
     for i in 2 * steps..3 * steps {
         step(i);
     }
-    let end = live();
+    let end = heap::live();
     let (first, second) = (middle - start, end - middle);
     let report = format!("{name}: {first} then {second} bytes over {steps} steps each");
     assert!(second <= slack, "{report}");

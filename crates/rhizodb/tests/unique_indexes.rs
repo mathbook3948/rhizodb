@@ -18,13 +18,6 @@ fn unique_db() -> Database {
     db
 }
 
-fn with(parameters: &[(&str, Value)]) -> Parameters {
-    parameters
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
-}
-
 fn keys(db: &Database) -> String {
     format!("{:?}", rows_of(db))
 }
@@ -68,7 +61,7 @@ fn elements_without_a_comparable_value_never_collide() {
         &db,
         "INSERT (:P), (:P), (:P {other: 1}), (:Q {k: 1}), (:Q {k: 1})",
     );
-    let nan = with(&[("nan", Value::Float(f64::NAN))]);
+    let nan = parameters(&[("nan", Value::Float(f64::NAN))]);
     db.execute("INSERT (:P {k: $nan}), (:P {k: $nan})", &nan)
         .unwrap();
     db.execute("INSERT (:P {k: [1, $nan]}), (:P {k: [1, $nan]})", &nan)
@@ -225,7 +218,7 @@ fn a_lookup_through_a_unique_index_finds_the_element() {
     let found = db
         .execute(
             "MATCH (n:P {k: $k}) RETURN n.k",
-            &with(&[("k", float(17.0))]),
+            &parameters(&[("k", float(17.0))]),
         )
         .unwrap();
     assert_eq!(found.rows(), [vec![int(17)]]);
@@ -381,7 +374,7 @@ fn statement(write: &Write) -> (&'static str, Parameters) {
     };
     (
         query,
-        with(&[
+        parameters(&[
             ("i", int(i)),
             ("j", int(j)),
             ("v", v.clone()),

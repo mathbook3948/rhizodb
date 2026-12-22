@@ -33,10 +33,23 @@ pub fn db() -> Database {
 }
 
 pub fn run(db: &Database, query: &str) -> Vec<Vec<Value>> {
-    match db.execute(query, &Parameters::new()) {
+    run_with(db, query, &Parameters::new())
+}
+
+/// The rows of `query` run with `parameters`, panicking with the query on an error.
+pub fn run_with(db: &Database, query: &str, parameters: &Parameters) -> Vec<Vec<Value>> {
+    match db.execute(query, parameters) {
         Ok(result) => result.rows().to_vec(),
         Err(error) => panic!("{query}: {error} ({:?})", error.kind()),
     }
+}
+
+/// Parameters of the given names and values.
+pub fn parameters(entries: &[(&str, Value)]) -> Parameters {
+    entries
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect()
 }
 
 pub fn columns(db: &Database, query: &str) -> Vec<String> {

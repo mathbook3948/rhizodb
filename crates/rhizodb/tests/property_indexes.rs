@@ -18,22 +18,8 @@ fn indexed_db() -> Database {
     db
 }
 
-fn with(parameters: &[(&str, Value)]) -> Parameters {
-    parameters
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
-}
-
-fn rows(db: &Database, query: &str, parameters: &Parameters) -> Vec<Vec<Value>> {
-    match db.execute(query, parameters) {
-        Ok(result) => result.rows().to_vec(),
-        Err(error) => panic!("{query}: {error} ({:?})", error.kind()),
-    }
-}
-
 fn ids(db: &Database, query: &str, value: Value) -> Vec<i64> {
-    ints(&rows(db, query, &with(&[("v", value)])))
+    ints(&run_with(db, query, &parameters(&[("v", value)])))
 }
 
 const BY_MAP: &str = "MATCH (n:P {k: $v}) RETURN id(n) ORDER BY id(n)";
@@ -329,30 +315,30 @@ fn apply(db: &Database, write: &Write) {
             } else {
                 "INSERT (:Q {k: $v})"
             },
-            with(&[("v", value.clone())]),
+            parameters(&[("v", value.clone())]),
         ),
         Write::Link { from, to, value } => (
             "MATCH (a), (b) WHERE id(a) = $a AND id(b) = $b INSERT (a)-[:T {k: $v}]->(b)",
-            with(&[("a", int(*from)), ("b", int(*to)), ("v", value.clone())]),
+            parameters(&[("a", int(*from)), ("b", int(*to)), ("v", value.clone())]),
         ),
         Write::Set { node, value } => (
             "MATCH (n) WHERE id(n) = $a SET n.k = $v",
-            with(&[("a", int(*node)), ("v", value.clone())]),
+            parameters(&[("a", int(*node)), ("v", value.clone())]),
         ),
         Write::Remove { node } => (
             "MATCH (n) WHERE id(n) = $a REMOVE n.k",
-            with(&[("a", int(*node))]),
+            parameters(&[("a", int(*node))]),
         ),
         Write::Unlabel { node } => (
             "MATCH (n) WHERE id(n) = $a REMOVE n:P",
-            with(&[("a", int(*node))]),
+            parameters(&[("a", int(*node))]),
         ),
         Write::Delete { node } => (
             "MATCH (n) WHERE id(n) = $a DETACH DELETE n",
-            with(&[("a", int(*node))]),
+            parameters(&[("a", int(*node))]),
         ),
     };
-    rows(db, query, &parameters);
+    run_with(db, query, &parameters);
 }
 
 const LOOKUPS: [&str; 15] = [
@@ -391,10 +377,10 @@ proptest! {
         for (lookup, first, second) in lookups {
             let query = format!("{} ORDER BY id", LOOKUPS[lookup]);
             let scan = query.replace("id(n) IN", "id(n) + 0 IN");
-            let parameters = with(&[("v", first), ("w", second)]);
+            let parameters = parameters(&[("v", first), ("w", second)]);
             prop_assert_eq!(
-                rows(&indexed, &query, &parameters),
-                rows(&plain, &scan, &parameters),
+                run_with(&indexed, &query, &parameters),
+                run_with(&plain, &scan, &parameters),
                 "{}",
                 query
             );
@@ -444,7 +430,7 @@ proptest! {
         }
         for (lookup, first, second) in lookups {
             let query = format!("{} ORDER BY id", EXPRESSION_LOOKUPS[lookup]);
-            let parameters = with(&[("v", first), ("w", second)]);
+            let parameters = parameters(&[("v", first), ("w", second)]);
             prop_assert_eq!(
                 outcome(&indexed, &query, &parameters),
                 outcome(&plain, &query, &parameters),

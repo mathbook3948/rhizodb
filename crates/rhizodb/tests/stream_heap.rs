@@ -2,60 +2,14 @@
 //! sorted or not, not every row its source produces. The scenarios run in one test, since other tests on other
 //! threads would move the count.
 
-use std::alloc::GlobalAlloc;
-use std::alloc::Layout;
-use std::alloc::System;
-use std::sync::atomic::AtomicIsize;
-use std::sync::atomic::Ordering;
+#[path = "support/heap.rs"]
+mod heap;
 
 use rhizodb::Database;
 use rhizodb::Parameters;
 
-struct Peak;
-
-static LIVE: AtomicIsize = AtomicIsize::new(0);
-static PEAK: AtomicIsize = AtomicIsize::new(0);
-
-fn grow(bytes: isize) {
-    let live = LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK.fetch_max(live, Ordering::Relaxed);
-}
-
-unsafe impl GlobalAlloc for Peak {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() {
-            grow(layout.size() as isize);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) };
-        LIVE.fetch_sub(layout.size() as isize, Ordering::Relaxed);
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let moved = unsafe { System.realloc(pointer, layout, size) };
-        if !moved.is_null() {
-            grow(size as isize - layout.size() as isize);
-        }
-        moved
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Peak = Peak;
-
-fn peak_growth(db: &Database, text: &str) -> (isize, Vec<Vec<rhizodb::Value>>) {
-    let before = LIVE.load(Ordering::Relaxed);
-    PEAK.store(before, Ordering::Relaxed);
-    let result = db.execute(text, &Parameters::new()).unwrap();
-    (
-        PEAK.load(Ordering::Relaxed) - before,
-        result.rows().to_vec(),
-    )
-}
+static ALLOCATOR: heap::Counting = heap::Counting;
 
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
@@ -120,7 +74,8 @@ fn streamed_rows_hold_group_state_not_every_input_row() {
             4 << 20,
         ),
     ] {
-        let (growth, found) = peak_growth(&db, text);
+        let (growth, result) = heap::peak_growth(|| db.execute(text, &Parameters::new()).unwrap());
+        let found = result.rows();
         assert_eq!(found, rows, "{text}");
         assert!(
             growth < bound,
