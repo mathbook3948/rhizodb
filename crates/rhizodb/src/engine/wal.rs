@@ -856,7 +856,7 @@ impl<F: FileSystem> Wal<F> {
         self.segments_oldest_first
             .iter()
             .rev()
-            .find(|segment| segment.first_lsn <= checkpoint_lsn + 1)
+            .find(|segment| segment.first_lsn <= checkpoint_lsn.saturating_add(1))
             .or(self.segments_oldest_first.first())
             .map_or(0, |segment| segment.sequence)
     }

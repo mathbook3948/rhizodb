@@ -233,7 +233,9 @@ impl<F: FileSystem + 'static> Shared<F> {
         let retention = lock(&self.retention);
         recorded
             .iter()
-            .filter(|(peer, lsn)| *lsn + 1 >= first && retention.peers.contains_key(peer))
+            .filter(|(peer, lsn)| {
+                lsn.saturating_add(1) >= first && retention.peers.contains_key(peer)
+            })
             .map(|(_, lsn)| wal.first_needed(*lsn))
             .fold(keep, u64::min)
     }
@@ -280,7 +282,7 @@ impl<F: FileSystem + 'static> Shared<F> {
             .map_or(needed, |lsn| wal.first_needed(lsn).min(needed));
         let limit = self.options.max_retained_bytes;
         let changed = self.change_peers(&mut retention, |peers| {
-            peers.retain(|_, lsn| *lsn + 1 >= first);
+            peers.retain(|_, lsn| lsn.saturating_add(1) >= first);
             while let Some(oldest) = peers.values().min().copied() {
                 let from = wal.first_needed(oldest);
                 if from >= needed {
