@@ -1480,6 +1480,9 @@ impl Binder<'_> {
         let mut inner = scope.clone();
         let written = with_element_filters(patterns, filter, &inner, &[])?;
         let filter = written.as_ref();
+        if filter.is_some_and(contains_aggregate) {
+            return Err(aggregate_not_allowed(&Mode::Plain));
+        }
         let mut introduced = Vec::new();
         let mut bound = Vec::new();
         for part in patterns {

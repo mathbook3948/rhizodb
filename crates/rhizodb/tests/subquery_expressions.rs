@@ -401,3 +401,31 @@ fn a_pattern_is_an_argument_of_no_function_but_exists() {
         assert_eq!(error_kind(&db, query), unexpected, "{query}");
     }
 }
+
+#[test]
+fn a_pattern_subquery_cannot_aggregate_even_next_to_an_aggregate() {
+    let db = graph();
+    for query in [
+        "MATCH (p:P) RETURN p, COUNT { (p)-->() WHERE count(p) > 0 } AS c",
+        "MATCH (p:P) RETURN p, count(*) + COUNT { (p)-->() WHERE count(p) > 0 } AS c",
+        "MATCH (p:P) RETURN p, count(*) + COUNT { (p)-->(q WHERE count(q) > 0) } AS c",
+        "MATCH (p:P) RETURN p, collect(EXISTS { (p)-->(q) WHERE max(q.k) > 0 }) AS c",
+        "MATCH (p:P) RETURN p, count(*) + toInteger(EXISTS { (p)-->() WHERE count(*) > 0 }) AS c",
+        "MATCH (p:P) RETURN p, count(*) + toInteger(exists((p)-->(WHERE count(p) > 0))) AS c",
+        "MATCH (p:P) WITH p, count(*) + COUNT { (p)-->() WHERE count(p) > 0 } AS c RETURN c",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidAggregation,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (p:P) WITH p, count(*) + COUNT { (p)-->(q) WHERE q.k > p.k } AS c \
+             RETURN p.k AS k, c ORDER BY k"
+        ),
+        [[int(1), int(3)], [int(2), int(2)], [int(3), int(1)]]
+    );
+}

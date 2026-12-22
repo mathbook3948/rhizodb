@@ -26,6 +26,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - A pattern with thousands of `WHERE`s inside its nodes and relationships, or of comma-separated parts that each carry one, no longer overflows the stack and aborts the process. The conditions are joined in a balanced tree whose depth counts toward the nesting limit, so a query that nests them too deeply fails as `NestingTooDeep`.
 - `trim()` takes a property or a variable named `from`, such as `trim(edge.from)` or `trim(from)`, which failed as a syntax error because the name was read as the keyword of `trim(BOTH 'x' FROM s)`.
 - A map projection on a variable named `value`, `count`, `collect`, or `exists`, such as `UNWIND $rows AS value RETURN value {.id, .name}`, no longer fails as a syntax error. The word before a `{` starts a subquery expression only when a query or a pattern follows the brace.
+- An aggregate in the `WHERE` of `EXISTS { pattern }`, `COUNT { pattern }`, or a pattern test fails as `InvalidAggregation` also when the projection around it aggregates, as in `RETURN n, count(*) + COUNT { (n)-->() WHERE count(n) > 0 }`, where it used to be computed as an aggregate of that projection.
 
 ## 0.6.1
 
