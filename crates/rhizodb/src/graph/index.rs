@@ -1696,11 +1696,14 @@ impl<T: ReadTransaction> GraphTx<T> {
     fn covered_ids(&self, target: Target, pace: &mut Option<Pace>) -> Result<Vec<u64>, GraphError> {
         let mut ids = Vec::new();
         match target {
-            Target::Label(label) => self.visit_node_groups(0, Some(label), |_, group| {
-                read(pace, u32::try_from(group.len()).unwrap_or(u32::MAX))?;
-                ids.extend(group.iter().map(|node| node.0));
-                Ok::<_, GraphError>(true)
-            })?,
+            Target::Label(label) => {
+                ids.extend(
+                    self.node_ids_with_label(label)?
+                        .into_iter()
+                        .map(|node| node.0),
+                );
+                read(pace, u32::try_from(ids.len()).unwrap_or(u32::MAX))?;
+            }
             Target::RelationshipType(covered) => {
                 self.visit_relationship_records(|id, record| {
                     read(pace, 1)?;
