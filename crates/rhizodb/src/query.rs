@@ -17,6 +17,7 @@ mod finish;
 mod functions;
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzz;
+mod join;
 mod keys;
 mod lookup;
 mod matcher;

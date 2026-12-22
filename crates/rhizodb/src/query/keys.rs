@@ -12,6 +12,7 @@ use std::hash::Hasher;
 use twox_hash::XxHash3_64;
 
 use crate::error::Error;
+use crate::graph::Cell;
 use crate::graph::Text;
 
 use super::compare::Key;
@@ -52,8 +53,16 @@ impl Hasher for Hashed {
     }
 }
 
+/// What seeds the hashes of one index, so no input gives the same hashes in every index.
 #[derive(Clone, Copy, Debug)]
-struct Seed(u64);
+pub(crate) struct Seed(u64);
+
+impl Seed {
+    /// A hasher for the values of one row, which [`Probe::hash`] adds in order.
+    pub(crate) fn hasher(self) -> Mixer {
+        self.build_hasher()
+    }
+}
 
 impl Default for Seed {
     fn default() -> Self {
@@ -69,8 +78,9 @@ impl BuildHasher for Seed {
     }
 }
 
+/// The hasher that a [`Seed`] makes.
 #[derive(Debug)]
-struct Mixer(u64);
+pub(crate) struct Mixer(u64);
 
 const MULTIPLIER: u64 = 0x9e37_79b9_7f4a_7c15;
 
@@ -109,7 +119,23 @@ pub(crate) enum Probe<'a> {
     Value(Cow<'a, Datum>),
 }
 
-impl Probe<'_> {
+impl<'a> Probe<'a> {
+    /// The stored value in `cell`.
+    pub(crate) fn of_cell(cell: Cell<'a>) -> Result<Self, Error> {
+        Ok(match cell {
+            Cell::Str(text) => Self::Text(text),
+            cell => Self::Value(Cow::Owned(Datum::of_cell(cell)?)),
+        })
+    }
+
+    /// Adds the value to `hasher`, which equivalent values change alike.
+    pub(crate) fn hash(&self, hasher: &mut impl Hasher) {
+        match self {
+            Self::Text(text) => hash_text(text.bytes(), hasher),
+            Self::Value(value) => hash_value(value, hasher),
+        }
+    }
+
     fn matches(&self, held: &Datum) -> bool {
         match self {
             Probe::Text(text) => held
@@ -124,6 +150,12 @@ impl Probe<'_> {
             Probe::Text(text) => Datum::string(text.to_str()?.to_owned()),
             Probe::Value(value) => value.as_ref().clone(),
         })
+    }
+}
+
+impl<'a> From<&'a Datum> for Probe<'a> {
+    fn from(value: &'a Datum) -> Self {
+        Self::Value(Cow::Borrowed(value))
     }
 }
 
@@ -142,12 +174,7 @@ impl KeyIndex {
     /// The number of the row equivalent to `probe`.
     pub(crate) fn probe(&self, probe: &[Probe<'_>]) -> Result<Option<usize>, Error> {
         let mut hasher = self.state.build_hasher();
-        for value in probe {
-            match value {
-                Probe::Text(text) => hash_text(text.bytes(), &mut hasher),
-                Probe::Value(value) => hash_value(value, &mut hasher),
-            }
-        }
+        probe.iter().for_each(|value| value.hash(&mut hasher));
         let Some(&position) = self.hashed.get(&hasher.finish()) else {
             return Ok(None);
         };

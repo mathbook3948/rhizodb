@@ -30,6 +30,7 @@ use super::Known;
 use super::LastHops;
 use super::Sink;
 use super::complete;
+use super::label_scan_decides;
 use super::row_free;
 
 #[cfg(test)]
@@ -56,6 +57,7 @@ fn bit(index: usize) -> u16 {
 
 /// How many nodes a search holds for a pattern part that matches the same nodes each time.
 pub(super) const HELD_NODES: usize = 8192;
+const FEW_NODES: usize = 16;
 
 struct Settling<'s> {
     alone: Vec<&'s Expr>,
@@ -70,6 +72,12 @@ enum Held {
     Full(Arc<[NodeId]>),
     /// The part does not repeat, or matches more than [`HELD_NODES`] nodes.
     Never,
+}
+
+enum Kept {
+    Nothing,
+    Filling,
+    Nodes(Arc<[NodeId]>),
 }
 
 /// A search for the extensions of a row that match a list of patterns, which gives them one at
@@ -477,16 +485,41 @@ impl<'s> Search<'s> {
             return Ok(true);
         };
         let bit = self.live & bit(index);
-        if self.began & bit != 0 {
+        let again = self.began & bit != 0;
+        if again {
             self.eager |= bit;
-            if let Some(nodes) = self.held(env, index)? {
-                frames.push(Frame::Held {
-                    index,
-                    nodes,
-                    tried: 0,
-                });
-                return Ok(false);
-            }
+        }
+        let kept = match again {
+            true => self.held(env, index)?,
+            false => Kept::Nothing,
+        };
+        let most = match &kept {
+            Kept::Nothing => usize::MAX,
+            Kept::Filling => 0,
+            Kept::Nodes(nodes) => nodes.len(),
+        };
+        if most > FEW_NODES
+            && let Some(lookup) = env.join(part)?
+            && let Some(nodes) = env.joined_nodes(part, &lookup, row, most)
+        {
+            self.trails[index].part = part;
+            frames.push(Frame::Part {
+                index,
+                candidates: Candidates::Listed(nodes.into_iter()),
+                known: Known {
+                    labels: label_scan_decides(&part.start),
+                    served: None,
+                },
+            });
+            return Ok(false);
+        }
+        if let Kept::Nodes(nodes) = kept {
+            frames.push(Frame::Held {
+                index,
+                nodes,
+                tried: 0,
+            });
+            return Ok(false);
         }
         let (walked, candidates, known) = env.start_candidates(part, row)?;
         self.trails[index].part = walked;
@@ -545,21 +578,20 @@ impl<'s> Search<'s> {
         }))
     }
 
-    fn held<T: ReadTransaction>(
-        &mut self,
-        env: &Env<'_, T>,
-        index: usize,
-    ) -> Result<Option<Arc<[NodeId]>>, Error> {
+    fn held<T: ReadTransaction>(&mut self, env: &Env<'_, T>, index: usize) -> Result<Kept, Error> {
         if self.patterns[index].repeats.is_none() {
-            return Ok(None);
+            return Ok(Kept::Nothing);
         }
         let held = &mut self.settling(env, index)?.held;
-        match held {
-            Held::Nothing => *held = Held::Filling(Vec::new()),
-            Held::Filling(_) | Held::Never => {}
-            Held::Full(nodes) => return Ok(Some(Arc::clone(nodes))),
-        }
-        Ok(None)
+        Ok(match held {
+            Held::Nothing => {
+                *held = Held::Filling(Vec::new());
+                Kept::Filling
+            }
+            Held::Filling(_) => Kept::Filling,
+            Held::Never => Kept::Nothing,
+            Held::Full(nodes) => Kept::Nodes(Arc::clone(nodes)),
+        })
     }
 
     fn keeps<T: ReadTransaction>(
@@ -624,6 +656,7 @@ impl<'s> Search<'s> {
     ) -> Result<bool, Error> {
         #[cfg(test)]
         tests::started();
+        env.joins.tested();
         let start = &self.trails[index].part.start;
         if !env.node_matches(id, start, known, row, Some(&self.fixed))? {
             return Ok(false);
@@ -649,6 +682,7 @@ impl<'s> Search<'s> {
     ) -> Result<bool, Error> {
         #[cfg(test)]
         tests::started();
+        env.joins.tested();
         let trail = &mut self.trails[index];
         set(row, trail.part.start.slot, Datum::Node(id));
         trail.nodes.clear();

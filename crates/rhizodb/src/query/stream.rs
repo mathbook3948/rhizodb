@@ -842,7 +842,7 @@ impl<'s, 'e> Stream<'s, 'e> {
         row: Cow<'s, Row>,
     ) -> Result<Option<Cow<'s, Row>>, Error> {
         let row = row.into_owned();
-        if matches!(self.stages[at].state, State::Match { scans: true }) {
+        if matches!(self.stages[at].state, State::Match { scans: true }) && !env.joins(found)? {
             if let Some(scan) = env.node_scan(found)?
                 && let Some(plan) = env.scan_plan(scan, found)?
             {

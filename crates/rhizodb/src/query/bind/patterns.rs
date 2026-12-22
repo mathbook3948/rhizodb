@@ -4,6 +4,7 @@ use crate::gql::ast;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelQuantifier;
 use crate::gql::error::SyntaxErrorKind;
+use crate::query::join;
 use crate::query::orient;
 use crate::query::plan::Expr;
 use crate::query::plan::Group;
@@ -241,6 +242,10 @@ impl Binder<'_> {
                 seek::derive(part, filter.as_ref(), &introduced[*first..])
             });
         }
+        for (at, first) in firsts.iter().enumerate() {
+            patterns[at].join =
+                join::derive(&patterns[at..], filter.as_ref(), &introduced[*first..]);
+        }
         settle(&mut patterns, &firsts, &introduced, filter.as_ref());
         let by_id = match patterns.as_slice() {
             [part] => {
@@ -345,6 +350,7 @@ impl Binder<'_> {
             others: Vec::new(),
             settles: Vec::new(),
             repeats: None,
+            join: None,
         })
     }
 

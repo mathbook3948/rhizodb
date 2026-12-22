@@ -7,6 +7,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Changed
 
 - A `MATCH` of several comma-separated patterns tests each condition of its `WHERE` as soon as the patterns it reads are matched, and searches a lone node pattern that does not depend on the others once instead of once per match before it. `MATCH (a:Person), (b:Person) WHERE a.name = $from AND b.name = $to CREATE (a)-[:KNOWS]->(b)` with no index on `name` used to test every pair of people and now reads each person about once. A condition that drops a match this way hides a value error that another condition would have raised on that match, as an index lookup already does.
+- A `MATCH` whose first node equals a value from an earlier pattern or clause in a property with no index, such as `MATCH (a:Person), (b:Person) WHERE a.city = b.city` or `UNWIND $rows AS row MATCH (p:Person {email: row.email})`, no longer reads every node of the label for each row. The query hashes the property after its first few reads of the label, and then looks each value up, so joining two labels of 5,000 nodes takes about 10 ms instead of 12 seconds. The rows, their order, and any error stay the same, and an index is still faster for a query that looks up few rows.
 
 ## 0.6.0
 
