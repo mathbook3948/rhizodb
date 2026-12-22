@@ -26,13 +26,6 @@ fn size_of(i: i64) -> i64 {
     (i * 7919) % 1_000_000
 }
 
-fn parameters(entries: &[(&str, Value)]) -> Parameters {
-    entries
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
-}
-
 fn write_iteration(db: &Database, i: i64) {
     let mut tx = db.begin_write().unwrap();
     tx.execute(

@@ -1,6 +1,7 @@
 use super::*;
 use crate::engine::sim_fs::SimFs;
 use crate::graph::check::IntegrityViolation;
+use crate::graph::tests::put_format;
 use crate::storage::Storage;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
@@ -76,13 +77,7 @@ fn store_as_format_twenty(graph: &Graph<TestStorage>) {
     for (key, _) in stored_counts(graph) {
         write.delete(Table::Metadata, &key).unwrap();
     }
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &20u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, 20);
     write.commit().unwrap();
 }
 

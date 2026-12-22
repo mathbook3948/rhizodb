@@ -150,6 +150,12 @@ pub(crate) enum IntegrityViolation {
     },
 }
 
+impl IntegrityViolation {
+    pub(crate) fn undecodable(table: Table, key: Vec<u8>) -> Self {
+        Self::Undecodable { table, key }
+    }
+}
+
 pub(super) type Resolve<'a> = &'a dyn Fn(LabelSetId) -> Option<Arc<[Token<Label>]>>;
 
 #[derive(Default)]
@@ -164,10 +170,7 @@ pub(super) fn check_group(
     label_sets: Resolve<'_>,
     violations: &mut Vec<IntegrityViolation>,
 ) -> Result<Option<MetaEdit>, GraphError> {
-    let undecodable = |key: Vec<u8>| IntegrityViolation::Undecodable {
-        table: Table::NodeChunks,
-        key,
-    };
+    let undecodable = |key: Vec<u8>| IntegrityViolation::undecodable(Table::NodeChunks, key);
     let Some(chunk) = stored.chunk else {
         for (key, value) in stored.deltas {
             match Delta::parse(&key, &value) {
@@ -261,10 +264,7 @@ pub(super) fn check_segment(
     stored: &[adjacency::Stored],
     violations: &mut Vec<IntegrityViolation>,
 ) -> Result<Option<adjacency::Slots>, GraphError> {
-    let undecodable = |key: &[u8]| IntegrityViolation::Undecodable {
-        table: Table::Adjacency,
-        key: key.to_vec(),
-    };
+    let undecodable = |key: &[u8]| IntegrityViolation::undecodable(Table::Adjacency, key.to_vec());
     let mut parts = BTreeMap::new();
     let mut changes = BTreeMap::new();
     let mut readable = true;
@@ -369,10 +369,7 @@ pub(super) fn check_columns(
                     .or_default()
                     .unreadable = true;
             }
-            violations.push(IntegrityViolation::Undecodable {
-                table: Table::NodeColumns,
-                key,
-            });
+            violations.push(IntegrityViolation::undecodable(Table::NodeColumns, key));
         }
         *chunks = columns::Chunks::default();
     };
@@ -406,10 +403,7 @@ pub(super) fn check_columns(
                     Ok(Some(whole)) => (whole.key().to_vec(), whole.bytes().to_vec()),
                     Err(_) => {
                         stored.unreadable = true;
-                        violations.push(IntegrityViolation::Undecodable {
-                            table: Table::NodeColumns,
-                            key,
-                        });
+                        violations.push(IntegrityViolation::undecodable(Table::NodeColumns, key));
                         chunks = columns::Chunks::default();
                         continue;
                     }
@@ -424,10 +418,10 @@ pub(super) fn check_columns(
                     }
                     Err(_) => {
                         stored.unreadable = true;
-                        violations.push(IntegrityViolation::Undecodable {
-                            table: Table::NodeColumns,
-                            key: key.clone(),
-                        });
+                        violations.push(IntegrityViolation::undecodable(
+                            Table::NodeColumns,
+                            key.clone(),
+                        ));
                     }
                 }
                 stored.parts.push((key, value));
@@ -443,16 +437,10 @@ pub(super) fn check_columns(
                 if columns::parse_erase_mark(&key, &value).is_ok() {
                     marked.insert(group);
                 } else {
-                    violations.push(IntegrityViolation::Undecodable {
-                        table: Table::NodeColumns,
-                        key,
-                    });
+                    violations.push(IntegrityViolation::undecodable(Table::NodeColumns, key));
                 }
             }
-            Err(_) => violations.push(IntegrityViolation::Undecodable {
-                table: Table::NodeColumns,
-                key,
-            }),
+            Err(_) => violations.push(IntegrityViolation::undecodable(Table::NodeColumns, key)),
         }
     }
     short(&mut chunks, &mut segments, violations);
@@ -489,10 +477,7 @@ pub(super) fn check_columns(
         }
         for (slot, key, bytes) in stored {
             let Ok(entries) = decode_delta(&key, &bytes) else {
-                violations.push(IntegrityViolation::Undecodable {
-                    table: Table::NodeColumns,
-                    key,
-                });
+                violations.push(IntegrityViolation::undecodable(Table::NodeColumns, key));
                 continue;
             };
             let encoded = columns::encode_delta(
@@ -904,10 +889,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 .and_then(|(tag, name)| Some((*tag, String::from_utf8(name.to_vec()).ok()?)))
                 .zip(decode_u32(&value).ok());
             let Some(((tag, name), id)) = parsed else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::TokenByName,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::TokenByName, key));
                 return Ok(());
             };
             tags.insert(tag);
@@ -934,10 +917,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 })
                 .zip(String::from_utf8(value).ok());
             let Some(((tag, id), name)) = parsed else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::TokenById,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::TokenById, key));
                 return Ok(());
             };
             tags.insert(tag);
@@ -973,10 +954,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
                 .filter(|id| *id != LabelSetId::EMPTY.0)
                 .zip(meta::parse_label_set(&value).ok());
             let Some((id, labels)) = parsed else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::LabelSets,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::LabelSets, key));
                 return Ok(());
             };
             highest = highest.max(Some(u64::from(id)));
@@ -998,10 +977,10 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         self.scan(Table::LabelSetByTokens, &[], &mut |this, key, value| {
             let (Ok(_), Ok((set, _))) = (meta::parse_label_set(&key), meta::parse_set_uses(&value))
             else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::LabelSetByTokens,
+                this.violations.push(IntegrityViolation::undecodable(
+                    Table::LabelSetByTokens,
                     key,
-                });
+                ));
                 return Ok(());
             };
             let agrees = set != LabelSetId::EMPTY
@@ -1175,10 +1154,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     fn check_relationship_counts(&mut self) -> Result<(), GraphError> {
         self.stored_relationship_counts(&mut |this, key, stored| {
             if stored.is_none() {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Metadata,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::Metadata, key));
             }
         })?;
         let mut low = 0u32;
@@ -1553,19 +1530,15 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     fn check_nodes(&mut self) -> Result<(), GraphError> {
         self.scan(Table::NodeChunks, &[], &mut |this, key, _| {
             if !matches!(meta::parse_key(&key), Ok(Some(_))) {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::NodeChunks,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::NodeChunks, key));
             }
             Ok(())
         })?;
         self.scan(Table::NodeColumns, &[], &mut |this, key, _| {
             if columns::parse_key(&key).is_err() {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::NodeColumns,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::NodeColumns, key));
             }
             Ok(())
         })?;
@@ -1738,17 +1711,17 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
         self.find_irregular()?;
         self.scan(Table::RelationshipChunks, &[], &mut |this, key, value| {
             let Ok(chunk) = relationships::parse_key(&key) else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::RelationshipChunks,
+                this.violations.push(IntegrityViolation::undecodable(
+                    Table::RelationshipChunks,
                     key,
-                });
+                ));
                 return Ok(());
             };
             let Some(records) = decode_chunk(chunk, &key, &value) else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::RelationshipChunks,
+                this.violations.push(IntegrityViolation::undecodable(
+                    Table::RelationshipChunks,
                     key,
-                });
+                ));
                 return Ok(());
             };
             this.note(records.len());
@@ -1907,10 +1880,8 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
     fn check_adjacency(&mut self) -> Result<(), GraphError> {
         self.scan(Table::Adjacency, &[], &mut |this, key, value| {
             let Ok((id, _)) = adjacency::parse_key(&key) else {
-                this.violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Adjacency,
-                    key,
-                });
+                this.violations
+                    .push(IntegrityViolation::undecodable(Table::Adjacency, key));
                 return Ok(());
             };
             if this.segment.as_ref().map(|(held, _)| held) != Some(&id) {
@@ -2044,10 +2015,10 @@ impl<'a, T: ReadTransaction> Bounded<'a, T> {
             Some(bytes) => match decode_u64(&bytes) {
                 Ok(next) => next,
                 Err(_) => {
-                    self.violations.push(IntegrityViolation::Undecodable {
-                        table: Table::Metadata,
-                        key: key.to_vec(),
-                    });
+                    self.violations.push(IntegrityViolation::undecodable(
+                        Table::Metadata,
+                        key.to_vec(),
+                    ));
                     return Ok(());
                 }
             },
@@ -2174,10 +2145,10 @@ impl<T: ReadTransaction> GraphTx<T> {
             Some(bytes) => match decode_u32(&bytes) {
                 Ok(FORMAT_VERSION) => {}
                 Ok(found) => violations.push(IntegrityViolation::FormatVersionMismatch(found)),
-                Err(_) => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Metadata,
-                    key: keys::FORMAT_VERSION_KEY.to_vec(),
-                }),
+                Err(_) => violations.push(IntegrityViolation::undecodable(
+                    Table::Metadata,
+                    keys::FORMAT_VERSION_KEY.to_vec(),
+                )),
             },
         }
         let tokenizer = self.transaction.get(Table::Metadata, keys::TOKENIZER_KEY)?;
@@ -2200,10 +2171,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     }
                     indexes.push(index);
                 }
-                _ => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Indexes,
-                    key,
-                }),
+                _ => violations.push(IntegrityViolation::undecodable(Table::Indexes, key)),
             }
         }
         Ok(indexes)

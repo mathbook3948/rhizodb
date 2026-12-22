@@ -3,59 +3,16 @@
 //! it reads. The scenarios run in one test, since other tests on other threads would move the
 //! count.
 
-use std::alloc::GlobalAlloc;
-use std::alloc::Layout;
-use std::alloc::System;
-use std::sync::atomic::AtomicIsize;
-use std::sync::atomic::Ordering;
+#[path = "support/heap.rs"]
+mod heap;
 
 use rhizodb::IndexTarget;
 use rhizodb::OpenOptions;
 use rhizodb::Parameters;
 use rhizodb::Value;
 
-struct Peak;
-
-static LIVE: AtomicIsize = AtomicIsize::new(0);
-static PEAK: AtomicIsize = AtomicIsize::new(0);
-
-fn grow(bytes: isize) {
-    let live = LIVE.fetch_add(bytes, Ordering::Relaxed) + bytes;
-    PEAK.fetch_max(live, Ordering::Relaxed);
-}
-
-unsafe impl GlobalAlloc for Peak {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let pointer = unsafe { System.alloc(layout) };
-        if !pointer.is_null() {
-            grow(layout.size() as isize);
-        }
-        pointer
-    }
-
-    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(pointer, layout) };
-        LIVE.fetch_sub(layout.size() as isize, Ordering::Relaxed);
-    }
-
-    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        let moved = unsafe { System.realloc(pointer, layout, size) };
-        if !moved.is_null() {
-            grow(size as isize - layout.size() as isize);
-        }
-        moved
-    }
-}
-
 #[global_allocator]
-static ALLOCATOR: Peak = Peak;
-
-fn peak_growth(run: impl FnOnce() -> Vec<Value>) -> (isize, Vec<Value>) {
-    let before = LIVE.load(Ordering::Relaxed);
-    PEAK.store(before, Ordering::Relaxed);
-    let row = run();
-    (PEAK.load(Ordering::Relaxed) - before, row)
-}
+static ALLOCATOR: heap::Counting = heap::Counting;
 
 #[test]
 fn a_traversal_in_random_group_order_holds_a_bounded_part_of_the_columns_it_reads() {
@@ -92,7 +49,7 @@ fn a_traversal_in_random_group_order_holds_a_bounded_part_of_the_columns_it_read
         "the traversal reads {columns} bytes of columns"
     );
 
-    let (growth, row) = peak_growth(|| db.execute(query, &none).unwrap().rows()[0].clone());
+    let (growth, row) = heap::peak_growth(|| db.execute(query, &none).unwrap().rows()[0].clone());
     assert_eq!(row, expected);
     assert!(
         growth < bound,
@@ -100,7 +57,7 @@ fn a_traversal_in_random_group_order_holds_a_bounded_part_of_the_columns_it_read
     );
 
     let mut tx = db.begin_write().unwrap();
-    let (growth, row) = peak_growth(|| {
+    let (growth, row) = heap::peak_growth(|| {
         tx.execute(query, &none).unwrap();
         tx.execute(query, &none).unwrap().rows()[0].clone()
     });

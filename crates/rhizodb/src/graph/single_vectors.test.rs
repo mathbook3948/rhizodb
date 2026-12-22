@@ -3,6 +3,7 @@ use crate::IndexTarget;
 use crate::engine::sim_fs::SimFs;
 use crate::graph::index::SCORED_BATCHES;
 use crate::graph::index::VectorMetric;
+use crate::graph::tests::put_format;
 use crate::storage::test_engine;
 use crate::storage::test_engine::TestStorage;
 use crate::value::PropertyValue;
@@ -98,13 +99,7 @@ fn store_as_format_seventeen(graph: &Graph<TestStorage>) {
             write.put(Table::Vectors, &key, &double).unwrap();
         }
     }
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &17u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, 17);
     write.commit().unwrap();
 }
 

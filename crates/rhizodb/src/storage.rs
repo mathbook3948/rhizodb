@@ -58,6 +58,134 @@ tables! {
     ReplicationHistory,
 }
 
+macro_rules! forward_reads {
+    ($field:tt: $($method:ident)*) => {
+        $($crate::storage::forward_reads!(@$method $field);)*
+    };
+    (@get $field:tt) => {
+        fn get(
+            &self,
+            table: $crate::storage::Table,
+            key: &[u8],
+        ) -> Result<Option<Vec<u8>>, $crate::storage::StorageError> {
+            self.$field.get(table, key)
+        }
+    };
+    (@position $field:tt) => {
+        fn position(&self) -> Option<u64> {
+            self.$field.position()
+        }
+    };
+    (@scan_prefix $field:tt) => {
+        fn scan_prefix(
+            &self,
+            table: $crate::storage::Table,
+            prefix: &[u8],
+        ) -> Result<Vec<$crate::storage::Entry>, $crate::storage::StorageError> {
+            self.$field.scan_prefix(table, prefix)
+        }
+    };
+    (@scan_range $field:tt) => {
+        #[cfg(test)]
+        fn scan_range(
+            &self,
+            table: $crate::storage::Table,
+            start: &[u8],
+            end: &[u8],
+        ) -> Result<Vec<$crate::storage::Entry>, $crate::storage::StorageError> {
+            self.$field.scan_range(table, start, end)
+        }
+    };
+    (@get_with $field:tt) => {
+        fn get_with<R, E: From<$crate::storage::StorageError>>(
+            &self,
+            table: $crate::storage::Table,
+            key: &[u8],
+            read: impl FnOnce(&[u8]) -> Result<R, E>,
+        ) -> Result<Option<R>, E> {
+            self.$field.get_with(table, key, read)
+        }
+    };
+    (@visit_prefix $field:tt) => {
+        $crate::storage::forward_reads!(@visit $field visit_prefix [prefix] [&[u8]]);
+    };
+    (@visit_range $field:tt) => {
+        $crate::storage::forward_reads!(@visit $field visit_range [start end] [&[u8]]);
+    };
+    (@visit_prefix_peek $field:tt) => {
+        $crate::storage::forward_reads!(
+            @visit $field visit_prefix_peek [prefix] [$crate::storage::Peek<'_>]
+        );
+    };
+    (@visit_range_peek $field:tt) => {
+        $crate::storage::forward_reads!(
+            @visit $field visit_range_peek [start end] [$crate::storage::Peek<'_>]
+        );
+    };
+    (@visit $field:tt $method:ident [$($bound:ident)*] [$value:ty]) => {
+        fn $method<E: From<$crate::storage::StorageError>>(
+            &self,
+            table: $crate::storage::Table,
+            $($bound: &[u8],)*
+            visit: impl FnMut(&[u8], $value) -> Result<(), E>,
+        ) -> Result<(), E> {
+            self.$field.$method(table, $($bound,)* visit)
+        }
+    };
+}
+pub(crate) use forward_reads;
+
+macro_rules! forward_writes {
+    ($field:tt: $($method:ident)*) => {
+        $($crate::storage::forward_writes!(@$method $field);)*
+    };
+    (@put $field:tt) => {
+        fn put(
+            &mut self,
+            table: $crate::storage::Table,
+            key: &[u8],
+            value: &[u8],
+        ) -> Result<(), $crate::storage::StorageError> {
+            self.$field.put(table, key, value)
+        }
+    };
+    (@delete $field:tt) => {
+        fn delete(
+            &mut self,
+            table: $crate::storage::Table,
+            key: &[u8],
+        ) -> Result<(), $crate::storage::StorageError> {
+            self.$field.delete(table, key)
+        }
+    };
+    (@delete_range $field:tt) => {
+        fn delete_range(
+            &mut self,
+            table: $crate::storage::Table,
+            start: &[u8],
+            end: &[u8],
+        ) -> Result<(), $crate::storage::StorageError> {
+            self.$field.delete_range(table, start, end)
+        }
+    };
+    (@commit $field:tt) => {
+        fn commit(self) -> Result<(), $crate::storage::StorageError> {
+            self.$field.commit()
+        }
+    };
+    (@commit_at $field:tt) => {
+        fn commit_at(self) -> Result<Option<u64>, $crate::storage::StorageError> {
+            self.$field.commit_at()
+        }
+    };
+    (@rollback $field:tt) => {
+        fn rollback(self) -> Result<(), $crate::storage::StorageError> {
+            self.$field.rollback()
+        }
+    };
+}
+pub(crate) use forward_writes;
+
 impl Table {
     /// Whether only the upgrade of an older format version reads the table, so a new database
     /// does not create it.

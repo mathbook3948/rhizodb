@@ -8,6 +8,7 @@ use crate::Value;
 use crate::query::budget::walked;
 use crate::query::stream::in_turn;
 use crate::test_scale;
+use crate::test_scale::Rng;
 
 const CONNECT: &str = "UNWIND range(0, size($from) - 1) AS i \
     MATCH (a) WHERE id(a) = $from[i] MATCH (b) WHERE id(b) = $to[i] \
@@ -15,22 +16,6 @@ const CONNECT: &str = "UNWIND range(0, size($from) - 1) AS i \
 
 const RELATIONSHIPS: &str = "MATCH (a)-[r]->(b) \
     RETURN id(r) AS r, a.k, type(r), r.since, b.k, labels(b) ORDER BY r";
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, bound: u64) -> u64 {
-        self.next() % bound.max(1)
-    }
-}
 
 fn graph(nodes: usize) -> (Database, Vec<i64>) {
     let db = OpenOptions::new().threads(1).in_memory().unwrap();

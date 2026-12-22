@@ -1,11 +1,15 @@
-//! Writes the format 15 fixture through the public API of the last commit that wrote format 15.
-//! `generate-format-15.sh` builds it against that commit. Run as `format-15 <path>`, it writes
-//! the database, compacts it, closes it, and prints each query the upgrade test checks, each
-//! followed by its answer on an indented line, which the script keeps in `format-15.answers`.
-//! It holds the relationships of the format 11 fixture, each record stored whole in its chunk,
-//! over hundreds of chunks with gaps from deleted relationships, records updated after they were
-//! written, records without properties and with hundreds of them, every kind of stored value as
-//! a relationship property, and a property index on a relationship type.
+//! Writes the fixture of a graph format that stores relationships differently from the next:
+//! format 11, format 14, or format 15. `generate.sh` builds it against the last commit that wrote
+//! that format, through that commit's public API. Run as `<fixture> <path>`, it writes the
+//! database, compacts it, closes it, and prints each query the upgrade test checks, each followed
+//! by its answer on an indented line, which the script keeps in the fixture's `.answers` file.
+//!
+//! The relationships run over hundreds of the chunks of IDs that format 12 groups them into,
+//! with gaps from deleted relationships, records updated after they were written, records
+//! without properties and with hundreds of them, every kind of stored value as a relationship
+//! property, and a property index on a relationship type. Format 11 stores one entry for each
+//! relationship, format 14 stores them in chunks that carry no checksum, and format 15 stores
+//! each record whole in its chunk.
 
 use rhizodb::Database;
 use rhizodb::IndexTarget;
@@ -104,7 +108,7 @@ fn build(db: &Database) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next() else {
-        panic!("usage: format-15 <path>");
+        panic!("usage: <fixture> <path>");
     };
     let db = Database::open(&path).unwrap();
     build(&db);

@@ -244,29 +244,26 @@ pub enum Value {
     Vector(Vector),
 }
 
-impl From<bool> for Value {
-    fn from(value: bool) -> Self {
-        Self::Boolean(value)
-    }
+macro_rules! from_variant {
+    ($($type:ty => $variant:ident),*) => {$(
+        impl From<$type> for Value {
+            fn from(value: $type) -> Self {
+                Self::$variant(value)
+            }
+        }
+    )*};
 }
 
-impl From<i64> for Value {
-    fn from(value: i64) -> Self {
-        Self::Integer(value)
-    }
-}
-
-impl From<f64> for Value {
-    fn from(value: f64) -> Self {
-        Self::Float(value)
-    }
-}
-
-impl From<String> for Value {
-    fn from(value: String) -> Self {
-        Self::String(value)
-    }
-}
+from_variant!(
+    bool => Boolean,
+    i64 => Integer,
+    f64 => Float,
+    String => String,
+    Uuid => Uuid,
+    Vector => Vector,
+    Point => Point,
+    Temporal => Temporal
+);
 
 impl From<&str> for Value {
     fn from(value: &str) -> Self {
@@ -317,30 +314,6 @@ impl<K: Into<String>, V: Into<Value>, S> From<HashMap<K, V, S>> for Value {
                 .map(|(key, value)| (key.into(), value.into()))
                 .collect(),
         )
-    }
-}
-
-impl From<Uuid> for Value {
-    fn from(value: Uuid) -> Self {
-        Self::Uuid(value)
-    }
-}
-
-impl From<Vector> for Value {
-    fn from(value: Vector) -> Self {
-        Self::Vector(value)
-    }
-}
-
-impl From<Point> for Value {
-    fn from(value: Point) -> Self {
-        Self::Point(value)
-    }
-}
-
-impl From<Temporal> for Value {
-    fn from(value: Temporal) -> Self {
-        Self::Temporal(value)
     }
 }
 

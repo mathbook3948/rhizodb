@@ -1,5 +1,5 @@
 //! Writes the format 13 fixture through the public API of the last commit that wrote format 13.
-//! `generate-format-13.sh` builds it against that commit. Run as `format-13 <path>`, it writes
+//! `generate.sh format-13` builds it against that commit. Run as `format-13 <path>`, it writes
 //! the database, compacts it, closes it, and prints each query the upgrade test checks, each
 //! followed by its answer on an indented line, which the script keeps in `format-13.answers`.
 //! Its keyword indexes over nodes and over relationships hold one posting entry per term and

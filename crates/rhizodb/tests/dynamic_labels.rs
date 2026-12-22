@@ -7,13 +7,6 @@ use rhizodb::Parameters;
 use rhizodb::Value;
 use support::*;
 
-fn with(db: &Database, query: &str, parameters: &Parameters) -> Vec<Vec<Value>> {
-    match db.execute(query, parameters) {
-        Ok(result) => result.rows().to_vec(),
-        Err(error) => panic!("{query}: {error} ({:?})", error.kind()),
-    }
-}
-
 fn kind_with(db: &Database, query: &str, parameters: &Parameters) -> ErrorKind {
     match db.execute(query, parameters) {
         Ok(result) => panic!("{query} succeeded with {:?}", result.rows()),
@@ -59,14 +52,18 @@ fn a_dynamic_label_matches_as_the_labels_it_names_would() {
         ("(n:$('A'))", &[1, 3, 6]),
     ] {
         let query = format!("MATCH {pattern} RETURN n.k ORDER BY n.k");
-        assert_eq!(ints(&with(&db, &query, &parameters)), expected, "{pattern}");
+        assert_eq!(
+            ints(&run_with(&db, &query, &parameters)),
+            expected,
+            "{pattern}"
+        );
         if pattern.contains(" IS ") {
             continue;
         }
         let test = &pattern[2..pattern.len() - 1];
         let filtered = format!("MATCH (n) WHERE n{test} RETURN n.k ORDER BY n.k");
         assert_eq!(
-            ints(&with(&db, &filtered, &parameters)),
+            ints(&run_with(&db, &filtered, &parameters)),
             expected,
             "{filtered}"
         );
@@ -142,7 +139,7 @@ fn a_dynamic_type_matches_relationships_in_every_kind_of_hop() {
             &[0, 0, 3],
         ),
     ] {
-        let mut found = ints(&with(&db, query, &parameters));
+        let mut found = ints(&run_with(&db, query, &parameters));
         found.sort_unstable();
         assert_eq!(found, expected, "{query}");
     }
@@ -156,7 +153,7 @@ fn create_and_merge_give_the_labels_and_type_a_dynamic_label_names() {
         .with("more", names(&["A", "B"]))
         .with("type", "KNOWS");
     assert_eq!(
-        with(
+        run_with(
             &db,
             "CREATE (n:$($label):$($more) {k: 1}) RETURN labels(n)",
             &parameters
@@ -164,7 +161,7 @@ fn create_and_merge_give_the_labels_and_type_a_dynamic_label_names() {
         [[names(&["A", "B", "Person"])]]
     );
     assert_eq!(
-        with(
+        run_with(
             &db,
             "MATCH (a {k: 1}) CREATE (a)-[r:$($type)]->(:$(['Thing']) {k: 2}) RETURN type(r)",
             &parameters
@@ -178,7 +175,7 @@ fn create_and_merge_give_the_labels_and_type_a_dynamic_label_names() {
     );
     let merged = Parameters::new().with("rows", rows);
     assert_eq!(
-        ints(&with(
+        ints(&run_with(
             &db,
             "UNWIND $rows AS row MERGE (n:$(row.label) {id: row.id}) RETURN n.id",
             &merged
@@ -295,7 +292,7 @@ fn a_dynamic_label_that_is_not_a_string_or_a_list_of_strings_fails() {
     }
     let parameters = Parameters::new().with("label", Value::Null);
     assert_eq!(
-        with(
+        run_with(
             &db,
             "OPTIONAL MATCH (n:Missing) RETURN n:$($label)",
             &parameters
@@ -315,7 +312,7 @@ fn a_dynamic_start_label_starts_from_its_label_scan_or_index() {
     );
     let parameters = Parameters::new().with("label", "Item").with("id", 7);
     let explained = |query: &str| -> String {
-        let rows = with(&db, &format!("EXPLAIN {query}"), &parameters);
+        let rows = run_with(&db, &format!("EXPLAIN {query}"), &parameters);
         rows.iter()
             .filter_map(|row| row.get(2).and_then(Value::as_str).map(str::to_owned))
             .collect::<Vec<_>>()
@@ -327,21 +324,21 @@ fn a_dynamic_start_label_starts_from_its_label_scan_or_index() {
         "{}",
         explained(seek)
     );
-    assert_eq!(ints(&with(&db, seek, &parameters)), [7]);
+    assert_eq!(ints(&run_with(&db, seek, &parameters)), [7]);
     let scan = "MATCH (n:$($label)) RETURN count(n)";
     assert!(
         explained(scan).contains("label scan :Item"),
         "{}",
         explained(scan)
     );
-    assert_eq!(ints(&with(&db, scan, &parameters)), [50]);
+    assert_eq!(ints(&run_with(&db, scan, &parameters)), [50]);
     let by_row = "UNWIND ['Item', 'Other'] AS label MATCH (n:$(label) {id: $id}) RETURN n.id";
     assert!(
         explained(by_row).contains("a dynamic label reads from each row"),
         "{}",
         explained(by_row)
     );
-    assert_eq!(ints(&with(&db, by_row, &parameters)), [7, 7]);
+    assert_eq!(ints(&run_with(&db, by_row, &parameters)), [7, 7]);
 }
 
 #[test]
@@ -362,8 +359,8 @@ fn a_dynamic_label_reads_the_same_on_one_thread_and_many() {
         "MATCH (n) WHERE n:$any([$label, 'Missing']) RETURN max(n.i)",
     ] {
         assert_eq!(
-            with(&serial, query, &parameters),
-            with(&parallel, query, &parameters),
+            run_with(&serial, query, &parameters),
+            run_with(&parallel, query, &parameters),
             "{query}"
         );
     }
@@ -375,6 +372,10 @@ fn a_query_with_a_dynamic_label_runs_with_other_values_from_one_plan() {
     let query = "MATCH (n:$($label)) RETURN n.k ORDER BY n.k";
     for (label, expected) in [("A", &[1, 3, 6][..]), ("B", &[2, 3]), ("C", &[4])] {
         let parameters = Parameters::new().with("label", label);
-        assert_eq!(ints(&with(&db, query, &parameters)), expected, "{label}");
+        assert_eq!(
+            ints(&run_with(&db, query, &parameters)),
+            expected,
+            "{label}"
+        );
     }
 }

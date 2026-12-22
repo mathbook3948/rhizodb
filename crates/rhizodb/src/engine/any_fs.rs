@@ -44,6 +44,17 @@ pub(crate) enum AnyFile {
     Sim(super::sim_fs::SimFile),
 }
 
+macro_rules! each {
+    ($any:ident, $value:expr, $inner:ident => $call:expr) => {
+        match $value {
+            $any::Os($inner) => $call,
+            $any::Memory($inner) => $call,
+            #[cfg(test)]
+            $any::Sim($inner) => $call,
+        }
+    };
+}
+
 impl FileSystem for AnyFs {
     type File = AnyFile;
 
@@ -66,203 +77,93 @@ impl FileSystem for AnyFs {
     }
 
     fn holds_bytes(&self, name: &str) -> io::Result<bool> {
-        match self {
-            AnyFs::Os(fs) => fs.holds_bytes(name),
-            AnyFs::Memory(fs) => fs.holds_bytes(name),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.holds_bytes(name),
-        }
+        each!(AnyFs, self, fs => fs.holds_bytes(name))
     }
 
     fn hold_alone(&self, name: &str) -> io::Result<Box<dyn Send>> {
-        match self {
-            AnyFs::Os(fs) => fs.hold_alone(name),
-            AnyFs::Memory(fs) => fs.hold_alone(name),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.hold_alone(name),
-        }
+        each!(AnyFs, self, fs => fs.hold_alone(name))
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        match self {
-            AnyFs::Os(fs) => fs.rename(from, to),
-            AnyFs::Memory(fs) => fs.rename(from, to),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.rename(from, to),
-        }
+        each!(AnyFs, self, fs => fs.rename(from, to))
     }
 
     fn remove(&self, name: &str) -> io::Result<()> {
-        match self {
-            AnyFs::Os(fs) => fs.remove(name),
-            AnyFs::Memory(fs) => fs.remove(name),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.remove(name),
-        }
+        each!(AnyFs, self, fs => fs.remove(name))
     }
 
     fn names(&self) -> io::Result<Vec<String>> {
-        match self {
-            AnyFs::Os(fs) => fs.names(),
-            AnyFs::Memory(fs) => fs.names(),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.names(),
-        }
+        each!(AnyFs, self, fs => fs.names())
     }
 
     fn sync_names(&self) -> io::Result<()> {
-        match self {
-            AnyFs::Os(fs) => fs.sync_names(),
-            AnyFs::Memory(fs) => fs.sync_names(),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.sync_names(),
-        }
+        each!(AnyFs, self, fs => fs.sync_names())
     }
 
     fn open_side(&self, name: &str) -> io::Result<Box<dyn SideFile>> {
-        match self {
-            AnyFs::Os(fs) => fs.open_side(name),
-            AnyFs::Memory(fs) => fs.open_side(name),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.open_side(name),
-        }
+        each!(AnyFs, self, fs => fs.open_side(name))
     }
 
     fn remove_side(&self, name: &str) -> io::Result<()> {
-        match self {
-            AnyFs::Os(fs) => fs.remove_side(name),
-            AnyFs::Memory(fs) => fs.remove_side(name),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.remove_side(name),
-        }
+        each!(AnyFs, self, fs => fs.remove_side(name))
     }
 
     fn create_side(&self, name: &str) -> io::Result<Box<dyn SideFile>> {
-        match self {
-            AnyFs::Os(fs) => fs.create_side(name),
-            AnyFs::Memory(fs) => fs.create_side(name),
-            #[cfg(test)]
-            AnyFs::Sim(fs) => fs.create_side(name),
-        }
+        each!(AnyFs, self, fs => fs.create_side(name))
     }
 }
 
 impl BlockFile for AnyFile {
     fn read(&self, first: u64, buffer: &mut [u8]) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.read(first, buffer),
-            AnyFile::Memory(file) => file.read(first, buffer),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.read(first, buffer),
-        }
+        each!(AnyFile, self, file => file.read(first, buffer))
     }
 
     fn write(&self, first: u64, buffer: &[u8]) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.write(first, buffer),
-            AnyFile::Memory(file) => file.write(first, buffer),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.write(first, buffer),
-        }
+        each!(AnyFile, self, file => file.write(first, buffer))
     }
 
     fn block_count(&self) -> io::Result<u64> {
-        match self {
-            AnyFile::Os(file) => file.block_count(),
-            AnyFile::Memory(file) => file.block_count(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.block_count(),
-        }
+        each!(AnyFile, self, file => file.block_count())
     }
 
     fn is_empty(&self) -> io::Result<bool> {
-        match self {
-            AnyFile::Os(file) => file.is_empty(),
-            AnyFile::Memory(file) => file.is_empty(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.is_empty(),
-        }
+        each!(AnyFile, self, file => file.is_empty())
     }
 
     fn lock(&self) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.lock(),
-            AnyFile::Memory(file) => file.lock(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.lock(),
-        }
+        each!(AnyFile, self, file => file.lock())
     }
 
     fn lock_shared(&self) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.lock_shared(),
-            AnyFile::Memory(file) => file.lock_shared(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.lock_shared(),
-        }
+        each!(AnyFile, self, file => file.lock_shared())
     }
 
     fn lock_session(&self, first: bool) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.lock_session(first),
-            AnyFile::Memory(file) => file.lock_session(first),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.lock_session(first),
-        }
+        each!(AnyFile, self, file => file.lock_session(first))
     }
 
     fn lock_writer_slot(&self, slot: usize) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.lock_writer_slot(slot),
-            AnyFile::Memory(file) => file.lock_writer_slot(slot),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.lock_writer_slot(slot),
-        }
+        each!(AnyFile, self, file => file.lock_writer_slot(slot))
     }
 
     fn unlock(&self) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.unlock(),
-            AnyFile::Memory(file) => file.unlock(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.unlock(),
-        }
+        each!(AnyFile, self, file => file.unlock())
     }
 
     fn held_elsewhere(&self) -> io::Result<bool> {
-        match self {
-            AnyFile::Os(file) => file.held_elsewhere(),
-            AnyFile::Memory(file) => file.held_elsewhere(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.held_elsewhere(),
-        }
+        each!(AnyFile, self, file => file.held_elsewhere())
     }
 
     fn identity(&self) -> io::Result<(u64, u128)> {
-        match self {
-            AnyFile::Os(file) => file.identity(),
-            AnyFile::Memory(file) => file.identity(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.identity(),
-        }
+        each!(AnyFile, self, file => file.identity())
     }
 
     fn set_block_count(&self, count: u64) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.set_block_count(count),
-            AnyFile::Memory(file) => file.set_block_count(count),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.set_block_count(count),
-        }
+        each!(AnyFile, self, file => file.set_block_count(count))
     }
 
     fn sync(&self) -> io::Result<()> {
-        match self {
-            AnyFile::Os(file) => file.sync(),
-            AnyFile::Memory(file) => file.sync(),
-            #[cfg(test)]
-            AnyFile::Sim(file) => file.sync(),
-        }
+        each!(AnyFile, self, file => file.sync())
     }
 }
 

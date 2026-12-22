@@ -30,13 +30,6 @@ const PRUNE_LAG: i64 = 3;
 const WRITER_CAP: i64 = 100_000;
 const FAST_TRIALS: u64 = 12;
 
-fn parameters(entries: &[(&str, Value)]) -> Parameters {
-    entries
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
-}
-
 fn create_indexes(db: &Database) {
     db.create_property_index("item_i", IndexTarget::Label("Item"), "i")
         .unwrap();

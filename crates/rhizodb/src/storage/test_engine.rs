@@ -1,6 +1,7 @@
 //! The engine as the graph layer's tests open it: in memory, at a path, or on a simulated file
 //! system with inline checkpoints, so a simulated crash is deterministic for its seed.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -10,7 +11,10 @@ use crate::engine::sim_fs::SimFs;
 use crate::engine::store::CheckpointMode;
 use crate::engine::store::Engine;
 use crate::engine::store::EngineOptions;
+use crate::storage::ReadTransaction;
+use crate::storage::Storage;
 use crate::storage::StorageError;
+use crate::storage::Table;
 
 pub(crate) type TestStorage = Engine<AnyFs>;
 
@@ -30,4 +34,16 @@ pub(crate) fn on_sim(fs: &SimFs) -> Result<TestStorage, StorageError> {
         ..EngineOptions::default()
     };
     Engine::open(Arc::new(AnyFs::Sim(fs.clone())), SIM_NAME, options).map_err(StorageError::from)
+}
+
+/// Every entry of every table, as a read that begins now sees them.
+pub(crate) fn dump(engine: &impl Storage) -> BTreeMap<(Table, Vec<u8>), Vec<u8>> {
+    let read = engine.begin_read().unwrap();
+    let mut state = BTreeMap::new();
+    for table in Table::ALL {
+        for (key, value) in read.scan_prefix(table, &[]).unwrap() {
+            state.insert((table, key), value);
+        }
+    }
+    state
 }

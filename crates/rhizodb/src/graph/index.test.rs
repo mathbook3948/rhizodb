@@ -9,6 +9,7 @@ use crate::graph::Graph;
 use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 use crate::graph::records::Properties;
+use crate::graph::tests::put_format;
 use crate::storage::Storage;
 use crate::storage::StorageError;
 use crate::storage::test_engine;
@@ -541,13 +542,10 @@ fn a_rebuild_a_build_before_the_resumable_clear_left_midway_restarts_its_clear()
         midway
             .put(Table::Metadata, keys::TOKENIZER_KEY, b"an older tokenizer")
             .unwrap();
-        midway
-            .put(
-                Table::Metadata,
-                keys::FORMAT_VERSION_KEY,
-                &(super::super::FORMAT_VERSION | super::super::UPGRADING).to_be_bytes(),
-            )
-            .unwrap();
+        put_format(
+            &mut midway,
+            super::super::FORMAT_VERSION | super::super::UPGRADING,
+        );
         let mut progress = super::super::FORMAT_VERSION.to_be_bytes().to_vec();
         progress.extend_from_slice(&[super::super::upgrade::UpgradeStep::Tokenizer.code(), 1]);
         progress.extend_from_slice(&0u32.to_be_bytes());
@@ -1047,26 +1045,7 @@ impl ReadTransaction for CountingWrite<'_> {
     const SEES_ONLY_COMMITTED: bool =
         <<TestStorage as Storage>::Write<'static> as ReadTransaction>::SEES_ONLY_COMMITTED;
 
-    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.inner.get(table, key)
-    }
-
-    fn scan_prefix(
-        &self,
-        table: Table,
-        prefix: &[u8],
-    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
-        self.inner.scan_prefix(table, prefix)
-    }
-
-    fn scan_range(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
-        self.inner.scan_range(table, start, end)
-    }
+    crate::storage::forward_reads!(inner: get scan_prefix scan_range);
 
     fn get_with<R, E: From<StorageError>>(
         &self,
@@ -1158,9 +1137,7 @@ impl WriteTransaction for CountingWrite<'_> {
         self.inner.commit()
     }
 
-    fn rollback(self) -> Result<(), StorageError> {
-        self.inner.rollback()
-    }
+    crate::storage::forward_writes!(inner: rollback);
 }
 
 #[test]

@@ -15,6 +15,7 @@ use crate::storage::ReadTransaction;
 use crate::storage::Storage;
 use crate::storage::Table;
 use crate::storage::WriteTransaction;
+use crate::storage::test_engine::dump;
 use crate::test_scale;
 
 const NAME: &str = "graph.rhizo";
@@ -100,17 +101,6 @@ fn states(transactions: &[Vec<Write>]) -> Vec<State> {
     states
 }
 
-fn dump(engine: &impl Storage) -> State {
-    let read = engine.begin_read().unwrap();
-    let mut state = State::new();
-    for table in Table::ALL {
-        for (key, value) in read.scan_prefix(table, &[]).unwrap() {
-            state.insert((table, key), value);
-        }
-    }
-    state
-}
-
 fn commit(engine: &impl Storage, writes: &[Write]) -> Result<(), crate::storage::StorageError> {
     let mut write = engine.begin_write()?;
     for op in writes {
@@ -168,15 +158,6 @@ macro_rules! with_each_cache {
             $scenario(caching_values());
         }
     };
-}
-
-fn crashes(seeds: u64) -> Vec<Crash> {
-    let mut crashes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
-    for seed in 0..seeds {
-        crashes.push(Crash::Scramble { seed });
-        crashes.push(Crash::Reorder { seed });
-    }
-    crashes
 }
 
 struct Run {
@@ -250,7 +231,7 @@ fn fail_each_operation_then_lose_power_from(options: EngineOptions, minimum_gene
         fs.fail_after(fail_at, Failure::FromThenOn);
         let run = run_until_failure(&engine, &transactions);
         drop(engine);
-        for crash in crashes(seeds) {
+        for crash in Crash::kinds(seeds) {
             let crashed = fs.crash(crash);
             let engine = open(&crashed, options)
                 .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
@@ -329,7 +310,7 @@ fn reopen_after_each_failure_then_lose_power(chosen: EngineOptions) {
                 expected.push(applied(expected.last().unwrap(), writes));
             }
             let run = run_until_failure(&engine, &transactions);
-            let images: Vec<(Crash, SimFs)> = crashes(seeds)
+            let images: Vec<(Crash, SimFs)> = Crash::kinds(seeds)
                 .into_iter()
                 .map(|crash| (crash, fs.crash(crash)))
                 .collect();
@@ -384,7 +365,7 @@ fn a_commit_whose_log_sync_failed_and_reappeared_after_a_reopen_survives_a_power
     );
     commit(&engine, &put(b"c")).unwrap();
     let expected = applied(&seen, &put(b"c"));
-    let images: Vec<(Crash, SimFs)> = crashes(4)
+    let images: Vec<(Crash, SimFs)> = Crash::kinds(4)
         .into_iter()
         .map(|crash| (crash, fs.crash(crash)))
         .collect();
@@ -431,7 +412,7 @@ fn every_failure_then_power_loss_while_reopening_after_a_failed_log_sync_keeps_t
         let copy = base.fork();
         copy.fail_after(fail_at, Failure::FromThenOn);
         let opened = open(&copy, options);
-        let images: Vec<(Crash, SimFs)> = crashes(4)
+        let images: Vec<(Crash, SimFs)> = Crash::kinds(4)
             .into_iter()
             .map(|crash| (crash, copy.crash(crash)))
             .collect();
@@ -496,7 +477,7 @@ fn lose_power_while_reopening_after_a_failed_stage(chosen: EngineOptions) {
             copy.fail_sync_after(reopen_fail_at, Failure::FromThenOn);
             let opened = open(&copy, by_hand(chosen));
             let reopened = opened.is_ok();
-            let images: Vec<(Crash, SimFs)> = crashes(2)
+            let images: Vec<(Crash, SimFs)> = Crash::kinds(2)
                 .into_iter()
                 .map(|crash| (crash, copy.crash(crash)))
                 .collect();
@@ -593,7 +574,7 @@ fn every_failure_while_opening_leaves_the_database_whole() {
         copy.fail_after(fail_at, Failure::FromThenOn);
         let opened = open(&copy, options());
         drop(opened);
-        for crash in crashes(2) {
+        for crash in Crash::kinds(2) {
             let engine = open(&copy.crash(crash), options())
                 .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
             engine.check().unwrap_or_else(|error| {
@@ -620,7 +601,7 @@ fn a_new_database_appears_whole_or_not_at_all() {
         let fs = SimFs::new();
         fs.fail_after(fail_at, Failure::FromThenOn);
         drop(open(&fs, options()));
-        for crash in crashes(2) {
+        for crash in Crash::kinds(2) {
             let crashed = fs.crash(crash);
             let engine = open(&crashed, options())
                 .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
@@ -813,7 +794,7 @@ fn fail_and_lose_power_while_compacting(chosen: EngineOptions) {
         copy.fail_after(fail_at, Failure::FromThenOn);
         let _ = engine.compact();
         drop(engine);
-        for crash in crashes(2) {
+        for crash in Crash::kinds(2) {
             let reopened = open(&copy.crash(crash), chosen)
                 .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
             reopened.check().unwrap_or_else(|error| {
@@ -917,7 +898,7 @@ fn fail_each_operation_with(
         copy.fail_after(fail_at, failure);
         let (acknowledged, in_flight) = step(&engine);
         drop(engine);
-        for crash in crashes(seeds) {
+        for crash in Crash::kinds(seeds) {
             let crashed = copy.crash(crash);
             staged += usize::from(durable_header(&crashed).staged_lsn != 0);
             let reopened = open(&crashed, options)
@@ -1172,7 +1153,7 @@ fn fail_and_lose_power_while_a_close_compacts(chosen: EngineOptions) {
         commit(&engine, &transactions[1]).unwrap();
         copy.fail_after(fail_at, Failure::FromThenOn);
         drop(engine);
-        for crash in crashes(0) {
+        for crash in Crash::kinds(0) {
             let reopened = open(&copy.crash(crash), compacting)
                 .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
             reopened.check().unwrap_or_else(|error| {
@@ -1261,7 +1242,7 @@ fn fail_each_operation_of_a_reopen_and_its_commits_then_lose_power(unclean: bool
         let (run, images) = match open(&copy, options()) {
             Ok(engine) => {
                 let run = run_until_failure(&engine, second);
-                let images: Vec<(Crash, SimFs)> = crashes(seeds)
+                let images: Vec<(Crash, SimFs)> = Crash::kinds(seeds)
                     .into_iter()
                     .map(|crash| (crash, copy.crash(crash)))
                     .collect();
@@ -1276,7 +1257,7 @@ fn fail_each_operation_of_a_reopen_and_its_commits_then_lose_power(unclean: bool
                 Vec::new(),
             ),
         };
-        let after_close: Vec<(Crash, SimFs)> = crashes(seeds)
+        let after_close: Vec<(Crash, SimFs)> = Crash::kinds(seeds)
             .into_iter()
             .map(|crash| (crash, copy.crash(crash)))
             .collect();

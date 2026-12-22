@@ -1,6 +1,6 @@
 //! Writes the engine 1.1 fixture with dead blocks inside live extents, through the public API of
 //! the last commit whose catalog recorded only a count of each extent's live blocks.
-//! `generate-engine-1-1-holes.sh` builds it against that commit. Run as `engine-1-1-holes <path>`,
+//! `generate.sh engine-1-1-holes` builds it against that commit. Run as `engine-1-1-holes <path>`,
 //! it writes the database over several opens, so later checkpoints leave blocks of earlier ones
 //! dead, closes it cleanly, and prints each query the test checks, each followed by its answer on
 //! an indented line, which the script keeps in `engine-1-1-holes.answers`.

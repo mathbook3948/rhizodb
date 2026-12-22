@@ -29,13 +29,6 @@ const DATABASE_ENV: &str = "RHIZODB_SOAK_DATABASE";
 const ITEMS: i64 = 8;
 const KEEP: i64 = 40;
 
-fn parameters(entries: &[(&str, Value)]) -> Parameters {
-    entries
-        .iter()
-        .map(|(name, value)| ((*name).to_owned(), value.clone()))
-        .collect()
-}
-
 /// The payload iteration `i` writes, and the one it rewrites iteration `i - KEEP / 2` to.
 fn payload(i: i64, round: i64) -> String {
     let length = ((i * 7919 + round * 104_729) % 300_000) as usize;

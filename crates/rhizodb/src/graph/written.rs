@@ -1,7 +1,5 @@
 use std::collections::BTreeSet;
 
-use crate::storage::Entry;
-use crate::storage::Peek;
 use crate::storage::ReadTransaction;
 use crate::storage::StorageError;
 use crate::storage::Table;
@@ -77,74 +75,7 @@ impl<T> Recorded<T> {
 impl<T: ReadTransaction> ReadTransaction for Recorded<T> {
     const SEES_ONLY_COMMITTED: bool = T::SEES_ONLY_COMMITTED;
 
-    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.transaction.get(table, key)
-    }
-
-    fn position(&self) -> Option<u64> {
-        self.transaction.position()
-    }
-
-    fn scan_prefix(&self, table: Table, prefix: &[u8]) -> Result<Vec<Entry>, StorageError> {
-        self.transaction.scan_prefix(table, prefix)
-    }
-
-    #[cfg(test)]
-    fn scan_range(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-    ) -> Result<Vec<Entry>, StorageError> {
-        self.transaction.scan_range(table, start, end)
-    }
-
-    fn get_with<R, E: From<StorageError>>(
-        &self,
-        table: Table,
-        key: &[u8],
-        read: impl FnOnce(&[u8]) -> Result<R, E>,
-    ) -> Result<Option<R>, E> {
-        self.transaction.get_with(table, key, read)
-    }
-
-    fn visit_prefix<E: From<StorageError>>(
-        &self,
-        table: Table,
-        prefix: &[u8],
-        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.transaction.visit_prefix(table, prefix, visit)
-    }
-
-    fn visit_range<E: From<StorageError>>(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.transaction.visit_range(table, start, end, visit)
-    }
-
-    fn visit_prefix_peek<E: From<StorageError>>(
-        &self,
-        table: Table,
-        prefix: &[u8],
-        visit: impl FnMut(&[u8], Peek<'_>) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.transaction.visit_prefix_peek(table, prefix, visit)
-    }
-
-    fn visit_range_peek<E: From<StorageError>>(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-        visit: impl FnMut(&[u8], Peek<'_>) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.transaction.visit_range_peek(table, start, end, visit)
-    }
+    crate::storage::forward_reads!(transaction: get position scan_prefix scan_range get_with visit_prefix visit_range visit_prefix_peek visit_range_peek);
 }
 
 impl<T: WriteTransaction> WriteTransaction for Recorded<T> {
@@ -163,15 +94,5 @@ impl<T: WriteTransaction> WriteTransaction for Recorded<T> {
         self.transaction.delete_range(table, start, end)
     }
 
-    fn commit(self) -> Result<(), StorageError> {
-        self.transaction.commit()
-    }
-
-    fn commit_at(self) -> Result<Option<u64>, StorageError> {
-        self.transaction.commit_at()
-    }
-
-    fn rollback(self) -> Result<(), StorageError> {
-        self.transaction.rollback()
-    }
+    crate::storage::forward_writes!(transaction: commit commit_at rollback);
 }

@@ -1,25 +1,17 @@
 mod support;
 
-use rhizodb::Database;
 use rhizodb::ErrorKind;
 use rhizodb::Parameters;
 use rhizodb::Value;
 use support::*;
-
-fn with(db: &Database, query: &str, parameters: &Parameters) -> Vec<Vec<Value>> {
-    match db.execute(query, parameters) {
-        Ok(result) => result.rows().to_vec(),
-        Err(error) => panic!("{query}: {error} ({:?})", error.kind()),
-    }
-}
 
 #[test]
 fn set_and_remove_write_the_property_a_string_in_brackets_names() {
     let db = db();
     run(&db, "CREATE (:A {k: 1}), (:A {k: 2})-[:R {w: 1}]->(:B)");
     let parameters = Parameters::new().with("key", "name").with("value", "x");
-    with(&db, "MATCH (n:A) SET n[$key] = $value", &parameters);
-    with(
+    run_with(&db, "MATCH (n:A) SET n[$key] = $value", &parameters);
+    run_with(
         &db,
         "MATCH ()-[r:R]->() SET r['since'] = 2020, r[$key] = 'rel'",
         &parameters,
@@ -40,7 +32,7 @@ fn set_and_remove_write_the_property_a_string_in_brackets_names() {
         single(&db, "MATCH (n:B) RETURN properties(n)"),
         map(&[("a", int(1)), ("b", int(2))])
     );
-    with(&db, "MATCH (n:A) REMOVE n[$key]", &parameters);
+    run_with(&db, "MATCH (n:A) REMOVE n[$key]", &parameters);
     assert_eq!(single(&db, "MATCH (n:A) RETURN count(n.name)"), int(0));
     run(
         &db,
@@ -56,7 +48,7 @@ fn merge_sets_a_dynamic_property_on_create_and_on_match() {
     let db = db();
     let parameters = Parameters::new().with("key", "seen");
     for _ in 0..2 {
-        with(
+        run_with(
             &db,
             "MERGE (n:A {id: 1}) ON CREATE SET n[$key] = 1 ON MATCH SET n[$key] = n[$key] + 1",
             &parameters,
@@ -97,7 +89,7 @@ fn a_key_that_is_not_a_string_fails() {
 fn a_null_target_writes_nothing_but_still_checks_its_key() {
     let db = db();
     let query = "OPTIONAL MATCH (n:Missing) SET n[$key] = 1 REMOVE n[$key] RETURN n";
-    with(&db, query, &Parameters::new().with("key", "a"));
+    run_with(&db, query, &Parameters::new().with("key", "a"));
     assert_eq!(
         db.execute(query, &Parameters::new().with("key", 1))
             .unwrap_err()

@@ -515,17 +515,21 @@ fn identifiers_are_not_reused_after_deletion_and_reopen() {
     assert!(edge > last_edge);
 }
 
-#[test]
-fn an_unknown_format_version_is_rejected_on_open() {
-    let storage = test_engine::in_memory();
-    let mut write = storage.begin_write().unwrap();
+pub(crate) fn put_format(write: &mut impl WriteTransaction, version: u32) {
     write
         .put(
             Table::Metadata,
             keys::FORMAT_VERSION_KEY,
-            &99u32.to_be_bytes(),
+            &version.to_be_bytes(),
         )
         .unwrap();
+}
+
+#[test]
+fn an_unknown_format_version_is_rejected_on_open() {
+    let storage = test_engine::in_memory();
+    let mut write = storage.begin_write().unwrap();
+    put_format(&mut write, 99);
     write.commit().unwrap();
 
     assert!(matches!(
@@ -554,13 +558,7 @@ fn the_current_format_version_is_written_on_first_open_and_accepted_after() {
 fn the_oldest_format_version_opens_and_is_upgraded_to_the_current_version() {
     let storage = test_engine::in_memory();
     let mut write = storage.begin_write().unwrap();
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &OLDEST_FORMAT_VERSION.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, OLDEST_FORMAT_VERSION);
     write.commit().unwrap();
 
     let graph = Graph::open(storage).unwrap();
@@ -578,13 +576,7 @@ fn a_format_version_older_than_the_oldest_is_rejected_on_open() {
     let storage = test_engine::in_memory();
     let mut write = storage.begin_write().unwrap();
     let older = OLDEST_FORMAT_VERSION - 1;
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &older.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, older);
     write.commit().unwrap();
 
     assert!(matches!(
@@ -627,13 +619,7 @@ fn a_newer_format_version_is_rejected_on_open() {
     let storage = test_engine::in_memory();
     let mut write = storage.begin_write().unwrap();
     let newer = FORMAT_VERSION + 1;
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &newer.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, newer);
     write.commit().unwrap();
 
     assert!(matches!(
@@ -1249,13 +1235,7 @@ fn an_upgrade_from_format_fourteen_refuses_to_seal_a_damaged_chunk() {
 /// no count of the row groups that name them, so a test can open it as an older version.
 pub(crate) fn store_as_format_sixteen(write: &mut impl WriteTransaction) {
     store_label_sets_without_uses(write);
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &16u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(write, 16);
 }
 
 /// Rewrites a database of the current format in the layout of format 15, whose relationship
@@ -1272,13 +1252,7 @@ pub(crate) fn store_as_format_fifteen(write: &mut impl WriteTransaction) {
             )
             .unwrap();
     }
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &15u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(write, 15);
 }
 
 fn store_label_sets_without_uses(write: &mut impl WriteTransaction) {
@@ -1304,13 +1278,7 @@ pub(crate) fn store_as_format_fourteen(write: &mut impl WriteTransaction) {
             )
             .unwrap();
     }
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &14u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(write, 14);
 }
 
 /// Rewrites a database of the current format in the layout of format 13, which kept each
@@ -1341,13 +1309,7 @@ pub(crate) fn store_as_format_thirteen(write: &mut impl WriteTransaction) {
                 .unwrap();
         }
     }
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &13u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(write, 13);
 }
 
 /// Rewrites a database of the current format in the layout of format 11, which kept each
@@ -1365,13 +1327,7 @@ pub(crate) fn store_as_format_eleven(write: &mut impl WriteTransaction) {
         write.delete(Table::RelationshipChunks, &key).unwrap();
     }
     store_as_format_thirteen(write);
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &11u32.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(write, 11);
 }
 
 #[derive(Debug, Default)]
@@ -1432,22 +1388,7 @@ impl ReadTransaction for GatedWrite<'_> {
         self.inner.get(table, key)
     }
 
-    fn scan_prefix(
-        &self,
-        table: Table,
-        prefix: &[u8],
-    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
-        self.inner.scan_prefix(table, prefix)
-    }
-
-    fn scan_range(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
-        self.inner.scan_range(table, start, end)
-    }
+    crate::storage::forward_reads!(inner: scan_prefix scan_range visit_prefix visit_range);
 
     fn get_with<R, E: From<StorageError>>(
         &self,
@@ -1458,39 +1399,10 @@ impl ReadTransaction for GatedWrite<'_> {
         self.count(table);
         self.inner.get_with(table, key, read)
     }
-
-    fn visit_prefix<E: From<StorageError>>(
-        &self,
-        table: Table,
-        prefix: &[u8],
-        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.inner.visit_prefix(table, prefix, visit)
-    }
-
-    fn visit_range<E: From<StorageError>>(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.inner.visit_range(table, start, end, visit)
-    }
 }
 
 impl WriteTransaction for GatedWrite<'_> {
-    fn put(&mut self, table: Table, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
-        self.inner.put(table, key, value)
-    }
-
-    fn delete(&mut self, table: Table, key: &[u8]) -> Result<(), StorageError> {
-        self.inner.delete(table, key)
-    }
-
-    fn delete_range(&mut self, table: Table, start: &[u8], end: &[u8]) -> Result<(), StorageError> {
-        self.inner.delete_range(table, start, end)
-    }
+    crate::storage::forward_writes!(inner: put delete delete_range rollback);
 
     fn commit(self) -> Result<(), StorageError> {
         if self
@@ -1506,10 +1418,6 @@ impl WriteTransaction for GatedWrite<'_> {
             }
         }
         self.inner.commit()
-    }
-
-    fn rollback(self) -> Result<(), StorageError> {
-        self.inner.rollback()
     }
 }
 
@@ -1628,13 +1536,7 @@ fn labels_that_change_nothing_on_a_committed_node_read_its_node_meta_once() {
 fn opening_a_database_of_an_older_format_as_its_writer_checkpoints_the_upgrade() {
     let storage = test_engine::in_memory();
     let mut write = storage.begin_write().unwrap();
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &OLDEST_FORMAT_VERSION.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, OLDEST_FORMAT_VERSION);
     write.commit().unwrap();
     let before = storage.header();
     let graph = Graph::open(storage).unwrap();
@@ -1724,13 +1626,7 @@ fn an_upgrade_an_older_build_began_runs_the_steps_that_build_lacked_before_resum
         write.commit().unwrap();
         let mut previous = graph.storage.begin_write().unwrap();
         store_as_format_fourteen(&mut previous);
-        previous
-            .put(
-                Table::Metadata,
-                keys::FORMAT_VERSION_KEY,
-                &(from | UPGRADING).to_be_bytes(),
-            )
-            .unwrap();
+        put_format(&mut previous, from | UPGRADING);
         let mut progress = 14u32.to_be_bytes().to_vec();
         progress.push(step.code());
         previous
@@ -1795,13 +1691,7 @@ fn index_entries(write: &impl WriteTransaction, id: u32) -> Vec<(Table, Vec<u8>,
 }
 
 fn mark_upgrading(write: &mut impl WriteTransaction, from: u32, step: UpgradeStep, cursor: &[u8]) {
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &(from | UPGRADING).to_be_bytes(),
-        )
-        .unwrap();
+    put_format(write, from | UPGRADING);
     let mut progress = 14u32.to_be_bytes().to_vec();
     progress.push(step.code());
     if !cursor.is_empty() {
@@ -1985,13 +1875,7 @@ fn an_upgrade_that_another_upgrade_overtook_runs_none_of_its_steps_again() {
 fn an_upgrade_a_newer_build_began_is_refused_as_a_newer_format() {
     let storage = test_engine::in_memory();
     let mut write = storage.begin_write().unwrap();
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &((FORMAT_VERSION - 1) | UPGRADING).to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, (FORMAT_VERSION - 1) | UPGRADING);
     let mut progress = (FORMAT_VERSION + 1).to_be_bytes().to_vec();
     progress.push(UpgradeStep::PostingBlocks.code());
     write
@@ -2008,13 +1892,7 @@ fn an_upgrade_a_newer_build_began_is_refused_as_a_newer_format() {
 fn opening_a_database_of_another_tokenizer_as_its_writer_checkpoints_the_rebuilt_indexes() {
     let storage = test_engine::in_memory();
     let mut write = storage.begin_write().unwrap();
-    write
-        .put(
-            Table::Metadata,
-            keys::FORMAT_VERSION_KEY,
-            &FORMAT_VERSION.to_be_bytes(),
-        )
-        .unwrap();
+    put_format(&mut write, FORMAT_VERSION);
     write
         .put(Table::Metadata, keys::TOKENIZER_KEY, b"another tokenizer")
         .unwrap();

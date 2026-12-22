@@ -1,5 +1,5 @@
 //! Writes the engine 1.1 fixture through the public API of the last commit that gave each kind of
-//! block an open extent of its own. `generate-engine-1-1.sh` builds it against that commit. Run as
+//! block an open extent of its own. `generate.sh engine-1-1` builds it against that commit. Run as
 //! `engine-1-1 <path>`, it writes the database, closes it cleanly, and prints each query the test
 //! checks, each followed by its answer on an indented line, which the script keeps in
 //! `engine-1-1.answers`. The file it leaves has an open extent for tree pages, one for long
