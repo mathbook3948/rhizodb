@@ -141,6 +141,12 @@ impl Statements {
         self.interrupts.stop(self.limits.query_time)
     }
 
+    /// What makes an index built outside a query from now on stop once
+    /// [`interrupt`](Self::interrupt) is called.
+    pub(crate) fn build_pace(&self) -> crate::graph::Pace {
+        self.interrupts.stop(None).pace()
+    }
+
     /// Makes `procedure` callable by its name, replacing any procedure of that name, and forgets
     /// every bound plan.
     pub(crate) fn register(&self, procedure: Procedure) {

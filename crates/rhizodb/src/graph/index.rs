@@ -19,6 +19,7 @@ use super::GraphError;
 use super::GraphTx;
 use super::NodeId;
 use super::NodeRecord;
+use super::Pace;
 use super::Properties;
 use super::RelationshipId;
 use super::RelationshipRecord;
@@ -503,6 +504,13 @@ pub(crate) enum ElementKind {
 pub(crate) enum Target {
     Label(Token<Label>),
     RelationshipType(Token<RelationshipType>),
+}
+
+fn read(pace: &mut Option<Pace>, elements: u32) -> Result<(), GraphError> {
+    if pace.as_mut().is_some_and(|pace| pace.stops(elements)) {
+        return Err(GraphError::Stopped);
+    }
+    Ok(())
 }
 
 enum Visit {
@@ -1580,12 +1588,21 @@ impl<T: ReadTransaction> GraphTx<T> {
     /// The first value that two elements of the unique index `index` share, in key order, read
     /// in one pass over its entries, as the two elements that hold it.
     pub(crate) fn first_shared_value(&self, index: u32) -> Result<Option<(u64, u64)>, GraphError> {
+        self.first_shared_value_paced(index, &mut None)
+    }
+
+    fn first_shared_value_paced(
+        &self,
+        index: u32,
+        pace: &mut Option<Pace>,
+    ) -> Result<Option<(u64, u64)>, GraphError> {
         let mut last: Option<(Vec<u8>, u64)> = None;
         let mut shared = None;
         let visited = self.transaction.visit_prefix(
             Table::PropertyEntries,
             &keys::index_prefix(index),
             |key, _| {
+                read(pace, 1).map_err(Visit::Failed)?;
                 let element = keys::parse_property_entry_element(key)?;
                 let value = &key[..key.len() - 8];
                 if let Some((held, first)) = &last
@@ -1676,24 +1693,25 @@ impl<T: ReadTransaction> GraphTx<T> {
         Ok(Some(elements))
     }
 
-    fn covered_ids(&self, target: Target) -> Result<Vec<u64>, GraphError> {
+    fn covered_ids(&self, target: Target, pace: &mut Option<Pace>) -> Result<Vec<u64>, GraphError> {
+        let mut ids = Vec::new();
         match target {
-            Target::Label(label) => Ok(self
-                .node_ids_with_label(label)?
-                .into_iter()
-                .map(|node| node.0)
-                .collect()),
+            Target::Label(label) => self.visit_node_groups(0, Some(label), |_, group| {
+                read(pace, u32::try_from(group.len()).unwrap_or(u32::MAX))?;
+                ids.extend(group.iter().map(|node| node.0));
+                Ok::<_, GraphError>(true)
+            })?,
             Target::RelationshipType(covered) => {
-                let mut ids = Vec::new();
                 self.visit_relationship_records(|id, record| {
+                    read(pace, 1)?;
                     if RelationshipRecord::decode(record)?.rel_type == covered {
                         ids.push(id.0);
                     }
                     Ok(())
-                })?;
-                Ok(ids)
+                })?
             }
         }
+        Ok(ids)
     }
 
     fn covered_entry(
@@ -1864,15 +1882,29 @@ impl<T: WriteTransaction> GraphTx<T> {
             .map_err(|_| GraphError::IdSpaceExhausted)?;
         let index = Index { id, definition };
         self.put_index_definition(name.as_bytes(), &index)?;
-        self.fill(&index)?;
+        let mut pace = self.pace.take();
+        let built = self.build(&index, &mut pace);
+        self.pace = pace;
+        built
+    }
+
+    fn build(&mut self, index: &Index, pace: &mut Option<Pace>) -> Result<(), GraphError> {
+        self.fill(index, pace)?;
         if matches!(
             index.definition.kind,
             IndexKind::Property { unique: true, .. }
-        ) && let Some(elements) = self.first_shared_value(index.id)?
+        ) && let Some(elements) = self.first_shared_value_paced(index.id, pace)?
         {
             return Err(self.unique_violation(index.id, elements)?);
         }
         Ok(())
+    }
+
+    /// Makes each index this transaction builds from now on ask `pace` whether it must stop,
+    /// once for each run of elements it reads, and fail with [`GraphError::Stopped`] when it
+    /// must. With `None` a build never stops.
+    pub(crate) fn pace_builds(&mut self, pace: Option<Pace>) {
+        self.pace = pace;
     }
 
     fn forget_index_definitions(&mut self) {
@@ -1889,7 +1921,7 @@ impl<T: WriteTransaction> GraphTx<T> {
             .put(Table::Indexes, name, &index.encode())?)
     }
 
-    fn fill(&mut self, index: &Index) -> Result<(), GraphError> {
+    fn fill(&mut self, index: &Index, pace: &mut Option<Pace>) -> Result<(), GraphError> {
         if matches!(index.definition.kind, IndexKind::Keyword { .. }) {
             self.transaction.put(
                 Table::KeywordTotals,
@@ -1897,7 +1929,8 @@ impl<T: WriteTransaction> GraphTx<T> {
                 &encode_totals(0, 0),
             )?;
         }
-        for element in self.covered_ids(index.definition.target)? {
+        for element in self.covered_ids(index.definition.target, pace)? {
+            read(pace, 1)?;
             let entry = self
                 .with_reader(|tx, reader| tx.covered_entry(reader, &index.definition, element))?;
             if let Some(entry) = entry {

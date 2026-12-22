@@ -468,8 +468,9 @@ impl OpenOptions {
     /// default. A query still running then fails with
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut) at its next look at the
     /// clock, which comes at least every few thousand steps of its work, such as each row a
-    /// clause reads or updates, the relationships a match follows, the rows a scan reads, and
-    /// the items `UNWIND` or a list expression goes through. A query that updates the graph then
+    /// clause reads or updates, the relationships a match follows, the rows a scan reads, the
+    /// elements a schema command reads to fill its index, and the items `UNWIND` or a list
+    /// expression goes through. A query that updates the graph then
     /// rolls back as any failed query does. A sort and the body of a host procedure run to their
     /// end before the query looks again, and a query that must stop by then still fails rather
     /// than return its rows, while the commit of a query that updates comes after its last look

@@ -4,6 +4,8 @@ use std::sync::Arc;
 use crate::error::Error;
 use crate::error::ErrorKind;
 use crate::gql::ast::SchemaIndex;
+use crate::graph::GraphError;
+use crate::graph::GraphTx;
 use crate::graph::IndexDetails;
 use crate::graph::IndexTarget;
 use crate::graph::VectorMetric;
@@ -26,6 +28,19 @@ const IGNORED: [&str; 4] = [
 ];
 
 impl<W: WriteTransaction> Writer<'_, W> {
+    fn build(
+        &mut self,
+        create: impl FnOnce(&mut GraphTx<W>) -> Result<(), GraphError>,
+    ) -> Result<(), Error> {
+        self.tx.pace_builds(Some(self.now.stop.pace()));
+        let built = create(self.tx);
+        self.tx.pace_builds(None);
+        match built {
+            Err(GraphError::Stopped) => Err(self.now.stop.error()),
+            built => Ok(built?),
+        }
+    }
+
     /// Creates or drops the index that `action` names, on the row the query starts with.
     pub(crate) fn schema(&mut self, action: &SchemaAction, row: &Row) -> Result<(), Error> {
         match action {
@@ -68,24 +83,24 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 match kind {
                     SchemaIndex::Property => {
                         no_options(&options)?;
-                        self.tx.create_property_index(&name, target, property)?;
+                        self.build(|tx| tx.create_property_index(&name, target, property))
                     }
                     SchemaIndex::Unique => {
                         no_options(&options)?;
-                        self.tx.create_unique_index(&name, target, property)?;
+                        self.build(|tx| tx.create_unique_index(&name, target, property))
                     }
                     SchemaIndex::Keyword => {
                         no_options(&options)?;
                         let properties: Vec<&str> = properties.iter().map(String::as_str).collect();
-                        self.tx.create_keyword_index(&name, target, &properties)?;
+                        self.build(|tx| tx.create_keyword_index(&name, target, &properties))
                     }
                     SchemaIndex::Vector => {
                         let (dimension, metric) = vector_options(&options)?;
-                        self.tx
-                            .create_vector_index(&name, target, property, dimension, metric)?;
+                        self.build(|tx| {
+                            tx.create_vector_index(&name, target, property, dimension, metric)
+                        })
                     }
                 }
-                Ok(())
             }
             SchemaAction::Drop {
                 name,

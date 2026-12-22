@@ -61,6 +61,7 @@ impl Database {
         properties: &[&str],
     ) -> Result<(), Error> {
         let mut tx = self.graph.write()?;
+        tx.pace_builds(Some(self.statements.build_pace()));
         tx.create_keyword_index(name, target, properties)?;
         Ok(tx.commit()?)
     }
@@ -121,6 +122,7 @@ impl Database {
         metric: VectorMetric,
     ) -> Result<(), Error> {
         let mut tx = self.graph.write()?;
+        tx.pace_builds(Some(self.statements.build_pace()));
         tx.create_vector_index(name, target, property, dimension, metric)?;
         Ok(tx.commit()?)
     }
@@ -170,6 +172,7 @@ impl Database {
         property: &str,
     ) -> Result<(), Error> {
         let mut tx = self.graph.write()?;
+        tx.pace_builds(Some(self.statements.build_pace()));
         tx.create_property_index(name, target, property)?;
         Ok(tx.commit()?)
     }
@@ -216,6 +219,7 @@ impl Database {
         property: &str,
     ) -> Result<(), Error> {
         let mut tx = self.graph.write()?;
+        tx.pace_builds(Some(self.statements.build_pace()));
         tx.create_unique_index(name, target, property)?;
         Ok(tx.commit()?)
     }
