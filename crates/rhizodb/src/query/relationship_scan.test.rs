@@ -9,6 +9,7 @@ use crate::Value;
 use crate::error::Error;
 use crate::query::scan::on_row_path;
 use crate::test_scale;
+use crate::test_scale::Rng;
 
 thread_local! {
     static FOLDS: Cell<usize> = const { Cell::new(0) };
@@ -60,18 +61,6 @@ const QUERIES: [&str; 19] = [
     "MATCH (a)-[r]->(b) RETURN count(a), count(r), count(b)",
     "MATCH ()-[r:Nope]->() RETURN count(*)",
 ];
-
-struct Rng(u64);
-
-impl Rng {
-    fn below(&mut self, bound: u64) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        (z ^ (z >> 31)) % bound.max(1)
-    }
-}
 
 fn value(rng: &mut Rng, mixed: bool) -> Value {
     if !mixed || rng.below(4) != 0 {

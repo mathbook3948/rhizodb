@@ -4,6 +4,7 @@ use crate::graph::Graph;
 use crate::graph::IndexTarget;
 use crate::graph::Token;
 use crate::graph::VectorMetric;
+use crate::graph::tests::put_format;
 use crate::storage::Storage;
 use crate::storage::WriteTransaction;
 use crate::storage::test_engine;
@@ -142,13 +143,7 @@ fn a_keyword_index_from_another_tokenizer_is_caught() {
 fn a_foreign_format_version_is_caught() {
     assert_caught(
         |write| {
-            write
-                .put(
-                    Table::Metadata,
-                    keys::FORMAT_VERSION_KEY,
-                    &(FORMAT_VERSION + 1).to_be_bytes(),
-                )
-                .unwrap();
+            put_format(write, FORMAT_VERSION + 1);
         },
         IntegrityViolation::FormatVersionMismatch(FORMAT_VERSION + 1),
     );

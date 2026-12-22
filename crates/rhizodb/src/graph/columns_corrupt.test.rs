@@ -382,44 +382,7 @@ impl ReadTransaction for BackwardRead<'_> {
     const SEES_ONLY_COMMITTED: bool =
         <<TestStorage as Storage>::Read<'static> as ReadTransaction>::SEES_ONLY_COMMITTED;
 
-    fn get(&self, table: Table, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
-        self.inner.get(table, key)
-    }
-
-    fn scan_prefix(
-        &self,
-        table: Table,
-        prefix: &[u8],
-    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
-        self.inner.scan_prefix(table, prefix)
-    }
-
-    fn scan_range(
-        &self,
-        table: Table,
-        start: &[u8],
-        end: &[u8],
-    ) -> Result<Vec<crate::storage::Entry>, StorageError> {
-        self.inner.scan_range(table, start, end)
-    }
-
-    fn get_with<R, E: From<StorageError>>(
-        &self,
-        table: Table,
-        key: &[u8],
-        read: impl FnOnce(&[u8]) -> Result<R, E>,
-    ) -> Result<Option<R>, E> {
-        self.inner.get_with(table, key, read)
-    }
-
-    fn visit_prefix<E: From<StorageError>>(
-        &self,
-        table: Table,
-        prefix: &[u8],
-        visit: impl FnMut(&[u8], &[u8]) -> Result<(), E>,
-    ) -> Result<(), E> {
-        self.inner.visit_prefix(table, prefix, visit)
-    }
+    crate::storage::forward_reads!(inner: get scan_prefix scan_range get_with visit_prefix);
 
     fn visit_range<E: From<StorageError>>(
         &self,

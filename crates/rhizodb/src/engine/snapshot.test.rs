@@ -26,11 +26,11 @@ use crate::engine::wal_format::decode_record;
 use crate::engine::wal_format::padded;
 use crate::error::ErrorKind;
 use crate::storage::Maintenance;
-use crate::storage::ReadTransaction;
 use crate::storage::Storage;
 use crate::storage::StorageError;
 use crate::storage::Table;
 use crate::storage::WriteTransaction;
+use crate::storage::test_engine::dump;
 use crate::test_scale;
 
 const SOURCE: &str = "source.rhizo";
@@ -67,17 +67,6 @@ fn by_hand() -> EngineOptions {
 
 fn open(fs: &SimFs, name: &str, options: EngineOptions) -> Result<Engine<SimFs>, EngineError> {
     Engine::open(Arc::new(fs.clone()), name, options)
-}
-
-fn dump(engine: &impl Storage) -> State {
-    let read = engine.begin_read().unwrap();
-    let mut state = State::new();
-    for table in Table::ALL {
-        for (key, value) in read.scan_prefix(table, &[]).unwrap() {
-            state.insert((table, key), value);
-        }
-    }
-    state
 }
 
 fn digest(state: &State) -> u64 {
@@ -325,15 +314,6 @@ fn a_cut_transfer_fails_cleanly_and_a_resumed_one_installs() {
     assert_eq!(dump(&installed), expected);
 }
 
-fn crashes() -> Vec<Crash> {
-    let mut crashes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
-    for seed in 0..2 {
-        crashes.push(Crash::Scramble { seed });
-        crashes.push(Crash::Reorder { seed });
-    }
-    crashes
-}
-
 #[test]
 #[ignore = "left out of mise run check, run by mise run random"]
 fn every_failure_then_power_loss_while_installing_leaves_the_old_database_or_the_new() {
@@ -351,7 +331,7 @@ fn every_failure_then_power_loss_while_installing_leaves_the_old_database_or_the
         let copy = base.crash(Crash::DropUnsynced);
         copy.fail_after(fail_at, Failure::FromThenOn);
         let installed = install_bytes(&copy, &bytes).is_ok();
-        for crash in crashes() {
+        for crash in Crash::kinds(2) {
             let reopened = open(&copy.crash(crash), TARGET, options())
                 .unwrap_or_else(|error| panic!("fail at {fail_at}, {crash:?}: {error}"));
             reopened.check().unwrap_or_else(|error| {

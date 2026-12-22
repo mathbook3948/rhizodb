@@ -1323,9 +1323,7 @@ impl ReadTransaction for DeltaCountingRead<'_> {
         self.inner.get(table, key)
     }
 
-    fn position(&self) -> Option<u64> {
-        self.inner.position()
-    }
+    crate::storage::forward_reads!(inner: position);
 
     fn scan_prefix(
         &self,

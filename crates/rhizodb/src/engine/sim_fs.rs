@@ -62,6 +62,27 @@ pub(crate) enum Crash {
     Reorder { seed: u64 },
 }
 
+impl Crash {
+    /// The two crashes that take no seed, then a scramble and a reorder for each seed.
+    pub(crate) fn kinds(seeds: u64) -> Vec<Crash> {
+        let mut crashes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
+        for seed in 0..seeds {
+            crashes.push(Crash::Scramble { seed });
+            crashes.push(Crash::Reorder { seed });
+        }
+        crashes
+    }
+
+    /// The two crashes that take no seed, then `seeds` reorders whose seeds the salt sets apart.
+    pub(crate) fn reorders(seeds: u64, salt: u64) -> Vec<Crash> {
+        let mut modes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
+        modes.extend((0..seeds).map(|seed| Crash::Reorder {
+            seed: salt.wrapping_mul(1_000).wrapping_add(seed),
+        }));
+        modes
+    }
+}
+
 /// How long an injected I/O error lasts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Failure {

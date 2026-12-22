@@ -283,14 +283,6 @@ fn check_recovered(
     Ok(())
 }
 
-fn modes(seeds: u64, salt: u64) -> Vec<Crash> {
-    let mut modes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
-    modes.extend((0..seeds).map(|seed| Crash::Reorder {
-        seed: salt.wrapping_mul(1_000).wrapping_add(seed),
-    }));
-    modes
-}
-
 fn operations(cache_bytes: usize) -> (u64, u64) {
     let fs = SimFs::new();
     let db = open(&fs, cache_bytes).unwrap();
@@ -300,24 +292,6 @@ fn operations(cache_bytes: usize) -> (u64, u64) {
     (opened, fs.operations())
 }
 
-fn points(from: u64, total: u64, budget: u64, seed: u64) -> Vec<u64> {
-    let span = total - from;
-    let stride = (span / budget.max(1)).max(1);
-    let mut points: Vec<u64> = (from + seed % stride..total)
-        .step_by(stride as usize)
-        .collect();
-    let mut state = total ^ seed;
-    for _ in 0..budget / 4 {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        points.push(from + (state >> 33) % span);
-    }
-    points.sort_unstable();
-    points.dedup();
-    points
-}
-
 fn crash_during_workload(failure: Failure, cache_bytes: usize) {
     let (opened, total) = operations(cache_bytes);
     let budget = u64::from(test_scale::cases(40));
@@ -325,7 +299,7 @@ fn crash_during_workload(failure: Failure, cache_bytes: usize) {
     let seed = test_scale::seed();
     let mut expected = Expected::default();
     let mut problems = Vec::new();
-    for at in points(opened, total, budget, seed) {
+    for at in test_scale::points(opened, total, budget, seed) {
         let fs = SimFs::new();
         let run = match open(&fs, cache_bytes) {
             Ok(db) => {
@@ -340,7 +314,7 @@ fn crash_during_workload(failure: Failure, cache_bytes: usize) {
             }
             Err(error) => panic!("opening an empty file system failed: {error}"),
         };
-        for mode in modes(seeds, at) {
+        for mode in Crash::reorders(seeds, at) {
             let case = format!("{failure:?} at operation {at} of {total}, {mode:?}");
             let recovered = fs.crash(mode);
             if let Err(problem) =
@@ -362,7 +336,7 @@ fn the_sampled_points_reach_every_operation_across_seeds() {
     let (from, total, budget) = (100, 1_000, 40);
     let mut reached = std::collections::BTreeSet::new();
     for seed in 0..budget {
-        let points = points(from, total, budget, seed);
+        let points = test_scale::points(from, total, budget, seed);
         assert!(points.iter().all(|at| (from..total).contains(at)));
         reached.extend(points);
     }
@@ -429,7 +403,7 @@ fn a_power_loss_or_failure_while_a_new_file_is_created_leaves_no_file_or_a_whole
             if failure == Failure::FromThenOn {
                 assert!(first.is_err(), "opening survived a failure at {at}");
             }
-            for mode in modes(seeds, at) {
+            for mode in Crash::reorders(seeds, at) {
                 if let Err(problem) = opens_empty_and_writable(&fs.crash(mode)) {
                     problems.push(format!(
                         "{failure:?} at operation {at} of {opened}, {mode:?}: {problem}"
@@ -505,7 +479,7 @@ fn a_full_disk_fails_writes_cleanly_keeps_reads_and_recovers_once_space_returns(
     assert_eq!(consistent(&db), Ok(()));
     let live = dump(&db);
     drop(db);
-    for mode in modes(2, 7) {
+    for mode in Crash::reorders(2, 7) {
         let recovered = fs.crash(mode);
         let db = open(&recovered, FEW_PAGES).unwrap();
         assert_eq!(consistent(&db), Ok(()), "{mode:?}");
@@ -596,7 +570,7 @@ fn crash_during_import(failure: Failure) {
     let seed = test_scale::seed();
     let mut problems = Vec::new();
     let mut outcomes = [0usize; 2];
-    for at in points(opened, total, budget, seed) {
+    for at in test_scale::points(opened, total, budget, seed) {
         let fs = SimFs::new();
         let db = open(&fs, FEW_PAGES).unwrap();
         fs.fail_after(at - opened, failure);
@@ -614,7 +588,7 @@ fn crash_during_import(failure: Failure) {
         };
         outcomes[usize::from(imported)] += 1;
         drop(db);
-        for mode in modes(seeds, at) {
+        for mode in Crash::reorders(seeds, at) {
             if let Err(problem) = new_refused_or_whole(&fs.crash(mode), &dump, imported) {
                 problems.push(format!(
                     "{failure:?} at operation {at} of {total}, {mode:?}: {problem}"
@@ -767,7 +741,7 @@ fn blob_crash_sweep(failure: Failure) {
     let budget = u64::from(test_scale::cases(30));
     let seed = test_scale::seed();
     let mut problems = Vec::new();
-    for at in points(opened, total, budget, seed) {
+    for at in test_scale::points(opened, total, budget, seed) {
         let fs = SimFs::new();
         let db = open(&fs, FEW_PAGES).unwrap();
         fs.fail_after(at - opened, failure);
@@ -807,7 +781,7 @@ fn blob_crash_sweep(failure: Failure) {
         };
         let compacted = db.compact().is_ok();
         drop(db);
-        for mode in modes(u64::from(test_scale::cases(1)).min(4), at) {
+        for mode in Crash::reorders(u64::from(test_scale::cases(1)).min(4), at) {
             let recovered = fs.crash(mode);
             let case = format!("{failure:?} at {at} of {total}, {mode:?}");
             let db = match open(&recovered, FEW_PAGES) {

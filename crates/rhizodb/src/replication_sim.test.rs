@@ -20,29 +20,10 @@ use crate::replication::Role;
 use crate::result::Parameters;
 use crate::result::Value;
 use crate::test_scale;
+use crate::test_scale::Rng;
 
 const NAME: &str = "node.rhizodb";
 const NODES: usize = 3;
-
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, bound: u64) -> u64 {
-        self.next() % bound.max(1)
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.below(100) < percent
-    }
-}
 
 fn options() -> EngineOptions {
     EngineOptions {
@@ -253,7 +234,7 @@ impl Sim {
     }
 
     fn write(&mut self) {
-        let node = if let Some(stale) = self.stale.filter(|_| self.rng.chance(40)) {
+        let node = if let Some(stale) = self.stale.filter(|_| self.rng.chance(40, 100)) {
             stale
         } else {
             self.holder
@@ -331,10 +312,10 @@ impl Sim {
 
     fn pull(&mut self) {
         let mut to = self.rng.below(NODES as u64) as usize;
-        if (to == self.holder || Some(to) == self.stale) && self.rng.chance(85) {
+        if (to == self.holder || Some(to) == self.stale) && self.rng.chance(85, 100) {
             to = (to + 1 + self.rng.below(NODES as u64 - 1) as usize) % NODES;
         }
-        let from = if self.rng.chance(60) {
+        let from = if self.rng.chance(60, 100) {
             self.holder
         } else {
             self.rng.below(NODES as u64) as usize
@@ -345,7 +326,7 @@ impl Sim {
         let asked = self.nodes[to].db.position();
         let size = 256 << self.rng.below(6);
         self.steps.push(format!("pull {from} -> {to}"));
-        if self.rng.chance(6) {
+        if self.rng.chance(6, 100) {
             let source_before = self.nodes[from].db.position();
             let source_role = self.nodes[from].db.role();
             self.nodes[from]
@@ -383,7 +364,7 @@ impl Sim {
                 return;
             }
         }
-        if self.rng.chance(4)
+        if self.rng.chance(4, 100)
             && let Ok(changes) = self.nodes[from].db.changes_since(&asked, size)
         {
             {
@@ -434,17 +415,17 @@ impl Sim {
             Err(error) => panic!("{}: changes_since failed with {error}", self.context()),
         };
         let changes = Changes::from_bytes(changes.as_bytes()).unwrap();
-        if self.rng.chance(10) {
+        if self.rng.chance(10, 100) {
             self.count("lost");
             return;
         }
-        if self.rng.chance(15) {
+        if self.rng.chance(15, 100) {
             self.count("delayed");
             self.in_flight.push(Delayed { to, changes });
             return;
         }
         self.deliver(to, &changes, from);
-        if self.rng.chance(10) {
+        if self.rng.chance(10, 100) {
             self.count("duplicated");
             self.deliver(to, &changes, from);
         }
@@ -462,7 +443,7 @@ impl Sim {
 
     fn deliver(&mut self, to: usize, changes: &Changes, from: usize) {
         let before = self.nodes[to].db.position();
-        let failing = self.rng.chance(8);
+        let failing = self.rng.chance(8, 100);
         if failing {
             self.nodes[to]
                 .fs
@@ -648,7 +629,7 @@ impl Sim {
         let Some(stale) = self.stale.take() else {
             return;
         };
-        if self.rng.chance(50) {
+        if self.rng.chance(50, 100) {
             self.steps.push(format!("tell stale {stale} the new term"));
             self.count("step aside");
             let newest = self.nodes[self.holder].db.position();

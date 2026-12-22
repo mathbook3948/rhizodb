@@ -431,36 +431,10 @@ fn recovered(fs: &SimFs, outcome: &Outcome, case: &str) -> Result<(), String> {
     consistent(&db).map_err(|problem| format!("{case}: after compacting, {problem}"))
 }
 
-fn points(from: u64, total: u64, budget: u64, seed: u64) -> Vec<u64> {
-    let span = total - from;
-    let stride = (span / budget.max(1)).max(1);
-    let mut points: Vec<u64> = (from + seed % stride..total)
-        .step_by(stride as usize)
-        .collect();
-    let mut state = total ^ seed;
-    for _ in 0..budget / 4 {
-        state = state
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        points.push(from + (state >> 33) % span);
-    }
-    points.sort_unstable();
-    points.dedup();
-    points
-}
-
-fn modes(seeds: u64, salt: u64) -> Vec<Crash> {
-    let mut modes = vec![Crash::DropUnsynced, Crash::KeepUnsynced];
-    modes.extend((0..seeds).map(|seed| Crash::Reorder {
-        seed: salt.wrapping_mul(1_000).wrapping_add(seed),
-    }));
-    modes
-}
-
 #[test]
 fn crash_modes_take_any_salt_a_clock_seed_gives() {
     for salt in [0, 1, test_scale::seed(), u64::MAX / 999, u64::MAX] {
-        let modes = modes(2, salt);
+        let modes = Crash::reorders(2, salt);
         assert_eq!(modes.len(), 4);
         assert_ne!(modes[2], modes[3]);
     }
@@ -484,7 +458,7 @@ fn fail_during_the_script(failure: Failure) {
     let seeds = u64::from(test_scale::cases(1)).min(4);
     let seed = test_scale::seed();
     let mut problems = Vec::new();
-    for at in points(opened, total, budget, seed) {
+    for at in test_scale::points(opened, total, budget, seed) {
         let fs = base.fork();
         let db = inline(&fs).unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -500,7 +474,7 @@ fn fail_during_the_script(failure: Failure) {
         );
         fs.stop_failing();
         drop(db);
-        for mode in modes(seeds, at) {
+        for mode in Crash::reorders(seeds, at) {
             if let Err(problem) = recovered(&fs.crash(mode), &outcome, &format!("{case}, {mode:?}"))
             {
                 problems.push(problem);
@@ -748,7 +722,7 @@ fn a_power_loss_while_writers_readers_and_compactions_run_together_recovers_a_wh
             failed: shared.failed.load(Ordering::SeqCst),
             problems: Vec::new(),
         };
-        for mode in modes(2, seed ^ round) {
+        for mode in Crash::reorders(2, seed ^ round) {
             if let Err(problem) = recovered(
                 &fs.crash(mode),
                 &outcome,
