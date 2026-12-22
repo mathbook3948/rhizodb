@@ -279,9 +279,9 @@ struct Job {
 }
 
 #[derive(Debug)]
-enum Task<F: FileSystem> {
+enum Task {
     Checkpoint(Job),
-    Remove(Detached<F>),
+    RemoveAside,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -305,6 +305,8 @@ struct Shared<F: FileSystem> {
     durable: Mutex<Durable>,
     identity: Mutex<Identity>,
     droppable: Mutex<Option<u64>>,
+    aside: Mutex<Vec<Detached<F>>>,
+    removing_aside: Mutex<()>,
     releases_seen: AtomicU64,
     release_held: AtomicBool,
     running: Mutex<bool>,
@@ -390,7 +392,7 @@ impl Retention {
 #[derive(Debug)]
 pub(crate) struct Engine<F: FileSystem + 'static> {
     shared: Arc<Shared<F>>,
-    jobs: Option<mpsc::Sender<Task<F>>>,
+    jobs: Option<mpsc::Sender<Task>>,
     worker: Option<thread::JoinHandle<()>>,
     follower: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
 }
@@ -880,6 +882,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(error);
         }
         self.shared.drop_segments(&mut writer);
+        self.shared.remove_segments_set_aside();
         if self.shared.is_poisoned() {
             return Err(self.shared.refusal());
         }

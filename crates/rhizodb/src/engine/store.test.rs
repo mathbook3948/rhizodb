@@ -543,6 +543,110 @@ fn commits_leave_removing_the_log_a_checkpoint_freed_to_the_checkpoint_thread() 
 }
 
 #[derive(Clone, Debug)]
+struct HeldRemovals {
+    fs: SimFs,
+    held: Arc<(std::sync::Mutex<(bool, bool)>, std::sync::Condvar)>,
+}
+
+struct Held<'a>(&'a HeldRemovals);
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        self.0.held.0.lock().unwrap().0 = false;
+        self.0.held.1.notify_all();
+    }
+}
+
+impl HeldRemovals {
+    fn hold(&self) -> Held<'_> {
+        self.held.0.lock().unwrap().0 = true;
+        Held(self)
+    }
+
+    fn wait_until_one_waits(&self) {
+        let mut held = self.held.0.lock().unwrap();
+        while !held.1 {
+            held = self.held.1.wait(held).unwrap();
+        }
+    }
+}
+
+impl FileSystem for HeldRemovals {
+    type File = <SimFs as FileSystem>::File;
+
+    fn create(&self, name: &str, size: BlockSize) -> io::Result<Self::File> {
+        self.fs.create(name, size)
+    }
+
+    fn open(&self, name: &str, size: BlockSize) -> io::Result<Self::File> {
+        self.fs.open(name, size)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.fs.rename(from, to)
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        if std::thread::current().name() == Some("rhizodb-checkpoint") {
+            let mut held = self.held.0.lock().unwrap();
+            while held.0 {
+                held.1 = true;
+                self.held.1.notify_all();
+                held = self.held.1.wait(held).unwrap();
+            }
+        }
+        self.fs.remove(name)
+    }
+
+    fn names(&self) -> io::Result<Vec<String>> {
+        self.fs.names()
+    }
+
+    fn sync_names(&self) -> io::Result<()> {
+        self.fs.sync_names()
+    }
+}
+
+#[test]
+fn a_compaction_returns_only_once_the_log_a_commit_left_to_the_checkpoint_thread_is_removed() {
+    let fs = HeldRemovals {
+        fs: SimFs::new(),
+        held: Arc::default(),
+    };
+    let engine = Engine::open(
+        Arc::new(fs.clone()),
+        NAME,
+        manual(CheckpointMode::Background),
+    )
+    .unwrap();
+    fill(&engine, 1);
+    engine.acknowledge(b"peer", 1).unwrap();
+    fill(&engine, 3);
+    engine.checkpoint().unwrap();
+    assert!(segment_files(&fs.fs, NAME).unwrap().len() > 2);
+    let held = fs.hold();
+    assert!(engine.forget(b"peer"));
+    fill(&engine, 1);
+    fs.wait_until_one_waits();
+
+    std::thread::scope(|scope| {
+        let (returned, compacted) = mpsc::channel();
+        scope.spawn(|| {
+            let returned = returned;
+            engine.compact().unwrap();
+            returned.send(segment_files(&fs.fs, NAME).unwrap()).unwrap();
+        });
+        let early = compacted.recv_timeout(Duration::from_millis(300));
+        drop(held);
+        assert!(
+            early.is_err(),
+            "the compaction returned beside the log segments {early:?}"
+        );
+        assert_eq!(compacted.recv().unwrap().len(), 1);
+    });
+}
+
+#[derive(Clone, Debug)]
 struct StuckSegments {
     fs: SimFs,
     refusal: Arc<std::sync::Mutex<Option<io::ErrorKind>>>,

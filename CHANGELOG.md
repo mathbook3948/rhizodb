@@ -13,6 +13,8 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 - A backup of a database that has a replication history, made with `Database::backup_to`, opened as a replica that refused every write, and promoting it left a file that no later open could read. The backup is a new database, so it no longer carries the history of the file it was copied from and opens as a writer.
 - `Database::acknowledge` with a position past the last change the database holds no longer makes a later commit panic in a build that checks for integer overflow.
+- `Database::compact` left removed values in a database file of more than one extent, which is 4 MiB. The copy that packs the file places extents where older ones lay and wrote only the blocks it needed, so the rest of such an extent kept the older bytes. A compaction now writes zeros over every block of the file that its data does not use and no snapshot holds, and syncs the file before it returns.
+- `Database::compact` could return while the checkpoint thread had yet to remove log segments that an earlier commit released, so a file with a removed value outlasted the call for a moment. It now returns only once those segments are removed.
 
 ## 0.6.1
 

@@ -499,6 +499,52 @@ fn compacting_leaves_no_byte_of_a_removed_value_in_any_file() {
 }
 
 #[test]
+fn compacting_leaves_no_byte_of_a_removed_value_in_a_file_of_several_extents() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let db = Database::open(&path).unwrap();
+    for _ in 0..10 {
+        db.execute(
+            "UNWIND range(1, 2000) AS i CREATE (:Secret {i: i, s: $s + toString(i)})",
+            &Parameters::from([("s".to_owned(), Value::String(ERASED.repeat(40)))]),
+        )
+        .unwrap();
+    }
+    for index in 0..12 {
+        let text: String = (0..600_000)
+            .map(|at| char::from(b'a' + ((at + index) % 23) as u8))
+            .collect();
+        db.execute(
+            "CREATE (:Keeper {text: $text})",
+            &Parameters::from([("text".to_owned(), Value::String(text))]),
+        )
+        .unwrap();
+    }
+    db.compact().unwrap();
+    run(&db, "MATCH (n:Secret) DETACH DELETE n");
+    db.compact().unwrap();
+    let stats = db.stats().unwrap();
+    assert!(stats.live_extents > 1, "{stats:?}");
+    assert_eq!(
+        open_files_holding_erased(directory.path()),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        single(&db, "MATCH (n:Keeper) RETURN count(*)"),
+        Value::Integer(12)
+    );
+    db.check().unwrap();
+    drop(db);
+    assert_eq!(files_holding_erased(directory.path()), Vec::<String>::new());
+    let reopened = Database::open(&path).unwrap();
+    reopened.check().unwrap();
+    assert_eq!(
+        single(&reopened, "MATCH (n:Keeper) RETURN sum(size(n.text))"),
+        Value::Integer(7_200_000)
+    );
+}
+
+#[test]
 fn compacting_erases_the_values_of_many_nodes_deleted_at_once_after_later_writes_fold_their_group()
 {
     let directory = tempfile::tempdir().unwrap();
