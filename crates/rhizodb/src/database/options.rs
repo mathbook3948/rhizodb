@@ -438,7 +438,9 @@ impl OpenOptions {
     /// result copies them. The rows a clause gives count as it gives them, alongside the rows it
     /// reads, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an
     /// aggregate with the values its aggregates keep, such as the items of `collect`, the values
-    /// a `DISTINCT` aggregate has seen, and the values of a percentile.
+    /// a `DISTINCT` aggregate has seen, and the values of a percentile. The tables that a query
+    /// builds to join nodes by a property with no index do not count, and take at most a quarter
+    /// of this in addition.
     ///
     /// ```
     /// use rhizodb::ErrorKind;
