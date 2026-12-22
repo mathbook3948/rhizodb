@@ -133,11 +133,19 @@ pub(super) fn with_element_filters(
             });
         }
     }
-    Ok(conditions.into_iter().reduce(|lhs, rhs| ast::Expr::Binary {
+    Ok(conjunction(conditions))
+}
+
+fn conjunction(mut conditions: Vec<ast::Expr>) -> Option<ast::Expr> {
+    if conditions.len() < 2 {
+        return conditions.pop();
+    }
+    let right = conditions.split_off(conditions.len().div_ceil(2));
+    Some(ast::Expr::Binary {
         op: ast::BinaryOp::And,
-        lhs: Box::new(lhs),
-        rhs: Box::new(rhs),
-    }))
+        lhs: Box::new(conjunction(conditions)?),
+        rhs: Box::new(conjunction(right)?),
+    })
 }
 
 fn group_exprs<'a>(
@@ -638,15 +646,7 @@ impl Binder<'_> {
             &group.far.filter,
             &group.filter,
         ];
-        let condition = conditions
-            .into_iter()
-            .flatten()
-            .cloned()
-            .reduce(|lhs, rhs| ast::Expr::Binary {
-                op: ast::BinaryOp::And,
-                lhs: Box::new(lhs),
-                rhs: Box::new(rhs),
-            });
+        let condition = conjunction(conditions.into_iter().flatten().cloned().collect());
         let filter = condition
             .map(|condition| self.filter(&condition, &inner, &mut Mode::Plain))
             .transpose()?;

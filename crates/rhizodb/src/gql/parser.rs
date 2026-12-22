@@ -44,6 +44,7 @@ pub(crate) fn parse_statement(input: &str) -> ParseResult<Statement> {
         pos: 0,
         depth: 0,
         peak: 0,
+        conjuncts: Conjuncts::default(),
         input_len: input.len(),
         in_where: false,
         pipe_ends_filter: None,
@@ -77,9 +78,16 @@ struct Parser {
     pos: usize,
     depth: usize,
     peak: usize,
+    conjuncts: Conjuncts,
     input_len: usize,
     in_where: bool,
     pipe_ends_filter: Option<usize>,
+}
+
+#[derive(Default)]
+struct Conjuncts {
+    count: usize,
+    peak: usize,
 }
 
 impl Parser {
@@ -360,6 +368,27 @@ impl Parser {
 
     fn too_deep(&self) -> SyntaxError {
         SyntaxError::new(self.offset(), SyntaxErrorKind::NestingTooDeep)
+    }
+
+    fn conjoined<T>(&mut self, parse: impl FnOnce(&mut Self) -> ParseResult<T>) -> ParseResult<T> {
+        let outer = std::mem::take(&mut self.conjuncts);
+        let parsed = parse(self);
+        let Conjuncts { count, peak } = std::mem::replace(&mut self.conjuncts, outer);
+        let joined = peak + count.next_power_of_two().trailing_zeros() as usize;
+        if parsed.is_ok() && joined > MAX_DEPTH {
+            return Err(self.too_deep());
+        }
+        self.peak = self.peak.max(joined);
+        parsed
+    }
+
+    fn conjunct<T>(&mut self, parse: impl FnOnce(&mut Self) -> ParseResult<T>) -> ParseResult<T> {
+        let outer = std::mem::replace(&mut self.peak, self.depth);
+        let parsed = parse(self);
+        self.conjuncts.count += 1;
+        self.conjuncts.peak = self.conjuncts.peak.max(self.peak);
+        self.peak = self.peak.max(outer);
+        parsed
     }
 
     fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> ParseResult<T>) -> ParseResult<T> {

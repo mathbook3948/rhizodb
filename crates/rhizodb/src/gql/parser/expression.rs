@@ -466,7 +466,9 @@ impl Parser {
             if !self.in_where {
                 return Err(self.unexpected());
             }
-            return Ok(Expr::Pattern(Box::new(self.pattern_element()?)));
+            return Ok(Expr::Pattern(Box::new(
+                self.conjoined(Self::pattern_element)?,
+            )));
         }
         self.pos += 1;
         let inner = self.expression()?;
@@ -549,8 +551,15 @@ impl Parser {
         } else {
             None
         };
-        let element = self.pattern_element()?;
-        let filter = self.optional_predicate()?;
+        let (element, filter) = self.conjoined(|parser| {
+            let element = parser.pattern_element()?;
+            let filter = if parser.at_keyword("WHERE") {
+                parser.conjunct(Self::optional_predicate)?
+            } else {
+                None
+            };
+            Ok((element, filter))
+        })?;
         self.expect_punct(Punct::Pipe)?;
         let projection = Box::new(self.expression()?);
         self.expect_punct(Punct::RBracket)?;
@@ -584,17 +593,19 @@ impl Parser {
         let body = if self.at_clause_start() || self.at_keyword("WHEN") {
             Subquery::Query(self.inner_query()?)
         } else {
-            let matched = self.matched_pattern_parts()?;
-            let filter = if self.eat_keyword("WHERE") {
-                Some(self.predicate()?)
-            } else {
-                None
-            };
-            matched.check(filter.as_ref())?;
-            Subquery::Pattern {
-                patterns: matched.parts,
-                filter,
-            }
+            self.conjoined(|parser| {
+                let matched = parser.matched_pattern_parts()?;
+                let filter = if parser.eat_keyword("WHERE") {
+                    Some(parser.conjunct(Self::predicate)?)
+                } else {
+                    None
+                };
+                matched.check(filter.as_ref())?;
+                Ok(Subquery::Pattern {
+                    patterns: matched.parts,
+                    filter,
+                })
+            })?
         };
         self.expect_punct(Punct::RBrace)?;
         Ok(body)
@@ -810,7 +821,9 @@ impl Parser {
 
     fn argument(&mut self) -> ParseResult<Expr> {
         if !self.in_where && self.at_punct(Punct::LParen) && self.paren_starts_pattern() {
-            return Ok(Expr::Pattern(Box::new(self.pattern_element()?)));
+            return Ok(Expr::Pattern(Box::new(
+                self.conjoined(Self::pattern_element)?,
+            )));
         }
         self.expression()
     }

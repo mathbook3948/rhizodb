@@ -696,6 +696,72 @@ fn a_pattern_of_twenty_thousand_hops_and_a_union_of_two_thousand_parts_run() {
 }
 
 #[test]
+fn a_pattern_with_thousands_of_element_filters_runs_on_a_small_stack() {
+    let db = db();
+    chain(&db, 30);
+    on_small_stack(|| {
+        let hops = "-[WHERE true]->(WHERE true)".repeat(2_000);
+        for text in [
+            format!("MATCH (a WHERE true){hops} WHERE true RETURN count(*)"),
+            format!("OPTIONAL MATCH (a WHERE true){hops} RETURN count(a)"),
+            format!("MATCH (a) WHERE (a WHERE true){hops} RETURN count(*)"),
+            format!("MATCH (a) WHERE exists((a WHERE true){hops}) RETURN count(*)"),
+            format!("MATCH (a) WHERE EXISTS {{ (a WHERE true){hops} WHERE true }} RETURN count(*)"),
+            format!("MATCH (a) RETURN sum(COUNT {{ (a WHERE true){hops} }})"),
+            format!("MATCH (a) RETURN sum(size([(a WHERE true){hops} | 1]))"),
+        ] {
+            assert_eq!(single(&db, &text), int(0), "{}", &text[..60]);
+        }
+        let parts = vec!["(:Missing WHERE true)"; 4_000].join(", ");
+        let text = format!("MATCH {parts} WHERE true RETURN count(*)");
+        assert_eq!(single(&db, &text), int(0));
+        let parts = vec!["(c WHERE c.i = 7)"; 2_000].join(", ");
+        let text = format!("MATCH (c:C {{i: 7}}) MATCH {parts} RETURN count(*)");
+        assert_eq!(single(&db, &text), int(1));
+    });
+}
+
+#[test]
+fn element_filters_joined_past_the_nesting_limit_fail_as_too_deep() {
+    let db = db();
+    let nested = |depth: usize| format!("{}true{}", "(".repeat(depth), ")".repeat(depth));
+    let too_deep = ErrorKind::Syntax(SyntaxErrorKind::NestingTooDeep);
+    on_stack(NESTING_STACK, || {
+        let mut deepest = 0;
+        for depth in 1..200 {
+            let text = format!("MATCH (a WHERE {}) RETURN count(*)", nested(depth));
+            match db.execute(&text, &Parameters::new()) {
+                Ok(_) => deepest = depth,
+                Err(error) => {
+                    assert_eq!(error.kind(), too_deep, "{error}");
+                    break;
+                }
+            }
+        }
+        assert!(deepest > 32, "{deepest}");
+        let one = nested(deepest);
+        for text in [
+            format!("MATCH (a WHERE {one})-->(WHERE true) RETURN count(*)"),
+            format!("MATCH (a WHERE true), (b WHERE {one}) RETURN count(*)"),
+            format!("MATCH (a WHERE {one}) WHERE true RETURN count(*)"),
+            format!("MATCH (a) WHERE {one} AND (a WHERE true)-->(WHERE {one}) RETURN count(*)"),
+            format!("MATCH (a) RETURN [(a WHERE true)-->(b) WHERE {one} | 1]"),
+            format!("MATCH (a) RETURN COUNT {{ (a WHERE true)-->(b) WHERE {one} }}"),
+        ] {
+            assert_eq!(error_kind(&db, &text), too_deep, "{}", &text[..40]);
+        }
+        let shallower = nested(deepest - 2);
+        for text in [
+            format!("MATCH (a WHERE {shallower})-->(WHERE true)-->(WHERE true) RETURN count(*)"),
+            format!("MATCH (a WHERE {shallower}) WHERE true RETURN count(*)"),
+            format!("MATCH (a WHERE {one})-->(b {{k: {one}}}) RETURN count(*)"),
+        ] {
+            assert_eq!(single(&db, &text), int(0), "{}", &text[..40]);
+        }
+    });
+}
+
+#[test]
 fn range_refuses_to_build_a_list_past_its_limit_however_little_is_read() {
     let db = db();
     for text in [

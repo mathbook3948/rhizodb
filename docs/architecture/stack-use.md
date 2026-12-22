@@ -12,6 +12,7 @@ A host calls RhizoDB on threads of its own, often with the 2 MiB stack Rust give
 - No input can overflow the stack: each recursion is either bounded by a limit that fails with an error kind or replaced by a loop over a stack on the heap.
 - The parser bounds how deeply query text nests, and every pass after it recurses no deeper than the parser allowed.
 - A long chain of operators of one precedence spends one nesting level, not one per operator, so the nesting limit never caps the length of a flat expression.
+- Conditions that a later pass joins from a flat list in the text, such as the `WHERE`s inside the elements of a pattern, are joined in a balanced tree, and the parser counts that tree's depth toward its limit.
 - Values a query handles have a nesting limit of their own, and a host value of any depth is refused without recursing over it.
 - Streamed clause execution and pattern matching keep their state on heap stacks, so neither the number of clauses nor the length of a path deepens the call stack.
 - Stored property values keep their own, lower nesting limit.

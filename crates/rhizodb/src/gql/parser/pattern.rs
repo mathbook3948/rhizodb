@@ -158,6 +158,19 @@ impl Parser {
 
     fn group(&mut self) -> ParseResult<RelationshipPattern> {
         self.expect_punct(Punct::LParen)?;
+        let (near, mut relationship, far, filter) = self.conjoined(Self::group_parts)?;
+        self.expect_punct(Punct::RParen)?;
+        let Some(length) = self.quantifier()? else {
+            return Err(self.unsupported());
+        };
+        relationship.length = Some(length);
+        relationship.group = Some(Box::new(Group { near, far, filter }));
+        Ok(relationship)
+    }
+
+    fn group_parts(
+        &mut self,
+    ) -> ParseResult<(NodePattern, RelationshipPattern, NodePattern, Option<Expr>)> {
         let near = self.node_pattern()?;
         let at = self.offset();
         if ![Punct::Minus, Punct::Lt, Punct::Tilde]
@@ -166,7 +179,7 @@ impl Parser {
         {
             return Err(self.unsupported());
         }
-        let mut relationship = self.relationship_pattern()?;
+        let relationship = self.relationship_pattern()?;
         if relationship.length.is_some() {
             return Err(SyntaxError::new(
                 at,
@@ -178,17 +191,11 @@ impl Parser {
             return Err(self.unsupported());
         }
         let filter = if self.eat_keyword("WHERE") {
-            Some(self.predicate()?)
+            Some(self.conjunct(Self::predicate)?)
         } else {
             None
         };
-        self.expect_punct(Punct::RParen)?;
-        let Some(length) = self.quantifier()? else {
-            return Err(self.unsupported());
-        };
-        relationship.length = Some(length);
-        relationship.group = Some(Box::new(Group { near, far, filter }));
-        Ok(relationship)
+        Ok((near, relationship, far, filter))
     }
 
     pub(super) fn map_entries(&mut self) -> ParseResult<Vec<(Name, Expr)>> {
@@ -250,7 +257,7 @@ impl Parser {
             return Err(self.unexpected());
         }
         self.pos += 1;
-        Ok(Some(self.predicate()?))
+        Ok(Some(self.conjunct(Self::predicate)?))
     }
 
     fn properties(&mut self) -> ParseResult<Option<Properties>> {

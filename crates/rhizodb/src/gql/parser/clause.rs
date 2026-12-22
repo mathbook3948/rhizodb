@@ -202,20 +202,26 @@ impl Parser {
     fn match_clause(&mut self) -> ParseResult<Clause> {
         let optional = self.eat_keyword("OPTIONAL");
         self.expect_keyword("MATCH")?;
-        let matched = self.matched_pattern_parts()?;
-        let search = if self.eat_keyword("SEARCH") {
-            Some(Box::new(self.search()?))
-        } else {
-            None
-        };
-        let filter = self.where_filter()?;
-        matched.check(filter.as_ref())?;
-        Ok(Clause::Match(Match {
-            optional,
-            patterns: matched.parts,
-            search,
-            filter,
-        }))
+        self.conjoined(|parser| {
+            let matched = parser.matched_pattern_parts()?;
+            let search = if parser.eat_keyword("SEARCH") {
+                Some(Box::new(parser.search()?))
+            } else {
+                None
+            };
+            let filter = if parser.at_keyword("WHERE") {
+                parser.conjunct(Self::where_filter)?
+            } else {
+                None
+            };
+            matched.check(filter.as_ref())?;
+            Ok(Clause::Match(Match {
+                optional,
+                patterns: matched.parts,
+                search,
+                filter,
+            }))
+        })
     }
 
     fn search(&mut self) -> ParseResult<Search> {
