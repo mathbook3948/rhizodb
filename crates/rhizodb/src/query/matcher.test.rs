@@ -18,6 +18,23 @@ thread_local! {
     static WHOLE_WHERE_ALONE: Cell<bool> = const { Cell::new(false) };
     static WIDE: Cell<Option<usize>> = const { Cell::new(None) };
     static CONFINED: Cell<usize> = const { Cell::new(0) };
+    static FAR: Cell<Option<usize>> = const { Cell::new(None) };
+    static TURNED: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn far() -> Option<usize> {
+    FAR.with(Cell::get)
+}
+
+pub(crate) fn turned() {
+    TURNED.with(|turned| turned.set(turned.get() + 1));
+}
+
+fn turning_from<R>(far: usize, run: impl FnOnce() -> R) -> R {
+    FAR.with(|held| held.set(Some(far)));
+    let result = run();
+    FAR.with(|held| held.set(None));
+    result
 }
 
 pub(crate) fn wide() -> Option<usize> {
@@ -795,4 +812,77 @@ fn a_search_from_both_ends_gives_the_shortest_walks_a_search_from_the_start_give
     }
     assert!(rows > 0, "no sampled query gave a row");
     assert!(CONFINED.with(Cell::get) > before, "no search was confined");
+}
+
+const BETWEEN: [&str; 14] = [
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r:K]->(b) RETURN id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)<-[r]-(b) RETURN id(r), type(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r]-(b) RETURN id(r), type(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r:L]-(b) RETURN id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r:K|L]->(b) RETURN id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r {w: 1}]-(b) RETURN id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = (a)-[]-(b) RETURN [r IN relationships(p) | id(r)]",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r]->(c)-[q]-(b) RETURN id(r), id(q)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r]-(b)-[q]-(a) RETURN id(r), id(q)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH (a)-[r]->(b) RETURN count(r), min(id(r))",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) OPTIONAL MATCH (a)-[r:K]-(b) RETURN id(r) LIMIT 2",
+    "MATCH (a:N {i: $s}), (b:N) WHERE b.i < 3 MATCH (b)-[r]-(a) RETURN b.i, id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) RETURN EXISTS { (a)-[:K]-(b) }, COUNT { (a)-[]->(b) }",
+    "MATCH (a:N {i: $s})-[r]-(b:N {i: $t}), (b)-[q]-(a) RETURN id(r), id(q)",
+];
+
+const WRITTEN_BETWEEN: [&str; 4] = [
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MERGE (a)-[r:K]->(b) RETURN id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MERGE (a)-[r:L]-(b) ON MATCH SET r.w = 7 RETURN id(r)",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) INSERT (a)-[:K {w: 5}]->(b) WITH a, b \
+     MATCH (a)-[r]-(b) RETURN id(r), r.w",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) UNWIND [1, 2, 3] AS x MERGE (b)-[r:M {w: x % 2}]->(a) \
+     RETURN id(r)",
+];
+
+const EVERY_RELATIONSHIP: &str =
+    "MATCH (a)-[r]->(b) RETURN id(r), a.i, type(r), r.w, b.i ORDER BY id(r)";
+
+#[test]
+fn a_hop_between_two_nodes_read_from_its_end_gives_the_matches_of_one_read_from_its_start() {
+    let mut rng = test_scale::Rng(test_scale::seed());
+    let mut rows = 0;
+    let before = TURNED.with(Cell::get);
+    let none = Parameters::new();
+    for _ in 0..test_scale::cases(80) {
+        let seed = rng.0;
+        let (db, nodes) = sampled_graph(&mut rng);
+        let (twin, _) = sampled_graph(&mut test_scale::Rng(seed));
+        for query in BETWEEN {
+            let parameters = Parameters::new()
+                .with("s", rng.below(nodes as u64) as i64)
+                .with("t", rng.below(nodes as u64 + 1) as i64);
+            let from_start = turning_from(usize::MAX, || outcome(&db, query, &parameters));
+            for far in [0, 2, 5] {
+                let turned = turning_from(far, || outcome(&db, query, &parameters));
+                assert_eq!(turned, from_start, "{query} with {parameters:?} from {far}");
+            }
+            rows += from_start.map_or(0, |rows| rows.len());
+        }
+        for _ in 0..4 {
+            let query = *rng.pick(&WRITTEN_BETWEEN);
+            let parameters = Parameters::new()
+                .with("s", rng.below(nodes as u64) as i64)
+                .with("t", rng.below(nodes as u64) as i64);
+            let far = *rng.pick(&[0, 2, 5]);
+            let from_start = turning_from(usize::MAX, || outcome(&db, query, &parameters));
+            let turned = turning_from(far, || outcome(&twin, query, &parameters));
+            assert_eq!(turned, from_start, "{query} with {parameters:?} from {far}");
+            assert_eq!(
+                outcome(&twin, EVERY_RELATIONSHIP, &none),
+                outcome(&db, EVERY_RELATIONSHIP, &none),
+                "{query} with {parameters:?} from {far}"
+            );
+        }
+    }
+    assert!(rows > 0, "no sampled query gave a row");
+    assert!(
+        TURNED.with(Cell::get) > before,
+        "no hop was read from its end"
+    );
 }

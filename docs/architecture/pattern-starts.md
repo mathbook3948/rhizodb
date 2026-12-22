@@ -35,6 +35,7 @@ A match that always begins at the leftmost node reads every node of its label, o
 - Those end nodes come in the order that walking every trail first reaches them, so the rows and their order are those of walking every trail.
 - A search for the shortest walks to one end node, which is bound already or is the only node a lookup of the end's pattern finds, also searches from that end once it has read more than a short search reads, and then begins again among the nodes on the shortest walks between the two, which gives the walks of the search from the start alone in the same order.
 - The search from both ends reads no more than the search from the start has read so far, and the two take turns, since the end may have far more relationships than the start and nothing says so before they are read.
+- A hop to a node that is bound already reads the relationships at that node instead when the node it comes from has more than a few dozen and the bound node has fewer, since the relationships between two nodes are listed under both in the same order.
 
 ## Open
 

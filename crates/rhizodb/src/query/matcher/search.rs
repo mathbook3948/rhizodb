@@ -4,6 +4,7 @@ use crate::error::Error;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::gql::ast::Selector;
+use crate::graph;
 use crate::graph::Adjacent;
 use crate::graph::Adjacents;
 use crate::graph::Label;
@@ -30,6 +31,7 @@ use crate::storage::ReadTransaction;
 
 use super::Candidates;
 use super::Fixed;
+use super::HopRead;
 use super::Known;
 use super::LastHops;
 use super::Sink;
@@ -73,6 +75,7 @@ pub(super) const HELD_NODES: usize = 8192;
 const FEW_NODES: usize = 16;
 const WIDE: usize = 1024;
 const LEAD: usize = 1;
+const FAR: usize = 64;
 
 struct Settling<'s> {
     alone: Vec<&'s Expr>,
@@ -216,6 +219,14 @@ fn wide() -> usize {
         return wide;
     }
     WIDE
+}
+
+fn far() -> usize {
+    #[cfg(test)]
+    if let Some(far) = tests::far() {
+        return far;
+    }
+    FAR
 }
 
 #[derive(Debug)]
@@ -837,7 +848,12 @@ impl<'s> Search<'s> {
             None => Frame::Hop {
                 index,
                 step_index,
-                adjacents: self.expand(env, current, &step.relationship, self.whole, row)?,
+                adjacents: match (step.node.bound, row.get(step.node.slot)) {
+                    (true, Some(&Datum::Node(end))) if end != current => {
+                        self.expand_between(env, current, end, &step.relationship, row)?
+                    }
+                    _ => self.expand(env, current, &step.relationship, self.whole, row)?,
+                },
                 extended: false,
             },
             Some(hops) if ends_once(&step.relationship) => {
@@ -1192,6 +1208,73 @@ impl<'s> Search<'s> {
         let mut adjacents = self.spare.pop().unwrap_or_default();
         env.hop_into(node, pattern, read, row, &mut adjacents)?;
         Ok(Hop::Read(adjacents))
+    }
+
+    fn expand_between<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        node: NodeId,
+        end: NodeId,
+        pattern: &RelationshipPattern,
+        row: &Row,
+    ) -> Result<Hop, Error> {
+        let read = env.hop_read(pattern)?;
+        let mut adjacents = self.spare.pop().unwrap_or_default();
+        env.hop_into(node, pattern, read, row, &mut adjacents)?;
+        let HopRead::Stored(direction, rel_type) = read else {
+            return Ok(Hop::Read(adjacents));
+        };
+        let mut near = adjacents.weight();
+        if near < far() {
+            return Ok(Hop::Read(adjacents));
+        }
+        let sides = match direction {
+            graph::Direction::Outgoing => [Some(graph::Direction::Incoming), None],
+            graph::Direction::Incoming => [Some(graph::Direction::Outgoing), None],
+            graph::Direction::Both => [
+                Some(graph::Direction::Incoming),
+                Some(graph::Direction::Outgoing),
+            ],
+        };
+        let mut list = self.spare_lists.pop().unwrap_or_default();
+        let mut other = self.spare.pop().unwrap_or_default();
+        let mut fewer = true;
+        for side in sides.into_iter().flatten() {
+            other.clear();
+            env.hop_into(
+                end,
+                pattern,
+                HopRead::Stored(side, rel_type),
+                row,
+                &mut other,
+            )?;
+            let weight = other.weight();
+            if weight >= near {
+                fewer = false;
+                break;
+            }
+            near -= weight;
+            while let Some(adjacent) = other.next()? {
+                if adjacent.other == node {
+                    list.push(Adjacent {
+                        other: end,
+                        ..adjacent
+                    });
+                }
+            }
+        }
+        other.clear();
+        self.spare.push(other);
+        if !fewer {
+            list.clear();
+            self.spare_lists.push(list);
+            return Ok(Hop::Read(adjacents));
+        }
+        adjacents.clear();
+        self.spare.push(adjacents);
+        #[cfg(test)]
+        tests::turned();
+        Ok(Hop::Decoded { list, tried: 0 })
     }
 
     fn recycle(&mut self, frame: Option<Frame>) {
