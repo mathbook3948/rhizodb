@@ -131,6 +131,40 @@ impl<F: FoundAdjacent, const SKIPS_SELF: bool> adjacency::Found for Typed<'_, F,
 }
 
 impl<T: ReadTransaction> GraphTx<T> {
+    /// The segments that [`SegmentEdit::holds_an_emptied_part`] is true of. It reads the keys of
+    /// the whole table, the deltas, and the parts of the segments that have one.
+    pub(super) fn segments_with_emptied_parts(&self) -> Result<Vec<SegmentId>, GraphError> {
+        type Held = Option<(SegmentId, Vec<(Box<[u8]>, Lazy)>)>;
+        let fetch = |key: &[u8]| fetch_adjacency(&self.transaction, key);
+        let mut found = Vec::new();
+        let mut settle = |held: Held| -> Result<(), GraphError> {
+            if let Some((id, entries)) = held
+                && SegmentEdit::load(&id, entries, &fetch)?.holds_an_emptied_part(&fetch)?
+            {
+                found.push(id);
+            }
+            Ok(())
+        };
+        let mut held: Held = None;
+        self.transaction
+            .visit_prefix_peek(Table::Adjacency, &[], |key, value| {
+                let (id, entry) = adjacency::parse_key(key)?;
+                if held.as_ref().is_some_and(|(segment, _)| *segment != id) {
+                    settle(held.take())?;
+                }
+                match (&mut held, entry) {
+                    (Some((_, entries)), _) => entries.push((Box::from(key), Lazy::of(value))),
+                    (None, Entry::Delta(_)) => {
+                        held = Some((id, vec![(Box::from(key), Lazy::of(value))]));
+                    }
+                    (None, Entry::Part { .. }) => {}
+                }
+                Ok::<(), GraphError>(())
+            })?;
+        settle(held)?;
+        Ok(found)
+    }
+
     /// One property of a relationship, decoding none of the others. The outer `None` means the
     /// relationship does not exist.
     pub(crate) fn relationship_property(
@@ -674,6 +708,13 @@ impl<T: ReadTransaction> GraphTx<T> {
 }
 
 impl<T: WriteTransaction> GraphTx<T> {
+    /// Makes the commit lay segment `id` out again without the slots that
+    /// [`SegmentEdit::holds_an_emptied_part`] finds in it.
+    pub(super) fn drop_emptied_parts(&mut self, id: SegmentId) -> Result<(), GraphError> {
+        adjacency_edit(&mut self.adjacency, &self.transaction, id)?.drop_emptied_parts();
+        Ok(())
+    }
+
     pub(super) fn flush_adjacency(&mut self) -> Result<(), GraphError> {
         self.expect_commit();
         for (id, edit) in self.adjacency.take() {

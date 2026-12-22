@@ -627,6 +627,7 @@ impl Database {
     pub fn compact(&self) -> Result<(), Error> {
         self.graph.refuse_on_writer_thread()?;
         self.graph.fold_deltas()?;
+        self.graph.drop_emptied_adjacency()?;
         Ok(self.graph.maintain(Maintenance::compact)??)
     }
 

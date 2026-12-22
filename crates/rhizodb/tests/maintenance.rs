@@ -24,6 +24,41 @@ fn maintenance_fails_on_the_thread_that_holds_the_write_transaction() {
     drop(write);
 }
 
+#[test]
+fn a_check_passes_after_one_statement_deletes_every_relationship_of_a_hub_and_its_neighbours() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.db");
+    let db = Database::open(&path).unwrap();
+    run(&db, "UNWIND range(1, 560) AS i CREATE (:N {i: i})");
+    run(
+        &db,
+        "MATCH (h:N {i: 1}) MATCH (n:N) WHERE n.i > 100 CREATE (h)-[:V]->(n)",
+    );
+    run(
+        &db,
+        "MATCH (a:N) WHERE a.i >= 2 AND a.i <= 7 MATCH (b:N {i: 100}) CREATE (a)-[:V]->(b)",
+    );
+    db.check().unwrap();
+    run(&db, "MATCH ()-[r:V]->() DELETE r");
+    db.check().unwrap();
+    assert_eq!(
+        single(&db, "MATCH ()-[r]->() RETURN count(r)"),
+        Value::Integer(0)
+    );
+    drop(db);
+    let reopened = Database::open(&path).unwrap();
+    reopened.check().unwrap();
+    run(
+        &reopened,
+        "MATCH (a:N {i: 9}), (b:N {i: 10}) CREATE (a)-[:V]->(b)",
+    );
+    reopened.check().unwrap();
+    assert_eq!(
+        single(&reopened, "MATCH ()-[r]->() RETURN count(r)"),
+        Value::Integer(1)
+    );
+}
+
 fn count(db: &Database) -> Value {
     single(db, "MATCH (n) RETURN count(*)")
 }

@@ -15,6 +15,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `Database::acknowledge` with a position past the last change the database holds no longer makes a later commit panic in a build that checks for integer overflow.
 - `Database::compact` left removed values in a database file of more than one extent, which is 4 MiB. The copy that packs the file places extents where older ones lay and wrote only the blocks it needed, so the rest of such an extent kept the older bytes. A compaction now writes zeros over every block of the file that its data does not use and no snapshot holds, and syncs the file before it returns.
 - `Database::compact` could return while the checkpoint thread had yet to remove log segments that an earlier commit released, so a file with a removed value outlasted the call for a moment. It now returns only once those segments are removed.
+- `Database::check` failed with `ErrorKind::CorruptData`, naming `NonCanonicalAdjacency`, on a healthy database after one transaction deleted every relationship of a node with several hundred relationships of one type together with those of nodes created next to it. The commit kept the node's stored relationship list beside a change that removed all of it, which reads never returned but the check refuses. A commit now drops such a list at once, and `Database::compact` drops the ones an earlier release left, so `check` passes again after it.
 
 ## 0.6.1
 
