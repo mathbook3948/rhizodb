@@ -13,6 +13,7 @@ use crate::gql::ast::LabelQuantifier;
 use crate::gql::ast::PropertyName;
 use crate::graph::AdjacencyReader;
 use crate::graph::Direction as Adjacency;
+use crate::graph::GraphError;
 use crate::graph::GraphTx;
 use crate::graph::Label;
 use crate::graph::NodeDeaths;
@@ -870,6 +871,18 @@ impl<W: WriteTransaction> Writer<'_, W> {
         }
     }
 
+    fn live(&self, target: &Datum) -> Result<(), Error> {
+        match target {
+            Datum::Node(id) if self.tx.node_labels(*id)?.is_none() => {
+                Err(GraphError::NodeNotFound(*id).into())
+            }
+            Datum::Relationship(id) if self.tx.relationship(*id)?.is_none() => {
+                Err(GraphError::RelationshipNotFound(*id).into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn write_property(
         &mut self,
         target: &Datum,
@@ -880,7 +893,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             Datum::Null => Ok(()),
             Datum::Node(id) => {
                 let Some(token) = self.property_token(key, value.is_some())? else {
-                    return Ok(());
+                    return self.live(target);
                 };
                 if self
                     .merging
@@ -897,7 +910,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             }
             Datum::Relationship(id) => {
                 let Some(token) = self.property_token(key, value.is_some())? else {
-                    return Ok(());
+                    return self.live(target);
                 };
                 match value {
                     Some(value) => self.tx.set_relationship_property(*id, token, value)?,
@@ -918,6 +931,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
         changes: Vec<(String, Option<PropertyValue>)>,
     ) -> Result<(), Error> {
         let Datum::Relationship(id) = target else {
+            if changes.is_empty() {
+                return self.live(target);
+            }
             for (key, value) in changes {
                 self.write_property(target, &key, value)?;
             }
@@ -929,9 +945,10 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 tokens.push((token, value));
             }
         }
-        if !tokens.is_empty() {
-            self.tx.set_relationship_properties(*id, tokens)?;
+        if tokens.is_empty() {
+            return self.live(target);
         }
+        self.tx.set_relationship_properties(*id, tokens)?;
         Ok(())
     }
 
