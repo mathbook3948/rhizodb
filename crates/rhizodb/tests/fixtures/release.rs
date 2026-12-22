@@ -1,16 +1,16 @@
-//! Writes the release 0.2.1 fixtures through the public API of the commit that 0.2.1 was
-//! released from. `generate-release-0-2-1.sh` builds it against that commit. Besides what the
-//! release 0.1.0 fixtures hold, the graph leaves what graph format 17 cleans up: label sets that
-//! no node has any longer, after labels were added and removed, and the property columns of a
-//! row group of 4096 node IDs whose every node was deleted. Run as
-//! `release-0-2-1 <clean|crashed> <database path> <dump path>`, it writes the database, exports
-//! it to the dump path, and prints each query the upgrade test checks, each followed by its
-//! answer on an indented line, which the script keeps in an answers file. In `clean` mode it then
-//! closes the database. In `crashed` mode it aborts the process instead, so the file keeps the
-//! writes after its last checkpoint only in its write-ahead log. Run as
-//! `release-0-1-0 import <database path> <dump path>`, it imports the dump into a new database,
-//! checks it, and exports it again to standard output, which shows that 0.2.1 reads a dump that a
-//! later build wrote.
+//! Writes the fixtures of a release through the public API of the commit it was released from:
+//! the `v0.1.0` tag, or the commit of 0.2.1. `generate-release.sh` builds it against that commit
+//! as the package `release-0-1-0` or `release-0-2-1`. The 0.2.1 graph also leaves what graph
+//! format 17 cleans up: label sets that no node has any longer, after labels were added and
+//! removed, and the property columns of a row group of 4096 node IDs whose every node was
+//! deleted. Run as `<package> <clean|crashed> <database path> <dump path>`, it writes the
+//! database, exports it to the dump path, and prints each query the upgrade test checks, each
+//! followed by its answer on an indented line, which the script keeps in an answers file. In
+//! `clean` mode it then closes the database. In `crashed` mode it aborts the process instead, so
+//! the file keeps the writes after its last checkpoint only in its write-ahead log. Run as
+//! `<package> import <database path> <dump path>`, it imports the dump into a new database,
+//! checks it, and exports it again to standard output, which shows that the release reads a dump
+//! that a later build wrote.
 
 use rhizodb::Database;
 use rhizodb::Date;
@@ -40,6 +40,11 @@ const QUERIES: &[&str] = &[
     "CALL db.index.keyword.queryRelationships('knows note', 'conference', 10) YIELD relationship, score RETURN id(relationship), score",
     "CALL db.index.vector.queryNodes('doc vec', [1.0, 0.5, 0.25], 5) YIELD node, score RETURN node.i, score",
     "CALL db.index.vector.queryRelationships('knows weight', [1.0, 2.0], 5) YIELD relationship, score RETURN id(relationship), score",
+];
+
+const LEFTOVERS: bool = !matches!(env!("CARGO_PKG_NAME").as_bytes(), b"release-0-1-0");
+
+const LEFTOVER_QUERIES: &[&str] = &[
     "MATCH (f:Filler) RETURN count(*), min(id(f)), max(id(f)), sum(f.k)",
     "MATCH (n) UNWIND labels(n) AS l RETURN l, count(*) ORDER BY l",
     "MATCH (f:Filler) WHERE f.k % 5 = 0 RETURN count(*)",
@@ -230,6 +235,9 @@ fn first_phase(db: &Database) {
     exec(db, "MATCH (d:Doc) WHERE d.i % 11 = 0 SET d.text = 'gone soon'");
     exec(db, "MATCH (d:Doc) WHERE d.i % 11 = 0 DETACH DELETE d");
     exec(db, "MATCH (p:Person) WHERE id(p) % 13 = 5 DETACH DELETE p");
+    if !LEFTOVERS {
+        return;
+    }
     exec(
         db,
         "UNWIND range(1, 8000) AS i CREATE (:Filler {k: i, s: 'filler ' + toString(i % 10)})",
@@ -282,14 +290,16 @@ fn second_phase(db: &Database) {
     );
     exec(db, "MATCH (v:Values) REMOVE v.empty SET v.added = date('2025-01-31')");
     exec(db, "MATCH (p:Person {name: 'person 61'}) DETACH DELETE p");
-    exec(db, "MATCH (f:Filler) WHERE f.k % 5 = 0 SET f:Late REMOVE f:Churn3");
-    exec(db, "MATCH (f:Filler) WHERE f.k % 5 = 0 REMOVE f:Late");
+    if LEFTOVERS {
+        exec(db, "MATCH (f:Filler) WHERE f.k % 5 = 0 SET f:Late REMOVE f:Churn3");
+        exec(db, "MATCH (f:Filler) WHERE f.k % 5 = 0 REMOVE f:Late");
+    }
 }
 
 fn main() {
     let mut args = std::env::args().skip(1);
     let (Some(mode), Some(path), Some(dump)) = (args.next(), args.next(), args.next()) else {
-        panic!("usage: release-0-2-1 <clean|crashed|import> <database path> <dump path>");
+        panic!("usage: <package> <clean|crashed|import> <database path> <dump path>");
     };
     let db = Database::open(&path).unwrap();
     if mode == "import" {
@@ -305,7 +315,8 @@ fn main() {
     let mut out = Vec::new();
     db.export(&mut out).unwrap();
     std::fs::write(&dump, out).unwrap();
-    for query in QUERIES {
+    let leftovers = LEFTOVER_QUERIES.iter().filter(|_| LEFTOVERS);
+    for query in QUERIES.iter().chain(leftovers) {
         let result = db.execute(query, &Parameters::new()).unwrap();
         println!("{query}\n  {:?}", result.rows());
     }
