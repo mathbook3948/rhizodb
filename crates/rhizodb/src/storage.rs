@@ -323,6 +323,14 @@ pub(crate) trait Storage {
     where
         Self: Sized;
 
+    /// Whether an open of this store, or of a store in a new file at `path`, would take the
+    /// other's file for one of the files it keeps beside its own, and so might remove it. A
+    /// store that has no file collides with none.
+    fn names_collide_with(&self, path: &Path) -> io::Result<bool> {
+        let _ = path;
+        Ok(false)
+    }
+
     /// Writes every commit so far into the database file, so a snapshot taken next holds them,
     /// and keeps the log for replicas that have not read it yet.
     fn checkpoint(&self) -> Result<(), StorageError> {

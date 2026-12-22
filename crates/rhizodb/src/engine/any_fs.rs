@@ -100,6 +100,10 @@ impl FileSystem for AnyFs {
         each!(AnyFs, self, fs => fs.sync_names())
     }
 
+    fn directory(&self) -> Option<&Path> {
+        each!(AnyFs, self, fs => fs.directory())
+    }
+
     fn open_side(&self, name: &str) -> io::Result<Box<dyn SideFile>> {
         each!(AnyFs, self, fs => fs.open_side(name))
     }

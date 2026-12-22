@@ -427,6 +427,17 @@ pub(crate) fn staging_name(name: &str) -> String {
     format!(".{name}.creating")
 }
 
+/// Whether an open of the database file `name` takes the file `other` of its directory for one
+/// of its own, which it may remove whatever the file holds: its session's side file, a segment
+/// of its log, or the name its creation is staged under. Letter case is ignored, as a volume may
+/// ignore it.
+pub(crate) fn keeps_beside(name: &str, other: &str) -> bool {
+    let (name, other) = (name.to_lowercase(), other.to_lowercase());
+    other == super::session::side_name(&name)
+        || other == staging_name(&name)
+        || super::wal::segment_sequence(&name, &other).is_some()
+}
+
 // ast-grep-ignore
 // What an open whose writes were deferred still writes in finish_open.
 #[derive(Debug)]
@@ -1337,6 +1348,16 @@ impl<F: FileSystem + 'static> Storage for Engine<F> {
         path: &std::path::Path,
     ) -> Result<(), StorageError> {
         super::any_fs::write_copy(snapshot, path)
+    }
+
+    fn names_collide_with(&self, path: &std::path::Path) -> io::Result<bool> {
+        let Some(directory) = self.shared.fs.directory() else {
+            return Ok(false);
+        };
+        let other = super::stray_log::Place::of_missing_file(path)?;
+        let name = &self.shared.name;
+        Ok(std::fs::canonicalize(directory)? == other.directory
+            && (keeps_beside(name, &other.name) || keeps_beside(&other.name, name)))
     }
 
     fn checkpoint(&self) -> Result<(), StorageError> {

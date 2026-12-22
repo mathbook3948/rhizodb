@@ -151,6 +151,12 @@ pub(crate) trait FileSystem: Send + Sync {
     /// Returns once every create, rename, and remove so far survives a power loss.
     fn sync_names(&self) -> io::Result<()>;
 
+    /// The directory of the operating system that holds the files, or `None` when they lie
+    /// nowhere a path reaches.
+    fn directory(&self) -> Option<&std::path::Path> {
+        None
+    }
+
     /// Whether the file `name` holds any byte, and [`io::ErrorKind::NotFound`] when there is
     /// none, read without a descriptor of it where closing one drops every classic `fcntl` lock
     /// the process holds on the file.
