@@ -351,3 +351,57 @@ fn rows_that_share_one_long_string_count_it_once() {
         }
     }
 }
+
+#[test]
+fn a_shortest_walk_search_from_both_ends_answers_the_same_or_stops_under_any_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizodb");
+    let width = 3000_i64;
+    {
+        let db = Database::open(&path).unwrap();
+        db.execute("CREATE INDEX n_i FOR (n:N) ON (n.i)", &none())
+            .unwrap();
+        db.execute(
+            "UNWIND range(0, $w + 1) AS i CREATE (:N {i: i})",
+            &Parameters::new().with("w", width),
+        )
+        .unwrap();
+        db.execute(
+            "MATCH (a:N {i: 0}), (m:N), (b:N {i: $w + 1}) WHERE 0 < m.i <= $w \
+             CREATE (a)-[:E]->(m)-[:E]->(b)",
+            &Parameters::new().with("w", width),
+        )
+        .unwrap();
+    }
+    let query = "MATCH p = allShortestPaths((a:N {i: 0})-[:E*]->(b:N {i: $w + 1})) \
+                 RETURN count(p), min(length(p))";
+    let mut answered = 0;
+    let mut stopped = 0;
+    let mut limit = 16 << 10;
+    while limit < 8 << 20 {
+        let db = OpenOptions::new()
+            .max_query_bytes(limit)
+            .open(&path)
+            .unwrap();
+        match db.execute(query, &Parameters::new().with("w", width)) {
+            Ok(rows) => {
+                assert_eq!(
+                    format!("{:?}", rows.rows()),
+                    format!("[[Integer({width}), Integer(2)]]"),
+                    "under a limit of {limit} bytes"
+                );
+                answered += 1;
+            }
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::QueryMemoryExceeded, "{error}");
+                assert_eq!(answered, 0, "a limit of {limit} bytes stopped a search");
+                stopped += 1;
+            }
+        }
+        limit += limit / 16;
+    }
+    assert!(
+        answered > 0 && stopped > 0,
+        "{answered} answered, {stopped} stopped"
+    );
+}

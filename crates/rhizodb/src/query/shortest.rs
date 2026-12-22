@@ -58,6 +58,49 @@ pub(crate) struct Shortest {
 /// A set of nodes.
 pub(crate) type Nodes = HashSet<NodeId, BuildHasherDefault<KeyHasher>>;
 
+/// The nodes on the shortest walks between the starts of two searches that met at the nodes of
+/// `met`, each of which both reached: those nodes and every node on a way back from one of them
+/// to either start. `fits` is asked with the bytes the set and the work on it hold each time
+/// they grow, and the set is given up, as `None`, once it answers that they do not fit.
+pub(crate) fn between(
+    sides: &[Shortest; 2],
+    met: &[NodeId],
+    mut fits: impl FnMut(usize) -> bool,
+) -> Option<Nodes> {
+    let mut kept = Nodes::default();
+    let mut pending: Vec<NodeId> = Vec::new();
+    let mut counted = 0;
+    let mut grown = |kept: &Nodes, pending: &Vec<NodeId>| {
+        let bytes = kept
+            .capacity()
+            .saturating_mul(size_of::<NodeId>() + 1)
+            .saturating_add(pending.capacity().saturating_mul(size_of::<NodeId>()));
+        if bytes == counted {
+            return true;
+        }
+        counted = bytes;
+        fits(bytes)
+    };
+    for side in sides {
+        pending.extend_from_slice(met);
+        if !grown(&kept, &pending) {
+            return None;
+        }
+        while let Some(node) = pending.pop() {
+            kept.insert(node);
+            for from in side.froms(node) {
+                if kept.insert(from) {
+                    pending.push(from);
+                }
+            }
+            if !grown(&kept, &pending) {
+                return None;
+            }
+        }
+    }
+    Some(kept)
+}
+
 impl Default for Shortest {
     fn default() -> Self {
         Self {
