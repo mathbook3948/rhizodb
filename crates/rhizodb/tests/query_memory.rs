@@ -34,9 +34,8 @@ fn an_explosive_match_fails_with_an_error_instead_of_taking_the_host_down() {
             30,
         );
         for text in [
-            "MATCH (a:N {i: 0})-[*]->(b) RETURN DISTINCT b",
             "MATCH (a:N {i: 0})-[*1..12]->(b) RETURN DISTINCT b.i",
-            "MATCH (a:N {i: 0})-[*]->(b) WITH DISTINCT b RETURN b",
+            "MATCH (a:N {i: 0})-[r*]->(b) RETURN DISTINCT b",
             "MATCH (a:N {i: 0})-[*]->(b) RETURN b",
         ] {
             assert_eq!(
@@ -45,11 +44,36 @@ fn an_explosive_match_fails_with_an_error_instead_of_taking_the_host_down() {
                 "{text} on {threads} threads"
             );
         }
-        let rows = db
-            .execute("MATCH (a:N {i: 0})-[*1..2]->(b) RETURN DISTINCT b", &none())
-            .unwrap();
-        assert_eq!(rows.rows().len(), 30);
+        for text in [
+            "MATCH (a:N {i: 0})-[*1..2]->(b) RETURN DISTINCT b",
+            "MATCH (a:N {i: 0})-[*]->(b) RETURN DISTINCT b",
+            "MATCH (a:N {i: 0})-[*]->(b) WITH DISTINCT b RETURN b",
+        ] {
+            let rows = db.execute(text, &none()).unwrap();
+            assert_eq!(rows.rows().len(), 30, "{text} on {threads} threads");
+        }
     }
+}
+
+#[test]
+fn a_walk_that_gives_each_end_once_counts_every_relationship_it_takes() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    db.execute("INSERT (:A), (:B)", &none()).unwrap();
+    for _ in 0..400 {
+        db.execute(
+            "MATCH (a:A), (b:B) UNWIND range(1, 500) AS i INSERT (a)-[:R]->(b)",
+            &none(),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        kind(&db, "MATCH (a:A)-[*]-(b) RETURN DISTINCT b"),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+    assert_eq!(kind(&db, "MATCH (a:A)-[*]->(b) RETURN DISTINCT b"), None);
 }
 
 #[test]

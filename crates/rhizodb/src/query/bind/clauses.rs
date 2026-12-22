@@ -26,6 +26,7 @@ use crate::query::plan::SchemaAction;
 use crate::query::plan::SetAction;
 use crate::query::plan::Slot;
 use crate::query::plan::UpdateClause;
+use crate::query::reach;
 use crate::query::routines;
 use crate::query::seek;
 use crate::query::shape::Shape;
@@ -194,6 +195,15 @@ impl Binder<'_> {
                     ErrorKind::InvalidClauseComposition,
                     "a query cannot end with a reading clause",
                 ));
+            }
+        }
+        for at in 1..clauses.len() {
+            if let [
+                Clause::Read(ReadClause::Match(found)),
+                Clause::Read(ReadClause::Project(projection)),
+            ] = &mut clauses[at - 1..=at]
+            {
+                reach::projected(found, projection);
             }
         }
         let (output, columns) = output.unwrap_or_default();

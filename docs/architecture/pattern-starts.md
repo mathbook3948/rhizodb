@@ -28,6 +28,8 @@ A match that always begins at the leftmost node reads every node of its label, o
 - Only the first sixteen parts of a `MATCH` test conditions early or keep nodes, since the search tracks them in a small set of bits, and the parts after them wait for whole matches.
 - Testing a condition early and keeping the nodes of a part change neither the rows of a match nor their order.
 - A match that a condition drops early is never completed, so a value error in another condition or in a later part is raised only for the matches that reach it.
+- A variable-length relationship with no upper bound tries each relationship once and gives each end node once where the query cannot tell two walks to the same node apart: its `MATCH` holds no other relationship, names neither the walk nor a path, and feeds `DISTINCT`, aggregates that each ignore repeats, or a test that a match exists.
+- Those end nodes come in the order that walking every trail first reaches them, so the rows and their order are those of walking every trail.
 
 ## Open
 
@@ -35,3 +37,4 @@ A match that always begins at the leftmost node reads every node of its label, o
 - The order of pattern parts in one `MATCH` stays as written.
 - A part tied by equality is still tested node by node for each match before it when another condition can fail, such as `b.k % 7 = 1`, when only a node after the leftmost one or a relationship is tied, since beginning there would reorder the rows, and when `IN` ties it.
 - `MERGE` tests every node of the label for each row when no index serves its pattern.
+- A variable-length relationship with an upper bound, or with another relationship in its `MATCH`, walks every trail even when the query reads only its distinct end nodes.

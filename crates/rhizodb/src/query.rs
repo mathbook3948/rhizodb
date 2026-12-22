@@ -26,6 +26,7 @@ mod orient;
 mod packed;
 mod parallel;
 mod plan;
+mod reach;
 mod reap;
 mod regex;
 mod relationship_scan;
