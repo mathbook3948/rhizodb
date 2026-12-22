@@ -24,6 +24,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - `IN CONCURRENT TRANSACTIONS` runs its batches one after another, since a database commits one write transaction at a time.
 - Every stored relationship is directed, so the undirected edge forms with `~` match no relationship.
 - Which of several equally short matches `ANY SHORTEST` keeps is left unspecified.
+- A shortest-path selector treats a node as its own end like any other pair: it keeps the empty path where the pattern takes it, and otherwise the shortest path of at least one relationship that comes back to the node.
 - `EXPLAIN` picks each step by calling the functions the run calls, so it never describes a plan the run does not take.
 - A value a query builds is bounded in list items, map entries, and string bytes, so no single value can exhaust memory.
 - Regular expressions run in linear time, so they accept no lookaround or backreferences.

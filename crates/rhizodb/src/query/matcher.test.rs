@@ -886,3 +886,149 @@ fn a_hop_between_two_nodes_read_from_its_end_gives_the_matches_of_one_read_from_
         "no hop was read from its end"
     );
 }
+
+const ENDS: [(&str, &str); 10] = [
+    ("MATCH (a:N {i: $s}), (b:N {i: $t}) ", "(a)-[:K*]->(b)"),
+    ("MATCH (a:N {i: $s}), (b:N {i: $t}) ", "(a)-[*]-(b)"),
+    ("MATCH (a:N {i: $s}), (b:N {i: $t}) ", "(a)<-[*1..3]-(b)"),
+    ("MATCH (b:N {i: $t}) ", "(a:N {i: $s})-[*]-(b)"),
+    ("", "(a:N {i: $s})-[:K*]->(b:N {i: $t})"),
+    ("", "(a:N {i: $s})-[*]-(b:N {i: $t})"),
+    ("", "(a:N {i: $s})-[*0..]-(b:N {i: $t})"),
+    ("", "(a:N {i: $s})-[*]-(b:N)"),
+    ("", "(a:N {i: $s})<-[*]-(b)"),
+    ("", "(a:N)-[:K*]-(b:N {i: $t})"),
+];
+
+fn walk_length(row: &[Value]) -> usize {
+    match &row[1] {
+        Value::List(relationships) => relationships.len(),
+        other => panic!("expected a list, got {other:?}"),
+    }
+}
+
+fn walk_ends(row: &[Value]) -> String {
+    match &row[0] {
+        Value::List(nodes) => format!("{:?} {:?}", nodes.first(), nodes.last()),
+        other => panic!("expected a list, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_selector_gives_the_shortest_walks_of_its_pattern_alone_also_back_to_the_start() {
+    let mut rng = test_scale::Rng(test_scale::seed());
+    let mut circuits = 0;
+    for _ in 0..test_scale::cases(40) {
+        let db = crate::OpenOptions::new().threads(1).in_memory().unwrap();
+        let nodes = 1 + rng.below(5) as i64;
+        for i in 0..nodes {
+            db.execute("INSERT (:N {i: $i})", &Parameters::from([("i", i)]))
+                .unwrap();
+        }
+        if rng.chance(1, 2) {
+            db.execute("CREATE INDEX n_i FOR (n:N) ON (n.i)", &Parameters::new())
+                .unwrap();
+        }
+        for _ in 0..rng.below(8) {
+            let rel_type = *rng.pick(&["K", "K", "L"]);
+            db.execute(
+                &format!("MATCH (a:N {{i: $a}}), (b:N {{i: $b}}) INSERT (a)-[:{rel_type}]->(b)"),
+                &Parameters::new()
+                    .with("a", rng.below(nodes as u64) as i64)
+                    .with("b", rng.below(nodes as u64) as i64),
+            )
+            .unwrap();
+        }
+        for (prefix, pattern) in ENDS {
+            let s = rng.below(nodes as u64) as i64;
+            let t = match rng.chance(1, 2) {
+                true => s,
+                false => rng.below(nodes as u64) as i64,
+            };
+            let parameters = Parameters::new().with("s", s).with("t", t);
+            let query =
+                |selector: &str| format!("{prefix}MATCH p = {selector}{pattern} RETURN {WALK}");
+            let mut kept: std::collections::BTreeMap<String, Vec<Vec<Value>>> = Default::default();
+            for row in outcome(&db, &query(""), &parameters).unwrap() {
+                let held = kept.entry(walk_ends(&row)).or_default();
+                match held
+                    .first()
+                    .map(|first| walk_length(first).cmp(&walk_length(&row)))
+                {
+                    Some(std::cmp::Ordering::Less) => {}
+                    Some(std::cmp::Ordering::Greater) => *held = vec![row],
+                    _ => held.push(row),
+                }
+            }
+            circuits += kept
+                .values()
+                .filter(|walks| match &walks[0][0] {
+                    Value::List(nodes) => nodes.len() > 1 && nodes.first() == nodes.last(),
+                    _ => false,
+                })
+                .count();
+            let sorted = |mut rows: Vec<Vec<Value>>| {
+                rows.sort_by_key(|row| format!("{row:?}"));
+                rows
+            };
+            let want = sorted(kept.values().flatten().cloned().collect());
+            for wide in [usize::MAX, 0, 2] {
+                let all = query("ALL SHORTEST ");
+                let got = racing_after(wide, || outcome(&db, &all, &parameters)).unwrap();
+                assert_eq!(
+                    sorted(got),
+                    want,
+                    "{all} with {parameters:?} racing after {wide}"
+                );
+                let any = query("ANY SHORTEST ");
+                let got = racing_after(wide, || outcome(&db, &any, &parameters)).unwrap();
+                assert_eq!(got.len(), kept.len(), "{any} with {parameters:?}: {got:?}");
+                for row in got {
+                    assert!(
+                        kept[&walk_ends(&row)].contains(&row),
+                        "{any} with {parameters:?} racing after {wide}: {row:?} is not shortest"
+                    );
+                }
+            }
+        }
+    }
+    assert!(circuits > 0, "no sampled walk came back to its start");
+}
+
+#[test]
+fn a_search_whose_one_end_is_its_start_is_not_run_from_both_ends() {
+    let db = crate::OpenOptions::new().threads(1).in_memory().unwrap();
+    let run = |query: &str| outcome(&db, query, &Parameters::new()).unwrap();
+    run("CREATE INDEX n_i FOR (n:N) ON (n.i)");
+    run("CREATE (s:N {i: 0})-[:K]->(:N {i: 1})-[:K]->(:N {i: 2})-[:K]->(s)");
+    run(
+        "MATCH (s:N {i: 0}) UNWIND range(3, 10) AS i CREATE (s)-[:K]->(:N {i: i})-[:K]->(:N {i: -i})",
+    );
+    let walk = [[Value::List([0, 1, 2, 0].map(Value::Integer).to_vec())]];
+    for query in [
+        "MATCH (a:N {i: 0}), (b:N {i: 0}) MATCH p = allShortestPaths((a)-[*]->(b))",
+        "MATCH (a:N {i: 0}), (b:N {i: 0}) MATCH p = shortestPath((a)-[*]->(b))",
+        "MATCH p = ALL SHORTEST (a:N {i: 0})-[*]->(b:N {i: 0})",
+        "MATCH p = ANY SHORTEST (a:N {i: 0})-[*]->(b:N {i: 0})",
+        "MATCH p = ANY SHORTEST (a:N {i: 0})<-[*]-(b:N {i: 0})",
+        "MATCH (a:N {i: 0}), (b:N {i: 0}) MATCH p = ANY SHORTEST (a)-[*]-(b)",
+        "MATCH p = ANY SHORTEST (a:N {i: 0})-[*]-(b:N {i: 0})",
+    ] {
+        let query = format!("{query} RETURN [n IN nodes(p) | abs(n.i)]");
+        for wide in [usize::MAX, 0, 2] {
+            let mut rows = racing_after(wide, || run(&query));
+            if query.contains("<-") || query.contains("]-(") {
+                rows = rows
+                    .into_iter()
+                    .map(|row| match &row[0] {
+                        Value::List(nodes) if nodes[1] == Value::Integer(2) => {
+                            vec![Value::List(nodes.iter().rev().cloned().collect())]
+                        }
+                        _ => row,
+                    })
+                    .collect();
+            }
+            assert_eq!(rows, walk, "{query} racing after {wide}");
+        }
+    }
+}

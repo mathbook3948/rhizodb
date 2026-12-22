@@ -28,6 +28,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - A map projection on a variable named `value`, `count`, `collect`, or `exists`, such as `UNWIND $rows AS value RETURN value {.id, .name}`, no longer fails as a syntax error. The word before a `{` starts a subquery expression only when a query or a pattern follows the brace.
 - An aggregate in the `WHERE` of `EXISTS { pattern }`, `COUNT { pattern }`, or a pattern test fails as `InvalidAggregation` also when the projection around it aggregates, as in `RETURN n, count(*) + COUNT { (n)-->() WHERE count(n) > 0 }`, where it used to be computed as an aggregate of that projection.
 - `coalesce()` evaluates its arguments one at a time and stops at the first that is not null, as `CASE` does, so `coalesce(p.name, toString(1 / p.n))` no longer fails for a row whose `name` is set and whose `n` is 0. It used to evaluate every argument first, so an error in an argument it never needed failed the query.
+- `ANY SHORTEST`, `ALL SHORTEST`, `shortestPath`, and `allShortestPaths` over a pattern that takes at least one relationship, such as `(a)-[:KNOWS*]->(b)`, keep the shortest path that comes back to its own start when `a` and `b` are the same node, as the pattern without a selector matches it. They used to give no row for that pair. A path that follows relationships either way never comes back over the relationship it left by.
 
 
 

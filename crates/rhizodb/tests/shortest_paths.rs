@@ -198,16 +198,13 @@ fn trails(graph: &Graph, shape: &Shape, start: usize) -> Vec<Walk> {
     found
 }
 
-/// The shortest trails between each start and end, by start and end. A trail of one or more
-/// relationships that ends at its start is no match.
+/// The shortest trails between each start and end, by start and end. A start is its own end
+/// by the empty trail where the pattern takes it, and by its shortest circuits otherwise.
 fn shortest(graph: &Graph, shape: &Shape) -> BTreeMap<(i64, i64), Vec<Walk>> {
     let mut kept: BTreeMap<(i64, i64), Vec<Walk>> = BTreeMap::new();
     for start in 0..graph.labelled.len() {
         for walk in trails(graph, shape, start) {
             let ends = (walk.0[0], *walk.0.last().unwrap());
-            if ends.0 == ends.1 && !walk.1.is_empty() {
-                continue;
-            }
             let held = kept.entry(ends).or_default();
             match held.first().map(|first| first.1.len().cmp(&walk.1.len())) {
                 Some(std::cmp::Ordering::Less) => {}
@@ -305,6 +302,155 @@ fn a_selected_walk_uses_no_relationship_another_part_of_the_match_took() {
             [0, 3, 4, 2].into_iter().map(Value::Integer).collect()
         )]]
     );
+}
+
+#[test]
+fn a_selector_keeps_the_shortest_walk_that_comes_back_to_its_start() {
+    let db = db();
+    run(
+        &db,
+        "CREATE (a:N {k: 0}), (b:N {k: 1}), (c:N {k: 2}), (d:N {k: 3}), \
+         (a)-[:R]->(b), (b)-[:R]->(a), (b)-[:L]->(b), (c)-[:R]->(d)",
+    );
+    let walks = |query: &str| {
+        let mut found: Vec<Vec<i64>> = run(&db, query).iter().map(|row| keys(&row[0])).collect();
+        found.sort();
+        found
+    };
+    let nodes = "RETURN [x IN nodes(p) | x.k]";
+    for selector in ["ANY SHORTEST", "ALL SHORTEST"] {
+        assert_eq!(
+            walks(&format!(
+                "MATCH p = {selector} (a {{k: 0}})-[:R*1..]->(b) {nodes}"
+            )),
+            [vec![0, 1], vec![0, 1, 0]],
+            "{selector}"
+        );
+        assert_eq!(
+            walks(&format!(
+                "MATCH p = {selector} (a {{k: 0}})-[:R*1..]->(b {{k: 0}}) {nodes}"
+            )),
+            [vec![0, 1, 0]],
+            "{selector}"
+        );
+        assert_eq!(
+            walks(&format!(
+                "MATCH (a {{k: 0}}), (b {{k: 0}}) MATCH p = {selector} (a)-[:R*1..]-(b) {nodes}"
+            )),
+            vec![vec![0, 1, 0]; if selector == "ALL SHORTEST" { 2 } else { 1 }],
+            "{selector}: the two relationships close a circuit in either order"
+        );
+        assert_eq!(
+            walks(&format!(
+                "MATCH p = {selector} (a {{k: 0}})-[:R]-+(b) {nodes}"
+            )),
+            if selector == "ALL SHORTEST" {
+                vec![vec![0, 1], vec![0, 1], vec![0, 1, 0], vec![0, 1, 0]]
+            } else {
+                vec![vec![0, 1], vec![0, 1, 0]]
+            },
+            "{selector}"
+        );
+        assert_eq!(
+            walks(&format!(
+                "MATCH (a {{k: 2}}), (b {{k: 2}}) MATCH p = {selector} (a)-[:R*]-(b) {nodes}"
+            )),
+            Vec::<Vec<i64>>::new(),
+            "{selector}: a walk either way may not come back over the relationship it left by"
+        );
+        assert_eq!(
+            walks(&format!(
+                "MATCH (a {{k: 2}}), (b {{k: 2}}) MATCH p = {selector} (a)-[:R*0..]-(b) {nodes}"
+            )),
+            [vec![2]],
+            "{selector}"
+        );
+    }
+    for (pattern, want) in [
+        ("(a)-[:L*1..]->(b)", vec![vec![1, 1]]),
+        ("(a)-[:L*]-(b)", vec![vec![1, 1]]),
+        ("(a)-[:L*0..]->(b)", vec![vec![1]]),
+        ("(a)-[:R*..1]->(b)", Vec::new()),
+    ] {
+        for function in ["shortestPath", "allShortestPaths"] {
+            assert_eq!(
+                walks(&format!(
+                    "MATCH (a {{k: 1}}), (b {{k: 1}}) MATCH p = {function}({pattern}) {nodes}"
+                )),
+                want,
+                "{function}({pattern})"
+            );
+        }
+    }
+}
+
+/// The rows of `query` as walks, sorted.
+fn walks_of(db: &Database, query: &str) -> Vec<Walk> {
+    let mut found: Vec<Walk> = run(db, query)
+        .iter()
+        .map(|row| (keys(&row[0]), keys(&row[1])))
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn a_selector_keeps_the_shortest_of_the_walks_its_pattern_matches_alone() {
+    let mut rng = Rng::new(seed());
+    let mut circuits = 0;
+    for _ in 0..cases(FAST_CASES) {
+        let mut graph = random_graph(&mut rng);
+        graph.edges.truncate(7);
+        let shape = Shape {
+            longer_than_one: false,
+            ..random_shape(&mut rng)
+        };
+        let db = load(&graph);
+        let end = if shape.end_labelled { "b:L" } else { "b" };
+        let prefix = *rng.pick(&[
+            "",
+            "MATCH (b) ",
+            "MATCH (a) WITH a, a AS b ",
+            "MATCH (a), (b) WHERE a.k = b.k ",
+            "MATCH (a) UNWIND [a.k] AS k ",
+        ]);
+        let end = match prefix {
+            "MATCH (a) UNWIND [a.k] AS k " => format!("{end} {{k: k}}"),
+            _ => end.to_string(),
+        };
+        let pattern = format!("(a){}({end})", relationship(&shape));
+        let returned = "RETURN [x IN nodes(p) | x.k], [x IN relationships(p) | x.i]";
+        let mut kept: BTreeMap<(i64, i64), Vec<Walk>> = BTreeMap::new();
+        for walk in walks_of(&db, &format!("{prefix}MATCH p = {pattern} {returned}")) {
+            let held = kept
+                .entry((walk.0[0], *walk.0.last().unwrap()))
+                .or_default();
+            match held.first().map(|first| first.1.len().cmp(&walk.1.len())) {
+                Some(std::cmp::Ordering::Less) => {}
+                Some(std::cmp::Ordering::Greater) => *held = vec![walk],
+                _ => held.push(walk),
+            }
+        }
+        circuits += kept
+            .iter()
+            .filter(|(ends, walks)| ends.0 == ends.1 && !walks[0].1.is_empty())
+            .count();
+        let all = format!("{prefix}MATCH p = ALL SHORTEST {pattern} {returned}");
+        let mut want: Vec<Walk> = kept.values().flatten().cloned().collect();
+        want.sort();
+        assert_eq!(walks_of(&db, &all), want, "{all}");
+        let any = format!("{prefix}MATCH p = ANY SHORTEST {pattern} {returned}");
+        let got = walks_of(&db, &any);
+        assert_eq!(got.len(), kept.len(), "{any}: {got:?}");
+        for walk in &got {
+            let ends = (walk.0[0], *walk.0.last().unwrap());
+            assert!(
+                kept.get(&ends).is_some_and(|walks| walks.contains(walk)),
+                "{any}: {walk:?} is not a shortest walk"
+            );
+        }
+    }
+    assert!(circuits > 0, "no sampled graph held a circuit");
 }
 
 #[test]
