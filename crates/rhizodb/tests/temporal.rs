@@ -379,3 +379,123 @@ fn the_same_instant_at_different_offsets_compares_equal_but_is_not_equal() {
         assert_eq!(single(&db, query), boolean(expected), "{query}");
     }
 }
+
+#[test]
+fn a_named_zone_follows_its_rules_in_years_past_9999() {
+    let db = db();
+    for (written, read) in [
+        (
+            "+10000-07-01T12:00[Europe/Paris]",
+            "+10000-07-01T12:00+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-01-15T12:00[Europe/Paris]",
+            "+10000-01-15T12:00+01:00[Europe/Paris]",
+        ),
+        (
+            "+10000-07-15T12:00[Australia/Sydney]",
+            "+10000-07-15T12:00+10:00[Australia/Sydney]",
+        ),
+        (
+            "+10000-01-15T12:00[Australia/Sydney]",
+            "+10000-01-15T12:00+11:00[Australia/Sydney]",
+        ),
+        (
+            "+999999999-07-01T12:00[Europe/Paris]",
+            "+999999999-07-01T12:00+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-03-26T02:30[Europe/Paris]",
+            "+10000-03-26T03:30+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-10-29T02:30[Europe/Paris]",
+            "+10000-10-29T02:30+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-10-29T02:30+01:00[Europe/Paris]",
+            "+10000-10-29T02:30+01:00[Europe/Paris]",
+        ),
+        (
+            "-10000-07-01T12:00[Europe/Paris]",
+            "-10000-07-01T12:00+00:09:21[Europe/Paris]",
+        ),
+        (
+            "-999999999-07-01T12:00[Europe/Paris]",
+            "-999999999-07-01T12:00+00:09:21[Europe/Paris]",
+        ),
+    ] {
+        assert_eq!(text(&db, &format!("RETURN datetime('{written}')")), read);
+    }
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime({datetime: datetime('+10000-07-01T10:00Z'), timezone: 'Europe/Paris'})"
+        ),
+        "+10000-07-01T12:00+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime('9999-07-01T12:00[Europe/Paris]') + duration('P1Y')"
+        ),
+        "+10000-07-01T12:00+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime('+10000-03-26T01:30[Europe/Paris]') + duration('PT1H')"
+        ),
+        "+10000-03-26T03:30+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime.truncate('day', datetime('+10000-07-01T12:00[Europe/Paris]'))"
+        ),
+        "+10000-07-01T00:00+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        single(
+            &db,
+            "WITH datetime('+10000-07-01T12:00[Europe/Paris]') AS paris \
+             RETURN [paris.offset, paris.hour, paris.epochSeconds - \
+             datetime('+10000-07-01T10:00Z').epochSeconds]"
+        ),
+        list([string("+02:00"), int(12), int(0)])
+    );
+    assert_eq!(
+        single(
+            &db,
+            "RETURN datetime('+10000-07-01T12:00[Europe/Paris]') = \
+             datetime({datetime: datetime('+10000-07-01T10:00Z'), timezone: 'Europe/Paris'})"
+        ),
+        boolean(true)
+    );
+}
+
+#[test]
+fn an_indexed_datetime_past_9999_in_a_named_zone_is_found_by_its_value() {
+    let db = db();
+    run(
+        &db,
+        "CREATE (:Launch {at: datetime('+10000-07-01T12:00[Europe/Paris]')})",
+    );
+    run(&db, "CREATE INDEX launch_at FOR (l:Launch) ON (l.at)");
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (l:Launch) WHERE l.at = datetime({datetime: datetime('+10000-07-01T10:00Z'), \
+             timezone: 'Europe/Paris'}) RETURN count(l)"
+        ),
+        int(1)
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (l:Launch) WHERE l.at >= datetime('+10000-07-01T10:00Z') \
+             AND l.at <= datetime('+10000-07-01T10:00Z') RETURN count(l)"
+        ),
+        int(1)
+    );
+}
