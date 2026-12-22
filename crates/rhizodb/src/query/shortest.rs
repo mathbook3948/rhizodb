@@ -10,6 +10,10 @@ use crate::graph::NodeId;
 use crate::graph::RelationshipId;
 
 const NONE: u32 = u32::MAX;
+const UNREACHED: Reach = Reach {
+    depth: 0,
+    head: NONE,
+};
 
 #[derive(Clone, Copy, Debug)]
 struct Reach {
@@ -22,6 +26,22 @@ struct Link {
     relationship: RelationshipId,
     from: NodeId,
     next: u32,
+    branch: u32,
+}
+
+/// How a search finds the walks of one relationship or more that end at its own start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Circuits {
+    /// The pattern takes none: the empty walk matches, or another node is the only end.
+    None,
+    /// Along the search itself. Every relationship is followed one way, so the shortest walk
+    /// to a node and a relationship from it back to the start share no relationship.
+    Directed,
+    /// By a search of their own that follows the search outward. A relationship is followed
+    /// either way, so a walk must not come back over the relationship it left the start by.
+    Undirected,
+    /// As `Undirected`, when the start is the only end and no search outward runs.
+    UndirectedOnly,
 }
 
 /// A breadth-first search from one start node for the shortest walks of a variable-length
@@ -31,7 +51,15 @@ struct Link {
 /// its links, each a relationship from a node of the layer before that names the next link to
 /// the same node, and the walk given last is the links chosen from its end back to the start.
 ///
-/// The start is never reached again, so the only walk that ends there is the empty one.
+/// The empty walk is the one that ends at the start, unless the pattern takes at least one
+/// relationship. Then the shortest walks back to the start are its shortest circuits. A search
+/// one way does not count the start as reached before a relationship leads back to it, so the
+/// start is an end of the layer that first comes back. A search either way looks for circuits
+/// apart, by branch: a node is reached once for each relationship the walk to it left the
+/// start by, and a relationship closes a circuit unless the branch began with it. A walk of a
+/// branch never passes the start, so a shortest one repeats no node, and the circuit it closes
+/// repeats no relationship. `ANY SHORTEST` keeps the first two branches to reach a node, which
+/// leaves a way through it for whichever relationship closes the circuit.
 #[derive(Debug)]
 pub(crate) struct Shortest {
     pub(crate) selector: Selector,
@@ -40,6 +68,14 @@ pub(crate) struct Shortest {
     links: Vec<Link>,
     layer: Vec<NodeId>,
     following: Vec<NodeId>,
+    circuits: Circuits,
+    circling: bool,
+    back: Reach,
+    branches: HashMap<(NodeId, u32), Reach, BuildHasherDefault<KeyHasher>>,
+    crowds: HashMap<NodeId, u8, BuildHasherDefault<KeyHasher>>,
+    layer_branches: Vec<u32>,
+    following_branches: Vec<u32>,
+    expanding: usize,
     depth: u64,
     taken: usize,
     chosen: Vec<u32>,
@@ -110,6 +146,14 @@ impl Default for Shortest {
             links: Vec::new(),
             layer: Vec::new(),
             following: Vec::new(),
+            circuits: Circuits::None,
+            circling: false,
+            back: UNREACHED,
+            branches: HashMap::default(),
+            crowds: HashMap::default(),
+            layer_branches: Vec::new(),
+            following_branches: Vec::new(),
+            expanding: 0,
             depth: 0,
             taken: 0,
             chosen: Vec::new(),
@@ -125,30 +169,57 @@ impl Default for Shortest {
 
 impl Shortest {
     /// Begins the search again from `start`, keeping what it allocated.
-    pub(crate) fn begin(&mut self, selector: Selector, start: NodeId) {
+    pub(crate) fn begin(&mut self, selector: Selector, start: NodeId, circuits: Circuits) {
         self.selector = selector;
         self.start = start;
+        self.circuits = circuits;
+        self.circling = circuits == Circuits::UndirectedOnly;
+        self.scanned = 0;
+        self.goal = None;
+        self.kept = None;
+        self.kept_bytes = 0;
+        self.restart();
+    }
+
+    /// Whether the search is for the circuits of a pattern that follows relationships either
+    /// way, where the start is the only end.
+    pub(crate) fn circling(&self) -> bool {
+        self.circling
+    }
+
+    /// Whether a search for circuits follows the search outward.
+    pub(crate) fn circles_next(&self) -> bool {
+        self.circuits == Circuits::Undirected && !self.circling
+    }
+
+    /// Leaves the search outward for the search for circuits.
+    pub(crate) fn circle(&mut self) {
+        self.circling = true;
+        self.restart();
+    }
+
+    fn restart(&mut self) {
         self.reached.clear();
-        self.reached.insert(
-            start,
-            Reach {
-                depth: 0,
-                head: NONE,
-            },
-        );
+        self.branches.clear();
+        self.crowds.clear();
+        self.layer_branches.clear();
+        self.following_branches.clear();
+        if self.circling {
+            self.layer_branches.push(NONE);
+        } else if self.circuits != Circuits::Directed {
+            self.reached.insert(self.start, UNREACHED);
+        }
+        self.back = UNREACHED;
+        self.expanding = 0;
         self.links.clear();
         self.layer.clear();
-        self.layer.push(start);
+        self.layer.push(self.start);
         self.following.clear();
         self.depth = 0;
         self.taken = 0;
         self.chosen.clear();
         self.end = None;
         self.last_layer = false;
-        self.scanned = 0;
-        self.goal = None;
-        self.kept = None;
-        self.kept_bytes = 0;
     }
 
     /// Begins the search again from its start, to reach only the nodes of `kept` from then on.
@@ -159,7 +230,7 @@ impl Shortest {
     /// nodes nor their links.
     pub(crate) fn confine(&mut self, kept: Nodes) {
         let goal = self.goal;
-        self.begin(self.selector, self.start);
+        self.begin(self.selector, self.start, Circuits::None);
         self.goal = goal;
         self.kept_bytes = kept.capacity().saturating_mul(size_of::<NodeId>() + 1);
         self.kept = Some(kept);
@@ -205,13 +276,26 @@ impl Shortest {
         self.depth
     }
 
-    /// The node of the current layer at `at`.
-    pub(crate) fn layer_node(&self, at: usize) -> Option<NodeId> {
+    /// The node of the current layer at `at`, which the calls of `reach` that follow lead
+    /// from. A search for one circuit has no more to expand once it has found it.
+    pub(crate) fn layer_node(&mut self, at: usize) -> Option<NodeId> {
+        if self.circling && self.last_layer && self.selector == Selector::AnyShortest {
+            return None;
+        }
+        self.expanding = at;
         self.layer.get(at).copied()
     }
 
-    /// The next node of the current layer to take as an end.
+    /// The next node of the current layer to take as an end. A search for circuits has the
+    /// start as its only end, in the layer that closes them.
     pub(crate) fn next_end(&mut self) -> Option<NodeId> {
+        if self.circling {
+            if self.taken > 0 || !self.closes_here() {
+                return None;
+            }
+            self.taken = 1;
+            return Some(self.start);
+        }
         let end = self.layer.get(self.taken).copied()?;
         self.taken += 1;
         Some(end)
@@ -227,26 +311,94 @@ impl Shortest {
     pub(crate) fn reach(&mut self, from: NodeId, relationship: RelationshipId, to: NodeId) -> bool {
         let depth = self.depth + 1;
         let at = u32::try_from(self.links.len()).unwrap_or(NONE);
-        let next = match self.reached.entry(to) {
-            Entry::Vacant(vacant) => {
-                vacant.insert(Reach { depth, head: at });
-                self.following.push(to);
-                NONE
-            }
-            Entry::Occupied(mut occupied) => {
-                let reach = occupied.get_mut();
-                if reach.depth != depth || self.selector == Selector::AnyShortest {
-                    return false;
+        let any = self.selector == Selector::AnyShortest;
+        let (next, branch) = if self.circling {
+            let Some(held) = self.reach_by_branch(from, relationship, to, at) else {
+                return false;
+            };
+            held
+        } else {
+            match self.reached.entry(to) {
+                Entry::Vacant(vacant) => {
+                    vacant.insert(Reach { depth, head: at });
+                    self.following.push(to);
+                    (NONE, NONE)
                 }
-                std::mem::replace(&mut reach.head, at)
+                Entry::Occupied(mut occupied) => {
+                    let reach = occupied.get_mut();
+                    if reach.depth != depth || any {
+                        return false;
+                    }
+                    (std::mem::replace(&mut reach.head, at), NONE)
+                }
             }
         };
         self.links.push(Link {
             relationship,
             from,
             next,
+            branch,
         });
         true
+    }
+
+    fn reach_by_branch(
+        &mut self,
+        from: NodeId,
+        relationship: RelationshipId,
+        to: NodeId,
+        at: u32,
+    ) -> Option<(u32, u32)> {
+        let depth = self.depth + 1;
+        let any = self.selector == Selector::AnyShortest;
+        let branch = if from == self.start {
+            at
+        } else {
+            self.layer_branches.get(self.expanding).copied()?
+        };
+        if to == self.start {
+            let began = self.links.get(branch as usize);
+            if began.is_some_and(|began| began.relationship == relationship) {
+                return None;
+            }
+            let next = if self.back.head == NONE {
+                self.back.depth = depth;
+                NONE
+            } else if self.back.depth != depth || any {
+                return None;
+            } else {
+                self.back.head
+            };
+            self.back.head = at;
+            self.last_layer = true;
+            return Some((next, branch));
+        }
+        match self.branches.entry((to, branch)) {
+            Entry::Vacant(vacant) => {
+                if any {
+                    let crowd = self.crowds.entry(to).or_default();
+                    if *crowd >= 2 {
+                        return None;
+                    }
+                    *crowd += 1;
+                }
+                vacant.insert(Reach { depth, head: at });
+                self.following.push(to);
+                self.following_branches.push(branch);
+                Some((NONE, branch))
+            }
+            Entry::Occupied(mut occupied) => {
+                let reach = occupied.get_mut();
+                if reach.depth != depth || any {
+                    return None;
+                }
+                Some((std::mem::replace(&mut reach.head, at), branch))
+            }
+        }
+    }
+
+    fn closes_here(&self) -> bool {
+        self.back.head != NONE && self.back.depth == self.depth
     }
 
     /// Moves on to the nodes reached from the current layer, and says whether there are any.
@@ -255,6 +407,11 @@ impl Shortest {
         self.following.clear();
         self.depth += 1;
         self.taken = 0;
+        if self.circling {
+            std::mem::swap(&mut self.layer_branches, &mut self.following_branches);
+            self.following_branches.clear();
+            return !self.layer.is_empty() || self.closes_here();
+        }
         !self.layer.is_empty()
     }
 
@@ -266,6 +423,20 @@ impl Shortest {
             .saturating_add(self.links.capacity().saturating_mul(size_of::<Link>()))
             .saturating_add(self.kept_bytes)
             .saturating_add(
+                self.branches
+                    .capacity()
+                    .saturating_mul(size_of::<((NodeId, u32), Reach)>() + 1),
+            )
+            .saturating_add(
+                self.crowds
+                    .capacity()
+                    .saturating_mul(size_of::<(NodeId, u8)>() + 1),
+            )
+            .saturating_add(
+                (self.layer_branches.capacity() + self.following_branches.capacity())
+                    .saturating_mul(size_of::<u32>()),
+            )
+            .saturating_add(
                 (self.layer.capacity() + self.following.capacity() + self.chosen.capacity())
                     .saturating_mul(size_of::<NodeId>()),
             )
@@ -275,10 +446,13 @@ impl Shortest {
     pub(crate) fn first_walk(&mut self, end: NodeId) {
         self.chosen.clear();
         self.end = Some(end);
-        if let Some(reach) = self.reached.get(&end)
-            && reach.head != NONE
-        {
-            self.descend(reach.head);
+        let head = if self.circling {
+            self.back.head
+        } else {
+            self.reached.get(&end).map_or(NONE, |reach| reach.head)
+        };
+        if head != NONE {
+            self.descend(head);
         }
     }
 
@@ -297,13 +471,18 @@ impl Shortest {
     fn descend(&mut self, mut link: u32) {
         loop {
             self.chosen.push(link);
-            let Some(from) = self.links.get(link as usize).map(|link| link.from) else {
+            let Some(&Link { from, branch, .. }) = self.links.get(link as usize) else {
                 return;
             };
             if from == self.start {
                 return;
             }
-            match self.reached.get(&from) {
+            let reach = if self.circling {
+                self.branches.get(&(from, branch))
+            } else {
+                self.reached.get(&from)
+            };
+            match reach {
                 Some(reach) if reach.head != NONE => link = reach.head,
                 _ => return,
             }

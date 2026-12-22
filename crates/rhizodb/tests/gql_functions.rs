@@ -217,6 +217,61 @@ fn trim_still_takes_a_variable_named_like_a_trim_keyword() {
 }
 
 #[test]
+fn trim_takes_a_variable_or_a_property_named_from() {
+    let db = db();
+    assert_eq!(
+        row(
+            &db,
+            "WITH {from: ' a ', to: 'b'} AS edge, ' c ' AS from, ['x', ' d '] AS texts \
+             RETURN trim(edge.from), trim(from), trim(from || '  '), trim(texts[1]), \
+             trim(edge.from FROM ' a b a '), trim(from FROM ' c e c '), trim(BOTH from FROM ' c f c '), \
+             trim(FROM from), trim(LEADING FROM from), trim(edge.missing) IS NULL"
+        ),
+        [
+            string("a"),
+            string("c"),
+            string("c"),
+            string("d"),
+            string("b"),
+            string("e"),
+            string("f"),
+            string("c"),
+            string("c "),
+            boolean(true)
+        ]
+    );
+    assert_eq!(
+        row(
+            &db,
+            "WITH 'x' AS from, ['xax'] AS leading \
+             RETURN trim(toString(from IS DISTINCT FROM 'y')), \
+             trim(toString(from IS NOT DISTINCT FROM 'y') FROM 'false!'), \
+             trim(from + 'x' FROM 'xxbxx'), trim(leading[0]), trim(BOTH ('x') FROM 'xcx'), \
+             trim(FROM (' d '))"
+        ),
+        [
+            string("true"),
+            string("!"),
+            string("b"),
+            string("xax"),
+            string("c"),
+            string("d")
+        ]
+    );
+    for text in [
+        "RETURN trim(LEADING 'x')",
+        "RETURN trim(BOTH 'x' 'y')",
+        "RETURN trim('x' FROM)",
+        "RETURN trim('x' FROM 'y', 'z')",
+    ] {
+        assert!(
+            matches!(error_kind(&db, text), ErrorKind::Syntax(_)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn gql_numeric_functions_compute_logs_powers_and_hyperbolics() {
     let db = db();
     assert_eq!(

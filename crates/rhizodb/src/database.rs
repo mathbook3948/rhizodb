@@ -351,7 +351,9 @@ impl Database {
     /// which [`OpenOptions::max_query_time`] describes, and a query that updates the graph rolls
     /// back as any failed query does. A query that starts after the call runs as usual. It
     /// reaches only the queries of this `Database` in this process, not those of other processes
-    /// that share the file, and it does not stop a commit or the body of a host procedure.
+    /// that share the file, and it does not stop a commit or the body of a host procedure. It
+    /// also stops an index that a `create_*_index` method of this handle or of its write
+    /// transactions is filling, which then fails the same way and leaves no index behind.
     pub fn interrupt(&self) {
         self.statements.interrupt();
     }

@@ -317,3 +317,115 @@ fn list_literals_type_unions_and_patterns_parse_the_same_wherever_they_nest() {
         .is_empty()
     );
 }
+
+#[test]
+fn exists_of_a_pattern_tests_the_pattern_wherever_an_expression_goes() {
+    let db = graph();
+    run(&db, "INSERT (:Q {k: 4})");
+    let ks = |query: &str| ints(&run(&db, query));
+    assert_eq!(
+        ks("MATCH (p) WHERE exists((p)-[:T]->()) RETURN p.k ORDER BY p.k"),
+        [1, 2]
+    );
+    assert_eq!(
+        ks("MATCH (p) WHERE exists((p)-[:NONE]->()) RETURN p.k"),
+        [0i64; 0]
+    );
+    assert_eq!(
+        ks("MATCH (p) WHERE NOT exists((p)-[:T]->()) RETURN p.k ORDER BY p.k"),
+        [3, 4]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (p) RETURN p.k AS k, exists((p)-[:T]->()) AS e ORDER BY k"
+        ),
+        [
+            [int(1), boolean(true)],
+            [int(2), boolean(true)],
+            [int(3), boolean(false)],
+            [int(4), boolean(false)]
+        ]
+    );
+    assert_eq!(
+        ks("MATCH (p) WITH p, exists((p)-[:U]->(p)) AS own WHERE own RETURN p.k"),
+        [1]
+    );
+    assert_eq!(
+        ks("MATCH (p) WHERE exists(((p)-[:T]->())) RETURN p.k ORDER BY p.k"),
+        [1, 2]
+    );
+    assert_eq!(
+        ks("MATCH (p) WHERE coalesce(exists((p)-[:T]->()), false) RETURN p.k ORDER BY p.k"),
+        [1, 2]
+    );
+    assert_eq!(
+        ks("MATCH (p) RETURN p.k + toInteger(exists((p)-[:T]->())) AS k ORDER BY k"),
+        [2, 3, 3, 4]
+    );
+    assert_eq!(
+        error_kind(&db, "MATCH (p) RETURN exists((p)-->(q)) AS e"),
+        ErrorKind::UndefinedVariable
+    );
+}
+
+#[test]
+fn exists_of_a_property_is_still_a_null_test() {
+    let db = graph();
+    run(&db, "INSERT (:P {other: 1})");
+    assert_eq!(
+        single(&db, "MATCH (p:P) WHERE exists(p.k) RETURN count(*)"),
+        int(3)
+    );
+    assert_eq!(
+        single(&db, "MATCH (p:P) WHERE NOT exists(p.k) RETURN count(*)"),
+        int(1)
+    );
+}
+
+#[test]
+fn a_pattern_is_an_argument_of_no_function_but_exists() {
+    let db = graph();
+    let unexpected = ErrorKind::Syntax(rhizodb::SyntaxErrorKind::UnexpectedToken);
+    for query in [
+        "MATCH (p) WHERE size((p)-->()) > 0 RETURN p.k",
+        "MATCH (p) RETURN size((p)-->()) AS n",
+        "MATCH (p) WHERE coalesce((p)-->(), false) RETURN p.k",
+        "MATCH (p) WHERE toString((p)-->()) = 'true' RETURN p.k",
+        "MATCH (p) RETURN count((p)-->()) AS n",
+        "MATCH (p) WHERE exists((p)-->(), 1) RETURN p.k",
+        "MATCH (p) WHERE trim((p)-->()) = '' RETURN p.k",
+        "MATCH (p) WHERE normalize((p)-->()) = '' RETURN p.k",
+        "MATCH (p) WHERE size(((p)-->())) > 0 RETURN p.k",
+    ] {
+        assert_eq!(error_kind(&db, query), unexpected, "{query}");
+    }
+}
+
+#[test]
+fn a_pattern_subquery_cannot_aggregate_even_next_to_an_aggregate() {
+    let db = graph();
+    for query in [
+        "MATCH (p:P) RETURN p, COUNT { (p)-->() WHERE count(p) > 0 } AS c",
+        "MATCH (p:P) RETURN p, count(*) + COUNT { (p)-->() WHERE count(p) > 0 } AS c",
+        "MATCH (p:P) RETURN p, count(*) + COUNT { (p)-->(q WHERE count(q) > 0) } AS c",
+        "MATCH (p:P) RETURN p, collect(EXISTS { (p)-->(q) WHERE max(q.k) > 0 }) AS c",
+        "MATCH (p:P) RETURN p, count(*) + toInteger(EXISTS { (p)-->() WHERE count(*) > 0 }) AS c",
+        "MATCH (p:P) RETURN p, count(*) + toInteger(exists((p)-->(WHERE count(p) > 0))) AS c",
+        "MATCH (p:P) WITH p, count(*) + COUNT { (p)-->() WHERE count(p) > 0 } AS c RETURN c",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::InvalidAggregation,
+            "{query}"
+        );
+    }
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (p:P) WITH p, count(*) + COUNT { (p)-->(q) WHERE q.k > p.k } AS c \
+             RETURN p.k AS k, c ORDER BY k"
+        ),
+        [[int(1), int(3)], [int(2), int(2)], [int(3), int(1)]]
+    );
+}

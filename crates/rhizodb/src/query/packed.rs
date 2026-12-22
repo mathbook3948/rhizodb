@@ -64,6 +64,16 @@ impl Packed {
             .map(|value| std::mem::replace(value, Datum::Null))
     }
 
+    /// Takes the values of the row numbered `at` past its first `skip`, as [`Packed::take`]
+    /// does.
+    #[inline]
+    pub(crate) fn take_past(&mut self, at: usize, skip: usize) -> impl Iterator<Item = Datum> + '_ {
+        let start = at * self.width;
+        self.values[start + skip.min(self.width)..start + self.width]
+            .iter_mut()
+            .map(|value| std::mem::replace(value, Datum::Null))
+    }
+
     /// The values of its rows, one row after another in the order they were added.
     pub(crate) fn into_values(mut self) -> std::vec::IntoIter<Datum> {
         std::mem::take(&mut self.values).into_iter()

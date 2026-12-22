@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use crate::error::Error;
 use crate::error::ErrorKind;
+use crate::graph::Pace;
 use crate::storage::ReadTransaction;
 
 use super::eval::Env;
@@ -139,6 +140,14 @@ impl Stop {
                 }
         });
         stopped
+    }
+
+    /// What makes an index that the query builds stop when the query must, looking as often
+    /// as [`Stop::tick`] does over the elements the build reads.
+    pub(crate) fn pace(&self) -> Pace {
+        let stop = self.clone();
+        let left = first_steps();
+        Pace::new(move |elements| stop.tick(&left, elements).is_err())
     }
 
     /// The error of a query that must stop: the one [`Stop::check`] gives, and otherwise an

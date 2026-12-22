@@ -3,6 +3,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::hash::BuildHasherDefault;
 use std::hash::Hasher;
+use std::mem::size_of;
+use std::mem::size_of_val;
 
 use memchr::memmem;
 
@@ -24,10 +26,14 @@ use crate::storage::ReadTransaction;
 
 use super::aggregate::Groups;
 use super::aggregate::Part;
+use super::budget::Tally;
+use super::budget::row_bytes;
 use super::compare::equals;
 use super::compare::sort_order;
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::Limits;
+use super::datum::heap_bytes;
 use super::datum::owned;
 use super::eval::Env;
 use super::eval::Row;
@@ -923,6 +929,10 @@ impl<'d> Chosen<'d> {
         keys.clear();
     }
 
+    fn grows(&self) -> bool {
+        self.top.is_none_or(|top| self.ranks.len() < top)
+    }
+
     fn worst(&self) -> Option<&[Datum]> {
         let top = self.top?;
         if self.ranks.len() >= top {
@@ -1114,13 +1124,23 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
     }
 
     /// The rows of `MATCH` from each of `rows` that `plan` scans for, reading only the columns
-    /// its filter tests.
+    /// its filter tests. Each row counts toward what the query may hold as it is kept, by a
+    /// [`Tally`]. The rows of one chunk copy one row and differ in the node alone, which holds
+    /// nothing beyond its slot, so they count for the same bytes, and only the first of them is
+    /// walked.
     pub(crate) fn scan_match(&self, plan: ScanPlan<'_>, rows: &[Row]) -> Result<Rows, Error> {
         let mut scanned = self.scan_rows(plan, Input::Many(rows))?;
         let mut out = Rows::new();
+        let mut bytes = 0;
+        let mut tally = Tally::default();
         while let Some(row) = scanned.next(self)? {
+            if std::mem::take(&mut scanned.moved) {
+                bytes = row_bytes(&row, Holder::Row);
+            }
+            tally.keep(self, bytes)?;
             out.push(row);
         }
+        tally.count(self)?;
         Ok(out)
     }
 
@@ -1159,6 +1179,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             filter,
             scanned,
             at: 0,
+            moved: true,
         })
     }
 
@@ -1520,7 +1541,12 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         Ok(groups)
     }
 
-    /// The rows that `plan` projects from the matches of each of `rows`.
+    /// The rows that `plan` projects from the matches of each of `rows`. What it keeps counts
+    /// toward what the query may hold as it is kept, by a [`Tally`]: the outputs `DISTINCT` has
+    /// seen, the keys and items of each match chosen, and then each row given, which counts
+    /// for what the row it copies holds, walked once for each run of rows that copy the same
+    /// one, and for the items evaluated into it. Items moved into a row were counted when their
+    /// match was chosen.
     pub(crate) fn scan_plain(&self, plan: PlainScan<'_>, rows: &[Row]) -> Result<Rows, Error> {
         let PlainScan {
             scan,
@@ -1585,6 +1611,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             None
         };
         let mut seen = KeySet::default();
+        let mut tally = Tally::default();
         let mut chosen = Chosen::new(kept, &directions, !early, floor);
         let mut keys = Vec::with_capacity(sort_values.len());
         let mut position = 0usize;
@@ -1612,6 +1639,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
                 if !seen.insert_probe(output)? {
                     return Ok(true);
                 }
+                tally.keep(self, probed_bytes(output))?;
                 if outputs_are_items && !early {
                     values = Some(output.iter().map(Probe::owned).collect::<Result<_, _>>()?);
                 }
@@ -1644,6 +1672,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             for value in &sort_values[keys.len()..] {
                 keys.push(at.datum(value)?);
             }
+            if chosen.grows() {
+                let items = values.as_deref().unwrap_or_default();
+                tally.keep(self, kept_bytes(&keys).saturating_add(kept_bytes(items)))?;
+            }
             chosen.offer(&mut keys, (position, at.node, input), values);
             position += 1;
             Ok(!stops || chosen.len() < kept.unwrap_or(usize::MAX))
@@ -1653,7 +1685,10 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         {
             self.raise_morsel_bar(scan.part, worst);
         }
+        tally.count(self)?;
         let mut out = Rows::new();
+        let mut copied = None;
+        let mut bytes = 0usize;
         let holds_items = chosen.items;
         let (ranks, mut held) = chosen.sorted(ordered, &self.now.stop, self.ticks())?;
         for ranked in self.walk(
@@ -1668,19 +1703,27 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             };
             let mut row = input.clone();
             set(&mut row, scan.slot, Datum::Node(ranked.node));
+            if copied != Some(ranked.input) {
+                copied = Some(ranked.input);
+                bytes = row_bytes(&row, Holder::Row);
+            }
+            let mut added = 0usize;
             if holds_items {
-                let values = held.take(ranked.row).skip(directions.len());
+                let values = held.take_past(ranked.row, directions.len());
                 for ((_, slot), value) in items.iter().zip(values) {
                     set(&mut row, *slot, value);
                 }
             } else {
                 for (expr, slot) in items {
                     let value = self.eval(expr, &row)?;
+                    added = added.saturating_add(heap_bytes(&value, Holder::Row));
                     set(&mut row, *slot, value);
                 }
             }
+            tally.keep(self, bytes.saturating_add(added))?;
             out.push(row);
         }
+        tally.count(self)?;
         if let Some(filter) = &projection.filter {
             let mut kept = Rows::new();
             for row in self.walk(out) {
@@ -1693,6 +1736,27 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         }
         Ok(out)
     }
+}
+
+#[inline(always)]
+fn kept_bytes(values: &[Datum]) -> usize {
+    let mut bytes = size_of_val(values);
+    for value in values {
+        bytes = bytes.saturating_add(heap_bytes(value, Holder::Row));
+    }
+    bytes
+}
+
+fn probed_bytes(probe: &[Probe<'_>]) -> usize {
+    probe.iter().fold(
+        size_of::<Row>().saturating_add(probe.len().saturating_mul(size_of::<Datum>())),
+        |bytes, value| {
+            bytes.saturating_add(match value {
+                Probe::Text(text) => text.bytes().len(),
+                Probe::Value(value) => heap_bytes(value, Holder::Row),
+            })
+        },
+    )
 }
 
 fn is_read(
@@ -2051,6 +2115,9 @@ pub(crate) struct ScanRows<'q, 'a> {
     scanned: Scanned<'q, 'a>,
     /// The position in the current chunk of the next node to test.
     pub(crate) at: usize,
+    /// Set when the scan moves to a chunk, which may copy another row, until a reader of the
+    /// rows clears it.
+    pub(crate) moved: bool,
 }
 
 impl<'a> ScanRows<'_, 'a> {
@@ -2082,6 +2149,7 @@ impl<'a> ScanRows<'_, 'a> {
                 return Ok(None);
             }
             self.at = 0;
+            self.moved = true;
         }
     }
 }

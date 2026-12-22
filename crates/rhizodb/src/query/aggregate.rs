@@ -24,6 +24,7 @@ use super::eval::set;
 use super::eval::type_error;
 use super::keys::KeyIndex;
 use super::keys::KeySet;
+use super::magnitude::Scale;
 use super::plan::Aggregate;
 use super::plan::AggregateFunction;
 use super::plan::Expr;
@@ -107,7 +108,10 @@ struct Total {
     integer: Option<i64>,
     floats: bool,
     float: f64,
+    lowered: Option<f64>,
 }
+
+const LOWERED_SUM_SCALE: f64 = 1.0 / 18_446_744_073_709_551_616.0;
 
 impl Default for Total {
     fn default() -> Self {
@@ -116,6 +120,7 @@ impl Default for Total {
             integer: Some(0),
             floats: false,
             float: -0.0,
+            lowered: None,
         }
     }
 }
@@ -139,9 +144,25 @@ impl Total {
                 )));
             }
         };
-        self.float += number;
+        let total = self.float + number;
+        if !total.is_finite() {
+            self.add_lowered(number);
+        }
+        self.float = total;
         self.count += 1;
         Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn add_lowered(&mut self, number: f64) {
+        self.lowered = match self.lowered {
+            Some(lowered) => Some(lowered + number * LOWERED_SUM_SCALE),
+            None if self.float.is_finite() && number.is_finite() => {
+                Some(self.float * LOWERED_SUM_SCALE + number * LOWERED_SUM_SCALE)
+            }
+            None => None,
+        };
     }
 
     fn sum(&self) -> Result<Datum, Error> {
@@ -154,9 +175,14 @@ impl Total {
     }
 
     fn average(&self) -> Datum {
-        match self.count {
-            0 => Datum::Null,
-            count => Datum::Float(self.float / count as f64),
+        match (self.count, self.lowered) {
+            (0, _) => Datum::Null,
+            (count, None) => Datum::Float(self.float / count as f64),
+            (count, Some(lowered)) if lowered.is_finite() => {
+                let mean = lowered / count as f64 / LOWERED_SUM_SCALE;
+                Datum::Float(mean.clamp(f64::MIN, f64::MAX))
+            }
+            (_, Some(lowered)) => Datum::Float(lowered),
         }
     }
 }
@@ -334,6 +360,7 @@ impl<'p> Groups<'p> {
                         0 => -0.0,
                         _ => folded.total as f64,
                     },
+                    lowered: None,
                 },
                 ..Accumulator::new()
             })
@@ -580,9 +607,11 @@ impl Accumulator {
                 if divisor <= 0.0 {
                     return Ok(Datum::Float(0.0));
                 }
-                let mean = numbers.iter().sum::<f64>() / count;
-                let squares: f64 = numbers.iter().map(|value| (value - mean).powi(2)).sum();
-                Ok(Datum::Float((squares / divisor).sqrt()))
+                let scale = Scale::spanning(&numbers);
+                let lowered = || numbers.iter().map(|value| scale.lowered(*value));
+                let mean = lowered().sum::<f64>() / count;
+                let squares: f64 = lowered().map(|value| (value - mean).powi(2)).sum();
+                Ok(Datum::Float(scale.raised((squares / divisor).sqrt())))
             }
             AggregateFunction::PercentileCont | AggregateFunction::PercentileDisc => {
                 let percentile = match &aggregate.extra {
@@ -722,9 +751,15 @@ fn percentile_of(
             }
         }
     }
-    Ok(Datum::Float(
-        numbers[lower] + (above - numbers[lower]) * fraction,
-    ))
+    let below = numbers[lower];
+    let rise = above - below;
+    Ok(Datum::Float(if upper == lower {
+        below
+    } else if rise.is_finite() {
+        below + rise * fraction
+    } else {
+        below * (1.0 - fraction) + above * fraction
+    }))
 }
 
 #[cfg(test)]

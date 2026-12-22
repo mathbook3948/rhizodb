@@ -25,6 +25,7 @@ use crate::query::plan::Step;
 use crate::query::reach::Arrival;
 use crate::query::reach::Reach;
 use crate::query::shortest;
+use crate::query::shortest::Circuits;
 use crate::query::shortest::Shortest;
 use crate::query::stream::Sure;
 use crate::storage::ReadTransaction;
@@ -54,6 +55,21 @@ struct Search<'s> {
     live: u16,
     began: u16,
     eager: u16,
+}
+
+fn circuits(step: &Step, hops: Hops, start: NodeId, row: &Row) -> Circuits {
+    let bound = step.node.bound.then(|| row.get(step.node.slot));
+    let only = match bound {
+        None => false,
+        Some(Some(Datum::Node(end))) if *end == start => true,
+        Some(_) => return Circuits::None,
+    };
+    match step.relationship.direction {
+        _ if hops.min == 0 => Circuits::None,
+        Direction::IncomingOrOutgoing | Direction::Any if only => Circuits::UndirectedOnly,
+        Direction::IncomingOrOutgoing | Direction::Any => Circuits::Undirected,
+        _ => Circuits::Directed,
+    }
 }
 
 #[inline(always)]
@@ -867,9 +883,9 @@ impl<'s> Search<'s> {
                     adjacents: Some(self.expand(env, current, &step.relationship, false, row)?),
                 }
             }
-            Some(_) if let Some(selector) = part.selector => {
+            Some(hops) if let Some(selector) = part.selector => {
                 let mut shortest = self.spare_shortest.take().unwrap_or_default();
-                shortest.begin(selector, current);
+                shortest.begin(selector, current, circuits(step, hops, current, row));
                 Frame::Shortest {
                     index,
                     step_index,
@@ -1362,46 +1378,64 @@ impl<'s> Search<'s> {
         let Some(hops) = step.relationship.length else {
             return Ok(None);
         };
-        let mut target = match (step.node.bound, row.get(step.node.slot)) {
-            (false, _) => shortest.goal,
+        let bound = match (step.node.bound, row.get(step.node.slot)) {
+            (false, _) => None,
             (true, Some(Datum::Node(id))) => Some(*id),
             (true, _) => return Ok(None),
         };
-        if hops.min > 0 && target == Some(shortest.start()) {
-            return Ok(None);
-        }
         if shortest.end.is_some()
             && shortest.selector == Selector::AllShortest
             && shortest.next_walk()
         {
             return Ok(shortest.end);
         }
-        if shortest.end.take().is_some() && target.is_some() {
-            return Ok(None);
-        }
+        let mut given = shortest.end.take().is_some();
         loop {
-            if let Some(end) = shortest.next_end() {
-                if env.stops(1) {
-                    return env.stopped();
+            let mut target = match shortest.circling() {
+                true => None,
+                false => bound.or(shortest.goal),
+            };
+            let mut more = !(given && target.is_some());
+            while more {
+                if let Some(end) = shortest.next_end() {
+                    if env.stops(1) {
+                        return env.stopped();
+                    }
+                    if shortest.depth() < hops.min || target.is_some_and(|target| target != end) {
+                        continue;
+                    }
+                    shortest.first_walk(end);
+                    return Ok(Some(end));
                 }
-                if shortest.depth() < hops.min || target.is_some_and(|target| target != end) {
-                    continue;
+                if shortest.last_layer || hops.max.is_some_and(|max| shortest.depth() >= max) {
+                    break;
                 }
-                shortest.first_walk(end);
-                return Ok(Some(end));
+                more = match self.expand_layer(
+                    env,
+                    index,
+                    step_index,
+                    shortest,
+                    race,
+                    &mut target,
+                    row,
+                )? {
+                    Layer::Done => shortest.advance(),
+                    Layer::Again => true,
+                    Layer::Nothing => false,
+                };
             }
-            if shortest.last_layer || hops.max.is_some_and(|max| shortest.depth() >= max) {
+            given = false;
+            let start = shortest.start();
+            if !shortest.circles_next()
+                || target.is_some_and(|target| target != start)
+                || matches!(
+                    env.node_matches(start, &step.node, Known::NOTHING, row, Some(&self.fixed)),
+                    Ok(false)
+                )
+            {
                 return Ok(None);
             }
-            match self.expand_layer(env, index, step_index, shortest, race, &mut target, row)? {
-                Layer::Done => {
-                    if !shortest.advance() {
-                        return Ok(None);
-                    }
-                }
-                Layer::Again => {}
-                Layer::Nothing => return Ok(None),
-            }
+            shortest.circle();
         }
     }
 
@@ -1483,6 +1517,10 @@ impl<'s> Search<'s> {
         let Some(hops) = relationship.length else {
             return Ok(Raced::On);
         };
+        if shortest.circling() {
+            *race = Race::Over;
+            return Ok(Raced::On);
+        }
         let goal = match *target {
             Some(goal) => goal,
             None => {
@@ -1515,10 +1553,15 @@ impl<'s> Search<'s> {
                 }
             }
         };
+        if goal == shortest.start() {
+            *race = Race::Over;
+            return Ok(Raced::On);
+        }
+
         if matches!(race, Race::Early) {
             let mut sides = [Shortest::default(), Shortest::default()];
-            sides[0].begin(Selector::AllShortest, shortest.start());
-            sides[1].begin(Selector::AllShortest, goal);
+            sides[0].begin(Selector::AllShortest, shortest.start(), Circuits::None);
+            sides[1].begin(Selector::AllShortest, goal, Circuits::None);
             *race = Race::Running(Box::new(Narrow {
                 sides,
                 side: 0,

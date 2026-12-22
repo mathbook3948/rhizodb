@@ -175,7 +175,7 @@ pub(crate) fn run_write<W: WriteTransaction>(
     };
     let mut graveyard = Graveyard::default();
     run_of.check_closed(&*tx, &graveyard)?;
-    let rows = run_of.rows(tx, &mut graveyard, |writer| {
+    let rows = run_of.rows(tx, &mut graveyard, 0, |writer| {
         let parts = match program.conditions {
             None => &program.parts,
             Some(_) => writer.env().program_parts(program)?,
@@ -226,12 +226,14 @@ impl WriteRun<'_> {
     /// Runs `body` with a writer over `tx`, adding what it deletes to `graveyard`, which may
     /// hold what earlier transactions of the query deleted and settled, and then checks what
     /// `tx` must hold to commit: no node it deleted keeps a relationship, and no unique index
-    /// holds a value twice.
+    /// holds a value twice. `held` is how many bytes of rows the query holds outside `tx`, which
+    /// count toward what it may hold along with the rows `body` holds.
     #[inline(always)]
     pub(crate) fn rows<W: WriteTransaction>(
         &self,
         tx: &mut GraphTx<W>,
         graveyard: &mut Graveyard,
+        held: usize,
         body: impl FnOnce(&mut Writer<'_, W>) -> Result<Rows, Error>,
     ) -> Result<Rows, Error> {
         let mut writer = Writer {
@@ -249,6 +251,7 @@ impl WriteRun<'_> {
             caches: Caches::default(),
             literal_values: Vec::new(),
             merging: None,
+            held,
         };
         let rows = body(&mut writer)?;
         drop(writer);
@@ -281,6 +284,7 @@ impl WriteRun<'_> {
             &self.program.tokens,
             self.limits,
         );
+        env.held.set(graveyard.bytes);
         materialize(&env, graveyard, &self.program.columns, rows)
     }
 }

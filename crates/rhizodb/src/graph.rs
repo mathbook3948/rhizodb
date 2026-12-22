@@ -156,6 +156,26 @@ const LABEL_SET_MISSING: GraphError =
 const ENTRIES_OUT_OF_ORDER: GraphError =
     GraphError::Corrupt("the adjacency entries of a segment are out of order");
 
+/// Whether an index build must stop, asked with the number of elements the build read since it
+/// last asked.
+pub(crate) struct Pace(Mutex<Box<dyn FnMut(u32) -> bool + Send>>);
+
+impl Pace {
+    pub(crate) fn new(stops: impl FnMut(u32) -> bool + Send + 'static) -> Self {
+        Self(Mutex::new(Box::new(stops)))
+    }
+
+    fn stops(&mut self, elements: u32) -> bool {
+        (self.0.get_mut().unwrap_or_else(PoisonError::into_inner))(elements)
+    }
+}
+
+impl fmt::Debug for Pace {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Pace")
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum GraphError {
     Storage(StorageError),
@@ -181,6 +201,7 @@ pub(crate) enum GraphError {
     NotWriter(&'static str),
     ReadOnly(&'static str),
     ImportIncomplete,
+    Stopped,
 }
 
 /// What a graph may write as it opens its storage and afterwards.
@@ -218,6 +239,10 @@ impl fmt::Display for GraphError {
                 formatter,
                 "an import into this database did not finish, so it holds only part of its \
                  dump: delete the file and import the dump into a new one"
+            ),
+            Self::Stopped => write!(
+                formatter,
+                "the index build was interrupted by Database::interrupt"
             ),
             Self::NodeNotFound(node) => write!(formatter, "node {} does not exist", node.0),
             Self::RelationshipNotFound(relationship) => {
@@ -1175,6 +1200,7 @@ pub(crate) struct GraphTx<T> {
     relationship_counts: BTreeMap<u32, i64>,
     unique_values: BTreeSet<(u32, Vec<u8>)>,
     value_kinds: Option<ValueKinds>,
+    pace: Option<Pace>,
 }
 
 #[derive(Debug, Default)]
@@ -1226,6 +1252,7 @@ impl<T> GraphTx<T> {
             relationship_counts: BTreeMap::new(),
             unique_values: BTreeSet::new(),
             value_kinds: None,
+            pace: None,
         }
     }
 

@@ -46,9 +46,13 @@ const FOREACH_CLAUSE_KEYWORDS: [&str; 8] = [
 
 impl Parser {
     pub(super) fn at_clause_start(&self) -> bool {
+        self.clause_starts_at(0)
+    }
+
+    pub(super) fn clause_starts_at(&self, ahead: usize) -> bool {
         CLAUSE_KEYWORDS
             .iter()
-            .any(|keyword| self.at_keyword(keyword))
+            .any(|keyword| self.keyword_at(ahead, keyword))
     }
 
     pub(super) fn clause(&mut self) -> ParseResult<Clause> {
@@ -202,20 +206,26 @@ impl Parser {
     fn match_clause(&mut self) -> ParseResult<Clause> {
         let optional = self.eat_keyword("OPTIONAL");
         self.expect_keyword("MATCH")?;
-        let matched = self.matched_pattern_parts()?;
-        let search = if self.eat_keyword("SEARCH") {
-            Some(Box::new(self.search()?))
-        } else {
-            None
-        };
-        let filter = self.where_filter()?;
-        matched.check(filter.as_ref())?;
-        Ok(Clause::Match(Match {
-            optional,
-            patterns: matched.parts,
-            search,
-            filter,
-        }))
+        self.conjoined(|parser| {
+            let matched = parser.matched_pattern_parts()?;
+            let search = if parser.eat_keyword("SEARCH") {
+                Some(Box::new(parser.search()?))
+            } else {
+                None
+            };
+            let filter = if parser.at_keyword("WHERE") {
+                parser.conjunct(Self::where_filter)?
+            } else {
+                None
+            };
+            matched.check(filter.as_ref())?;
+            Ok(Clause::Match(Match {
+                optional,
+                patterns: matched.parts,
+                search,
+                filter,
+            }))
+        })
     }
 
     fn search(&mut self) -> ParseResult<Search> {

@@ -535,6 +535,7 @@ impl From<GraphError> for Error {
             GraphError::NotWriter(_) => ErrorKind::NotWriter,
             GraphError::ReadOnly(_) => ErrorKind::ReadOnly,
             GraphError::ImportIncomplete => ErrorKind::ImportIncomplete,
+            GraphError::Stopped => ErrorKind::QueryInterrupted,
         };
         Self::new(kind, error.to_string())
     }

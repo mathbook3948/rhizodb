@@ -293,16 +293,28 @@ pub(crate) fn number_text(value: &Datum) -> String {
 }
 
 pub(crate) fn float_text(value: f64) -> String {
-    java_text(value, format!("{value}"), format!("{value:e}"))
+    java_text(value, format!("{value}"), format!("{value:e}"), || {
+        format!("{value:.1e}")
+    })
 }
 
 /// Formats a single-precision number the way Java's `Float.toString` does, with the shortest
 /// digits that read back as the same single-precision number.
 pub(crate) fn float32_text(value: f32) -> String {
-    java_text(f64::from(value), format!("{value}"), format!("{value:e}"))
+    java_text(
+        f64::from(value),
+        format!("{value}"),
+        format!("{value:e}"),
+        || format!("{value:.1e}"),
+    )
 }
 
-fn java_text(value: f64, plain: String, scientific: String) -> String {
+fn java_text(
+    value: f64,
+    plain: String,
+    scientific: String,
+    rounded_to_two_digits: impl FnOnce() -> String,
+) -> String {
     if value.is_nan() {
         "NaN".to_owned()
     } else if value.is_infinite() {
@@ -311,7 +323,10 @@ fn java_text(value: f64, plain: String, scientific: String) -> String {
         with_fraction(plain)
     } else {
         match scientific.split_once('e') {
-            Some((mantissa, exponent)) => format!("{}E{exponent}", with_fraction(mantissa.into())),
+            Some((mantissa, _)) if !mantissa.contains('.') => {
+                rounded_to_two_digits().replacen('e', "E", 1)
+            }
+            Some((mantissa, exponent)) => format!("{mantissa}E{exponent}"),
             None => scientific,
         }
     }

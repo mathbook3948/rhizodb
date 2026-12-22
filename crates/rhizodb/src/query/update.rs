@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::mem::size_of;
 use std::sync::Arc;
 
 use crate::error::Error;
@@ -12,6 +13,7 @@ use crate::gql::ast::LabelQuantifier;
 use crate::gql::ast::PropertyName;
 use crate::graph::AdjacencyReader;
 use crate::graph::Direction as Adjacency;
+use crate::graph::GraphError;
 use crate::graph::GraphTx;
 use crate::graph::Label;
 use crate::graph::NodeDeaths;
@@ -26,8 +28,13 @@ use crate::graph::Token;
 use crate::graph::TokenKind;
 use crate::storage::WriteTransaction;
 use crate::temporal::Clocks;
+use crate::value::PropertyValue;
 
+use super::budget::row_bytes;
+use super::budget::rows_bytes;
+use super::budget::within;
 use super::datum::Datum;
+use super::datum::Holder;
 use super::datum::Limits;
 use super::datum::PathIds;
 use super::datum::check_item;
@@ -75,6 +82,9 @@ pub(crate) struct Graveyard {
     fresh_relationships: Vec<RelationshipId>,
     pub(crate) nodes: BTreeMap<NodeId, NodeRecord>,
     pub(crate) relationships: BTreeMap<RelationshipId, RelationshipRecord>,
+    /// The bytes of the records kept, which count toward what the query may hold for as long
+    /// as it runs.
+    pub(crate) bytes: usize,
 }
 
 impl Graveyard {
@@ -84,9 +94,21 @@ impl Graveyard {
         }
     }
 
+    fn keep_node(&mut self, node: NodeId, record: NodeRecord) {
+        self.bury(node);
+        self.bytes = self.bytes.saturating_add(node_bytes(&record));
+        if let Some(earlier) = self.nodes.insert(node, record) {
+            self.bytes = self.bytes.saturating_sub(node_bytes(&earlier));
+        }
+    }
+
     fn bury_relationship(&mut self, relationship: RelationshipId, record: RelationshipRecord) {
-        if self.relationships.insert(relationship, record).is_none() {
-            self.fresh_relationships.push(relationship);
+        self.bytes = self.bytes.saturating_add(relationship_bytes(&record));
+        match self.relationships.insert(relationship, record) {
+            Some(earlier) => {
+                self.bytes = self.bytes.saturating_sub(relationship_bytes(&earlier));
+            }
+            None => self.fresh_relationships.push(relationship),
         }
     }
 
@@ -100,12 +122,52 @@ impl Graveyard {
     pub(crate) fn forget(&mut self) {
         for node in self.fresh_nodes.drain(..) {
             self.deleted_nodes.remove(&node);
-            self.nodes.remove(&node);
+            if let Some(record) = self.nodes.remove(&node) {
+                self.bytes = self.bytes.saturating_sub(node_bytes(&record));
+            }
         }
         for relationship in self.fresh_relationships.drain(..) {
-            self.relationships.remove(&relationship);
+            if let Some(record) = self.relationships.remove(&relationship) {
+                self.bytes = self.bytes.saturating_sub(relationship_bytes(&record));
+            }
         }
     }
+}
+
+fn node_bytes(record: &NodeRecord) -> usize {
+    size_of::<(NodeId, NodeRecord)>()
+        .saturating_add(
+            record
+                .labels
+                .len()
+                .saturating_mul(size_of::<Token<Label>>()),
+        )
+        .saturating_add(properties_bytes(&record.properties))
+}
+
+fn relationship_bytes(record: &RelationshipRecord) -> usize {
+    size_of::<(RelationshipId, RelationshipRecord)>()
+        .saturating_add(properties_bytes(&record.properties))
+}
+
+fn properties_bytes(properties: &Properties) -> usize {
+    properties.values().fold(0, |bytes: usize, value| {
+        bytes
+            .saturating_add(size_of::<Token<PropertyKey>>())
+            .saturating_add(property_bytes(value))
+    })
+}
+
+fn property_bytes(value: &PropertyValue) -> usize {
+    size_of::<PropertyValue>().saturating_add(match value {
+        PropertyValue::String(text) => text.len(),
+        PropertyValue::Bytes(bytes) => bytes.len(),
+        PropertyValue::Vector(vector) => vector.byte_size(),
+        PropertyValue::List(items) => items.iter().fold(0, |bytes: usize, item| {
+            bytes.saturating_add(property_bytes(item))
+        }),
+        _ => 0,
+    })
 }
 
 const RECENT_TOKENS: usize = 8;
@@ -205,6 +267,14 @@ pub(crate) struct Writer<'a, W> {
     /// outside a `MERGE`, for one of too few rows to build a table, and once the clause found
     /// that it never looks its start nodes up in one.
     pub(crate) merging: Option<Box<Joins>>,
+    /// How many bytes of rows the statement holds where no environment the writer makes sees
+    /// them: the rows an updating clause reads and gives while the clauses inside it run, and
+    /// the rows held outside the writer's transaction. Every environment starts from this and
+    /// what the graveyard keeps, so the clauses of a statement count toward one budget. A
+    /// clause counts each row as it gives it, lets go of a row it reads once it has taken the
+    /// row apart or given it on, and sets this back once it has given them all,
+    /// since the clause after it counts the rows it reads.
+    pub(crate) held: usize,
 }
 
 impl<W: WriteTransaction> Writer<'_, W> {
@@ -224,6 +294,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(rows)
             }
             UpdateClause::Merge(merge) => {
+                let before = self.enter(&rows);
                 let mut out = Rows::new();
                 if rows.len() > FEWEST_MERGED && !self.env().never_joins(&merge.pattern)? {
                     self.merging = Some(Box::default());
@@ -231,6 +302,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 let merged = self.each(rows, |writer, row| writer.merge(merge, row, &mut out));
                 self.merging = None;
                 merged?;
+                self.held = before;
                 Ok(out)
             }
             UpdateClause::Set(actions) => {
@@ -259,16 +331,15 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(rows)
             }
             UpdateClause::CallSubquery(call) if call.table => {
+                let before = self.enter(&rows);
                 let mut parts = Vec::new();
                 for branch in &call.branches {
                     let inner = self.run(&branch.clauses, rows.clone())?;
-                    parts.push(branch_rows(
-                        branch,
-                        inner,
-                        &self.now.stop,
-                        &self.caches.ticks.0,
-                    )?);
+                    let part = branch_rows(branch, inner, &self.now.stop, &self.caches.ticks.0)?;
+                    self.hold_all(&part)?;
+                    parts.push(part);
                 }
+                self.held = before;
                 table_rows(
                     call,
                     parts,
@@ -278,17 +349,22 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 )
             }
             UpdateClause::CallSubquery(call) if call.outputs.is_empty() => {
+                let before = self.enter(&rows);
                 self.each(&rows, |writer, row| {
                     for branch in writer.env().chosen(call, row)? {
                         writer.run(&branch.clauses, Rows::one(row.clone()))?;
                     }
                     Ok(())
                 })?;
+                self.held = before;
                 Ok(rows)
             }
             UpdateClause::CallSubquery(call) => {
+                let before = self.enter(&rows);
                 let mut out = Rows::new();
                 self.each(rows, |writer, row| {
+                    let from = out.len();
+                    let given = row_bytes(&row, Holder::Row);
                     let mut parts = Vec::new();
                     for branch in writer.env().chosen(call, &row)? {
                         let inner = writer.run(&branch.clauses, Rows::one(row.clone()))?;
@@ -306,11 +382,38 @@ impl<W: WriteTransaction> Writer<'_, W> {
                         &mut out,
                         &writer.now.stop,
                         &writer.caches.ticks.0,
-                    )
+                    )?;
+                    writer.held = writer.held.saturating_sub(given);
+                    writer.hold_all(&out[from..])
                 })?;
+                self.held = before;
                 Ok(out)
             }
         }
+    }
+
+    fn charge(&mut self, bytes: usize) -> Result<(), Error> {
+        self.held = self.held.saturating_add(bytes);
+        self.fits()
+    }
+
+    fn fits(&self) -> Result<(), Error> {
+        within(
+            self.limits,
+            self.held
+                .saturating_add(self.graveyard.bytes)
+                .saturating_add(self.now.ledger.live()),
+        )
+    }
+
+    fn hold_all(&mut self, rows: &[Row]) -> Result<(), Error> {
+        self.charge(rows_bytes(rows))
+    }
+
+    fn enter(&mut self, rows: &[Row]) -> usize {
+        let before = self.held;
+        self.held = before.saturating_add(rows_bytes(rows));
+        before
     }
 
     #[inline(never)]
@@ -372,6 +475,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         #[cfg(test)]
         super::explain::taken(super::explain::UNWIND_LOOKUP_CREATE);
         let later_clauses_read_rows = count > applied;
+        let before = self.enter(rows);
         let mut out = Rows::new();
         let mut row = Row::new();
         let mut source = None;
@@ -385,10 +489,12 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 writer.create(part, &mut row, false, Some((seen, found.nodes())))?;
             }
             if later_clauses_read_rows {
+                writer.charge(row_bytes(&row, Holder::Row))?;
                 out.push(row.clone());
             }
             Ok(())
         })?;
+        self.held = before;
         Ok(Some((out, applied)))
     }
 
@@ -403,7 +509,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
     }
 
     pub(super) fn env(&self) -> Env<'_, W> {
-        Env::sharing(
+        let env = Env::sharing(
             &*self.tx,
             self.slots,
             self.parameters,
@@ -414,7 +520,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
             self.limits,
             &self.caches,
         )
-        .with_holds(self.holds)
+        .with_holds(self.holds);
+        env.held.set(self.held.saturating_add(self.graveyard.bytes));
+        env
     }
 
     fn token<K: TokenKind>(&mut self, name: &str) -> Result<Token<K>, Error> {
@@ -643,6 +751,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
 
     fn merge(&mut self, merge: &MergeClause, row: Row, out: &mut Rows) -> Result<(), Error> {
         let mut matches = Vec::new();
+        let given = row_bytes(&row, Holder::Row);
         let mut env = self.env();
         if let Some(joins) = &self.merging {
             env.joins = Counted::Lent(joins);
@@ -651,10 +760,16 @@ impl<W: WriteTransaction> Writer<'_, W> {
             std::slice::from_ref(&merge.pattern),
             &row,
             &mut |found: &Row| {
+                env.hold(found)?;
                 matches.push(found.clone());
                 Ok(true)
             },
         )?;
+        self.held = env
+            .held
+            .get()
+            .saturating_sub(self.graveyard.bytes)
+            .saturating_sub(given);
         if self.merging.as_ref().is_some_and(|joins| joins.refused()) {
             self.merging = None;
         }
@@ -662,6 +777,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             let mut row = row;
             self.create(&merge.pattern, &mut row, true, None)?;
             self.set_all(&merge.on_create, &row)?;
+            self.charge(row_bytes(&row, Holder::Row))?;
             out.push(row);
             return Ok(());
         }
@@ -755,17 +871,29 @@ impl<W: WriteTransaction> Writer<'_, W> {
         }
     }
 
+    fn live(&self, target: &Datum) -> Result<(), Error> {
+        match target {
+            Datum::Node(id) if self.tx.node_labels(*id)?.is_none() => {
+                Err(GraphError::NodeNotFound(*id).into())
+            }
+            Datum::Relationship(id) if self.tx.relationship(*id)?.is_none() => {
+                Err(GraphError::RelationshipNotFound(*id).into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     fn write_property(
         &mut self,
         target: &Datum,
         key: &str,
-        value: Option<crate::value::PropertyValue>,
+        value: Option<PropertyValue>,
     ) -> Result<(), Error> {
         match target {
             Datum::Null => Ok(()),
             Datum::Node(id) => {
                 let Some(token) = self.property_token(key, value.is_some())? else {
-                    return Ok(());
+                    return self.live(target);
                 };
                 if self
                     .merging
@@ -782,7 +910,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
             }
             Datum::Relationship(id) => {
                 let Some(token) = self.property_token(key, value.is_some())? else {
-                    return Ok(());
+                    return self.live(target);
                 };
                 match value {
                     Some(value) => self.tx.set_relationship_property(*id, token, value)?,
@@ -800,9 +928,12 @@ impl<W: WriteTransaction> Writer<'_, W> {
     fn write_properties(
         &mut self,
         target: &Datum,
-        changes: Vec<(String, Option<crate::value::PropertyValue>)>,
+        changes: Vec<(String, Option<PropertyValue>)>,
     ) -> Result<(), Error> {
         let Datum::Relationship(id) = target else {
+            if changes.is_empty() {
+                return self.live(target);
+            }
             for (key, value) in changes {
                 self.write_property(target, &key, value)?;
             }
@@ -814,9 +945,10 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 tokens.push((token, value));
             }
         }
-        if !tokens.is_empty() {
-            self.tx.set_relationship_properties(*id, tokens)?;
+        if tokens.is_empty() {
+            return self.live(target);
         }
+        self.tx.set_relationship_properties(*id, tokens)?;
         Ok(())
     }
 
@@ -876,6 +1008,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
         targets: &[Expr],
         rows: &[Row],
     ) -> Result<(), Error> {
+        let before = self.held;
         let mut nodes: Vec<NodeId> = Vec::new();
         let mut relationships: Vec<RelationshipId> = Vec::new();
         self.each(rows, |writer, row| {
@@ -901,6 +1034,7 @@ impl<W: WriteTransaction> Writer<'_, W> {
                         None,
                         &mut adjacent,
                     )?;
+                    writer.charge(adjacent.len().saturating_mul(size_of::<RelationshipId>()))?;
                     relationships.extend(adjacent.iter().map(|found| found.relationship));
                 }
                 Ok(())
@@ -915,17 +1049,19 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 writer.tx.remove_relationship(relationship)?;
             } else if let Some(record) = writer.tx.delete_relationship(relationship)? {
                 writer.graveyard.bury_relationship(relationship, record);
+                writer.fits()?;
             }
             Ok(())
         })?;
+        self.held = before;
         self.each(nodes, |writer, node| {
             if !retain {
                 if writer.tx.remove_node(node)? {
                     writer.graveyard.bury(node);
                 }
             } else if let Some(record) = writer.tx.delete_node(node)? {
-                writer.graveyard.bury(node);
-                writer.graveyard.nodes.insert(node, record);
+                writer.graveyard.keep_node(node, record);
+                writer.fits()?;
             }
             Ok(())
         })

@@ -332,7 +332,7 @@ pub(crate) fn reads_only(expr: &Expr, readable: &dyn Fn(Slot) -> bool) -> bool {
         Expr::Comparison(first, rest) => {
             reads_only(first, readable) && rest.iter().all(|(_, item)| reads_only(item, readable))
         }
-        Expr::List(items) => all(items),
+        Expr::List(items) | Expr::Coalesce(items) => all(items),
         Expr::Map(entries) => entries.iter().all(|(_, value)| reads_only(value, readable)),
         Expr::Call(function, args) => deterministic(*function, args.len()) && all(args),
         Expr::Case(case) => {

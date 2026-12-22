@@ -20,6 +20,7 @@ pub(crate) mod fuzz;
 mod join;
 mod keys;
 mod lookup;
+mod magnitude;
 mod matcher;
 mod members;
 mod operators;
@@ -139,6 +140,12 @@ impl Statements {
 
     fn stop(&self) -> stop::Stop {
         self.interrupts.stop(self.limits.query_time)
+    }
+
+    /// What makes an index built outside a query from now on stop once
+    /// [`interrupt`](Self::interrupt) is called.
+    pub(crate) fn build_pace(&self) -> crate::graph::Pace {
+        self.interrupts.stop(None).pace()
     }
 
     /// Makes `procedure` callable by its name, replacing any procedure of that name, and forgets

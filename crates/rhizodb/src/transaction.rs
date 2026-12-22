@@ -455,7 +455,13 @@ impl<'db> WriteTransaction<'db> {
         &mut self,
         create: impl FnOnce(&mut GraphTx<<Backend as Storage>::Write<'db>>) -> Result<(), GraphError>,
     ) -> Result<(), Error> {
-        self.write(|tx, _| Ok(create(tx)?))
+        let pace = self.statements.build_pace();
+        self.write(|tx, _| {
+            tx.pace_builds(Some(pace));
+            let created = create(tx);
+            tx.pace_builds(None);
+            Ok(created?)
+        })
     }
 
     fn write<T>(

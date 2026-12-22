@@ -438,7 +438,10 @@ impl OpenOptions {
     /// result copies them. The rows a clause gives count as it gives them, alongside the rows it
     /// reads, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an
     /// aggregate with the values its aggregates keep, such as the items of `collect`, the values
-    /// a `DISTINCT` aggregate has seen, and the values of a percentile. The tables that a query
+    /// a `DISTINCT` aggregate has seen, and the values of a percentile. An updating clause
+    /// counts the rows it gives the same way, and a `DELETE` counts the records of what it
+    /// deleted for as long as the query can still return them, and the relationships a
+    /// `DETACH DELETE` finds until it has deleted them. The tables that a query
     /// builds to join nodes by a property with no index do not count, and take at most a quarter
     /// of this in addition.
     ///
@@ -465,8 +468,9 @@ impl OpenOptions {
     /// default. A query still running then fails with
     /// [`ErrorKind::QueryTimedOut`](crate::ErrorKind::QueryTimedOut) at its next look at the
     /// clock, which comes at least every few thousand steps of its work, such as each row a
-    /// clause reads or updates, the relationships a match follows, the rows a scan reads, and
-    /// the items `UNWIND` or a list expression goes through. A query that updates the graph then
+    /// clause reads or updates, the relationships a match follows, the rows a scan reads, the
+    /// elements a schema command reads to fill its index, and the items `UNWIND` or a list
+    /// expression goes through. A query that updates the graph then
     /// rolls back as any failed query does. A sort and the body of a host procedure run to their
     /// end before the query looks again, and a query that must stop by then still fails rather
     /// than return its rows, while the commit of a query that updates comes after its last look

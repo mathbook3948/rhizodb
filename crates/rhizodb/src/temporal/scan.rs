@@ -65,12 +65,17 @@ impl<'a> ReadPattern<'a> {
 pub(crate) fn read(text: &str, pattern: &ReadPattern<'_>) -> Result<Reading, PatternError> {
     let elements = &pattern.elements;
     let chars: Vec<char> = text.chars().collect();
-    let mut state = State::default();
-    let unreadable = || mistake("the text does not match the pattern");
-    let end = scan(elements, &chars, 0, &mut state).map_err(|_| unreadable())?;
-    if end != chars.len() {
-        return Err(unreadable());
-    }
+    let scanned = |offsets: OffsetReading| {
+        let mut state = State {
+            offsets,
+            ..State::default()
+        };
+        let end = scan(elements, &chars, 0, &mut state).ok()?;
+        (end == chars.len()).then_some(state)
+    };
+    let mut state = scanned(OffsetReading::ZeroTextFirst)
+        .or_else(|| scanned(OffsetReading::DigitsFirst))
+        .ok_or_else(|| mistake("the text does not match the pattern"))?;
     let offset = match state.offset {
         Some(offset) if offset.abs() <= i64::from(MAX_OFFSET_SECONDS) => i32::try_from(offset).ok(),
         Some(offset) => {
@@ -103,6 +108,14 @@ struct State {
     fields: Vec<(Field, i64)>,
     offset: Option<i64>,
     zone: Option<Zone>,
+    offsets: OffsetReading,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum OffsetReading {
+    #[default]
+    ZeroTextFirst,
+    DigitsFirst,
 }
 
 impl State {
@@ -248,7 +261,7 @@ fn scan_one(
                 minutes: *minutes == Minutes::Always,
                 seconds: *seconds,
             };
-            let (value, end) = offset(text, at, shape, zero)?;
+            let (value, end) = offset(text, at, shape, zero, state.offsets)?;
             state.set_offset(value)?;
             Ok(end)
         }
@@ -425,11 +438,28 @@ fn two_digits(text: &[char], at: usize, colon: bool) -> Option<(i64, usize)> {
     (value <= 59).then_some((value, at + 2))
 }
 
-fn offset(text: &[char], at: usize, shape: OffsetShape, zero: &str) -> Result<(i64, usize), Miss> {
+fn offset(
+    text: &[char],
+    at: usize,
+    shape: OffsetShape,
+    zero: &str,
+    reading: OffsetReading,
+) -> Result<(i64, usize), Miss> {
     let zero: Vec<char> = zero.chars().collect();
-    if text.get(at..).is_some_and(|rest| rest.starts_with(&zero)) {
-        return Ok((0, at + zero.len()));
+    let zero_text = text
+        .get(at..)
+        .is_some_and(|rest| rest.starts_with(&zero))
+        .then_some((0, at + zero.len()));
+    match (zero_text, reading) {
+        (Some(read), OffsetReading::ZeroTextFirst) => Ok(read),
+        (Some(read), OffsetReading::DigitsFirst) => {
+            Ok(signed_offset(text, at, shape).unwrap_or(read))
+        }
+        (None, _) => signed_offset(text, at, shape),
     }
+}
+
+fn signed_offset(text: &[char], at: usize, shape: OffsetShape) -> Result<(i64, usize), Miss> {
     let negative = match text.get(at) {
         Some('+') => false,
         Some('-') => true,
@@ -569,7 +599,7 @@ fn prefixed(text: &[char], at: usize, prefix: Option<&str>) -> Result<(Zone, usi
         minutes: true,
         seconds: true,
     };
-    match offset(text, at, shape, "Z") {
+    match offset(text, at, shape, "Z", OffsetReading::ZeroTextFirst) {
         Ok((0, end)) => Ok((bare(), end)),
         Ok((seconds, end)) => match i32::try_from(seconds) {
             Ok(seconds) if seconds.abs() <= MAX_OFFSET_SECONDS => Ok((Zone::Offset(seconds), end)),

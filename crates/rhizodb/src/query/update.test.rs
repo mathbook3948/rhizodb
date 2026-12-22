@@ -132,3 +132,40 @@ fn a_node_deleted_earlier_in_the_query_reads_as_before() {
         .unwrap_err();
     assert_eq!(error.kind(), crate::ErrorKind::DeletedEntityAccess);
 }
+
+#[test]
+fn a_write_to_an_element_deleted_earlier_in_the_query_fails_whatever_it_writes() {
+    for (make, found) in [
+        ("CREATE (:D {k: 1})", "MATCH (n:D)"),
+        ("CREATE ()-[:D {k: 1}]->()", "MATCH ()-[n:D]->()"),
+    ] {
+        for write in [
+            "SET n.k = 2",
+            "SET n.k = null",
+            "REMOVE n.k",
+            "SET n.fresh = 2",
+            "SET n.missing = null",
+            "REMOVE n.missing",
+            "REMOVE n['missing']",
+            "SET n += {k: 2}",
+            "SET n += {missing: null}",
+            "SET n += {}",
+            "SET n = {}",
+            "SET n = {missing: null}",
+        ] {
+            let db = Database::in_memory().unwrap();
+            db.execute(make, &Parameters::new()).unwrap();
+            let deleted = db
+                .execute(&format!("{found} DELETE n {write}"), &Parameters::new())
+                .map(|_| ())
+                .map_err(|error| error.kind());
+            assert_eq!(
+                deleted,
+                Err(crate::ErrorKind::DeletedEntityAccess),
+                "{found} DELETE n {write}"
+            );
+            db.execute(&format!("{found} {write}"), &Parameters::new())
+                .unwrap();
+        }
+    }
+}

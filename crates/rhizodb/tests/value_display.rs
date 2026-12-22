@@ -319,3 +319,60 @@ fn elements_display_inside_lists_and_maps() {
         "{from: (:A {p: 1}), to: (:B), via: [[:T]]}"
     );
 }
+
+#[test]
+fn the_smallest_floats_display_with_the_two_digits_java_gives_them() {
+    let db = db();
+    for (steps, text) in [
+        (1, "4.9E-324"),
+        (2, "9.9E-324"),
+        (3, "1.5E-323"),
+        (4, "2.0E-323"),
+        (8, "4.0E-323"),
+        (9, "4.4E-323"),
+        (10, "4.9E-323"),
+        (12, "5.9E-323"),
+        (14, "6.9E-323"),
+        (16, "7.9E-323"),
+        (18, "8.9E-323"),
+        (20, "9.9E-323"),
+        (21, "1.04E-322"),
+        (22, "1.1E-322"),
+    ] {
+        let value = f64::from_bits(steps);
+        assert_eq!(Value::Float(value).to_string(), text);
+        let parameters = Parameters::from([("v", Value::Float(value))]);
+        let result = db.execute("RETURN toString($v)", &parameters).unwrap();
+        assert_eq!(result.rows()[0][0], string(text));
+        assert_eq!(single(&db, &format!("RETURN {text}")), Value::Float(value));
+    }
+    for (value, text) in [
+        (1e23, "1.0E23"),
+        (8e-310, "8.0E-310"),
+        (2e-320, "2.0E-320"),
+        (4e-322, "4.0E-322"),
+        (3e10, "3.0E10"),
+        (5e-5, "5.0E-5"),
+        (-5e-324, "-4.9E-324"),
+    ] {
+        assert_eq!(Value::Float(value).to_string(), text);
+    }
+    for (steps, text) in [
+        (1, "1.4E-45"),
+        (2, "2.8E-45"),
+        (5, "7.0E-45"),
+        (7, "9.8E-45"),
+        (8, "1.1E-44"),
+        (14, "2.0E-44"),
+    ] {
+        let vector = rhizodb::Vector::from_floats(
+            &[f64::from(f32::from_bits(steps))],
+            rhizodb::CoordinateType::Float32,
+        )
+        .unwrap();
+        assert_eq!(
+            Value::Vector(vector).to_string(),
+            format!("vector([{text}], 1, FLOAT32 NOT NULL)")
+        );
+    }
+}

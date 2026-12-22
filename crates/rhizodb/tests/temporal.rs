@@ -379,3 +379,288 @@ fn the_same_instant_at_different_offsets_compares_equal_but_is_not_equal() {
         assert_eq!(single(&db, query), boolean(expected), "{query}");
     }
 }
+
+#[test]
+fn a_named_zone_follows_its_rules_in_years_past_9999() {
+    let db = db();
+    for (written, read) in [
+        (
+            "+10000-07-01T12:00[Europe/Paris]",
+            "+10000-07-01T12:00+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-01-15T12:00[Europe/Paris]",
+            "+10000-01-15T12:00+01:00[Europe/Paris]",
+        ),
+        (
+            "+10000-07-15T12:00[Australia/Sydney]",
+            "+10000-07-15T12:00+10:00[Australia/Sydney]",
+        ),
+        (
+            "+10000-01-15T12:00[Australia/Sydney]",
+            "+10000-01-15T12:00+11:00[Australia/Sydney]",
+        ),
+        (
+            "+999999999-07-01T12:00[Europe/Paris]",
+            "+999999999-07-01T12:00+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-03-26T02:30[Europe/Paris]",
+            "+10000-03-26T03:30+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-10-29T02:30[Europe/Paris]",
+            "+10000-10-29T02:30+02:00[Europe/Paris]",
+        ),
+        (
+            "+10000-10-29T02:30+01:00[Europe/Paris]",
+            "+10000-10-29T02:30+01:00[Europe/Paris]",
+        ),
+        (
+            "-10000-07-01T12:00[Europe/Paris]",
+            "-10000-07-01T12:00+00:09:21[Europe/Paris]",
+        ),
+        (
+            "-999999999-07-01T12:00[Europe/Paris]",
+            "-999999999-07-01T12:00+00:09:21[Europe/Paris]",
+        ),
+    ] {
+        assert_eq!(text(&db, &format!("RETURN datetime('{written}')")), read);
+    }
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime({datetime: datetime('+10000-07-01T10:00Z'), timezone: 'Europe/Paris'})"
+        ),
+        "+10000-07-01T12:00+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime('9999-07-01T12:00[Europe/Paris]') + duration('P1Y')"
+        ),
+        "+10000-07-01T12:00+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime('+10000-03-26T01:30[Europe/Paris]') + duration('PT1H')"
+        ),
+        "+10000-03-26T03:30+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime.truncate('day', datetime('+10000-07-01T12:00[Europe/Paris]'))"
+        ),
+        "+10000-07-01T00:00+02:00[Europe/Paris]"
+    );
+    assert_eq!(
+        single(
+            &db,
+            "WITH datetime('+10000-07-01T12:00[Europe/Paris]') AS paris \
+             RETURN [paris.offset, paris.hour, paris.epochSeconds - \
+             datetime('+10000-07-01T10:00Z').epochSeconds]"
+        ),
+        list([string("+02:00"), int(12), int(0)])
+    );
+    assert_eq!(
+        single(
+            &db,
+            "RETURN datetime('+10000-07-01T12:00[Europe/Paris]') = \
+             datetime({datetime: datetime('+10000-07-01T10:00Z'), timezone: 'Europe/Paris'})"
+        ),
+        boolean(true)
+    );
+}
+
+#[test]
+fn an_indexed_datetime_past_9999_in_a_named_zone_is_found_by_its_value() {
+    let db = db();
+    run(
+        &db,
+        "CREATE (:Launch {at: datetime('+10000-07-01T12:00[Europe/Paris]')})",
+    );
+    run(&db, "CREATE INDEX launch_at FOR (l:Launch) ON (l.at)");
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (l:Launch) WHERE l.at = datetime({datetime: datetime('+10000-07-01T10:00Z'), \
+             timezone: 'Europe/Paris'}) RETURN count(l)"
+        ),
+        int(1)
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (l:Launch) WHERE l.at >= datetime('+10000-07-01T10:00Z') \
+             AND l.at <= datetime('+10000-07-01T10:00Z') RETURN count(l)"
+        ),
+        int(1)
+    );
+}
+
+#[test]
+fn the_time_between_two_datetimes_at_a_range_end_is_measured_when_it_fits() {
+    let db = db();
+    let last_day_far_east = "datetime('+999999999-12-31T00:00+18:00')";
+    let last_day_far_west = "datetime('+999999999-12-31T23:59:59-18:00')";
+    for (function, from, to, expected) in [
+        (
+            "between",
+            last_day_far_east,
+            last_day_far_west,
+            "P2DT11H59M59S",
+        ),
+        ("inDays", last_day_far_east, last_day_far_west, "P2D"),
+        ("inMonths", last_day_far_east, last_day_far_west, "PT0S"),
+        (
+            "inSeconds",
+            last_day_far_east,
+            last_day_far_west,
+            "PT59H59M59S",
+        ),
+        (
+            "between",
+            last_day_far_west,
+            last_day_far_east,
+            "P-2DT-11H-59M-59S",
+        ),
+        (
+            "between",
+            "datetime('+999999999-12-01T00:00+18:00')",
+            last_day_far_west,
+            "P1M1DT11H59M59S",
+        ),
+        (
+            "inMonths",
+            "datetime('+999999999-12-01T00:00+18:00')",
+            last_day_far_west,
+            "P1M",
+        ),
+        (
+            "between",
+            "datetime('-999999999-01-01T23:59:59-18:00')",
+            "datetime('-999999999-01-01T00:00+18:00')",
+            "P-2DT-11H-59M-59S",
+        ),
+        (
+            "inDays",
+            "datetime('-999999999-01-01T23:59:59-18:00')",
+            "datetime('-999999999-01-01T00:00+18:00')",
+            "P-2D",
+        ),
+        (
+            "between",
+            "datetime('+999999999-12-31T00:00[Pacific/Kiritimati]')",
+            last_day_far_west,
+            "P2DT7H59M59S",
+        ),
+        (
+            "between",
+            "datetime('2024-01-31T10:00+01:00')",
+            "datetime('2024-03-01T09:00-05:00')",
+            "P1M1DT5H",
+        ),
+        (
+            "between",
+            "datetime('2024-03-30T12:00[Europe/Paris]')",
+            "datetime('2024-03-31T12:00[Europe/Paris]')",
+            "P1D",
+        ),
+    ] {
+        assert_eq!(
+            text(&db, &format!("RETURN duration.{function}({from}, {to})")),
+            expected,
+            "duration.{function}({from}, {to})"
+        );
+    }
+}
+
+#[test]
+fn the_placeholder_for_an_unknown_zone_is_not_a_time_zone() {
+    let db = db();
+    for name in ["Etc/Unknown", "etc/unknown", "ETC/UNKNOWN"] {
+        for query in [
+            format!("RETURN datetime({{year: 2020, timezone: '{name}'}})"),
+            format!("RETURN datetime('2020-01-01T00:00[{name}]')"),
+            format!("RETURN time({{hour: 12, timezone: '{name}'}})"),
+            format!("RETURN datetime('2020-01-01 00:00 {name}', 'uuuu-MM-dd HH:mm VV')"),
+            format!("RETURN datetime.transaction('{name}')"),
+        ] {
+            assert_eq!(
+                error_kind(&db, &query),
+                ErrorKind::InvalidTemporalValue,
+                "{query}"
+            );
+        }
+        let midnight = rhizodb::LocalDateTime::new(
+            Date::from_ymd(2020, 1, 1).unwrap(),
+            rhizodb::LocalTime::MIDNIGHT,
+        );
+        assert_eq!(rhizodb::DateTime::in_zone(midnight, name), None);
+    }
+    assert_eq!(
+        text(
+            &db,
+            "RETURN datetime({year: 2020, timezone: 'europe/paris'})"
+        ),
+        "2020-01-01T00:00+01:00[Europe/Paris]"
+    );
+    assert_eq!(
+        text(&db, "RETURN datetime({year: 2020, timezone: 'utc'})"),
+        "2020-01-01T00:00Z[UTC]"
+    );
+}
+
+#[test]
+fn a_datetime_an_earlier_release_stored_under_the_placeholder_zone_still_reads() {
+    let source = db();
+    run(
+        &source,
+        "CREATE (:Seen {at: datetime('2020-01-01T00:00[UTC]')})",
+    );
+    let mut dump = Vec::new();
+    source.export(&mut dump).unwrap();
+    let dump = String::from_utf8(dump).unwrap();
+    assert!(dump.contains("[UTC]"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("graph.rhizodb");
+    {
+        let db = Database::open(&path).unwrap();
+        db.import(dump.replace("[UTC]", "[etc/unknown]").as_bytes())
+            .unwrap();
+    }
+    let db = Database::open(&path).unwrap();
+    assert_eq!(
+        text(&db, "MATCH (s:Seen) RETURN s.at"),
+        "2020-01-01T00:00Z[etc/unknown]"
+    );
+    assert_eq!(
+        text(&db, "MATCH (s:Seen) RETURN s.at + duration('PT1H')"),
+        "2020-01-01T01:00Z[etc/unknown]"
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (s:Seen) WHERE s.at = datetime('2020-01-01T00:00Z') RETURN count(s)"
+        ),
+        int(0)
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (s:Seen) WHERE s.at <= datetime('2020-01-01T00:00Z') RETURN count(s)"
+        ),
+        int(1)
+    );
+    let mut again = Vec::new();
+    db.export(&mut again).unwrap();
+    assert!(String::from_utf8(again).unwrap().contains("[etc/unknown]"));
+    run(
+        &db,
+        "MATCH (s:Seen) SET s.at = datetime('2020-01-01T00:00Z')",
+    );
+    assert_eq!(text(&db, "MATCH (s:Seen) RETURN s.at"), "2020-01-01T00:00Z");
+    db.check().unwrap();
+}

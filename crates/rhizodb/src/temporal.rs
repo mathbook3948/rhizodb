@@ -448,7 +448,7 @@ impl DateTime {
             return None;
         }
         let zone = match zone {
-            Some(name) => Zone::Named(NamedZone::find(name)?),
+            Some(name) => Zone::Named(NamedZone::stored(name)?),
             None if is_valid_offset(offset) => Zone::Offset(offset),
             None => return None,
         };
@@ -456,7 +456,7 @@ impl DateTime {
     }
 
     pub(crate) fn zone(&self) -> Zone {
-        match self.zone.as_deref().and_then(NamedZone::find) {
+        match self.zone.as_deref().and_then(NamedZone::stored) {
             Some(zone) => Zone::Named(zone),
             None => Zone::Offset(self.offset),
         }

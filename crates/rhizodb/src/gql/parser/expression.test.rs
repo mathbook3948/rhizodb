@@ -367,7 +367,7 @@ fn pattern_predicates_are_only_allowed_inside_a_where() {
         (0, SyntaxErrorKind::UnexpectedToken)
     );
     assert_eq!(
-        expr_error("size((a)-->())"),
+        expr_error("1 + ((a)-->())"),
         (5, SyntaxErrorKind::UnexpectedToken)
     );
     assert!(matches!(
@@ -386,6 +386,29 @@ fn pattern_predicates_are_only_allowed_inside_a_where() {
         expr("EXISTS { (a)-->(b) WHERE (b)-->() }"),
         Expr::Exists(_)
     ));
+}
+
+#[test]
+fn a_pattern_is_an_argument_of_exists_alone() {
+    for text in ["exists((a)-->(b))", "toString(exists((a)-->(b)))"] {
+        assert!(matches!(expr(text), Expr::Function(_)), "{text}");
+    }
+    for (text, at) in [
+        ("size((a)-->())", 0),
+        ("1 + count((a)-->())", 4),
+        ("exists((a)-->(), 1)", 0),
+        ("ns.exists((a)-->())", 0),
+    ] {
+        assert_eq!(
+            expr_error(text),
+            (at, SyntaxErrorKind::UnexpectedToken),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        expr_error("exists((a)-->() AND true)"),
+        (16, SyntaxErrorKind::UnexpectedToken)
+    );
 }
 
 #[test]

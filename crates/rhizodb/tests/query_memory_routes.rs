@@ -1,0 +1,250 @@
+//! Checks that every way a query gathers rows counts them toward its budget as it keeps them:
+//! a query that would hold more than it may fails before its heap grows far past the budget,
+//! which a counting allocator for this test binary alone reports, and a query that fits gives
+//! the rows it gives under the default budget.
+
+#[path = "support/heap.rs"]
+mod heap;
+
+use std::sync::Mutex;
+use std::sync::PoisonError;
+
+use rhizodb::Database;
+use rhizodb::ErrorKind;
+use rhizodb::OpenOptions;
+use rhizodb::Parameters;
+use rhizodb::Value;
+
+#[global_allocator]
+static ALLOCATOR: heap::Counting = heap::Counting;
+
+// Held by each test while it measures, since the counts are for the whole process.
+static MEASURING: Mutex<()> = Mutex::new(());
+
+const BUDGET: usize = 1 << 20;
+
+// A query stopped as it passes its budget has held the budget, the rows of one clause's input,
+// and what its transaction wrote so far, which stays far below this.
+const ROOM: usize = 16 * BUDGET;
+
+fn none() -> Parameters {
+    Parameters::new()
+}
+
+fn graph(options: OpenOptions) -> Database {
+    let db = options.in_memory().unwrap();
+    for text in [
+        "UNWIND range(1, 1000) AS i CREATE (:M {i: i})",
+        "CREATE (:Hub)",
+        "MATCH (h:Hub), (m:M) WHERE m.i <= 500 CREATE (h)-[:H]->(m)",
+    ] {
+        db.execute(text, &none()).unwrap();
+    }
+    db
+}
+
+fn count(db: &Database, text: &str) -> Value {
+    db.execute(text, &none()).unwrap().rows()[0][0].clone()
+}
+
+fn fails_before_its_heap_grows(db: &Database, text: &str) {
+    let (held, result) = heap::peak_growth(|| db.execute(text, &none()).map(drop));
+    assert_eq!(
+        result.map_err(|error| error.kind()),
+        Err(ErrorKind::QueryMemoryExceeded),
+        "{text}"
+    );
+    assert!(
+        (held as usize) <= ROOM,
+        "{text} held {held} bytes before it failed under a budget of {BUDGET}"
+    );
+}
+
+#[test]
+fn a_scan_counts_each_row_it_keeps_before_it_keeps_the_next() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    for threads in [1, 4] {
+        let db = graph(OpenOptions::new().threads(threads).max_query_bytes(BUDGET));
+        for text in [
+            "UNWIND range(1, 2000) AS x MATCH (m:M) RETURN x, m",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) RETURN x, m.i",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) RETURN x, m ORDER BY m.i",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) RETURN DISTINCT x, m",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) RETURN DISTINCT x, m.i ORDER BY m.i LIMIT 5",
+            "MATCH (a:M), (m:M) RETURN DISTINCT a.i, m.i ORDER BY m.i LIMIT 5",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) WHERE m.i > 0 RETURN x, m SKIP 10",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) WITH x, m RETURN x, m",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) UNWIND [1] AS y RETURN x, m, y",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) MATCH (n:M {i: 1}) RETURN x, m, n",
+            "UNWIND range(1, 2000) AS x MATCH (m) RETURN x, m",
+            "MATCH (a:M) MATCH (b:M) RETURN a, b",
+            "MATCH (a:M) WITH a MATCH (b:M) RETURN a, b",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) RETURN x, m \
+             UNION ALL UNWIND range(1, 2000) AS x MATCH (m:M) RETURN x, m",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) SET m.t = 1",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) WITH x, m SET m.t = 1",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) DELETE m",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) CREATE (:Q) RETURN count(*)",
+            "UNWIND range(1, 2000) AS x MATCH (m:M) \
+             CALL (m) { SET m.t = 1 } IN TRANSACTIONS OF 1000 ROWS RETURN count(*)",
+        ] {
+            fails_before_its_heap_grows(&db, text);
+        }
+        assert_eq!(count(&db, "MATCH (q:Q) RETURN count(q)"), Value::Integer(0));
+        assert_eq!(
+            count(&db, "MATCH (m:M) WHERE m.t IS NULL RETURN count(m)"),
+            Value::Integer(1000)
+        );
+    }
+}
+
+#[test]
+fn an_updating_clause_counts_each_row_it_gives_toward_the_budget_of_its_statement() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    let db = graph(OpenOptions::new().max_query_bytes(BUDGET));
+    for text in [
+        "UNWIND range(1, 2000) AS x MERGE (m:M) SET m.t = 1",
+        "UNWIND range(1, 2000) AS x MERGE (m:M) ON MATCH SET m.t = 1 RETURN count(*)",
+        "UNWIND range(1, 2000) AS x CALL (x) { MATCH (m:M) SET m.t = x RETURN m } FINISH",
+        "UNWIND range(1, 2000) AS x CALL (x) { MATCH (m:M) SET m.t = x RETURN m } \
+         RETURN count(*)",
+        "UNWIND range(1, 2000) AS x CALL { MATCH (m:M) SET m.t = 1 RETURN m } RETURN count(*)",
+        "MATCH (a:M) CALL (a) { MATCH (m:M) SET m.t = 1 RETURN m } SET a.t = 2",
+        "MATCH (h:Hub) UNWIND range(1, 3000) AS x \
+         CALL (h) { MATCH (h)-[:H]->(m) SET m.t = 1 RETURN m } FINISH",
+        "UNWIND range(1, 2000) AS x \
+         CALL (x) { MATCH (m:M) SET m.t = 1 RETURN m AS q } IN TRANSACTIONS OF 10 ROWS \
+         RETURN count(*)",
+        "WITH 1 AS a, 2 AS b, 3 AS c, 4 AS d, 5 AS e, 6 AS f, 7 AS g, 8 AS h, 9 AS j, 10 AS k \
+         UNWIND [i IN range(0, 5000) | i % 1000] AS i MATCH (n) WHERE id(n) = i \
+         CREATE (n)-[:Z]->(:Q) RETURN count(*)",
+    ] {
+        fails_before_its_heap_grows(&db, text);
+    }
+    assert_eq!(count(&db, "MATCH (q:Q) RETURN count(q)"), Value::Integer(0));
+}
+
+#[test]
+fn the_records_a_delete_keeps_to_return_count_toward_the_budget() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    let db = graph(OpenOptions::new().max_query_bytes(BUDGET));
+    let text = Parameters::new().with("s", Value::String("x".repeat(20_000)));
+    for _ in 0..4 {
+        db.execute("UNWIND range(1, 50) AS i CREATE (:Big {s: $s})", &text)
+            .unwrap();
+    }
+    db.execute(
+        "MATCH (a:Big) WITH a LIMIT 100 CREATE (a)-[:B {s: $s}]->(:End)",
+        &text,
+    )
+    .unwrap();
+    fails_before_its_heap_grows(&db, "MATCH (n:Big) DETACH DELETE n RETURN count(n)");
+    fails_before_its_heap_grows(&db, "MATCH (:Big)-[r:B]->() DELETE r RETURN count(r)");
+    assert_eq!(
+        count(&db, "MATCH (n:Big) RETURN count(n)"),
+        Value::Integer(200)
+    );
+    fails_before_its_heap_grows(
+        &db,
+        "MATCH (n:Big) CALL (n) { DETACH DELETE n RETURN 1 AS one } IN TRANSACTIONS OF 20 ROWS \
+         RETURN count(n)",
+    );
+    let left = match count(&db, "MATCH (n:Big) RETURN count(n)") {
+        Value::Integer(left) => left,
+        other => panic!("expected a count, got {other:?}"),
+    };
+    assert!(
+        (100..200).contains(&left),
+        "the batches that committed before the budget was passed stay deleted, and {left} of \
+         200 nodes are left"
+    );
+    assert_eq!(
+        count(
+            &db,
+            "MATCH (n:Big) WITH n LIMIT 20 DETACH DELETE n RETURN count(n)"
+        ),
+        Value::Integer(20)
+    );
+    assert_eq!(
+        count(&db, "MATCH (n:Big) DETACH DELETE n RETURN count(*)"),
+        Value::Integer(left - 20),
+        "a delete that returns none of what it deleted keeps no record"
+    );
+}
+
+#[test]
+fn the_relationships_a_detach_delete_gathers_count_toward_the_budget() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    let budget = 64 << 10;
+    let db = OpenOptions::new()
+        .max_query_bytes(budget)
+        .in_memory()
+        .unwrap();
+    db.execute("CREATE (:Hub {k: 1}), (:Hub {k: 2})", &none())
+        .unwrap();
+    for (hub, batches) in [(1, 50), (2, 5)] {
+        for _ in 0..batches {
+            db.execute(
+                "MATCH (h:Hub {k: $k}) UNWIND range(1, 200) AS i CREATE (h)-[:T]->(:Leaf)",
+                &Parameters::new().with("k", hub),
+            )
+            .unwrap();
+        }
+    }
+    let error = db
+        .execute("MATCH (h:Hub {k: 1}) DETACH DELETE h", &none())
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::QueryMemoryExceeded);
+    assert_eq!(
+        count(&db, "MATCH (:Hub {k: 1})-[r]->() RETURN count(r)"),
+        Value::Integer(10_000)
+    );
+    db.execute("MATCH (h:Hub {k: 2}) DETACH DELETE h", &none())
+        .unwrap();
+    assert_eq!(
+        count(&db, "MATCH (h:Hub) RETURN count(h)"),
+        Value::Integer(1)
+    );
+}
+
+#[test]
+fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
+    let small = graph(OpenOptions::new().max_query_bytes(BUDGET));
+    let large = graph(OpenOptions::new());
+    for text in [
+        "UNWIND range(1, 3) AS x MATCH (m:M) WHERE m.i <= 100 RETURN x, m.i",
+        "UNWIND range(1, 2) AS x MATCH (m:M) WHERE m.i <= 200 WITH x, m RETURN x, m.i",
+        "MATCH (m:M) RETURN m.i ORDER BY m.i DESC LIMIT 7",
+        "MATCH (m:M) RETURN DISTINCT m.i % 7 AS k",
+        "MATCH (m:M) RETURN DISTINCT m.i % 7 AS k ORDER BY k DESC SKIP 2",
+        "MATCH (m:M) RETURN DISTINCT m.i % 7 AS k ORDER BY k DESC LIMIT 3",
+        "MATCH (a:M) WHERE a.i <= 30 MATCH (b:M) WHERE b.i <= 30 RETURN a.i, b.i",
+        "UNWIND range(1, 3) AS x MERGE (m:M {i: x}) ON MATCH SET m.seen = x RETURN x, m.seen",
+        "UNWIND range(1001, 1003) AS x MERGE (m:M {i: x}) RETURN x, m.i",
+        "UNWIND range(1, 3) AS x \
+         CALL (x) { MATCH (m:M) WHERE m.i <= 50 SET m.t = x RETURN m.i AS i } RETURN x, i",
+        "MATCH (a:M) WHERE a.i <= 5 CALL (a) { MATCH (m:M {i: a.i + 1}) SET m.u = 1 } \
+         RETURN a.i",
+        "UNWIND range(1, 40) AS x \
+         CALL (x) { MATCH (m:M {i: x}) SET m.v = x RETURN m.v AS v } IN TRANSACTIONS OF 7 ROWS \
+         RETURN x, v",
+        "UNWIND range(0, 20) AS i MATCH (n) WHERE id(n) = i CREATE (n)-[:Z]->(q:Q {i: i}) \
+         RETURN i, q.i",
+        "MATCH (m:M) WHERE m.i > 900 DETACH DELETE m RETURN count(m)",
+        "MATCH (h:Hub) DETACH DELETE h RETURN count(h)",
+        "MATCH (m:M) RETURN count(m), sum(m.t), sum(m.seen), sum(m.u), sum(m.v)",
+    ] {
+        let rows = |db: &Database| {
+            let result = db
+                .execute(text, &none())
+                .unwrap_or_else(|error| panic!("{text}: {error}"));
+            let mut rows: Vec<String> =
+                result.rows().iter().map(|row| format!("{row:?}")).collect();
+            rows.sort();
+            rows
+        };
+        let got = rows(&small);
+        assert!(!got.is_empty(), "{text}");
+        assert_eq!(got, rows(&large), "{text}");
+    }
+}

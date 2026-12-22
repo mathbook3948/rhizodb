@@ -626,3 +626,117 @@ fn a_seek_counts_the_steps_of_sorting_the_ids_it_is_given() {
         "{unsorted} steps unsorted, {sorted} sorted"
     );
 }
+
+const BUILT: i64 = 20_000;
+
+fn unindexed() -> Database {
+    let db = Database::in_memory().unwrap();
+    db.execute(
+        "UNWIND range(1, 20000) AS i \
+         CREATE (:P {i: i, s: 'word' + toString(i), v: [toFloat(i), 1.0]})-[:R {i: i}]->(:Q)",
+        &none(),
+    )
+    .unwrap();
+    db
+}
+
+const BUILDS: [&str; 6] = [
+    "CREATE INDEX built FOR (p:P) ON (p.i)",
+    "CREATE INDEX built FOR ()-[r:R]-() ON (r.i)",
+    "CREATE CONSTRAINT built FOR (p:P) REQUIRE p.i IS UNIQUE",
+    "CREATE CONSTRAINT built FOR ()-[r:R]-() REQUIRE r.i IS UNIQUE",
+    "CREATE FULLTEXT INDEX built FOR (p:P) ON EACH [p.s]",
+    "CREATE VECTOR INDEX built FOR (p:P) ON (p.v) \
+     OPTIONS {indexConfig: {`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}",
+];
+
+#[test]
+fn a_schema_command_counts_each_element_it_reads_to_fill_its_index() {
+    let db = unindexed();
+    for build in BUILDS {
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute(build, &none()).unwrap();
+        let taken = i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed);
+        db.interrupt_after(None);
+        assert!(taken >= BUILT, "{taken} steps for {build}");
+        db.execute(
+            if build.contains("CONSTRAINT") {
+                "DROP CONSTRAINT built"
+            } else {
+                "DROP INDEX built"
+            },
+            &none(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn an_interrupted_schema_command_leaves_no_index_behind() {
+    let db = unindexed();
+    for build in BUILDS {
+        let steps = db.interrupt_after(Some(BUILT / 4)).unwrap();
+        assert_eq!(
+            kind(&db, build),
+            Some(ErrorKind::QueryInterrupted),
+            "{build}"
+        );
+        let left = steps.load(std::sync::atomic::Ordering::Relaxed);
+        db.interrupt_after(None);
+        assert!(left > -BUILT / 4, "{left} steps left after {build}");
+        assert!(db.indexes().unwrap().is_empty(), "{build}");
+        let count = db.execute("MATCH (p:P) RETURN count(*)", &none()).unwrap();
+        assert_eq!(count.rows(), [vec![Value::Integer(BUILT)]]);
+    }
+    db.execute(BUILDS[0], &none()).unwrap();
+    assert_eq!(db.indexes().unwrap().len(), 1);
+}
+
+#[test]
+fn an_interrupt_stops_the_search_for_a_value_that_two_elements_share() {
+    let db = unindexed();
+    let whole = {
+        let steps = db.interrupt_after(Some(i64::MAX)).unwrap();
+        db.execute(BUILDS[0], &none()).unwrap();
+        db.execute("DROP INDEX built", &none()).unwrap();
+        i64::MAX - steps.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    db.interrupt_after(Some(whole + BUILT / 2));
+    assert_eq!(kind(&db, BUILDS[2]), Some(ErrorKind::QueryInterrupted));
+    db.interrupt_after(None);
+    assert!(db.indexes().unwrap().is_empty());
+}
+
+type Build<'a> = dyn Fn(&Database) -> Result<(), crate::Error> + 'a;
+
+#[test]
+fn an_interrupt_stops_an_index_built_outside_a_query() {
+    use crate::IndexTarget;
+    use crate::VectorMetric;
+    let db = unindexed();
+    let target = IndexTarget::Label("P");
+    let builds: [&Build<'_>; 4] = [
+        &|db| db.create_property_index("built", target, "i"),
+        &|db| db.create_unique_index("built", target, "i"),
+        &|db| db.create_keyword_index("built", target, &["s"]),
+        &|db| db.create_vector_index("built", target, "v", 2, VectorMetric::Cosine),
+    ];
+    for build in builds {
+        db.interrupt_after(Some(BUILT / 4));
+        let stopped = build(&db).unwrap_err();
+        db.interrupt_after(None);
+        assert_eq!(stopped.kind(), ErrorKind::QueryInterrupted);
+        assert!(db.indexes().unwrap().is_empty());
+    }
+    let mut write = db.begin_write().unwrap();
+    db.interrupt_after(Some(BUILT / 4));
+    let stopped = write
+        .create_property_index("built", target, "i")
+        .unwrap_err();
+    db.interrupt_after(None);
+    assert_eq!(stopped.kind(), ErrorKind::QueryInterrupted);
+    drop(write);
+    assert!(db.indexes().unwrap().is_empty());
+    builds[0](&db).unwrap();
+    assert_eq!(db.indexes().unwrap().len(), 1);
+}

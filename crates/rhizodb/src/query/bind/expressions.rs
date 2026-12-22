@@ -122,6 +122,11 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
     Some(match expr {
         Expr::List(items) | Expr::Call(_, items) => Parts::always(items.iter().collect()),
         Expr::Map(entries) => Parts::always(entries.iter().map(|(_, value)| value).collect()),
+        Expr::Coalesce(args) => Parts {
+            always: args.iter().take(1).collect(),
+            sometimes: args.iter().skip(1).collect(),
+            ..Parts::default()
+        },
         Expr::MapProjection(projection) => Parts {
             always: vec![&projection.base],
             sometimes: projection.values().collect(),
@@ -996,6 +1001,10 @@ impl Binder<'_> {
                 format!("function `{name}` got {} arguments", call.args.len()),
             ));
         }
+        if let (Function::Exists, [ast::Expr::Pattern(element)]) = (function, call.args.as_slice())
+        {
+            return self.pattern_predicate(element, scope, mode);
+        }
         let bound = self.exprs(&call.args, scope, mode)?;
         for (index, arg) in call.args.iter().enumerate() {
             self.expect_argument(
@@ -1005,7 +1014,10 @@ impl Binder<'_> {
                 function.argument_error(),
             );
         }
-        Ok(Expr::Call(function, bound))
+        Ok(match function {
+            Function::Coalesce => Expr::Coalesce(bound),
+            _ => Expr::Call(function, bound),
+        })
     }
 
     fn case(
@@ -1476,6 +1488,9 @@ impl Binder<'_> {
         let mut inner = scope.clone();
         let written = with_element_filters(patterns, filter, &inner, &[])?;
         let filter = written.as_ref();
+        if filter.is_some_and(contains_aggregate) {
+            return Err(aggregate_not_allowed(&Mode::Plain));
+        }
         let mut introduced = Vec::new();
         let mut bound = Vec::new();
         for part in patterns {

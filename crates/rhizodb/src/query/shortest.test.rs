@@ -19,7 +19,7 @@ fn walks(search: &mut Shortest, end: NodeId) -> Vec<Vec<(u64, u64)>> {
 #[test]
 fn every_way_back_through_the_layers_is_a_shortest_walk() {
     let mut search = Shortest::default();
-    search.begin(Selector::AllShortest, NodeId(0));
+    search.begin(Selector::AllShortest, NodeId(0), Circuits::None);
     assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
     assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
     assert!(!search.reach(NodeId(0), RelationshipId(12), NodeId(0)));
@@ -50,10 +50,10 @@ fn every_way_back_through_the_layers_is_a_shortest_walk() {
 #[test]
 fn a_search_begun_again_forgets_what_it_reached() {
     let mut search = Shortest::default();
-    search.begin(Selector::AnyShortest, NodeId(0));
+    search.begin(Selector::AnyShortest, NodeId(0), Circuits::None);
     search.reach(NodeId(0), RelationshipId(1), NodeId(1));
     search.advance();
-    search.begin(Selector::AnyShortest, NodeId(1));
+    search.begin(Selector::AnyShortest, NodeId(1), Circuits::None);
     assert_eq!(search.next_end(), Some(NodeId(1)));
     assert_eq!(search.next_end(), None);
     assert!(search.reach(NodeId(1), RelationshipId(1), NodeId(0)));
@@ -64,7 +64,7 @@ fn a_search_begun_again_forgets_what_it_reached() {
 #[test]
 fn any_shortest_keeps_only_the_first_way_to_a_node() {
     let mut search = Shortest::default();
-    search.begin(Selector::AnyShortest, NodeId(0));
+    search.begin(Selector::AnyShortest, NodeId(0), Circuits::None);
     assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
     assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
     assert!(search.advance());
@@ -79,7 +79,7 @@ fn any_shortest_keeps_only_the_first_way_to_a_node() {
 #[test]
 fn a_confined_search_keeps_its_end_and_tells_which_nodes_it_may_reach() {
     let mut search = Shortest::default();
-    search.begin(Selector::AllShortest, NodeId(0));
+    search.begin(Selector::AllShortest, NodeId(0), Circuits::None);
     assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
     assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
     assert!(search.advance());
@@ -105,7 +105,7 @@ fn a_confined_search_keeps_its_end_and_tells_which_nodes_it_may_reach() {
     assert_eq!(search.depth_of(NodeId(3)), None);
     assert!(search.keeps(NodeId(1)));
     assert!(!search.keeps(NodeId(2)));
-    search.begin(Selector::AnyShortest, NodeId(0));
+    search.begin(Selector::AnyShortest, NodeId(0), Circuits::None);
     assert!(!search.confined());
     assert_eq!(search.goal, None);
 }
@@ -113,8 +113,8 @@ fn a_confined_search_keeps_its_end_and_tells_which_nodes_it_may_reach() {
 fn diamond(width: u64) -> ([Shortest; 2], Vec<NodeId>) {
     let (start, end) = (NodeId(0), NodeId(width + 1));
     let mut sides = [Shortest::default(), Shortest::default()];
-    sides[0].begin(Selector::AllShortest, start);
-    sides[1].begin(Selector::AllShortest, end);
+    sides[0].begin(Selector::AllShortest, start, Circuits::None);
+    sides[1].begin(Selector::AllShortest, end, Circuits::None);
     for middle in 1..=width {
         assert!(sides[0].reach(start, RelationshipId(middle), NodeId(middle)));
         assert!(sides[1].reach(end, RelationshipId(width + middle), NodeId(middle)));
@@ -156,4 +156,97 @@ fn the_nodes_between_two_searches_are_counted_as_they_grow_and_given_up_once_the
     });
     assert!(refused.is_none());
     assert!(asked > 1);
+}
+
+#[test]
+fn a_search_one_way_keeps_the_relationships_that_lead_back_to_its_start() {
+    let mut search = Shortest::default();
+    search.begin(Selector::AllShortest, NodeId(0), Circuits::Directed);
+    assert_eq!(search.depth_of(NodeId(0)), None);
+    assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+    assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
+    assert!(search.advance());
+    assert!(search.reach(NodeId(1), RelationshipId(12), NodeId(0)));
+    assert!(search.reach(NodeId(2), RelationshipId(13), NodeId(0)));
+    assert!(search.advance());
+    assert!(!search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+
+    assert_eq!(search.depth_of(NodeId(0)), Some(2));
+    assert_eq!(search.next_end(), Some(NodeId(0)));
+    assert_eq!(search.next_end(), None);
+    let mut found = walks(&mut search, NodeId(0));
+    found.sort();
+    assert_eq!(found, [vec![(10, 1), (12, 0)], vec![(11, 2), (13, 0)]]);
+    assert_eq!(walks(&mut search, NodeId(1)), [vec![(10, 1)]]);
+    assert!(!search.circles_next());
+}
+
+#[test]
+fn a_search_either_way_never_closes_a_circuit_over_the_relationship_it_left_by() {
+    let mut search = Shortest::default();
+    search.begin(Selector::AllShortest, NodeId(0), Circuits::UndirectedOnly);
+    assert!(search.circling());
+    assert_eq!(search.layer_node(0), Some(NodeId(0)));
+    assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+    assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
+    assert!(search.advance());
+    assert_eq!(search.next_end(), None);
+    assert_eq!(search.layer_node(0), Some(NodeId(1)));
+    assert!(!search.reach(NodeId(1), RelationshipId(10), NodeId(0)));
+    assert!(search.reach(NodeId(1), RelationshipId(12), NodeId(2)));
+    assert_eq!(search.layer_node(1), Some(NodeId(2)));
+    assert!(!search.reach(NodeId(2), RelationshipId(11), NodeId(0)));
+    assert!(search.reach(NodeId(2), RelationshipId(12), NodeId(1)));
+    assert!(!search.last_layer);
+    assert!(search.advance());
+    assert_eq!(search.layer_node(0), Some(NodeId(2)));
+    assert!(search.reach(NodeId(2), RelationshipId(11), NodeId(0)));
+    assert_eq!(search.layer_node(1), Some(NodeId(1)));
+    assert!(search.reach(NodeId(1), RelationshipId(10), NodeId(0)));
+    assert!(search.last_layer);
+    assert!(search.advance());
+
+    assert_eq!(search.next_end(), Some(NodeId(0)));
+    assert_eq!(search.next_end(), None);
+    let mut found = walks(&mut search, NodeId(0));
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            vec![(10, 1), (12, 2), (11, 0)],
+            vec![(11, 2), (12, 1), (10, 0)],
+        ]
+    );
+    assert!(!search.circles_next());
+}
+
+#[test]
+fn a_search_for_one_circuit_keeps_two_branches_through_a_node() {
+    let mut search = Shortest::default();
+    search.begin(Selector::AnyShortest, NodeId(0), Circuits::Undirected);
+    assert!(!search.circling());
+    assert_eq!(search.next_end(), Some(NodeId(0)));
+    assert_eq!(walks(&mut search, NodeId(0)), [Vec::new()]);
+    assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+    assert!(!search.reach(NodeId(1), RelationshipId(10), NodeId(0)));
+    assert!(search.circles_next());
+    search.circle();
+    assert!(search.circling());
+    assert!(!search.circles_next());
+    assert_eq!(search.depth(), 0);
+    assert_eq!(search.next_end(), None);
+
+    assert_eq!(search.layer_node(0), Some(NodeId(0)));
+    assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+    assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(1)));
+    assert!(!search.reach(NodeId(0), RelationshipId(12), NodeId(1)));
+    assert!(search.advance());
+    assert_eq!(search.layer_node(0), Some(NodeId(1)));
+    assert!(!search.reach(NodeId(1), RelationshipId(10), NodeId(0)));
+    assert!(search.reach(NodeId(1), RelationshipId(11), NodeId(0)));
+    assert_eq!(search.layer_node(1), None);
+    assert!(search.advance());
+
+    assert_eq!(search.next_end(), Some(NodeId(0)));
+    assert_eq!(walks(&mut search, NodeId(0)), [vec![(10, 1), (11, 0)]]);
 }

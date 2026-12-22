@@ -5,9 +5,14 @@ use jiff::tz::TimeZone;
 use super::calendar::NANOS_PER_SECOND;
 use super::calendar::SECONDS_PER_DAY;
 use super::calendar::civil_from_days;
+use super::calendar::days_from_civil;
 
 /// The largest UTC offset, in seconds, that a time or datetime can have.
 pub(crate) const MAX_OFFSET_SECONDS: i32 = 18 * 3600;
+
+const CALENDAR_CYCLE_SECONDS: i64 = 146_097 * SECONDS_PER_DAY;
+const ZONE_RULES_START: i64 = days_from_civil(-9600, 1, 1) * SECONDS_PER_DAY;
+const ZONE_RULES_END: i64 = days_from_civil(9600, 1, 1) * SECONDS_PER_DAY;
 
 /// An IANA time zone found in the bundled database, with the name it is listed under.
 #[derive(Clone, Debug)]
@@ -20,14 +25,22 @@ impl NamedZone {
     /// The zone listed under `name`, matched without regard to case.
     pub(crate) fn find(name: &str) -> Option<NamedZone> {
         let rules = TimeZone::get(name).ok()?;
+        let name = rules.iana_name()?.to_owned();
+        Some(NamedZone { name, rules })
+    }
+
+    /// The zone a stored datetime names. An earlier release took the database's placeholder for
+    /// an unknown zone, `Etc/Unknown` in any letter case, as a zone and stored the spelling it
+    /// was given, so that spelling reads back as UTC under the same name.
+    pub(crate) fn stored(name: &str) -> Option<NamedZone> {
+        let rules = TimeZone::get(name).ok()?;
         let name = rules.iana_name().unwrap_or(name).to_owned();
         Some(NamedZone { name, rules })
     }
 
     /// The UTC offset, in seconds, in effect at an instant.
     pub(crate) fn offset_at(&self, epoch_second: i64) -> i32 {
-        let clamped = epoch_second.clamp(Timestamp::MIN.as_second(), Timestamp::MAX.as_second());
-        Timestamp::from_second(clamped)
+        Timestamp::from_second(second_within_zone_rules(epoch_second))
             .map(|instant| self.rules.to_offset(instant).seconds())
             .unwrap_or(0)
     }
@@ -37,7 +50,7 @@ impl NamedZone {
     /// gap. A local time that occurs twice takes `preferred` when it is one of its offsets, and
     /// the earlier offset otherwise.
     pub(crate) fn instant_of(&self, local_second: i64, preferred: Option<i32>) -> i64 {
-        let Some(civil) = civil_datetime(local_second) else {
+        let Some(civil) = civil_datetime(second_within_zone_rules(local_second)) else {
             return local_second - i64::from(self.offset_at(local_second));
         };
         let offset = match self.rules.to_ambiguous_timestamp(civil).offset() {
@@ -49,6 +62,17 @@ impl NamedZone {
             },
         };
         local_second - i64::from(offset)
+    }
+}
+
+fn second_within_zone_rules(second: i64) -> i64 {
+    if second >= ZONE_RULES_END {
+        let start_of_last_cycle = ZONE_RULES_END - CALENDAR_CYCLE_SECONDS;
+        start_of_last_cycle + (second - ZONE_RULES_END).rem_euclid(CALENDAR_CYCLE_SECONDS)
+    } else if second < ZONE_RULES_START {
+        ZONE_RULES_START + (second - ZONE_RULES_START).rem_euclid(CALENDAR_CYCLE_SECONDS)
+    } else {
+        second
     }
 }
 

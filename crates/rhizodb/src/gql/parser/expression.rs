@@ -466,7 +466,9 @@ impl Parser {
             if !self.in_where {
                 return Err(self.unexpected());
             }
-            return Ok(Expr::Pattern(Box::new(self.pattern_element()?)));
+            return Ok(Expr::Pattern(Box::new(
+                self.conjoined(Self::pattern_element)?,
+            )));
         }
         self.pos += 1;
         let inner = self.expression()?;
@@ -549,8 +551,15 @@ impl Parser {
         } else {
             None
         };
-        let element = self.pattern_element()?;
-        let filter = self.optional_predicate()?;
+        let (element, filter) = self.conjoined(|parser| {
+            let element = parser.pattern_element()?;
+            let filter = if parser.at_keyword("WHERE") {
+                parser.conjunct(Self::optional_predicate)?
+            } else {
+                None
+            };
+            Ok((element, filter))
+        })?;
         self.expect_punct(Punct::Pipe)?;
         let projection = Box::new(self.expression()?);
         self.expect_punct(Punct::RBracket)?;
@@ -584,17 +593,19 @@ impl Parser {
         let body = if self.at_clause_start() || self.at_keyword("WHEN") {
             Subquery::Query(self.inner_query()?)
         } else {
-            let matched = self.matched_pattern_parts()?;
-            let filter = if self.eat_keyword("WHERE") {
-                Some(self.predicate()?)
-            } else {
-                None
-            };
-            matched.check(filter.as_ref())?;
-            Subquery::Pattern {
-                patterns: matched.parts,
-                filter,
-            }
+            self.conjoined(|parser| {
+                let matched = parser.matched_pattern_parts()?;
+                let filter = if parser.eat_keyword("WHERE") {
+                    Some(parser.conjunct(Self::predicate)?)
+                } else {
+                    None
+                };
+                matched.check(filter.as_ref())?;
+                Ok(Subquery::Pattern {
+                    patterns: matched.parts,
+                    filter,
+                })
+            })?
         };
         self.expect_punct(Punct::RBrace)?;
         Ok(body)
@@ -639,6 +650,7 @@ impl Parser {
                 && ["EXISTS", "COUNT", "COLLECT", "VALUE"]
                     .iter()
                     .any(|keyword| is(keyword))
+                && !self.brace_starts_projection()
             {
                 return self.braced(text);
             }
@@ -659,6 +671,18 @@ impl Parser {
             return self.map_projection(variable);
         }
         Ok(variable)
+    }
+
+    fn brace_starts_projection(&self) -> bool {
+        match self.kind_at(2) {
+            Some(TokenKind::Punct(Punct::Dot | Punct::RBrace)) => true,
+            Some(TokenKind::Word { .. }) => {
+                self.punct_at(3, Punct::Colon)
+                    || self.punct_at(3, Punct::Comma)
+                    || self.punct_at(3, Punct::RBrace) && !self.clause_starts_at(2)
+            }
+            _ => false,
+        }
     }
 
     fn map_projection(&mut self, base: Expr) -> ParseResult<Expr> {
@@ -720,6 +744,22 @@ impl Parser {
     }
 
     fn function_call(&mut self) -> ParseResult<Expr> {
+        let start = self.offset();
+        match self.call()? {
+            Expr::Function(call)
+                if call.args.iter().any(|arg| matches!(arg, Expr::Pattern(_)))
+                    && !(call.args.len() == 1
+                        && call.namespace.is_empty()
+                        && call.name.0.eq_ignore_ascii_case("exists")) =>
+            {
+                Err(SyntaxError::new(start, SyntaxErrorKind::UnexpectedToken))
+            }
+            call => Ok(call),
+        }
+    }
+
+    #[inline(always)]
+    fn call(&mut self) -> ParseResult<Expr> {
         let mut namespace = vec![self.name()?];
         while self.eat_punct(Punct::Dot) {
             namespace.push(self.name()?);
@@ -741,9 +781,10 @@ impl Parser {
                 return self.reduce(all);
             }
             if name.0.eq_ignore_ascii_case("trim")
-                && let Some(call) = self.trim_from()?
+                && !self.at_punct(Punct::RParen)
+                && !self.at_keyword("DISTINCT")
             {
-                return Ok(call);
+                return self.trim(name);
             }
             if name.0.eq_ignore_ascii_case("count")
                 && self.at_punct(Punct::Star)
@@ -781,7 +822,7 @@ impl Parser {
         let args = if self.at_punct(Punct::RParen) {
             Vec::new()
         } else {
-            self.comma_separated(Self::expression)?
+            self.comma_separated(Self::argument)?
         };
         self.expect_punct(Punct::RParen)?;
         Ok(Expr::Function(Box::new(FunctionCall {
@@ -790,6 +831,15 @@ impl Parser {
             distinct,
             args,
         })))
+    }
+
+    fn argument(&mut self) -> ParseResult<Expr> {
+        if !self.in_where && self.at_punct(Punct::LParen) && self.paren_starts_pattern() {
+            return Ok(Expr::Pattern(Box::new(
+                self.conjoined(Self::pattern_element)?,
+            )));
+        }
+        self.expression()
     }
 
     #[inline(never)]
@@ -895,29 +945,60 @@ impl Parser {
         Ok(Expr::Literal(Literal::String(kind.name().to_owned())))
     }
 
-    fn trim_has_from(&self) -> bool {
-        let depth = self.bracket_depth();
-        (self.pos..self.tokens.len())
-            .take_while(|&at| self.bracket_depths.get(at).copied().unwrap_or(0) >= depth)
-            .any(|at| {
-                let ahead = at - self.pos;
-                self.bracket_depths.get(at) == Some(&depth)
-                    && self.keyword_at(ahead, "FROM")
-                    && !(ahead > 0 && self.keyword_at(ahead - 1, "DISTINCT"))
-            })
+    fn starts_trim_operand(&self, ahead: usize) -> bool {
+        match self.kind_at(ahead) {
+            Some(
+                TokenKind::String(_)
+                | TokenKind::Integer(_)
+                | TokenKind::Float(_)
+                | TokenKind::Parameter(_)
+                | TokenKind::Punct(Punct::LParen)
+                | TokenKind::Word { quoted: true, .. },
+            ) => true,
+            Some(TokenKind::Word {
+                text,
+                quoted: false,
+            }) => !["OR", "XOR", "AND", "IN", "CONTAINS", "IS", "STARTS", "ENDS"]
+                .iter()
+                .any(|infix| text.eq_ignore_ascii_case(infix)),
+            _ => false,
+        }
     }
 
-    fn trim_from(&mut self) -> ParseResult<Option<Expr>> {
-        if !self.trim_has_from() {
-            return Ok(None);
-        }
+    fn at_trim_from(&self) -> bool {
+        self.at_keyword("FROM")
+            && self.starts_trim_operand(1)
+            && !(self.keyword_at(1, "FROM") && self.starts_trim_operand(2))
+    }
+
+    #[inline(never)]
+    fn trim(&mut self, name: Name) -> ParseResult<Expr> {
         let side = ["LEADING", "TRAILING", "BOTH"]
             .into_iter()
-            .find(|side| self.eat_keyword(side));
-        let characters = if self.at_keyword("FROM") {
+            .find(|side| self.at_keyword(side) && self.starts_trim_operand(1));
+        if side.is_some() {
+            self.pos += 1;
+        }
+        let characters = if self.at_trim_from() {
             None
-        } else {
+        } else if side.is_some() {
             Some(self.expression()?)
+        } else {
+            let first = self.argument()?;
+            if !self.at_keyword("FROM") {
+                let mut args = vec![first];
+                while self.eat_punct(Punct::Comma) {
+                    args.push(self.argument()?);
+                }
+                self.expect_punct(Punct::RParen)?;
+                return Ok(Expr::Function(Box::new(FunctionCall {
+                    namespace: Vec::new(),
+                    name,
+                    distinct: false,
+                    args,
+                })));
+            }
+            Some(first)
         };
         self.expect_keyword("FROM")?;
         let source = self.expression()?;
@@ -927,12 +1008,12 @@ impl Parser {
             Some("TRAILING") => "rtrim",
             _ => "btrim",
         };
-        Ok(Some(Expr::Function(Box::new(FunctionCall {
+        Ok(Expr::Function(Box::new(FunctionCall {
             namespace: Vec::new(),
             name: Name::new(name),
             distinct: false,
             args: std::iter::once(source).chain(characters).collect(),
-        }))))
+        })))
     }
 
     fn reduce(&mut self, all: bool) -> ParseResult<Expr> {

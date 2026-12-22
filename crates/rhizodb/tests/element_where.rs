@@ -309,3 +309,62 @@ fn a_subquery_imports_a_variable_that_only_an_element_filter_reads() {
         [string("Andy"), string("Timothy")]
     );
 }
+
+#[test]
+fn the_first_failing_condition_of_a_match_is_the_one_that_surfaces() {
+    let db = people();
+    let overflow = |of: &str| format!("9223372036854775807 + {of} > 0");
+    let division = |of: &str| format!("1 / ({of} - {of}) = 1");
+    for (text, kind) in [
+        (
+            format!(
+                "MATCH (a:Person WHERE {}) WHERE {} RETURN a.name",
+                overflow("a.age"),
+                division("a.age")
+            ),
+            ErrorKind::DivisionByZero,
+        ),
+        (
+            format!(
+                "MATCH (a:Person WHERE {}) WHERE {} RETURN a.name",
+                division("a.age"),
+                overflow("a.age")
+            ),
+            ErrorKind::IntegerOverflow,
+        ),
+        (
+            format!(
+                "MATCH (a:Person)-[r WHERE {}]->(b WHERE {}) RETURN a.name",
+                overflow("r.since"),
+                division("b.age")
+            ),
+            ErrorKind::DivisionByZero,
+        ),
+        (
+            format!(
+                "MATCH (a:Person)-[r WHERE {}]->(b WHERE {}) RETURN a.name",
+                division("r.since"),
+                overflow("b.age")
+            ),
+            ErrorKind::IntegerOverflow,
+        ),
+        (
+            format!(
+                "MATCH (a:Person) RETURN [(a)-[r WHERE {}]->(b WHERE {}) | 1]",
+                division("r.since"),
+                overflow("b.age")
+            ),
+            ErrorKind::IntegerOverflow,
+        ),
+    ] {
+        assert_eq!(error_kind(&db, &text), kind, "{text}");
+    }
+    assert_eq!(
+        names(
+            &db,
+            "MATCH (a:Person WHERE a.age > 30)-[r:KNOWS WHERE r.since > 2000]->(b WHERE b.age > 30) \
+             WHERE a.name <> b.name AND r.since < 2011 RETURN b.name ORDER BY b.name"
+        ),
+        [string("Peter")]
+    );
+}
