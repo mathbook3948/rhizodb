@@ -1606,3 +1606,67 @@ fn bad_patterns_are_refused() {
     let long = "u".repeat(4097);
     assert_eq!(read(&db, "date", "2015", &long), None);
 }
+
+#[test]
+fn an_offset_that_a_pattern_prints_reads_back_by_the_same_pattern() {
+    let db = db();
+    let patterns = [
+        ("X", false),
+        ("XX", false),
+        ("XXX", false),
+        ("XXXX", true),
+        ("XXXXX", true),
+        ("x", false),
+        ("xx", false),
+        ("xxx", false),
+        ("xxxx", true),
+        ("xxxxx", true),
+        ("Z", false),
+        ("ZZ", false),
+        ("ZZZ", false),
+        ("ZZZZ", true),
+        ("ZZZZZ", true),
+        ("O", true),
+        ("OOOO", true),
+    ];
+    let offsets: [i32; 21] = [
+        0, 1, 59, 60, 1800, 1801, 3599, 3600, 3661, 19_800, 64_799, 64_800, -1, -59, -60, -1800,
+        -1801, -3600, -3661, -64_799, -64_800,
+    ];
+    for (letters, prints_seconds) in patterns {
+        let pattern = format!("HH:mm {letters}");
+        for offset in offsets {
+            let magnitude = offset.abs();
+            let zone = format!(
+                "{}{:02}:{:02}:{:02}",
+                if offset < 0 { '-' } else { '+' },
+                magnitude / 3600,
+                magnitude / 60 % 60,
+                magnitude % 60
+            );
+            let parameters = Parameters::from([
+                ("zone".to_owned(), Value::from(zone)),
+                ("pattern".to_owned(), Value::from(pattern.as_str())),
+            ]);
+            let printed = db
+                .execute(
+                    "RETURN format(time({hour: 12, timezone: $zone}), $pattern)",
+                    &parameters,
+                )
+                .unwrap();
+            let Value::String(printed) = &printed.rows()[0][0] else {
+                panic!("format() with '{pattern}' gave no text for {offset}");
+            };
+            let kept = if prints_seconds {
+                offset
+            } else {
+                offset / 60 * 60
+            };
+            assert_eq!(
+                read(&db, "time", printed, &pattern),
+                Some(format!("12:0:0.0 {kept}")),
+                "'{printed}' printed and read by '{pattern}' for {offset}"
+            );
+        }
+    }
+}

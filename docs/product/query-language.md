@@ -30,6 +30,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - Floats convert to strings in the same form as the openCypher reference implementation.
 - Temporal values follow openCypher and the string forms the TCK expects, and a value built without a time zone gets UTC.
 - A temporal constructor reads text by a `format()` pattern as Java's `DateTimeFormatter.ofPattern(pattern, Locale.US)` parses it with its smart resolver, so text Neo4j reads by a pattern reads the same here.
+- A text that Java's parser rejects is read again with every offset taken at its full length, so an offset `format()` printed reads back by the same pattern.
 - Points follow Cypher's `POINT` type.
 - UUIDs follow Cypher's `UUID` type and, as in Neo4j, compare only for equality, so `<` and `>` give null and `<=` and `>=` hold only for equal UUIDs.
 - Vectors follow Cypher 25's `VECTOR` type, and as in Neo4j a vector can be stored as a property while a list that holds one cannot.
