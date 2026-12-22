@@ -95,7 +95,7 @@ jobs:
 
   report:
     name: Open an issue while main fails, and close it once main passes again
-    needs: [check, macos, windows]
+    needs: [linux, macos, windows]
     if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -107,7 +107,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FAILED: ${{ contains(needs.*.result, 'failure') }}
-          PASSED: ${{ needs.check.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' }}
+          PASSED: ${{ needs.linux.result == 'success' && needs.macos.result == 'success' && needs.windows.result == 'success' }}
           TITLE: The check workflow fails on main
         run: |
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
