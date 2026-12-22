@@ -44,6 +44,8 @@ use super::eval::type_error;
 use super::exec::branch_rows;
 use super::exec::extend_row;
 use super::exec::table_rows;
+use super::join::Counted;
+use super::join::Joins;
 use super::lookup::IdLookup;
 use super::lookup::id_lookups;
 use super::plan::Clause;
@@ -162,6 +164,8 @@ impl LookupCreate<'_> {
     }
 }
 
+const FEWEST_MERGED: usize = 2;
+
 fn reads(clauses: &[Clause]) -> Vec<&ReadClause> {
     clauses.iter().map_while(read).collect()
 }
@@ -196,6 +200,11 @@ pub(crate) struct Writer<'a, W> {
     pub(crate) caches: Caches,
     /// The values of a map literal's entries, kept from row to row so a row allocates none.
     pub(crate) literal_values: Vec<(usize, Datum)>,
+    /// What the `MERGE` being applied learned so far about finding the start nodes of its
+    /// pattern in a table, kept from row to row and in step with what the clause writes. `None`
+    /// outside a `MERGE`, for one of too few rows to build a table, and once the clause found
+    /// that it never looks its start nodes up in one.
+    pub(crate) merging: Option<Box<Joins>>,
 }
 
 impl<W: WriteTransaction> Writer<'_, W> {
@@ -216,7 +225,12 @@ impl<W: WriteTransaction> Writer<'_, W> {
             }
             UpdateClause::Merge(merge) => {
                 let mut out = Rows::new();
-                self.each(rows, |writer, row| writer.merge(merge, row, &mut out))?;
+                if rows.len() > FEWEST_MERGED && !self.env().never_joins(&merge.pattern)? {
+                    self.merging = Some(Box::default());
+                }
+                let merged = self.each(rows, |writer, row| writer.merge(merge, row, &mut out));
+                self.merging = None;
+                merged?;
                 Ok(out)
             }
             UpdateClause::Set(actions) => {
@@ -539,7 +553,18 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 }
             }
         }
+        let Some(joins) = self.merging.as_deref().filter(|joins| joins.began()) else {
+            let id = self.tx.create_node(record)?;
+            set(row, pattern.slot, Datum::Node(id));
+            return Ok(id);
+        };
+        let labels: Vec<Token<Label>> = record.labels.iter().copied().collect();
         let id = self.tx.create_node(record)?;
+        let mut env = self.env();
+        env.joins = Counted::Lent(joins);
+        if !env.joins_created(id, &labels)? {
+            self.merging = Some(Box::default());
+        }
         set(row, pattern.slot, Datum::Node(id));
         Ok(id)
     }
@@ -618,7 +643,11 @@ impl<W: WriteTransaction> Writer<'_, W> {
 
     fn merge(&mut self, merge: &MergeClause, row: Row, out: &mut Rows) -> Result<(), Error> {
         let mut matches = Vec::new();
-        self.env().match_patterns(
+        let mut env = self.env();
+        if let Some(joins) = &self.merging {
+            env.joins = Counted::Lent(joins);
+        }
+        env.match_patterns(
             std::slice::from_ref(&merge.pattern),
             &row,
             &mut |found: &Row| {
@@ -626,6 +655,9 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 Ok(true)
             },
         )?;
+        if self.merging.as_ref().is_some_and(|joins| joins.refused()) {
+            self.merging = None;
+        }
         if matches.is_empty() {
             let mut row = row;
             self.create(&merge.pattern, &mut row, true, None)?;
@@ -684,6 +716,13 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     for label in self.label_set(labels, row)? {
                         tokens.push(self.token::<Label>(&label)?);
                     }
+                    if self
+                        .merging
+                        .as_ref()
+                        .is_some_and(|joins| joins.hashes_a_label())
+                    {
+                        self.merging = Some(Box::default());
+                    }
                     self.tx.add_labels(*id, &tokens)?;
                     Ok(())
                 }
@@ -728,6 +767,13 @@ impl<W: WriteTransaction> Writer<'_, W> {
                 let Some(token) = self.property_token(key, value.is_some())? else {
                     return Ok(());
                 };
+                if self
+                    .merging
+                    .as_ref()
+                    .is_some_and(|joins| joins.hashes(token))
+                {
+                    self.merging = Some(Box::default());
+                }
                 match value {
                     Some(value) => self.tx.set_node_property(*id, token, value)?,
                     None => self.tx.remove_node_property(*id, token)?,

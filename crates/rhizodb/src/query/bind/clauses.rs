@@ -10,6 +10,7 @@ use crate::procedure::Signature;
 use crate::query::builtin::Builtin;
 use crate::query::builtin::Search;
 use crate::query::datum::Datum;
+use crate::query::join;
 use crate::query::plan::Batch;
 use crate::query::plan::CallClause;
 use crate::query::plan::CallSubquery;
@@ -941,6 +942,7 @@ impl Binder<'_> {
         let mut pattern =
             self.pattern_part(&merge.pattern, scope, PatternUse::Merge, &mut introduced)?;
         pattern.seeks = seek::derive(&pattern, None, &introduced);
+        pattern.join = join::derive(std::slice::from_ref(&pattern), None, &introduced);
         let on_create = self.set_items(&merge.on_create, scope)?;
         let on_match = self.set_items(&merge.on_match, scope)?;
         Ok(Clause::Update(UpdateClause::Merge(Box::new(MergeClause {

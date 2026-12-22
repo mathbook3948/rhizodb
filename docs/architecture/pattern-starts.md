@@ -24,6 +24,9 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A part that keeps its nodes looks them up in a table only for a match where the table gives fewer nodes than it keeps.
 - The tables of a statement take at most a quarter of its memory budget and do not count toward the rows it holds, and a part whose table would pass that tests every node.
 - Threads that share a read share its tables.
+- A `MERGE` finds the start nodes of its pattern in such a table too, which lives while the clause is applied to its rows and no longer, since other clauses write in between.
+- A node the `MERGE` creates joins each table that would have held it, so a later row finds it without the table being built again.
+- A write of the `MERGE` that a table cannot follow, which is a property the table hashes or a label gained while a table holds the nodes of one label, drops the tables, and they are built again once enough nodes were tested since.
 - The nodes a part keeps are bounded so that a search holds a fixed amount of memory for it, and a part that matches more is searched each time.
 - Only the first sixteen parts of a `MATCH` test conditions early or keep nodes, since the search tracks them in a small set of bits, and the parts after them wait for whole matches.
 - Testing a condition early and keeping the nodes of a part change neither the rows of a match nor their order.
@@ -38,5 +41,4 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A pattern with no bound node and no lookup begins at its leftmost node even when a later label holds far fewer nodes, since the engine keeps no relationship counts per node to tell whether that start reads less.
 - The order of pattern parts in one `MATCH` stays as written.
 - A part tied by equality is still tested node by node for each match before it when another condition can fail, such as `b.k % 7 = 1`, when only a node after the leftmost one or a relationship is tied, since beginning there would reorder the rows, and when `IN` ties it.
-- `MERGE` tests every node of the label for each row when no index serves its pattern.
 - A variable-length relationship with an upper bound, or with another relationship in its `MATCH`, walks every trail even when the query reads only its distinct end nodes.

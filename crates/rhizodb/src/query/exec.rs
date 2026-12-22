@@ -248,6 +248,7 @@ impl WriteRun<'_> {
             holds: &self.program.holds,
             caches: Caches::default(),
             literal_values: Vec::new(),
+            merging: None,
         };
         let rows = body(&mut writer)?;
         drop(writer);

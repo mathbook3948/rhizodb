@@ -411,3 +411,152 @@ fn a_sampled_join_gives_what_testing_every_node_gives() {
     }
     assert!(tables > 0 && rows > 0, "{tables} tables gave {rows} rows");
 }
+
+fn merged(rng: &mut Rng) -> String {
+    const PATTERN: [&str; 9] = [
+        "(n:P {KEY: VALUE})",
+        "(n:Q {KEY: VALUE})",
+        "(n {KEY: VALUE})",
+        "(n:Z {KEY: VALUE})",
+        "(n:P {KEY: VALUE, x: VALUE})",
+        "(n:P {born: VALUE})",
+        "(n:P:Q {KEY: VALUE})",
+        "(n:P {KEY: VALUE})-[:R]->(m:T {id: VALUE})",
+        "p = (n:Q {KEY: VALUE})-[:R {w: VALUE}]->(m)",
+    ];
+    const VALUE: [&str; 9] = [
+        "i",
+        "i % 7",
+        "i * 3",
+        "i / 2.0",
+        "toString(i % 40)",
+        "'n' + toString(i)",
+        "CASE WHEN i % 9 = 0 THEN null ELSE i END",
+        "CASE i % 4 WHEN 0 THEN 'a' WHEN 1 THEN 1.0 WHEN 2 THEN true ELSE i END",
+        "300 - i",
+    ];
+    const ACTION: [&str; 12] = [
+        "",
+        "",
+        "ON CREATE SET n.made = i",
+        "ON MATCH SET n.seen = i",
+        "ON CREATE SET n.made = i ON MATCH SET n.seen = i",
+        "ON CREATE SET n.KEY = i + 1000",
+        "ON MATCH SET n.KEY = i % 3",
+        "ON CREATE SET n:Q",
+        "ON MATCH SET n:P",
+        "ON CREATE SET n += {g: 1, x: i}",
+        "ON MATCH SET n = {id: i, KEY: i}",
+        "ON MATCH SET n.KEY = null",
+    ];
+    let mut pick = |items: &[&'static str]| *rng.pick(items);
+    let key = pick(&["id", "g", "name", "x"]);
+    let pattern = pick(&PATTERN)
+        .replacen("VALUE", pick(&VALUE), 1)
+        .replace("VALUE", pick(&VALUE))
+        .replace("KEY", key);
+    let action = pick(&ACTION).replace("KEY", key);
+    let rows = pick(&[
+        "UNWIND range(0, 260) AS i",
+        "UNWIND range(60, 330) AS i",
+        "UNWIND range(0, 130) + range(0, 130) AS i",
+        "UNWIND range(250, 0, -1) AS i",
+        "MATCH (a:P) WITH a.id + 50 AS i",
+    ]);
+    format!("{rows} MERGE {pattern} {action} RETURN i, id(n), n.id, labels(n)")
+}
+
+#[test]
+fn a_sampled_merge_writes_what_testing_every_node_writes() {
+    let mut rng = Rng(test_scale::seed());
+    let state = "MATCH (n) OPTIONAL MATCH (n)-[r]->(m) \
+        RETURN id(n), labels(n), properties(n), id(r), properties(r), id(m) ORDER BY id(n), id(r)";
+    let (mut tables, mut lookups, mut rows) = (0, 0, 0);
+    for _ in 0..test_scale::cases(12) {
+        let statements = [merged(&mut rng), merged(&mut rng)];
+        let (every, joins) = (serial(), serial());
+        for statement in &statements {
+            let expected = testing_every_node(|| outcome(&every, statement));
+            let (found, built, looked_up) = joined(&joins, statement);
+            assert_eq!(printed(&found), printed(&expected), "{statements:?}");
+            assert_eq!(
+                printed(&outcome(&joins, state)),
+                printed(&outcome(&every, state)),
+                "{statements:?}"
+            );
+            tables += built;
+            lookups += looked_up;
+            rows += found.map_or(0, |rows| rows.len());
+        }
+    }
+    assert!(tables > 0 && lookups > tables && rows > 0);
+}
+
+#[test]
+fn a_merge_finds_the_nodes_it_created_in_the_table_it_built_before_them() {
+    let db = serial();
+    let query = "UNWIND range(0, 999) AS i MERGE (n:P {id: 500 + i % 250}) \
+        ON CREATE SET n.made = i RETURN count(DISTINCT n), count(n.made)";
+    let (outcome, built, looked_up) = joined(&db, query);
+    assert_eq!(
+        outcome.unwrap(),
+        [vec![Value::Integer(250), Value::Integer(1000)]]
+    );
+    assert_eq!(built, 1);
+    assert!(looked_up > 900, "{looked_up} lookups");
+    let count = "MATCH (n:P) RETURN count(n)";
+    assert_eq!(
+        self::outcome(&db, count).unwrap(),
+        [vec![Value::Integer(350)]]
+    );
+}
+
+#[test]
+fn a_merge_that_writes_what_its_table_hashes_builds_the_table_again() {
+    let db = serial();
+    let query = "UNWIND range(0, 599) AS i MERGE (n:P {id: i % 300}) \
+        ON MATCH SET n.id = n.id + 1000 RETURN count(DISTINCT n)";
+    let expected = testing_every_node(|| outcome(&serial(), query));
+    let (found, built, _) = joined(&db, query);
+    assert_eq!(printed(&found), printed(&expected));
+    assert!(built > 1, "{built} tables");
+}
+
+#[test]
+fn a_merge_that_gives_a_node_the_label_of_its_table_builds_the_table_again() {
+    let db = serial();
+    let query = "MATCH (a:Q) UNWIND [1, 2] AS turn MERGE (n:P {id: a.id}) ON MATCH SET a:P \
+        RETURN count(*)";
+    let (found, built, _) = joined(&db, query);
+    assert_eq!(found.unwrap(), [vec![Value::Integer(300)]]);
+    assert!(built > 1, "{built} tables");
+}
+
+#[test]
+fn a_merge_whose_created_nodes_pass_the_share_of_its_tables_begins_its_tables_again() {
+    let db = graph(OpenOptions::new().threads(1).max_query_bytes(256 << 10));
+    let query = "UNWIND range(0, 999) AS i MERGE (n:P {id: 1000 + i}) RETURN count(*)";
+    let (found, built, looked_up) = joined(&db, query);
+    assert_eq!(found.unwrap(), [vec![Value::Integer(1000)]]);
+    assert_eq!(built, 2);
+    assert!(looked_up > 900, "{looked_up} lookups");
+    let again = "UNWIND range(0, 999, 7) AS i MERGE (n:P {id: 1000 + i}) RETURN count(*)";
+    assert_eq!(outcome(&db, again).unwrap(), [vec![Value::Integer(143)]]);
+    let count = "MATCH (n:P) RETURN count(n)";
+    assert_eq!(outcome(&db, count).unwrap(), [vec![Value::Integer(1100)]]);
+}
+
+#[test]
+fn a_merge_that_an_index_serves_or_of_two_rows_builds_no_table() {
+    let db = serial();
+    let few = "UNWIND [3, 400] AS i MERGE (n:P {id: i}) RETURN count(n)";
+    let (found, built, looked_up) = joined(&db, few);
+    assert_eq!(found.unwrap(), [vec![Value::Integer(2)]]);
+    assert_eq!((built, looked_up), (0, 0));
+    db.execute("CREATE INDEX p_id FOR (n:P) ON (n.id)", &Parameters::new())
+        .unwrap();
+    let query = "UNWIND range(0, 299) AS i MERGE (n:P {id: i}) RETURN count(DISTINCT n)";
+    let (found, built, looked_up) = joined(&db, query);
+    assert_eq!(found.unwrap(), [vec![Value::Integer(300)]]);
+    assert_eq!((built, looked_up), (0, 0));
+}
