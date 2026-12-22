@@ -593,3 +593,209 @@ fn vector_indexes_take_a_vector_to_search_for() {
         ErrorKind::InvalidArgumentType
     );
 }
+
+fn measured(db: &Database, call: &str) -> Value {
+    single(db, &format!("RETURN {call}"))
+}
+
+#[test]
+fn a_vector_measure_that_fits_single_precision_does_not_depend_on_its_squares_fitting() {
+    let db = db();
+    let huge = f64::from(1e30_f32);
+    let tiny = f64::from(1e-30_f32);
+    for (call, expected) in [
+        (
+            "vector_norm(vector([1e30, 0], 2, FLOAT32), EUCLIDEAN)",
+            huge,
+        ),
+        (
+            "vector_norm(vector([1e-30, 0], 2, FLOAT32), EUCLIDEAN)",
+            tiny,
+        ),
+        (
+            "vector_distance(vector([1e30, 0], 2, FLOAT32), vector([0, 0], 2, FLOAT32), EUCLIDEAN)",
+            huge,
+        ),
+        (
+            "vector_distance(vector([1e-30, 0], 2, FLOAT32), vector([0, 0], 2, FLOAT32), \
+             EUCLIDEAN)",
+            tiny,
+        ),
+        (
+            "vector_distance(vector([1e30, 0], 2, FLOAT32), vector([1e30, 0], 2, FLOAT32), COSINE)",
+            0.0,
+        ),
+        (
+            "vector_distance(vector([1e-30, 0], 2, FLOAT32), vector([1e-30, 0], 2, FLOAT32), \
+             COSINE)",
+            0.0,
+        ),
+        (
+            "vector_distance(vector([1e30, 0], 2, FLOAT32), vector([0, 1e-30], 2, FLOAT32), COSINE)",
+            1.0,
+        ),
+        (
+            "vector_distance(vector([1e30, 0], 2, FLOAT32), vector([-1e-30, 0], 2, FLOAT32), \
+             COSINE)",
+            2.0,
+        ),
+        (
+            "vector_distance(vector([1e30, 1e30, 1], 3, FLOAT32), \
+             vector([1e30, -1e30, 1], 3, FLOAT32), DOT)",
+            -1.0,
+        ),
+        (
+            "vector_distance(vector([1e-30, 1e-30, 1], 3, FLOAT32), \
+             vector([1e-30, -1e-30, 1], 3, FLOAT32), DOT)",
+            -1.0,
+        ),
+        (
+            "vector_distance(vector([1e-20, 0], 2, FLOAT32), vector([3e-20, 0], 2, FLOAT32), \
+             EUCLIDEAN_SQUARED)",
+            f64::from(
+                ((f64::from(1e-20_f32) - f64::from(3e-20_f32))
+                    * (f64::from(1e-20_f32) - f64::from(3e-20_f32))) as f32,
+            ),
+        ),
+    ] {
+        assert_eq!(measured(&db, call), float(expected), "{call}");
+    }
+    for (call, expected) in [
+        (
+            "vector_distance(vector([3e38, 0], 2, FLOAT32), vector([-3e38, 0], 2, FLOAT32), \
+             EUCLIDEAN)",
+            float(f64::INFINITY),
+        ),
+        (
+            "vector_distance(vector([1e20, 0], 2, FLOAT32), vector([1e20, 0], 2, FLOAT32), DOT)",
+            float(f64::NEG_INFINITY),
+        ),
+        (
+            "vector_distance(vector([0, 0], 2, FLOAT32), vector([1e-30, 0], 2, FLOAT32), COSINE)",
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(measured(&db, call), expected, "{call}");
+    }
+}
+
+#[test]
+fn a_vector_measure_whose_sums_fit_single_precision_keeps_its_bits() {
+    let db = db();
+    let a = "vector([1.1, 2.2, 3.3], 3, FLOAT32)";
+    let b = "vector([0.4, 0.5, 0.6], 3, FLOAT32)";
+    let c = "vector([0.1, 0.7, 0.3, 0.9, 0.11, 0.13, 0.17], 7, FLOAT32)";
+    let d = "vector([0.9, 0.2, 0.33, 0.5, 0.7, 0.19, 0.23], 7, FLOAT32)";
+    for (call, expected) in [
+        (
+            format!("vector_norm({a}, EUCLIDEAN)"),
+            4.115_822_792_053_223,
+        ),
+        (
+            "vector_norm(vector([1.1, -2.2, 3.3], 3, FLOAT32), MANHATTAN)".to_owned(),
+            6.600_000_381_469_727,
+        ),
+        (
+            format!("vector_distance({a}, {b}, EUCLIDEAN)"),
+            3.266_496_419_906_616,
+        ),
+        (
+            format!("vector_distance({a}, {b}, EUCLIDEAN_SQUARED)"),
+            10.669_999_122_619_629,
+        ),
+        (
+            format!("vector_distance({a}, {b}, MANHATTAN)"),
+            5.099_999_904_632_568,
+        ),
+        (
+            format!("vector_distance({a}, {b}, COSINE)"),
+            0.025_368_154_048_919_678,
+        ),
+        (
+            format!("vector_distance({a}, {b}, DOT)"),
+            -3.519_999_980_926_513_7,
+        ),
+        (
+            format!("vector_distance({c}, {d}, COSINE)"),
+            0.430_284_619_331_359_86,
+        ),
+        (
+            format!("vector_distance({c}, {d}, DOT)"),
+            -0.919_799_983_501_434_3,
+        ),
+        (
+            format!("vector_distance({c}, {d}, EUCLIDEAN)"),
+            1.185_832_977_294_921_9,
+        ),
+        (
+            "vector_norm(vector([0.1, 0.7, 0.3, 0.9, 0.11, 0.13, 0.17], 7, FLOAT64), EUCLIDEAN)"
+                .to_owned(),
+            1.207_435_250_282_287_6,
+        ),
+        (
+            "vector_distance(vector([1, 2, 3], 3, INTEGER8), vector([4, 6, 8], 3, INTEGER8), \
+             COSINE)"
+                .to_owned(),
+            0.007_416_665_554_046_631,
+        ),
+    ] {
+        assert_eq!(measured(&db, &call), float(expected), "{call}");
+    }
+}
+
+#[test]
+fn a_cosine_similarity_of_lists_does_not_depend_on_their_squares_fitting() {
+    let db = db();
+    for (call, expected) in [
+        (
+            "vector.similarity.cosine([1e200, 0], [1e200, 0])",
+            float(1.0),
+        ),
+        (
+            "vector.similarity.cosine([1e-200, 0], [1e-200, 0])",
+            float(1.0),
+        ),
+        (
+            "vector.similarity.cosine([1e200, 0], [1e-200, 0])",
+            float(1.0),
+        ),
+        (
+            "vector.similarity.cosine([1e200, 0], [-1e-200, 0])",
+            float(0.0),
+        ),
+        (
+            "vector.similarity.cosine([1e200, 0], [0, 1e200])",
+            float(0.5),
+        ),
+        (
+            "vector.similarity.cosine([1.1, 2.2, 3.3], [0.4, 0.5, 0.6])",
+            float(0.987_315_923_098_538_1),
+        ),
+        (
+            "vector.similarity.cosine([0.1, 0.7, 0.3, 0.9, 0.11], [0.9, 0.2, 0.33, 0.5, 0.7])",
+            float(0.776_329_425_638_783_4),
+        ),
+        (
+            "vector.similarity.cosine(vector([1.1, 2.2, 3.3], 3, FLOAT32), \
+             vector([0.4, 0.5, 0.6], 3, FLOAT32))",
+            float(0.987_315_925_750_898_1),
+        ),
+        (
+            "vector.similarity.euclidean([1.1, 2.2, 3.3], [0.4, 0.5, 0.6])",
+            float(0.085_689_802_913_453_31),
+        ),
+        ("vector.similarity.cosine([0, 0], [1e200, 0])", Value::Null),
+        (
+            "vector.similarity.cosine([1.0 / 0.0, 1], [1, 1])",
+            Value::Null,
+        ),
+    ] {
+        assert_eq!(measured(&db, call), expected, "{call}");
+    }
+    let Value::Float(diagonal) =
+        measured(&db, "vector.similarity.cosine([1e200, 1e200], [1e200, 0])")
+    else {
+        panic!("the similarity is not a float");
+    };
+    assert!((diagonal - (1.0 + 0.5_f64.sqrt()) / 2.0).abs() < 1e-15);
+}

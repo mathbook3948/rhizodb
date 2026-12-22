@@ -35,6 +35,7 @@ GQL is the reference language, but the only public conformance suite is the open
 - UUIDs follow Cypher's `UUID` type and, as in Neo4j, compare only for equality, so `<` and `>` give null and `<=` and `>=` hold only for equal UUIDs.
 - Vectors follow Cypher 25's `VECTOR` type, and as in Neo4j a vector can be stored as a property while a list that holds one cannot.
 - `vector_distance` and `vector_norm` compute in single precision, as Neo4j documents, and a metric must be a bare name in the query text, so a string, parameter, or variable there fails as a syntax error.
+- A vector measure whose single-precision sums leave the single-precision range takes those sums in double precision and rounds the result, so a result that fits is not lost to a step on the way.
 
 ## Open
 

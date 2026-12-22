@@ -64,6 +64,65 @@ fn singles(vector: &Vector) -> Vec<f32> {
         .collect()
 }
 
+enum Sum {
+    Single(f32),
+    Double(f64),
+}
+
+impl Sum {
+    fn of_products(
+        pairs: impl Iterator<Item = (f32, f32)> + Clone,
+        in_double: impl FnOnce() -> f64,
+    ) -> Self {
+        let single: f32 = pairs.clone().map(|(x, y)| x * y).sum();
+        let mut products = pairs;
+        let underflowed =
+            products.any(|(x, y)| x != 0.0 && y != 0.0 && (x * y).abs() < f32::MIN_POSITIVE);
+        if single.is_finite() && !underflowed {
+            Self::Single(single)
+        } else {
+            Self::Double(in_double())
+        }
+    }
+
+    fn single(self) -> f32 {
+        match self {
+            Self::Single(sum) => sum,
+            Self::Double(sum) => sum as f32,
+        }
+    }
+
+    fn double(self) -> f64 {
+        match self {
+            Self::Single(sum) => f64::from(sum),
+            Self::Double(sum) => sum,
+        }
+    }
+
+    fn root(self) -> f32 {
+        match self {
+            Self::Single(sum) => sum.sqrt(),
+            Self::Double(sum) => sum.sqrt() as f32,
+        }
+    }
+}
+
+fn dot(a: &[f32], b: &[f32]) -> Sum {
+    let pairs = a.iter().zip(b);
+    Sum::of_products(pairs.clone().map(|(x, y)| (*x, *y)), || {
+        pairs.map(|(x, y)| f64::from(*x) * f64::from(*y)).sum()
+    })
+}
+
+fn squared_distance(a: &[f32], b: &[f32]) -> Sum {
+    let pairs = a.iter().zip(b);
+    Sum::of_products(pairs.clone().map(|(x, y)| (x - y, x - y)), || {
+        pairs
+            .map(|(x, y)| (f64::from(*x) - f64::from(*y)).powi(2))
+            .sum()
+    })
+}
+
 fn distance(a: &Vector, b: &Vector, metric: &str) -> Result<Datum, Error> {
     if a.dimension() != b.dimension() {
         return Err(invalid(format!(
@@ -75,19 +134,17 @@ fn distance(a: &Vector, b: &Vector, metric: &str) -> Result<Datum, Error> {
     let (a, b) = (singles(a), singles(b));
     let pairs = a.iter().zip(&b);
     let value = match metric {
-        "EUCLIDEAN" => pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt(),
-        "EUCLIDEAN_SQUARED" => pairs.map(|(x, y)| (x - y) * (x - y)).sum::<f32>(),
+        "EUCLIDEAN" => squared_distance(&a, &b).root(),
+        "EUCLIDEAN_SQUARED" => squared_distance(&a, &b).single(),
         "MANHATTAN" => pairs.map(|(x, y)| (x - y).abs()).sum::<f32>(),
-        "DOT" => -pairs.map(|(x, y)| x * y).sum::<f32>(),
+        "DOT" => -dot(&a, &b).single(),
         "HAMMING" => pairs.filter(|(x, y)| x != y).count() as f32,
         "COSINE" => {
-            let dot: f32 = pairs.map(|(x, y)| x * y).sum();
-            let lengths = f64::from(a.iter().map(|x| x * x).sum::<f32>())
-                * f64::from(b.iter().map(|y| y * y).sum::<f32>());
+            let lengths = dot(&a, &a).double() * dot(&b, &b).double();
             if lengths == 0.0 {
                 return Ok(Datum::Null);
             }
-            1.0 - (f64::from(dot) / lengths.sqrt()) as f32
+            1.0 - (dot(&a, &b).double() / lengths.sqrt()) as f32
         }
         other => {
             return Err(invalid(format!(
@@ -102,7 +159,7 @@ fn distance(a: &Vector, b: &Vector, metric: &str) -> Result<Datum, Error> {
 fn norm(vector: &Vector, metric: &str) -> Result<Datum, Error> {
     let coordinates = singles(vector);
     let value = match metric {
-        "EUCLIDEAN" => coordinates.iter().map(|x| x * x).sum::<f32>().sqrt(),
+        "EUCLIDEAN" => dot(&coordinates, &coordinates).root(),
         "MANHATTAN" => coordinates.iter().map(|x| x.abs()).sum::<f32>(),
         other => {
             return Err(invalid(format!(

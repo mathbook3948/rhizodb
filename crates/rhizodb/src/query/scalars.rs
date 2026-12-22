@@ -7,6 +7,7 @@ use crate::error::ErrorKind;
 use crate::uuid::Uuid;
 
 use super::datum::Datum;
+use super::magnitude::Scale;
 use super::vectors;
 
 /// The bits of a random version 4 UUID, which is not fit for cryptographic use.
@@ -164,9 +165,11 @@ pub(crate) fn similarity(name: &str, cosine: bool, a: &[f64], b: &[f64]) -> Resu
         ));
     }
     if cosine {
-        let dot: f64 = a.iter().zip(b).map(|(x, y)| x * y).sum();
-        let norms = a.iter().map(|x| x * x).sum::<f64>().sqrt()
-            * b.iter().map(|y| y * y).sum::<f64>().sqrt();
+        let (a_scale, b_scale) = (Scale::spanning(a), Scale::spanning(b));
+        let a = || a.iter().map(|x| a_scale.lowered(*x));
+        let b = || b.iter().map(|y| b_scale.lowered(*y));
+        let dot: f64 = a().zip(b()).map(|(x, y)| x * y).sum();
+        let norms = a().map(|x| x * x).sum::<f64>().sqrt() * b().map(|y| y * y).sum::<f64>().sqrt();
         if norms == 0.0 || !norms.is_finite() {
             return Ok(Datum::Null);
         }
