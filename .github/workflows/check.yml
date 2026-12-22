@@ -17,8 +17,12 @@ env:
   MISE_TASK_RUN_AUTO_INSTALL: "false"
 
 jobs:
-  check:
-    name: check (ubuntu-latest)
+  linux:
+    name: ${{ matrix.part }} (ubuntu-latest)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [check-tests, check-variants]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps: &check
@@ -33,8 +37,19 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
-          shared-key: check
-      - run: mise run check
+          shared-key: ${{ matrix.part || 'check' }}
+      - run: mise run ${{ matrix.part || 'check' }}
+
+  check:
+    name: check (ubuntu-latest)
+    needs: linux
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "$LINUX" = success
+        env:
+          LINUX: ${{ needs.linux.result }}
 
   scope:
     runs-on: ubuntu-latest

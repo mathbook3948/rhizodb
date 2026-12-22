@@ -2,6 +2,7 @@
 rust = { version = "1.100.0", components = "rustfmt,clippy" }
 ast-grep = "0.51.3"
 cargo-deny = "0.22.0"
+cargo-nextest = "0.9.154"
 
 [hooks]
 postinstall = "git config core.hooksPath .githooks"
@@ -27,20 +28,34 @@ run = [
 
 [tasks.check]
 description = "Fast checks first, then lint, the tests that are not marked ignored, the doctests, and the examples, as every pull request runs"
+run = [
+  { task = "check-tests" },
+  { task = "check-variants" },
+]
+
+[tasks.check-tests]
+description = "The part of check that uses the ordinary build: the fast checks, lint, the tests, the doctests, and the examples"
 depends = ["check-fast"]
 run = [
   "cargo clippy --workspace --all-targets --features rhizodb/test-hooks -- -D warnings",
-  "cargo clippy --package rhizodb --target-dir target/fuzzing --config \"build.rustflags = ['--cfg', 'fuzzing']\" -- -D warnings",
-  "cargo clippy --package rhizodb --all-targets --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- -D warnings",
-  "cargo clippy --package rhizodb --all-targets --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" -- -D warnings",
   "cargo rustdoc --package rhizodb -- -D warnings",
-  "cargo test --workspace --features rhizodb/test-hooks",
-  "cargo test --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" -- engine::session::loom_models",
-  "cargo test --package rhizodb --test multi_writer --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- each_step between_its_stages",
-  "cargo test --package rhizodb --test backup --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- killed_inside_its_copy",
+  "cargo nextest run --workspace --exclude tck --features rhizodb/test-hooks",
+  "cargo test --package tck --features rhizodb/test-hooks",
+  "cargo test --workspace --features rhizodb/test-hooks --doc",
   "cargo run --quiet --package rhizodb --example social",
   "cargo run --quiet --package rhizodb --example search",
   "cargo run --quiet --package rhizodb --example procedures",
+]
+
+[tasks.check-variants]
+description = "The part of check that builds under another condition: lint for fuzzing, crash points, and loom, and the tests that need crash points or loom"
+run = [
+  "cargo clippy --package rhizodb --target-dir target/fuzzing --config \"build.rustflags = ['--cfg', 'fuzzing']\" -- -D warnings",
+  "cargo clippy --package rhizodb --all-targets --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- -D warnings",
+  "cargo clippy --package rhizodb --all-targets --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" -- -D warnings",
+  "cargo test --package rhizodb --lib --target-dir target/loom --config \"build.rustflags = ['--cfg', 'rhizodb_loom']\" -- engine::session::loom_models",
+  "cargo test --package rhizodb --test multi_writer --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- each_step between_its_stages",
+  "cargo test --package rhizodb --test backup --target-dir target/crash-points --config \"build.rustflags = ['--cfg', 'crash_points']\" -- killed_inside_its_copy",
 ]
 
 [tasks.random]

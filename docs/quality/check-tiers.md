@@ -10,6 +10,8 @@ The randomized, crash, and stress tests took most of the time of the check that 
 
 - Every pull request runs the deterministic check, and merges only when it passes.
 - A pull request runs it on macOS and Windows only when a file it changes can behave differently there, such as the storage engine or a test that opens real files or starts processes, and every push to `main` runs all three systems and keeps an issue open while one fails.
+- The tests of every binary run side by side, each in a process of its own, since binaries run one after another left processors idle.
+- On Linux the builds under another condition, such as loom and crash points, run beside the ordinary build as a second job, while macOS runs both in one job, since its runners are scarce.
 - A deterministic test stays in the pull request check however long it takes.
 - A test that samples random cases, kills or crashes a process, races threads, asserts on elapsed time, or measures heap growth is left out of the pull request check and runs on every push to `main`.
 - Randomized runs on every push to `main` use Linux and Windows, and a nightly run of the same tests adds macOS, since the account has only five macOS runners for every repository and its pull request checks.
