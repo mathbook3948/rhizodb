@@ -1813,3 +1813,61 @@ fn a_match_that_one_condition_drops_raises_no_error_of_another_condition() {
         ErrorKind::DivisionByZero
     );
 }
+
+#[test]
+fn coalesce_evaluates_no_argument_after_the_first_that_is_not_null() {
+    let db = db();
+    run(&db, "CREATE (:Lazy {name: 'x', n: 0}), (:Lazy {n: 4})");
+    assert_eq!(single(&db, "RETURN coalesce(1, 1 / 0)"), int(1));
+    assert_eq!(single(&db, "RETURN coalesce(null, 2, 1 / 0)"), int(2));
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (p:Lazy) RETURN coalesce(p.name, toString(8 / p.n)) AS label ORDER BY label"
+        ),
+        [[string("2")], [string("x")]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (p:Lazy) WHERE coalesce(p.name, toString(8 / p.n)) = 'x' RETURN p.n"
+        ),
+        [[int(0)]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "MATCH (p:Lazy) RETURN coalesce(p.name, p.name - 1, 'none') AS label ORDER BY label"
+        ),
+        [[string("none")], [string("x")]]
+    );
+    assert_eq!(
+        single(
+            &db,
+            "MATCH (p:Lazy {n: 0}) RETURN coalesce(p.name, VALUE { MATCH (q:Lazy) RETURN q.n })"
+        ),
+        string("x")
+    );
+    assert_eq!(
+        single(&db, "UNWIND [1, 2] AS x RETURN sum(coalesce(x, 1 / 0))"),
+        int(3)
+    );
+    for (query, kind) in [
+        ("RETURN coalesce(1 / 0, 1)", ErrorKind::DivisionByZero),
+        ("RETURN coalesce(null, 1 / 0, 1)", ErrorKind::DivisionByZero),
+        (
+            "MATCH (p:Lazy) RETURN coalesce(p.missing, 8 / p.n)",
+            ErrorKind::DivisionByZero,
+        ),
+        (
+            "MATCH (p:Lazy {n: 4}) RETURN coalesce(p.name, VALUE { MATCH (q:Lazy) RETURN q.n })",
+            ErrorKind::CardinalityViolation,
+        ),
+        (
+            "RETURN coalesce(1, 'a' - 1)",
+            ErrorKind::InvalidArgumentType,
+        ),
+    ] {
+        assert_eq!(error_kind(&db, query), kind, "{query}");
+    }
+}

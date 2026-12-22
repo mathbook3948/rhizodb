@@ -122,6 +122,11 @@ fn evaluated_parts(expr: &Expr) -> Option<Parts<'_>> {
     Some(match expr {
         Expr::List(items) | Expr::Call(_, items) => Parts::always(items.iter().collect()),
         Expr::Map(entries) => Parts::always(entries.iter().map(|(_, value)| value).collect()),
+        Expr::Coalesce(args) => Parts {
+            always: args.iter().take(1).collect(),
+            sometimes: args.iter().skip(1).collect(),
+            ..Parts::default()
+        },
         Expr::MapProjection(projection) => Parts {
             always: vec![&projection.base],
             sometimes: projection.values().collect(),
@@ -1009,7 +1014,10 @@ impl Binder<'_> {
                 function.argument_error(),
             );
         }
-        Ok(Expr::Call(function, bound))
+        Ok(match function {
+            Function::Coalesce => Expr::Coalesce(bound),
+            _ => Expr::Call(function, bound),
+        })
     }
 
     fn case(

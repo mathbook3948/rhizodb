@@ -478,6 +478,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             Expr::Comparison(first, rest) => self.comparison(first, rest, row),
             Expr::IsNull { operand, negated } => self.is_null(operand, *negated, row),
             Expr::Call(function, args) => self.called(*function, args, row),
+            Expr::Coalesce(args) => self.coalesce(args, row),
             Expr::Case(case) => self.case(case, row),
             Expr::ListComprehension(comprehension) => self.comprehension(comprehension, row),
             Expr::Quantified(quantified) => self.quantified(quantified, row),
@@ -937,6 +938,17 @@ impl<T: ReadTransaction> Env<'_, T> {
         let (args, taints) = self.tracked_all(args, row)?;
         let (taint, doubtful) = taint::call(function, &args, taints);
         settle(self.call(function, args), doubtful, taint)
+    }
+
+    #[inline(never)]
+    fn coalesce(&self, args: &[Expr], row: &Row) -> Result<(Datum, Taint), Error> {
+        for arg in args {
+            let (value, taint) = self.tracked(arg, row)?;
+            if !value.is_null() || taint.is_whole() {
+                return Ok((value, taint));
+            }
+        }
+        Ok((Datum::Null, Taint::Clean))
     }
 
     /// Evaluates `expr` for its errors alone, as [`Env::eval`] would raise them. A call of

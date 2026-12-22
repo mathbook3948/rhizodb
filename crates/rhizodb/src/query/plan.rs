@@ -568,6 +568,8 @@ pub(crate) enum Expr {
         negated: bool,
     },
     Call(Function, Vec<Expr>),
+    /// `coalesce(...)`: the first argument that is not null. No argument after it is evaluated.
+    Coalesce(Vec<Expr>),
     /// An aggregate argument that no row can change, checked against the types the aggregate takes.
     Admit(AggregateFunction, Box<Expr>),
     Case(Box<Case>),

@@ -90,24 +90,14 @@ impl Taint {
 
 /// The taint of what `function` gives for `args`, whose taints are `taints`, and whether the
 /// check of its argument types reads a part read as null. `size` and `keys` read only how many
-/// items or which keys their argument has, `coalesce` reads whether each argument it passes over
-/// is null, and the functions that return an item or a list of items keep the taint of each.
+/// items or which keys their argument has, and the functions that return an item or a list of
+/// items keep the taint of each.
 /// Without taints, as outside the check, the result is clean.
 pub(crate) fn call(function: Function, args: &[Datum], taints: Vec<Taint>) -> (Taint, bool) {
     let first = taints.first().cloned().unwrap_or_default();
     let whole = first.is_whole();
     let arg = args.first().unwrap_or(&Datum::Null);
     match function {
-        Function::Coalesce => {
-            let mut passed_over = false;
-            for (arg, taint) in args.iter().zip(taints) {
-                if !arg.is_null() {
-                    return (if passed_over { Taint::Whole } else { taint }, false);
-                }
-                passed_over |= taint.is_whole();
-            }
-            (Taint::when(passed_over), false)
-        }
         Function::Size | Function::Keys => (Taint::when(whole), whole),
         Function::Properties => (first, whole),
         Function::Head => (first.at(arg, &Datum::Integer(0)), whole),

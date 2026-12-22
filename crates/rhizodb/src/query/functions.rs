@@ -790,12 +790,6 @@ fn random_unit() -> f64 {
 
 impl<T: ReadTransaction> Env<'_, T> {
     pub(crate) fn call(&self, function: Function, args: Vec<Datum>) -> Result<Datum, Error> {
-        if function == Function::Coalesce {
-            return Ok(args
-                .into_iter()
-                .find(|value| !value.is_null())
-                .unwrap_or(Datum::Null));
-        }
         admit_arguments(function, &args)?;
         let count = args.len();
         let mut args = args.into_iter();
@@ -808,6 +802,7 @@ impl<T: ReadTransaction> Env<'_, T> {
                 | Function::E
                 | Function::Rand
                 | Function::Exists
+                | Function::Coalesce
                 | Function::ValueType
                 | Function::RandomUuid
                 | Function::Uuid(_)
@@ -819,7 +814,12 @@ impl<T: ReadTransaction> Env<'_, T> {
         }
         let invalid = |value: &Datum| invalid_value(function, value);
         match function {
-            Function::Coalesce => Ok(first),
+            Function::Coalesce => Ok([Some(first), second, third]
+                .into_iter()
+                .flatten()
+                .chain(args)
+                .find(|value| !value.is_null())
+                .unwrap_or(Datum::Null)),
             Function::NullIf => Ok(match second {
                 Some(other) if equals(&first, &other) == Some(true) => Datum::Null,
                 _ => first,
