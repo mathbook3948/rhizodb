@@ -646,6 +646,57 @@ fn a_compaction_returns_only_once_the_log_a_commit_left_to_the_checkpoint_thread
     });
 }
 
+#[test]
+fn a_deferred_open_removes_no_log_kept_for_a_peer_until_it_finishes() {
+    let options = manual(CheckpointMode::Inline);
+    let fs = SimFs::new();
+    let engine = Engine::open(Arc::new(fs.clone()), NAME, options).unwrap();
+    fill(&engine, 1);
+    engine.acknowledge(b"peer", 1).unwrap();
+    for _ in 0..3 {
+        fill(&engine, 2);
+        engine.checkpoint().unwrap();
+    }
+    fill(&engine, 1);
+    let committed = everything(&engine).unwrap();
+    let needed = engine.header().wal.first_segment;
+    let crashed = fs.crash(Crash::KeepUnsynced);
+    drop(engine);
+    let kept: Vec<u64> = segment_files(&crashed, NAME)
+        .unwrap()
+        .into_iter()
+        .filter(|sequence| *sequence < needed)
+        .collect();
+    assert!(kept.len() >= 3, "the peer keeps the segments {kept:?}");
+    let damaged = kept[kept.len() / 2];
+    let file = crashed
+        .open(
+            &segment_name(NAME, damaged),
+            BlockSize::new(crate::engine::block_file::SECTOR_SIZE).unwrap(),
+        )
+        .unwrap();
+    file.write(0, &[0xAB; crate::engine::block_file::SECTOR_SIZE])
+        .unwrap();
+    file.sync().unwrap();
+    drop(file);
+    let before = crashed.names().unwrap();
+
+    drop(Engine::open_deferred(Arc::new(crashed.clone()), NAME, options).unwrap());
+    assert_eq!(crashed.names().unwrap(), before);
+
+    let deferred = Engine::open_deferred(Arc::new(crashed.clone()), NAME, options).unwrap();
+    assert_eq!(crashed.names().unwrap(), before);
+    deferred.finish_open().unwrap();
+    let left = segment_files(&crashed, NAME).unwrap();
+    assert_eq!(
+        left.iter().find(|sequence| **sequence <= damaged),
+        None,
+        "the log that no longer chains to the damaged segment {damaged} is still there"
+    );
+    assert!(left.contains(&(damaged + 1)), "{left:?}");
+    assert_eq!(everything(&deferred).unwrap(), committed);
+}
+
 #[derive(Clone, Debug)]
 struct StuckSegments {
     fs: SimFs,
