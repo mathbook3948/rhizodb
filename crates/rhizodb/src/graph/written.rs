@@ -75,7 +75,10 @@ impl<T> Recorded<T> {
 impl<T: ReadTransaction> ReadTransaction for Recorded<T> {
     const SEES_ONLY_COMMITTED: bool = T::SEES_ONLY_COMMITTED;
 
-    crate::storage::forward_reads!(transaction: get position scan_prefix scan_range get_with visit_prefix visit_range visit_prefix_peek visit_range_peek);
+    crate::storage::forward_reads!(
+        transaction: get position scan_prefix scan_range get_with
+        visit_prefix visit_range visit_prefix_peek visit_range_peek
+    );
 }
 
 impl<T: WriteTransaction> WriteTransaction for Recorded<T> {

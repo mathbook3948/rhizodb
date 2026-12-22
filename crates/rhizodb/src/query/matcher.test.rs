@@ -610,27 +610,7 @@ fn a_match_a_condition_drops_raises_no_error_of_another_condition() {
     }
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
-
-    fn below(&mut self, bound: usize) -> usize {
-        (self.next() % bound.max(1) as u64) as usize
-    }
-
-    fn pick<'a>(&mut self, items: &[&'a str]) -> &'a str {
-        items[self.below(items.len())]
-    }
-}
-
-fn sampled_match(rng: &mut Rng) -> String {
+fn sampled_match(rng: &mut test_scale::Rng) -> String {
     const PARTS: [&str; 12] = [
         "({v}:P)",
         "({v}:Q)",
@@ -664,7 +644,7 @@ fn sampled_match(rng: &mut Rng) -> String {
         "({a})-->()",
     ];
     let names = ["a", "b", "c"];
-    let count = 2 + rng.below(2);
+    let count = 2 + rng.below(2) as usize;
     let parts: Vec<String> = names[..count]
         .iter()
         .map(|name| rng.pick(&PARTS).replace("{v}", name))
@@ -672,8 +652,8 @@ fn sampled_match(rng: &mut Rng) -> String {
     let conditions: Vec<String> = (0..rng.below(4))
         .map(|_| {
             rng.pick(&CONDITIONS)
-                .replace("{a}", names[rng.below(count)])
-                .replace("{b}", names[rng.below(count)])
+                .replace("{a}", rng.pick(&names[..count]))
+                .replace("{b}", rng.pick(&names[..count]))
                 .replace("{n}", &rng.below(14).to_string())
         })
         .collect();
@@ -699,7 +679,7 @@ fn sampled_match(rng: &mut Rng) -> String {
 fn conditions_tested_early_and_held_nodes_give_the_matches_of_testing_each_whole_match() {
     let db = pairs_of(10, 6);
     let parameters = Parameters::from([("two", 2)]);
-    let mut rng = Rng(test_scale::seed());
+    let mut rng = test_scale::Rng(test_scale::seed());
     let mut passed = 0;
     for _ in 0..test_scale::cases(400) {
         let query = sampled_match(&mut rng);

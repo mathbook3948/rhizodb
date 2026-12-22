@@ -328,14 +328,6 @@ fn kill_while_opening(path: &Path, delay: Duration) {
     child.wait().unwrap();
 }
 
-fn next(seed: &mut u64) -> u64 {
-    *seed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *seed;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
-}
-
 #[test]
 fn read_only_processes_killed_at_any_point_leave_the_session_to_the_rest_and_then_to_a_writer() {
     let (directory, path) = graph_file();
