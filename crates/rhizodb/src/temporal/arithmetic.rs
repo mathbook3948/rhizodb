@@ -8,8 +8,13 @@ use super::Time;
 use super::Zone;
 use super::amount::Amount;
 use super::amount::carry;
+use super::calendar::MAX_YEAR;
+use super::calendar::MIN_YEAR;
 use super::calendar::NANOS_PER_DAY;
+use super::calendar::NANOS_PER_SECOND;
+use super::calendar::SECONDS_PER_DAY;
 use super::calendar::civil_from_days;
+use super::calendar::days_from_civil;
 use super::calendar::days_in_month;
 
 /// `value` moved by `duration`: by its months, then its days, then its seconds and nanoseconds,
@@ -129,11 +134,22 @@ pub(crate) fn plus_months(date: Date, months: i64) -> Option<Date> {
     if months == 0 {
         return Some(date);
     }
-    let (year, month, day) = civil_from_days(date.days);
+    Date::from_days(days_after_months(date.days, months)?)
+}
+
+fn days_after_months(days: i64, months: i64) -> Option<i64> {
+    let (year, month, day) = civil_from_days(days);
     let index = i128::from(year) * 12 + i128::from(month - 1) + i128::from(months);
     let year = i64::try_from(index.div_euclid(12)).ok()?;
+    if !(MIN_YEAR - 1..=MAX_YEAR + 1).contains(&year) {
+        return None;
+    }
     let month = index.rem_euclid(12) as u32 + 1;
-    Date::from_ymd(year, month, day.min(days_in_month(year, month)))
+    Some(days_from_civil(
+        year,
+        month,
+        day.min(days_in_month(year, month)),
+    ))
 }
 
 pub(crate) fn plus_days(date: Date, days: i64) -> Option<Date> {
@@ -195,6 +211,40 @@ fn point(value: &Temporal) -> Option<Point> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct Reading {
+    days: i64,
+    time: LocalTime,
+}
+
+impl Reading {
+    fn of(local: LocalDateTime) -> Self {
+        Self {
+            days: local.date.days,
+            time: local.time,
+        }
+    }
+
+    fn at(instant: &DateTime, zone: &Zone) -> Self {
+        let second = instant.epoch_second + i64::from(zone.offset_at(instant.epoch_second));
+        let nanos = second.rem_euclid(SECONDS_PER_DAY) * NANOS_PER_SECOND + instant.nanosecond;
+        Self {
+            days: second.div_euclid(SECONDS_PER_DAY),
+            time: LocalTime::wrapping(i128::from(nanos)),
+        }
+    }
+
+    fn nanos(self) -> i128 {
+        i128::from(self.days) * i128::from(NANOS_PER_DAY) + i128::from(self.time.nanos())
+    }
+
+    fn epoch_nanos(self, zone: &Zone, preferred: i32) -> i128 {
+        let second = self.days * SECONDS_PER_DAY + self.time.nanos() / NANOS_PER_SECOND;
+        i128::from(zone.instant_of(second, Some(preferred))) * i128::from(NANOS_PER_SECOND)
+            + i128::from(self.time.nanos() % NANOS_PER_SECOND)
+    }
+}
+
 /// The duration from `from` to `to` in the units of `span`. A value without a date or a zone
 /// takes them from the other value. Without a date on both sides only the times of day are
 /// measured. `None` when either value is a duration or the result is out of range.
@@ -223,63 +273,63 @@ pub(crate) fn between(from: &Temporal, to: &Temporal, span: Span) -> Option<Dura
         )),
         None => None,
     };
-    let elapsed = |start: LocalDateTime| -> Option<i128> {
-        Some(match (&zones, &instants) {
-            (Some((zone, _)), Some((first, last))) => {
-                last.epoch_nanos()
-                    - DateTime::from_local(start, zone, Some(first.offset))?.epoch_nanos()
-            }
-            _ => end.nanos() - start.nanos(),
-        })
+    let (start, end) = (Reading::of(start), Reading::of(end));
+    let elapsed = |start: Reading| match (&zones, &instants) {
+        (Some((zone, _)), Some((first, last))) => {
+            last.epoch_nanos() - start.epoch_nanos(zone, first.offset)
+        }
+        _ => end.nanos() - start.nanos(),
     };
     if !dated {
         return match span {
             Span::Months | Span::Days => Some(Duration::ZERO),
-            Span::Whole | Span::Seconds => Duration::from_parts(0, 0, 0, elapsed(start)?),
+            Span::Whole | Span::Seconds => Duration::from_parts(0, 0, 0, elapsed(start)),
         };
     }
-    let end_seen = || match (&zones, &instants) {
-        (Some((zone, _)), Some((_, last))) => {
-            Some(DateTime::from_instant(last.epoch_second, last.nanosecond, zone)?.local())
-        }
-        _ => Some(end),
+    let end_seen = match (&zones, &instants) {
+        (Some((zone, _)), Some((_, last))) => Reading::at(last, zone),
+        _ => end,
     };
     match span {
-        Span::Months => Duration::from_parts(i128::from(months_until(start, end_seen()?)), 0, 0, 0),
-        Span::Days => Duration::from_parts(0, i128::from(days_until(start, end_seen()?)), 0, 0),
-        Span::Seconds => Duration::from_parts(0, 0, 0, elapsed(start)?),
+        Span::Months => Duration::from_parts(i128::from(months_until(start, end_seen)), 0, 0, 0),
+        Span::Days => Duration::from_parts(0, i128::from(days_until(start, end_seen)), 0, 0),
+        Span::Seconds => Duration::from_parts(0, 0, 0, elapsed(start)),
         Span::Whole => {
-            let end_seen = end_seen()?;
             let months = months_until(start, end_seen);
-            let shifted = LocalDateTime::new(plus_months(start.date, months)?, start.time);
+            let shifted = Reading {
+                days: days_after_months(start.days, months)?,
+                ..start
+            };
             let days = days_until(shifted, end_seen);
-            let shifted = LocalDateTime::new(plus_days(shifted.date, days)?, start.time);
-            Duration::from_parts(i128::from(months), i128::from(days), 0, elapsed(shifted)?)
+            let shifted = Reading {
+                days: shifted.days + days,
+                ..start
+            };
+            Duration::from_parts(i128::from(months), i128::from(days), 0, elapsed(shifted))
         }
     }
 }
 
-fn end_date(start: LocalDateTime, end: LocalDateTime) -> i64 {
-    let days = end.date.days;
-    if days > start.date.days && end.time < start.time {
-        days - 1
-    } else if days < start.date.days && end.time > start.time {
-        days + 1
+fn end_date(start: Reading, end: Reading) -> i64 {
+    if end.days > start.days && end.time < start.time {
+        end.days - 1
+    } else if end.days < start.days && end.time > start.time {
+        end.days + 1
     } else {
-        days
+        end.days
     }
 }
 
-fn months_until(start: LocalDateTime, end: LocalDateTime) -> i64 {
+fn months_until(start: Reading, end: Reading) -> i64 {
     let packed = |days: i64| {
         let (year, month, day) = civil_from_days(days);
         (i128::from(year) * 12 + i128::from(month)) * 32 + i128::from(day)
     };
-    ((packed(end_date(start, end)) - packed(start.date.days)) / 32) as i64
+    ((packed(end_date(start, end)) - packed(start.days)) / 32) as i64
 }
 
-fn days_until(start: LocalDateTime, end: LocalDateTime) -> i64 {
-    end_date(start, end) - start.date.days
+fn days_until(start: Reading, end: Reading) -> i64 {
+    end_date(start, end) - start.days
 }
 
 #[cfg(test)]

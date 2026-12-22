@@ -499,3 +499,80 @@ fn an_indexed_datetime_past_9999_in_a_named_zone_is_found_by_its_value() {
         int(1)
     );
 }
+
+#[test]
+fn the_time_between_two_datetimes_at_a_range_end_is_measured_when_it_fits() {
+    let db = db();
+    let last_day_far_east = "datetime('+999999999-12-31T00:00+18:00')";
+    let last_day_far_west = "datetime('+999999999-12-31T23:59:59-18:00')";
+    for (function, from, to, expected) in [
+        (
+            "between",
+            last_day_far_east,
+            last_day_far_west,
+            "P2DT11H59M59S",
+        ),
+        ("inDays", last_day_far_east, last_day_far_west, "P2D"),
+        ("inMonths", last_day_far_east, last_day_far_west, "PT0S"),
+        (
+            "inSeconds",
+            last_day_far_east,
+            last_day_far_west,
+            "PT59H59M59S",
+        ),
+        (
+            "between",
+            last_day_far_west,
+            last_day_far_east,
+            "P-2DT-11H-59M-59S",
+        ),
+        (
+            "between",
+            "datetime('+999999999-12-01T00:00+18:00')",
+            last_day_far_west,
+            "P1M1DT11H59M59S",
+        ),
+        (
+            "inMonths",
+            "datetime('+999999999-12-01T00:00+18:00')",
+            last_day_far_west,
+            "P1M",
+        ),
+        (
+            "between",
+            "datetime('-999999999-01-01T23:59:59-18:00')",
+            "datetime('-999999999-01-01T00:00+18:00')",
+            "P-2DT-11H-59M-59S",
+        ),
+        (
+            "inDays",
+            "datetime('-999999999-01-01T23:59:59-18:00')",
+            "datetime('-999999999-01-01T00:00+18:00')",
+            "P-2D",
+        ),
+        (
+            "between",
+            "datetime('+999999999-12-31T00:00[Pacific/Kiritimati]')",
+            last_day_far_west,
+            "P2DT7H59M59S",
+        ),
+        (
+            "between",
+            "datetime('2024-01-31T10:00+01:00')",
+            "datetime('2024-03-01T09:00-05:00')",
+            "P1M1DT5H",
+        ),
+        (
+            "between",
+            "datetime('2024-03-30T12:00[Europe/Paris]')",
+            "datetime('2024-03-31T12:00[Europe/Paris]')",
+            "P1D",
+        ),
+    ] {
+        assert_eq!(
+            text(&db, &format!("RETURN duration.{function}({from}, {to})")),
+            expected,
+            "duration.{function}({from}, {to})"
+        );
+    }
+}
