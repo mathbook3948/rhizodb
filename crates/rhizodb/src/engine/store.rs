@@ -279,9 +279,9 @@ struct Job {
 }
 
 #[derive(Debug)]
-enum Task<F: FileSystem> {
+enum Task {
     Checkpoint(Job),
-    Remove(Detached<F>),
+    RemoveAside,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -305,6 +305,8 @@ struct Shared<F: FileSystem> {
     durable: Mutex<Durable>,
     identity: Mutex<Identity>,
     droppable: Mutex<Option<u64>>,
+    aside: Mutex<Vec<Detached<F>>>,
+    removing_aside: Mutex<()>,
     releases_seen: AtomicU64,
     release_held: AtomicBool,
     running: Mutex<bool>,
@@ -390,7 +392,7 @@ impl Retention {
 #[derive(Debug)]
 pub(crate) struct Engine<F: FileSystem + 'static> {
     shared: Arc<Shared<F>>,
-    jobs: Option<mpsc::Sender<Task<F>>>,
+    jobs: Option<mpsc::Sender<Task>>,
     worker: Option<thread::JoinHandle<()>>,
     follower: Option<(mpsc::Sender<()>, thread::JoinHandle<()>)>,
 }
@@ -423,6 +425,17 @@ pub(crate) fn new_incarnation() -> u128 {
 
 pub(crate) fn staging_name(name: &str) -> String {
     format!(".{name}.creating")
+}
+
+/// Whether an open of the database file `name` takes the file `other` of its directory for one
+/// of its own, which it may remove whatever the file holds: its session's side file, a segment
+/// of its log, or the name its creation is staged under. Letter case is ignored, as a volume may
+/// ignore it.
+pub(crate) fn keeps_beside(name: &str, other: &str) -> bool {
+    let (name, other) = (name.to_lowercase(), other.to_lowercase());
+    other == super::session::side_name(&name)
+        || other == staging_name(&name)
+        || super::wal::segment_sequence(&name, &other).is_some()
 }
 
 // ast-grep-ignore
@@ -880,6 +893,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             return Err(error);
         }
         self.shared.drop_segments(&mut writer);
+        self.shared.remove_segments_set_aside();
         if self.shared.is_poisoned() {
             return Err(self.shared.refusal());
         }
@@ -1332,6 +1346,16 @@ impl<F: FileSystem + 'static> Storage for Engine<F> {
         path: &std::path::Path,
     ) -> Result<(), StorageError> {
         super::any_fs::write_copy(snapshot, path)
+    }
+
+    fn names_collide_with(&self, path: &std::path::Path) -> io::Result<bool> {
+        let Some(directory) = self.shared.fs.directory() else {
+            return Ok(false);
+        };
+        let other = super::stray_log::Place::of_missing_file(path)?;
+        let name = &self.shared.name;
+        Ok(std::fs::canonicalize(directory)? == other.directory
+            && (keeps_beside(name, &other.name) || keeps_beside(&other.name, name)))
     }
 
     fn checkpoint(&self) -> Result<(), StorageError> {

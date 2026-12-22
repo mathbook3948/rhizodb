@@ -437,7 +437,11 @@ impl Database {
     /// no file, one whose directory cannot be written, or one on a file system with neither such
     /// a rename nor hard links fails with
     /// [`ErrorKind::Storage`](crate::ErrorKind::Storage), and the I/O error behind it is the
-    /// error's [`source`](std::error::Error::source).
+    /// error's [`source`](std::error::Error::source). So does a `path` in this database's
+    /// directory under a name this database keeps for a file of its own, which opening it may
+    /// remove: its file name followed by `-shm`, or by `-wal-` and 16 hexadecimal digits, or
+    /// between `.` and `.creating`, in any letter case. The same holds the other way around,
+    /// when this database's file has such a name of the database at `path`.
     ///
     /// ```
     /// use rhizodb::Database;
@@ -627,6 +631,7 @@ impl Database {
     pub fn compact(&self) -> Result<(), Error> {
         self.graph.refuse_on_writer_thread()?;
         self.graph.fold_deltas()?;
+        self.graph.drop_emptied_adjacency()?;
         Ok(self.graph.maintain(Maintenance::compact)??)
     }
 

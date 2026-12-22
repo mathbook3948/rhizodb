@@ -84,36 +84,57 @@ pub(crate) fn retained_segments<F: FileSystem>(
     identity: LogIdentity,
     from: u64,
     until: u64,
-    mut next_lsn: u64,
+    next_lsn: u64,
 ) -> Result<Vec<Segment>, EngineError> {
+    let (kept, unchained) = chained_segments(fs, base, identity, from..until, next_lsn)?;
+    remove_segments(fs, base, &unchained)?;
+    Ok(kept)
+}
+
+fn chained_segments<F: FileSystem>(
+    fs: &F,
+    base: &str,
+    identity: LogIdentity,
+    range: std::ops::Range<u64>,
+    mut next_lsn: u64,
+) -> Result<(Vec<Segment>, Vec<u64>), EngineError> {
     let sequences: Vec<u64> = segment_files(fs, base)?
         .into_iter()
-        .filter(|sequence| *sequence < until)
+        .filter(|sequence| *sequence < range.end)
         .collect();
     let mut kept = Vec::new();
-    let mut expected = until;
-    let mut broken = false;
-    for sequence in sequences.iter().rev().copied() {
-        if !broken && sequence >= from && sequence + 1 == expected {
-            match retained_segment(fs, base, identity, sequence, next_lsn) {
-                Some(segment) => {
-                    next_lsn = segment.first_lsn;
-                    expected = sequence;
-                    kept.push(segment);
-                    continue;
-                }
-                None => broken = true,
+    let mut unchained = Vec::new();
+    let mut expected = range.end;
+    for sequence in sequences.into_iter().rev() {
+        let chained = unchained.is_empty() && sequence >= range.start && sequence + 1 == expected;
+        match chained
+            .then(|| retained_segment(fs, base, identity, sequence, next_lsn))
+            .flatten()
+        {
+            Some(segment) => {
+                next_lsn = segment.first_lsn;
+                expected = sequence;
+                kept.push(segment);
             }
-        } else {
-            broken = true;
+            None => unchained.push(sequence),
         }
-        fs.remove(&segment_name(base, sequence))?;
-    }
-    if sequences.len() != kept.len() {
-        fs.sync_names()?;
     }
     kept.reverse();
-    Ok(kept)
+    Ok((kept, unchained))
+}
+
+fn remove_segments<F: FileSystem>(
+    fs: &F,
+    base: &str,
+    sequences: &[u64],
+) -> Result<(), EngineError> {
+    for sequence in sequences {
+        fs.remove(&segment_name(base, *sequence))?;
+    }
+    if !sequences.is_empty() {
+        fs.sync_names()?;
+    }
+    Ok(())
 }
 
 fn retained_segment<F: FileSystem>(
@@ -168,12 +189,14 @@ impl<F: FileSystem> Detached<F> {
     }
 }
 
-/// What a read of the log that repairs nothing found past its last record: an unfinished last
-/// segment, or the blocks of the active segment after its last record.
+/// What a read of the log that repairs nothing left for [`Wal::repair`]: past the log's last
+/// record an unfinished last segment, or the blocks of the active segment after its last record,
+/// and before the log the segments kept for peers that no longer chain to it.
 #[derive(Debug, Default)]
 pub(crate) struct TornTail {
     unfinished: Option<u64>,
     used: Option<u64>,
+    unchained: Vec<u64>,
 }
 
 #[derive(Debug)]
@@ -251,7 +274,8 @@ impl<F: FileSystem> Wal<F> {
     }
 
     /// Reads the log as [`Wal::recover`] does, but changes no file, and returns what the
-    /// recovery would cut off its end, which [`Wal::repair`] cuts off later.
+    /// recovery would cut off its end and which segments kept for peers it would remove, which
+    /// [`Wal::repair`] does later.
     pub(crate) fn recover_later(
         fs: Arc<F>,
         base: &str,
@@ -264,8 +288,10 @@ impl<F: FileSystem> Wal<F> {
     }
 
     /// Cuts off what [`Wal::recover_later`] found past the log's last record: an unfinished
-    /// last segment, or the blocks of the active segment after its last record.
+    /// last segment, or the blocks of the active segment after its last record. It also removes
+    /// the segments kept for peers that it found no longer chain to the log.
     pub(crate) fn repair(&mut self, torn: TornTail) -> Result<(), EngineError> {
+        remove_segments(&*self.fs, &self.base, &torn.unchained)?;
         if let Some(sequence) = torn.unfinished {
             self.fs.remove(&segment_name(&self.base, sequence))?;
             self.fs.sync_names()?;
@@ -496,14 +522,13 @@ impl<F: FileSystem> Wal<F> {
         };
         if kept_from < header.wal.first_segment {
             let start = segments.first().map_or(after, |segment| segment.first_lsn);
-            let mut retained = retained_segments(
-                &*fs,
-                base,
-                identity,
-                kept_from,
-                header.wal.first_segment,
-                start,
-            )?;
+            let kept = kept_from..header.wal.first_segment;
+            let (mut retained, unchained) = chained_segments(&*fs, base, identity, kept, start)?;
+            if repair {
+                remove_segments(&*fs, base, &unchained)?;
+            } else {
+                torn.unchained = unchained;
+            }
             retained.append(&mut segments);
             segments = retained;
         }
@@ -831,7 +856,7 @@ impl<F: FileSystem> Wal<F> {
         self.segments_oldest_first
             .iter()
             .rev()
-            .find(|segment| segment.first_lsn <= checkpoint_lsn + 1)
+            .find(|segment| segment.first_lsn <= checkpoint_lsn.saturating_add(1))
             .or(self.segments_oldest_first.first())
             .map_or(0, |segment| segment.sequence)
     }

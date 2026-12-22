@@ -2,7 +2,6 @@ use std::io;
 use std::sync::Arc;
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
 use std::thread;
 
 use crate::engine::block_file::FileSystem;
@@ -199,16 +198,13 @@ impl<F: FileSystem + 'static> Engine<F> {
         if detached.is_empty() {
             return;
         }
-        let unsent = match &self.jobs {
-            Some(jobs) => match jobs.send(Task::Remove(detached)) {
-                Ok(()) => None,
-                Err(mpsc::SendError(Task::Remove(detached))) => Some(detached),
-                Err(mpsc::SendError(Task::Checkpoint(_))) => None,
-            },
-            None => Some(detached),
-        };
-        if let Some(detached) = unsent {
-            detached.remove();
+        lock(&self.shared.aside).push(detached);
+        let left_to_the_worker = self
+            .jobs
+            .as_ref()
+            .is_some_and(|jobs| jobs.send(Task::RemoveAside).is_ok());
+        if !left_to_the_worker {
+            self.shared.remove_segments_set_aside();
         }
     }
 }

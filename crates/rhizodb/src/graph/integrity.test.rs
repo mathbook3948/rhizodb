@@ -1522,6 +1522,64 @@ fn an_adjacency_segment_whose_deltas_remove_every_relationship_is_caught() {
 }
 
 #[test]
+fn an_emptied_hub_part_that_an_earlier_release_left_is_caught_until_it_is_dropped() {
+    let graph = Graph::open(test_engine::in_memory()).unwrap();
+    for query in [
+        "UNWIND range(1, 560) AS i CREATE (:N {i: i})",
+        "MATCH (h:N {i: 1}) MATCH (n:N) WHERE n.i > 100 CREATE (h)-[:V]->(n)",
+        "MATCH (a:N) WHERE a.i >= 2 AND a.i <= 7 MATCH (b:N {i: 100}) CREATE (a)-[:V]->(b)",
+    ] {
+        run_query(&graph, query).unwrap();
+    }
+    let adjacency_of = |graph: &Graph<TestStorage>| {
+        let read = graph.storage.begin_read().unwrap();
+        read.scan_prefix(Table::Adjacency, &[]).unwrap()
+    };
+    let (hub_key, hub_part) = adjacency_of(&graph)
+        .into_iter()
+        .find(|(_, value)| value.len() > adjacency::PART_BYTES)
+        .unwrap();
+    let (id, entry) = adjacency::parse_key(&hub_key).unwrap();
+    let adjacency::Entry::Part { span: 1, index } = entry else {
+        panic!("the hub lies in {entry:?}");
+    };
+    let hub = adjacency::PartRef::parse(&hub_key, &hub_part)
+        .unwrap()
+        .slot(index)
+        .unwrap();
+    run_query(&graph, "MATCH ()-[r:V]->() DELETE r").unwrap();
+    assert_eq!(violations_of(&graph), vec![]);
+    assert_eq!(adjacency_of(&graph), vec![]);
+
+    corrupt(&graph, |write| {
+        let emptying = adjacency::Change {
+            removed: hub.iter().map(|edge| edge.relationship).collect(),
+            added: Default::default(),
+        };
+        let key = id.delta_key(index);
+        write.put(Table::Adjacency, &hub_key, &hub_part).unwrap();
+        write
+            .put(Table::Adjacency, &key, &emptying.encode(&key))
+            .unwrap();
+    });
+    assert_eq!(
+        violations_of(&graph),
+        vec![IntegrityViolation::NonCanonicalAdjacency(id)]
+    );
+    assert_eq!(count(&graph, "MATCH ()-[r]->() RETURN r"), 0);
+    graph.drop_emptied_adjacency().unwrap();
+    assert_eq!(violations_of(&graph), vec![]);
+    assert_eq!(adjacency_of(&graph), vec![]);
+    let position = graph.storage.begin_read().unwrap().position().unwrap();
+    graph.drop_emptied_adjacency().unwrap();
+    assert_eq!(
+        graph.storage.begin_read().unwrap().position().unwrap(),
+        position,
+        "a graph without such a part commits nothing"
+    );
+}
+
+#[test]
 fn an_adjacency_delta_that_removes_what_its_segment_does_not_hold_is_caught() {
     let (id, position) = adjacency::locate(Side::Incoming, BOB, KNOWS);
     let key = id.delta_key(position);

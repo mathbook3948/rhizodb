@@ -502,6 +502,10 @@ impl FileSystem for OsFs {
     fn sync_names(&self) -> io::Result<()> {
         rhizodb_shm::sync_directory(&self.directory)
     }
+
+    fn directory(&self) -> Option<&Path> {
+        Some(&self.directory)
+    }
 }
 
 impl OsFile {

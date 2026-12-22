@@ -150,6 +150,7 @@ pub(crate) fn older_format_put(key: &[u8], value: &[u8]) -> Option<u32> {
 }
 
 const HELD_RELATIONSHIP_BYTES: usize = 4 << 20;
+const EMPTIED_SEGMENTS_A_COMMIT: usize = 256;
 const LABEL_SET_MISSING: GraphError =
     GraphError::Corrupt("a node has a label set that is not stored by its labels");
 const ENTRIES_OUT_OF_ORDER: GraphError =
@@ -1022,6 +1023,26 @@ impl<S: Storage> Graph<S> {
                 None => return Ok(()),
             }
         }
+    }
+
+    /// Lays out again every adjacency segment in which a stored delta removes every relationship
+    /// of a part larger than a part may be, in write transactions of bounded size, unless the
+    /// graph refuses local writes, waits for an upgrade, or holds no such segment. A release that
+    /// kept such a delta beside its part left them, and the check counts a segment they leave
+    /// without relationships as not canonical.
+    pub(crate) fn drop_emptied_adjacency(&self) -> Result<(), GraphError> {
+        if self.refuses_writes() || self.upgrade_pending() {
+            return Ok(());
+        }
+        let emptied = GraphTx::bare(self.storage.begin_read()?).segments_with_emptied_parts()?;
+        for segments in emptied.chunks(EMPTIED_SEGMENTS_A_COMMIT) {
+            let mut tx = self.write()?;
+            for id in segments {
+                tx.drop_emptied_parts(*id)?;
+            }
+            tx.commit()?;
+        }
+        Ok(())
     }
 
     /// Fails as [`Graph::maintain`] does when this thread holds the write transaction, so a

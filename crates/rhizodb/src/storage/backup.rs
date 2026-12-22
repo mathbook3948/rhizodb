@@ -40,6 +40,24 @@ fn write_with<S: Storage>(
     if checked? {
         return Err(target_exists(path));
     }
+    let collides = storage.names_collide_with(path).map_err(|error| {
+        StorageError::io(
+            ErrorKind::Storage,
+            format!("cannot back up to {}", path.display()),
+            error,
+        )
+    });
+    if collides? {
+        return Err(StorageError::io(
+            ErrorKind::Storage,
+            format!("cannot back up to {}", path.display()),
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the database being backed up and a database at that path would each take the \
+                 other's file for one of the files it keeps beside its own",
+            ),
+        ));
+    }
     let staging = staging_path(path).map_err(|error| {
         StorageError::io(
             ErrorKind::Storage,

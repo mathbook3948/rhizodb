@@ -199,6 +199,13 @@ impl Table {
                 | Table::Incoming
         )
     }
+
+    /// Whether a copy of a database into a new file carries the table. A legacy table is one the
+    /// copy never reads, and the replication history tells the terms and log positions of the
+    /// file it was written in, which a new file with its own log does not share.
+    pub(crate) const fn is_copied(self) -> bool {
+        !self.is_legacy() && !matches!(self, Table::ReplicationHistory)
+    }
 }
 
 pub(crate) type Entry = (Vec<u8>, Vec<u8>);
@@ -316,6 +323,14 @@ pub(crate) trait Storage {
     where
         Self: Sized;
 
+    /// Whether an open of this store, or of a store in a new file at `path`, would take the
+    /// other's file for one of the files it keeps beside its own, and so might remove it. A
+    /// store that has no file collides with none.
+    fn names_collide_with(&self, path: &Path) -> io::Result<bool> {
+        let _ = path;
+        Ok(false)
+    }
+
     /// Writes every commit so far into the database file, so a snapshot taken next holds them,
     /// and keeps the log for replicas that have not read it yet.
     fn checkpoint(&self) -> Result<(), StorageError> {
@@ -363,15 +378,16 @@ pub(crate) trait Storage {
 
 const COPY_BATCH_BYTES: usize = 64 << 20;
 
-/// Copies every table but the legacy ones from `snapshot` into the empty database `target`, in
-/// write transactions that each commit once they hold [`COPY_BATCH_BYTES`].
+/// Copies every table a copy carries, as [`Table::is_copied`] tells, from `snapshot` into the
+/// empty database `target`, in write transactions that each commit once they hold
+/// [`COPY_BATCH_BYTES`].
 pub(crate) fn copy_tables<S: Storage>(
     snapshot: &impl ReadTransaction,
     target: &S,
 ) -> Result<(), StorageError> {
     let mut write: Option<S::Write<'_>> = None;
     let mut pending = 0usize;
-    for table in Table::ALL.into_iter().filter(|table| !table.is_legacy()) {
+    for table in Table::ALL.into_iter().filter(|table| table.is_copied()) {
         snapshot.visit_prefix(table, &[], |key, value| {
             let open = match &mut write {
                 Some(open) => open,

@@ -1210,6 +1210,8 @@ impl<F: FileSystem + 'static> Engine<F> {
             quarantine: Mutex::new(quarantine),
             freed: Mutex::new(freed),
             poisoned: AtomicBool::new(false),
+            aside: Mutex::new(Vec::new()),
+            removing_aside: Mutex::new(()),
             keeping_free_space: AtomicBool::new(false),
             compacted_bytes: AtomicU64::new(0),
             needed: AtomicU64::new(needed),
@@ -1258,7 +1260,7 @@ impl<F: FileSystem + 'static> Engine<F> {
             #[cfg(any(test, fuzzing))]
             CheckpointMode::Inline => (None, None),
             CheckpointMode::Background => {
-                let (sender, receiver) = mpsc::channel::<Task<F>>();
+                let (sender, receiver) = mpsc::channel::<Task>();
                 let worker_shared = Arc::clone(&shared);
                 let worker = thread::Builder::new()
                     .name("rhizodb-checkpoint".to_owned())

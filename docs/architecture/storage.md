@@ -37,6 +37,7 @@ The graph layer needs ordered key-value tables that survive a crash. An off-the-
 - Fault tests run on a deterministic simulated file system that keeps only synced writes across a crash, tears unsynced sectors, loses unsynced names, and treats a failed fsync as Linux does.
 - `Database::backup_to` copies one read snapshot into a new database file, so restoring a backup is opening it, and it takes no write lock and holds bounded memory.
 - A backup never replaces an existing file, and lands with a rename that fails when the target exists, so the target holds nothing or the whole copy.
+- A backup refuses a target that its source would take for one of the files it keeps beside its own, or that would take the source's file for one of its own, since an open removes such a file whatever it holds.
 - A crashed backup leaves its staging files for the host to delete, since no backup can tell a crashed backup's staging file from a live one's.
 
 ## Open

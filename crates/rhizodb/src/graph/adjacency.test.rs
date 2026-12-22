@@ -692,6 +692,7 @@ fn check_against_model(
                     .filter(|key| matches!(parse_key(key).unwrap().1, Entry::Delta(_)))
                     .count();
                 prop_assert!(deltas <= MAX_DELTAS);
+                prop_assert_eq!(stored.is_empty(), model.values().all(Vec::is_empty));
                 edit = load(&stored);
             }
         }
@@ -817,6 +818,97 @@ fn a_small_commit_that_removes_the_last_relationships_deletes_the_segment() {
     edit.remove(9, RelationshipId(1)).unwrap();
     assert!(apply(&mut stored, edit));
     assert!(stored.is_empty());
+}
+
+#[test]
+fn a_commit_that_removes_every_relationship_of_a_segment_with_a_hub_deletes_the_segment() {
+    for beside in [2, MAX_DELTAS + 2] {
+        let mut slots = vec![(0, hub(400))];
+        slots.extend((1..=beside).map(|at| (at, vec![edge(at as u64, 1)])));
+        let mut stored = store(encode(&slots));
+        assert!(stored[ID.part_key(1, 0).as_slice()].len() > PART_BYTES);
+        let mut edit = load(&stored);
+        for (at, edges) in &slots {
+            for edge in edges {
+                edit.remove(*at, edge.relationship).unwrap();
+            }
+        }
+        assert!(apply(&mut stored, edit));
+        assert_eq!(stored, BTreeMap::new(), "{beside} slots beside the hub");
+    }
+}
+
+#[test]
+fn a_commit_that_removes_every_relationship_of_a_hub_deletes_its_part_and_keeps_no_delta() {
+    for beside in [2, MAX_DELTAS + 2] {
+        let mut slots = vec![(0, hub(400))];
+        slots.extend((1..=beside).map(|at| (at, vec![edge(at as u64, 1)])));
+        let mut stored = store(encode(&slots));
+        let mut edit = load(&stored);
+        for edge in hub(400) {
+            edit.remove(0, edge.relationship).unwrap();
+        }
+        for at in 1..beside {
+            edit.add(at, edge(100 + at as u64, 2));
+        }
+        apply(&mut stored, edit);
+        let kept: Vec<(usize, Vec<Edge>)> = (1..=beside)
+            .map(|at| {
+                let mut edges = vec![edge(at as u64, 1)];
+                edges.extend((at < beside).then(|| edge(100 + at as u64, 2)));
+                (at, edges)
+            })
+            .collect();
+        assert_eq!(
+            stored,
+            store(encode(&kept)),
+            "{beside} slots beside the hub"
+        );
+    }
+}
+
+#[test]
+fn a_segment_an_earlier_release_left_with_an_emptied_hub_part_is_found_and_laid_out_again() {
+    let emptying = Change {
+        removed: hub(400).iter().map(|edge| edge.relationship).collect(),
+        added: AddedEdges::default(),
+    };
+    let delta_key = ID.delta_key(0).to_vec();
+    for beside in [Vec::new(), vec![(3, vec![edge(3, 1)])]] {
+        let mut slots = vec![(0, hub(400))];
+        slots.extend(beside.clone());
+        let mut stored = store(encode(&slots));
+        assert!(
+            !load(&stored)
+                .holds_an_emptied_part(&fetch_from(&stored))
+                .unwrap()
+        );
+        stored.insert(delta_key.clone(), emptying.encode(&delta_key));
+        let mut edit = load(&stored);
+        assert!(edit.holds_an_emptied_part(&fetch_from(&stored)).unwrap());
+        edit.drop_emptied_parts();
+        apply(&mut stored, edit);
+        assert_eq!(stored, store(encode(&beside)));
+    }
+}
+
+#[test]
+fn a_hub_whose_stored_delta_leaves_it_relationships_holds_no_emptied_part() {
+    let mut removed = hub(400);
+    let left = removed.pop().unwrap();
+    let mut stored = store(encode(&[(0, hub(400))]));
+    let mut edit = load(&stored);
+    for edge in removed {
+        edit.remove(0, edge.relationship).unwrap();
+    }
+    assert!(!apply(&mut stored, edit));
+    let before = stored.clone();
+    let mut edit = load(&stored);
+    assert!(!edit.holds_an_emptied_part(&fetch_from(&stored)).unwrap());
+    edit.drop_emptied_parts();
+    apply(&mut stored, edit);
+    assert_eq!(stored, before);
+    assert_eq!(read_slot(&stored, 0).unwrap(), vec![left]);
 }
 
 #[test]

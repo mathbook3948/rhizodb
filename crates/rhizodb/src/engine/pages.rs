@@ -189,6 +189,20 @@ impl<B: BlockFile> Pages<B> {
         Ok(())
     }
 
+    /// Writes zeros over those of the `blocks` blocks from block `start` of the extent in slot
+    /// `slot` that lie inside the file, which no tree may reach.
+    pub(crate) fn erase(&self, slot: u64, start: u32, blocks: u32) -> Result<(), EngineError> {
+        let first = physical_block(slot, start)?;
+        let end = first
+            .saturating_add(u64::from(blocks))
+            .min(self.file.block_count()?);
+        if first < end {
+            let bytes = usize::try_from(end - first).map_err(|_| EngineError::TooLarge)? * BLOCK;
+            self.file.write(first, &vec![0; bytes])?;
+        }
+        Ok(())
+    }
+
     /// Fills `buffer` with the file's blocks from block `first` on, past the cache.
     pub(crate) fn read_blocks(&self, first: u64, buffer: &mut [u8]) -> Result<(), EngineError> {
         self.file.read(first, buffer)?;

@@ -1747,9 +1747,48 @@ impl SegmentEdit {
     }
 
     fn check_removed(&self, position: usize, fetch: Fetch<'_>) -> Result<(), GraphError> {
+        self.is_emptied(position, fetch).map(drop)
+    }
+
+    fn is_emptied(&self, position: usize, fetch: Fetch<'_>) -> Result<bool, GraphError> {
         match self.change(position) {
-            Some(change) if !change.removed.is_empty() => self.visit(position, &mut |_| {}, fetch),
-            _ => Ok(()),
+            Some(change) if !change.removed.is_empty() => {
+                let mut left = false;
+                self.visit(position, &mut |_| left = true, fetch)?;
+                Ok(!left)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn emptying_apart_deltas(&self) -> impl Iterator<Item = usize> + '_ {
+        self.stored_deltas.iter().filter(|position| {
+            self.is_apart(*position)
+                && self
+                    .change(*position)
+                    .is_some_and(|change| change.added.is_empty())
+        })
+    }
+
+    /// Whether a stored delta removes every relationship of a slot whose part is larger than a
+    /// part may be, which a release that kept such a delta beside its part stored and no commit
+    /// stores now. Asked of a segment as loaded, it reads only the parts of the slots whose
+    /// stored delta adds nothing.
+    pub(crate) fn holds_an_emptied_part(&self, fetch: Fetch<'_>) -> Result<bool, GraphError> {
+        for position in self.emptying_apart_deltas() {
+            if self.is_emptied(position, fetch)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Counts the stored deltas that [`Self::holds_an_emptied_part`] reads as changed by this
+    /// transaction, so its commit lays the segment out again without the slots they emptied.
+    pub(crate) fn drop_emptied_parts(&mut self) {
+        let emptying: Vec<usize> = self.emptying_apart_deltas().collect();
+        for position in emptying {
+            self.touched.insert(position);
         }
     }
 
@@ -1789,19 +1828,26 @@ impl SegmentEdit {
     /// whose part is larger than a part may be, the largest first, keep a delta within its bound
     /// through that, and their parts stay as stored, unread, so a commit beside a hub never
     /// folds the hub's delta. No other slot fits a part beside such a part, so every part then
-    /// covers one slot.
+    /// covers one slot. A delta this commit changed never stays beside such a part once it
+    /// removes every relationship of it: the segment is laid out again without that slot, so no
+    /// part outlives its relationships unread and no stored segment is left without any.
     pub(crate) fn flush(self, id: &SegmentId, fetch: Fetch<'_>) -> Result<Flush, GraphError> {
+        let kept = self.kept_deltas();
+        let mut emptied = SlotSet::default();
+        for position in kept.and(self.touched).iter() {
+            if self.is_emptied(position, fetch)? {
+                emptied.insert(position);
+            }
+        }
+        let kept = kept.without(emptied);
         let lay_out = self.parts.is_empty()
+            || !emptied.is_empty()
             || self.changed().count() > MAX_DELTAS
             || self.touched.iter().any(|position| {
                 self.change(position)
                     .is_some_and(|change| change.encoded_len() > self.delta_bound(position))
             });
         if lay_out {
-            let kept = self.kept_deltas();
-            for position in kept.and(self.touched).iter() {
-                self.check_removed(position, fetch)?;
-            }
             let layout = self.lay_out_again(id, kept, fetch)?;
             return Ok(self.replace(id, layout, kept));
         }
@@ -1813,7 +1859,9 @@ impl SegmentEdit {
         }
         let mut flush = Flush::default();
         for position in self.touched.iter() {
-            self.check_removed(position, fetch)?;
+            if !kept.contains(position) {
+                self.check_removed(position, fetch)?;
+            }
             let key = id.delta_key(position);
             match self.change(position) {
                 Some(change) => flush.put.push((key.to_vec(), change.encode(&key))),

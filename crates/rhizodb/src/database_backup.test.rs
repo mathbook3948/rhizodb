@@ -120,6 +120,8 @@ fn an_in_memory_database_and_an_empty_one_back_up_to_files() {
     assert_eq!(tables(&again), tables(&db));
 }
 
+const COUNT_NODES: &str = "MATCH (n) RETURN count(n)";
+
 fn names_in(directory: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(directory)
         .unwrap()
@@ -160,6 +162,71 @@ fn a_backup_never_replaces_what_is_at_its_path() {
         ErrorKind::Storage
     );
     assert_eq!(names_in(directory.path()), ["dir", "empty", "file"]);
+}
+
+#[test]
+fn a_backup_refuses_a_path_that_its_source_keeps_a_file_of_its_own_at() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("graph.db");
+    let db = Database::open(&source).unwrap();
+    run(&db, "INSERT (:A)");
+    let before = names_in(directory.path());
+    for own in [
+        "graph.db-shm",
+        "graph.db-wal-0000000000000009",
+        "graph.db-wal-00000000000000aF",
+        ".graph.db.creating",
+        "GRAPH.db-SHM",
+    ] {
+        for target in [
+            directory.path().join(own),
+            directory.path().join(".").join(own),
+        ] {
+            let error = db.backup_to(&target).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Storage, "{}", target.display());
+        }
+    }
+    assert_eq!(names_in(directory.path()), before);
+
+    let apart = tempfile::tempdir().unwrap();
+    let kept = [
+        directory.path().join("graph.db-shm2"),
+        directory.path().join("graph.db-wal-9"),
+        directory.path().join("other.db-shm"),
+        apart.path().join("graph.db-shm"),
+    ];
+    for target in &kept {
+        db.backup_to(target).unwrap();
+    }
+    Database::in_memory()
+        .unwrap()
+        .backup_to(apart.path().join("memory-shm"))
+        .unwrap();
+    drop(db);
+    assert_eq!(integer(&Database::open(&source).unwrap(), COUNT_NODES), 1);
+    for target in &kept {
+        assert_eq!(integer(&Database::open(target).unwrap(), COUNT_NODES), 1);
+    }
+}
+
+#[test]
+fn a_backup_refuses_a_path_whose_database_would_keep_a_file_of_its_own_at_the_source() {
+    let directory = tempfile::tempdir().unwrap();
+    for (source, target) in [
+        ("copy-shm", "copy"),
+        ("copy-wal-0000000000000002", "copy"),
+        (".copy.creating", "COPY"),
+    ] {
+        let source = directory.path().join(source);
+        let db = Database::open(&source).unwrap();
+        run(&db, "INSERT (:A)");
+        let before = names_in(directory.path());
+        let error = db.backup_to(directory.path().join(target)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Storage, "{}", source.display());
+        assert_eq!(names_in(directory.path()), before);
+        drop(db);
+        assert_eq!(integer(&Database::open(&source).unwrap(), COUNT_NODES), 1);
+    }
 }
 
 #[test]

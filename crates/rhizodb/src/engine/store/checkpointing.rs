@@ -73,7 +73,7 @@ fn parts(changes: &[(Bytes, Slot)], blocks: u64) -> Vec<&[(Bytes, Slot)]> {
 
 pub(super) fn checkpoint_worker<F: FileSystem + 'static>(
     shared: &Shared<F>,
-    receiver: &mpsc::Receiver<Task<F>>,
+    receiver: &mpsc::Receiver<Task>,
 ) {
     let mut retired: Vec<Arc<Memtable>> = Vec::new();
     loop {
@@ -98,7 +98,7 @@ pub(super) fn checkpoint_worker<F: FileSystem + 'static>(
                 retired.push(Arc::clone(&job.frozen));
                 shared.run_checkpoint(job, false);
             }
-            Task::Remove(detached) => detached.remove(),
+            Task::RemoveAside => shared.remove_segments_set_aside(),
         }
         free_retired(shared, &mut retired);
     }
@@ -207,6 +207,16 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
+    // The lock outlasts the removal, so a compaction, which holds the write lock that every commit sets segments aside under, returns from here only once no file of them is left, whichever thread was removing them.
+    pub(super) fn remove_segments_set_aside(&self) {
+        let _removing = lock(&self.removing_aside);
+        let aside = std::mem::take(&mut *lock(&self.aside));
+        for detached in aside {
+            detached.remove();
+        }
+    }
+
+    // ast-grep-ignore
     // Never past the log that a peer kept now needs from the position the newest durable header records for it, since recovery keeps each peer at that position and forgets one whose log is gone; the next header records the newer position and lets the log go.
     pub(super) fn releasable_from(&self, wal: &Wal<F>, needed: u64) -> u64 {
         let from = self.recorded_releasable_from(wal, needed);
@@ -223,7 +233,9 @@ impl<F: FileSystem + 'static> Shared<F> {
         let retention = lock(&self.retention);
         recorded
             .iter()
-            .filter(|(peer, lsn)| *lsn + 1 >= first && retention.peers.contains_key(peer))
+            .filter(|(peer, lsn)| {
+                lsn.saturating_add(1) >= first && retention.peers.contains_key(peer)
+            })
             .map(|(_, lsn)| wal.first_needed(*lsn))
             .fold(keep, u64::min)
     }
@@ -270,7 +282,7 @@ impl<F: FileSystem + 'static> Shared<F> {
             .map_or(needed, |lsn| wal.first_needed(lsn).min(needed));
         let limit = self.options.max_retained_bytes;
         let changed = self.change_peers(&mut retention, |peers| {
-            peers.retain(|_, lsn| *lsn + 1 >= first);
+            peers.retain(|_, lsn| lsn.saturating_add(1) >= first);
             while let Some(oldest) = peers.values().min().copied() {
                 let from = wal.first_needed(oldest);
                 if from >= needed {
@@ -881,6 +893,32 @@ impl<F: FileSystem + 'static> Shared<F> {
     }
 
     // ast-grep-ignore
+    // A copy writes only the blocks its tree uses, so the rest of the file keeps what older trees wrote: the tail of each extent past what it wrote, which in a reused slot is the older extent's, its holes, and the free slots the file could not be cut at. Those are the blocks a checkpoint may write next, so no held tree reaches one, and the sync makes the cut and the zeros outlast a power loss.
+    fn erase_free_blocks(&self, durable: &Durable) -> Result<(), EngineError> {
+        if self.keeping_free_space.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let placeable = self.extents_to_place(&durable.extents);
+        let mut free: BTreeMap<u64, Blocks> = placeable
+            .reusable
+            .iter()
+            .map(|slot| (*slot, Blocks::range(0, EXTENT_BLOCKS)))
+            .collect();
+        let holes: BTreeMap<ExtentId, Blocks> = placeable.holes.into_iter().collect();
+        for (id, entry) in &durable.extents.entries {
+            let tail = Blocks::range(entry.written, EXTENT_BLOCKS - entry.written);
+            let hole = holes.get(id).copied().unwrap_or_default();
+            free.insert(entry.slot, tail.with(&hole));
+        }
+        for (slot, blocks) in free {
+            for (start, length) in blocks.ranges() {
+                self.pages.erase(slot, start, length)?;
+            }
+        }
+        self.pages.sync()
+    }
+
+    // ast-grep-ignore
     // The other processes of a session adopt a new checkpoint from a thread of their own within a poll, and until each has, the slots that checkpoint freed stay out of reuse, so a copy waits for them rather than land only in new space. It stops once each has adopted it or waits for the checkpoint lock this process holds, since a process that still holds an older tree then holds it for a read of its own, and one that waits for the lock adopts nothing before it takes it, which waiting does not end either, and a bounded time lets a stalled process hold up no compaction for long.
     fn wait_for_others_to_adopt(&self) {
         let Some(session) = &self.session else {
@@ -1009,6 +1047,7 @@ impl<F: FileSystem + 'static> Shared<F> {
         }
         let mut durable = lock(&self.durable);
         self.trim(&mut durable)?;
+        self.erase_free_blocks(&durable)?;
         drop(durable);
         if copied == 2 {
             self.compacted_bytes
