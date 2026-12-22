@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use crate::Database;
 use crate::ErrorKind;
+use crate::OpenOptions;
 use crate::Parameters;
 use crate::Value;
 use crate::test_scale;
@@ -173,24 +174,33 @@ fn a_query_that_tells_walks_apart_still_gets_each() {
     }
 }
 
-fn sampled_graph(rng: &mut test_scale::Rng) -> Database {
-    let db = Database::in_memory().unwrap();
+fn sampled_graph(rng: &mut test_scale::Rng) -> (Database, Database) {
+    let dbs = (
+        OpenOptions::new().threads(1).in_memory().unwrap(),
+        OpenOptions::new()
+            .threads(4)
+            .parallel_threshold(1)
+            .in_memory()
+            .unwrap(),
+    );
+    let run = |statement: &str, parameters: &Parameters| {
+        dbs.0.execute(statement, parameters).unwrap();
+        dbs.1.execute(statement, parameters).unwrap();
+    };
     let nodes = 2 + rng.below(6) as i64;
     for i in 0..nodes {
         let label = rng.pick(&["N", "N:M"]);
-        db.execute(
+        run(
             &format!("INSERT (:{label} {{i: $i}})"),
             &Parameters::from([("i", i)]),
-        )
-        .unwrap();
+        );
     }
     if rng.chance(1, 2) {
-        db.execute("CREATE INDEX n_i FOR (n:N) ON (n.i)", &Parameters::new())
-            .unwrap();
+        run("CREATE INDEX n_i FOR (n:N) ON (n.i)", &Parameters::new());
     }
     for _ in 0..rng.below(11) {
         let rel_type = rng.pick(&["K", "K", "K", "L"]);
-        db.execute(
+        run(
             &format!(
                 "MATCH (a:N {{i: $a}}), (b:N {{i: $b}}) INSERT (a)-[:{rel_type} {{w: $w}}]->(b)"
             ),
@@ -198,10 +208,9 @@ fn sampled_graph(rng: &mut test_scale::Rng) -> Database {
                 .with("a", rng.below(nodes as u64) as i64)
                 .with("b", rng.below(nodes as u64) as i64)
                 .with("w", rng.below(3) as i64),
-        )
-        .unwrap();
+        );
     }
-    db
+    dbs
 }
 
 const SAMPLED: [&str; 18] = [
@@ -230,12 +239,17 @@ fn distinct_ends_are_the_ends_of_every_trail_in_the_order_the_trails_first_end_a
     let mut rng = test_scale::Rng(test_scale::seed());
     let mut rows = 0;
     for _ in 0..test_scale::cases(60) {
-        let db = sampled_graph(&mut rng);
+        let (alone, split) = sampled_graph(&mut rng);
         for query in SAMPLED {
             let parameters = Parameters::from([("s", rng.below(5) as i64)]);
-            let once = outcome(&db, query, &parameters);
-            let every = by_every_trail(|| outcome(&db, query, &parameters));
+            let once = outcome(&alone, query, &parameters);
+            let every = by_every_trail(|| outcome(&alone, query, &parameters));
             assert_eq!(once, every, "{query} with {parameters:?}");
+            let shared = outcome(&split, query, &parameters);
+            assert_eq!(
+                shared, every,
+                "{query} with {parameters:?} on several threads"
+            );
             rows += once.map_or(0, |rows| rows.len());
         }
     }

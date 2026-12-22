@@ -56,6 +56,27 @@ fn an_explosive_match_fails_with_an_error_instead_of_taking_the_host_down() {
 }
 
 #[test]
+fn a_walk_that_gives_each_end_once_counts_every_relationship_it_takes() {
+    let db = OpenOptions::new()
+        .max_query_bytes(1 << 20)
+        .in_memory()
+        .unwrap();
+    db.execute("INSERT (:A), (:B)", &none()).unwrap();
+    for _ in 0..400 {
+        db.execute(
+            "MATCH (a:A), (b:B) UNWIND range(1, 500) AS i INSERT (a)-[:R]->(b)",
+            &none(),
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        kind(&db, "MATCH (a:A)-[*]-(b) RETURN DISTINCT b"),
+        Some(ErrorKind::QueryMemoryExceeded)
+    );
+    assert_eq!(kind(&db, "MATCH (a:A)-[*]->(b) RETURN DISTINCT b"), None);
+}
+
+#[test]
 fn the_default_budget_stops_an_explosive_match() {
     let db = complete_digraph(OpenOptions::new(), 30);
     assert_eq!(

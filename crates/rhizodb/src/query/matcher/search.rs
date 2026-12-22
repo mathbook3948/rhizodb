@@ -1032,14 +1032,16 @@ impl<'s> Search<'s> {
             return Ok(None);
         }
         while let Some(adjacent) = adjacents.next()? {
-            if (one_way || reach.take(adjacent.relationship))
-                && env.relationship_matches(
-                    adjacent.relationship,
-                    relationship,
-                    row,
-                    &self.fixed,
-                )?
-            {
+            if !one_way {
+                let held = reach.bytes();
+                if !reach.take(adjacent.relationship) {
+                    continue;
+                }
+                if reach.bytes() != held {
+                    env.fits(reach.bytes())?;
+                }
+            }
+            if env.relationship_matches(adjacent.relationship, relationship, row, &self.fixed)? {
                 return Ok(Some(adjacent));
             }
         }
@@ -1075,6 +1077,7 @@ impl<'s> Search<'s> {
                 _ => (give, None),
             },
         };
+        let room = frames.capacity();
         frames.push(Frame::Reach {
             index,
             step_index,
@@ -1082,6 +1085,13 @@ impl<'s> Search<'s> {
             give,
             adjacents,
         });
+        if frames.capacity() != room {
+            let reached = self.trails[index]
+                .reach
+                .as_ref()
+                .map_or(0, |reach| reach.bytes());
+            env.fits(reached.saturating_add(frames.capacity().saturating_mul(size_of::<Frame>())))?;
+        }
         Ok(())
     }
 
