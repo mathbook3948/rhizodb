@@ -75,3 +75,37 @@ fn any_shortest_keeps_only_the_first_way_to_a_node() {
     assert_eq!(search.links.len(), 3);
     assert_eq!(walks(&mut search, NodeId(3)), [vec![(10, 1), (12, 3)]]);
 }
+
+#[test]
+fn a_confined_search_keeps_its_end_and_tells_which_nodes_it_may_reach() {
+    let mut search = Shortest::default();
+    search.begin(Selector::AllShortest, NodeId(0));
+    assert!(search.reach(NodeId(0), RelationshipId(10), NodeId(1)));
+    assert!(search.reach(NodeId(0), RelationshipId(11), NodeId(2)));
+    assert!(search.advance());
+    assert!(search.reach(NodeId(1), RelationshipId(12), NodeId(3)));
+    assert!(search.reach(NodeId(2), RelationshipId(13), NodeId(3)));
+    assert!(search.advance());
+    assert_eq!(search.layer(), [NodeId(3)]);
+    assert_eq!(search.depth_of(NodeId(3)), Some(2));
+    assert_eq!(search.depth_of(NodeId(4)), None);
+    let mut froms: Vec<NodeId> = search.froms(NodeId(3)).collect();
+    froms.sort();
+    assert_eq!(froms, [NodeId(1), NodeId(2)]);
+    assert_eq!(search.froms(NodeId(0)).count(), 0);
+
+    search.goal = Some(NodeId(3));
+    search.scanned = 9;
+    assert!(!search.confined());
+    assert!(search.keeps(NodeId(7)));
+    search.confine([NodeId(0), NodeId(1), NodeId(3)].into_iter().collect());
+    assert!(search.confined());
+    assert_eq!(search.goal, Some(NodeId(3)));
+    assert_eq!(search.layer(), [NodeId(0)]);
+    assert_eq!(search.depth_of(NodeId(3)), None);
+    assert!(search.keeps(NodeId(1)));
+    assert!(!search.keeps(NodeId(2)));
+    search.begin(Selector::AnyShortest, NodeId(0));
+    assert!(!search.confined());
+    assert_eq!(search.goal, None);
+}

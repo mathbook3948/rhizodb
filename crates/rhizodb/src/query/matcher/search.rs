@@ -23,6 +23,7 @@ use crate::query::plan::RelationshipPattern;
 use crate::query::plan::Step;
 use crate::query::reach::Arrival;
 use crate::query::reach::Reach;
+use crate::query::shortest::Nodes;
 use crate::query::shortest::Shortest;
 use crate::query::stream::Sure;
 use crate::storage::ReadTransaction;
@@ -70,6 +71,8 @@ fn bit(index: usize) -> u16 {
 /// How many nodes a search holds for a pattern part that matches the same nodes each time.
 pub(super) const HELD_NODES: usize = 8192;
 const FEW_NODES: usize = 16;
+const WIDE: usize = 1024;
+const LEAD: usize = 1;
 
 struct Settling<'s> {
     alone: Vec<&'s Expr>,
@@ -126,6 +129,13 @@ impl Hop {
                 Ok(next)
             }
             Self::Read(adjacents) => Ok(adjacents.next()?),
+        }
+    }
+
+    fn weight(&self) -> usize {
+        match self {
+            Self::Decoded { list, .. } => list.len(),
+            Self::Read(adjacents) => adjacents.weight(),
         }
     }
 
@@ -196,7 +206,45 @@ enum Frame {
         base: usize,
         walked: usize,
         search: Box<Shortest>,
+        race: Race,
     },
+}
+
+fn wide() -> usize {
+    #[cfg(test)]
+    if let Some(wide) = tests::wide() {
+        return wide;
+    }
+    WIDE
+}
+
+#[derive(Debug)]
+enum Race {
+    Early,
+    Running(Box<Narrow>),
+    Over,
+}
+
+#[derive(Debug)]
+struct Narrow {
+    sides: [Shortest; 2],
+    side: usize,
+    at: usize,
+    scanned: usize,
+    hop: Option<(NodeId, Hop)>,
+}
+
+enum Raced {
+    On,
+    Reached,
+    Kept,
+    Nothing,
+}
+
+enum Layer {
+    Done,
+    Again,
+    Nothing,
 }
 
 #[derive(Debug)]
@@ -501,12 +549,13 @@ impl Matches<'_> {
                     base,
                     walked,
                     search: shortest,
+                    race,
                 } => {
                     let (index, step_index, base) = (*index, *step_index, *base);
                     for _ in 0..std::mem::take(walked) {
                         search.retract(index);
                     }
-                    match search.next_shortest(env, index, step_index, shortest, row)? {
+                    match search.next_shortest(env, index, step_index, shortest, race, row)? {
                         Some(end) => {
                             for (relationship, node) in shortest.walk() {
                                 search.extend_to(index, relationship, node);
@@ -811,6 +860,7 @@ impl<'s> Search<'s> {
                     base: self.trails[index].relationships.len(),
                     walked: 0,
                     search: shortest,
+                    race: Race::Early,
                 }
             }
             Some(hops) => Frame::Walk {
@@ -1222,14 +1272,15 @@ impl<'s> Search<'s> {
         index: usize,
         step_index: usize,
         shortest: &mut Shortest,
+        race: &mut Race,
         row: &Row,
     ) -> Result<Option<NodeId>, Error> {
         let step = &self.trails[index].part.steps[step_index];
         let Some(hops) = step.relationship.length else {
             return Ok(None);
         };
-        let target = match (step.node.bound, row.get(step.node.slot)) {
-            (false, _) => None,
+        let mut target = match (step.node.bound, row.get(step.node.slot)) {
+            (false, _) => shortest.goal,
             (true, Some(Datum::Node(id))) => Some(*id),
             (true, _) => return Ok(None),
         };
@@ -1259,40 +1310,242 @@ impl<'s> Search<'s> {
             if shortest.last_layer || hops.max.is_some_and(|max| shortest.depth() >= max) {
                 return Ok(None);
             }
-            self.expand_layer(env, &step.relationship, shortest, target, row)?;
-            if !shortest.advance() {
-                return Ok(None);
+            match self.expand_layer(env, index, step_index, shortest, race, &mut target, row)? {
+                Layer::Done => {
+                    if !shortest.advance() {
+                        return Ok(None);
+                    }
+                }
+                Layer::Again => {}
+                Layer::Nothing => return Ok(None),
             }
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a layer of the search needs both the search and the pattern state"
+    )]
     fn expand_layer<T: ReadTransaction>(
         &mut self,
         env: &Env<'_, T>,
-        relationship: &'s RelationshipPattern,
+        index: usize,
+        step_index: usize,
         shortest: &mut Shortest,
-        target: Option<NodeId>,
+        race: &mut Race,
+        target: &mut Option<NodeId>,
         row: &Row,
-    ) -> Result<(), Error> {
+    ) -> Result<Layer, Error> {
+        let part = self.trails[index].part;
+        let relationship = &part.steps[step_index].relationship;
         let mut at = 0;
         while let Some(node) = shortest.layer_node(at) {
+            if shortest.scanned >= wide() && !shortest.last_layer && !matches!(race, Race::Over) {
+                match self.race(env, part, step_index, shortest, race, target, row)? {
+                    Raced::On => {}
+                    Raced::Reached => return Ok(Layer::Done),
+                    Raced::Kept => return Ok(Layer::Again),
+                    Raced::Nothing => return Ok(Layer::Nothing),
+                }
+            }
             at += 1;
             let mut adjacents = self.expand(env, node, relationship, false, row)?;
-            let reached = self.reach_from(
-                env,
-                node,
-                relationship,
-                &mut adjacents,
-                shortest,
-                target,
-                row,
-            );
+            shortest.scanned += adjacents.weight();
+            let reached = if shortest.confined() {
+                self.reach_kept(
+                    env,
+                    node,
+                    relationship,
+                    &mut adjacents,
+                    shortest,
+                    *target,
+                    row,
+                )
+            } else {
+                self.reach_from(
+                    env,
+                    node,
+                    relationship,
+                    &mut adjacents,
+                    shortest,
+                    *target,
+                    row,
+                )
+            };
             self.recycle_hop(adjacents);
             if reached? && shortest.selector == Selector::AnyShortest {
                 break;
             }
         }
-        Ok(())
+        Ok(Layer::Done)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the race reads the search, the pattern, and the row"
+    )]
+    #[inline(never)]
+    fn race<T: ReadTransaction>(
+        &mut self,
+        env: &Env<'_, T>,
+        part: &'s PatternPart,
+        step_index: usize,
+        shortest: &mut Shortest,
+        race: &mut Race,
+        target: &mut Option<NodeId>,
+        row: &Row,
+    ) -> Result<Raced, Error> {
+        let step = &part.steps[step_index];
+        let relationship = &step.relationship;
+        let Some(hops) = relationship.length else {
+            return Ok(Raced::On);
+        };
+        let goal = match *target {
+            Some(goal) => goal,
+            None => {
+                let sought = match part.others.first() {
+                    Some(other) if other.start.slot == step.node.slot => {
+                        env.seek_within(other, row, 1)?
+                    }
+                    _ => None,
+                };
+                let Some(sought) = sought else {
+                    *race = Race::Over;
+                    return Ok(Raced::On);
+                };
+                let Some(goal) = sought.nodes.first().copied() else {
+                    return Ok(Raced::Nothing);
+                };
+                shortest.goal = Some(goal);
+                *target = Some(goal);
+                match shortest.depth_of(goal) {
+                    Some(depth) if depth <= shortest.depth() => return Ok(Raced::Nothing),
+                    Some(_) => {
+                        shortest.last_layer = true;
+                        *race = Race::Over;
+                        return Ok(match shortest.selector {
+                            Selector::AnyShortest => Raced::Reached,
+                            Selector::AllShortest => Raced::On,
+                        });
+                    }
+                    None => goal,
+                }
+            }
+        };
+        if matches!(race, Race::Early) {
+            let mut sides = [Shortest::default(), Shortest::default()];
+            sides[0].begin(Selector::AllShortest, shortest.start());
+            sides[1].begin(Selector::AllShortest, goal);
+            *race = Race::Running(Box::new(Narrow {
+                sides,
+                side: 0,
+                at: 0,
+                scanned: 0,
+                hop: None,
+            }));
+        }
+        let Race::Running(narrow) = race else {
+            return Ok(Raced::On);
+        };
+        let Narrow {
+            sides,
+            side,
+            at,
+            scanned,
+            hop,
+        } = &mut **narrow;
+        let read = env.hop_read(relationship)?;
+        let budget = shortest.scanned.saturating_mul(LEAD);
+        let full = loop {
+            if *scanned >= budget {
+                return Ok(Raced::On);
+            }
+            let Some((node, adjacents)) = hop else {
+                if let Some(node) = sides[*side].layer_node(*at) {
+                    let read = if *side == 0 { read } else { read.reversed() };
+                    let mut adjacents = self.spare.pop().unwrap_or_default();
+                    env.hop_into(node, relationship, read, row, &mut adjacents)?;
+                    *scanned += adjacents.weight();
+                    *hop = Some((node, Hop::Read(adjacents)));
+                    continue;
+                }
+                if !sides[*side].advance() {
+                    return Ok(Raced::Nothing);
+                }
+                let far = &sides[1 - *side];
+                let met: Vec<NodeId> = sides[*side]
+                    .layer()
+                    .iter()
+                    .copied()
+                    .filter(|node| far.depth_of(*node).is_some())
+                    .collect();
+                let walked = sides[0].depth() + sides[1].depth();
+                if !met.is_empty() {
+                    if walked < hops.min {
+                        return Ok(Raced::Nothing);
+                    }
+                    let mut kept = Nodes::default();
+                    kept.extend(met.iter().copied());
+                    for side in sides.iter() {
+                        let mut pending = met.clone();
+                        while let Some(node) = pending.pop() {
+                            for from in side.froms(node) {
+                                if kept.insert(from) {
+                                    pending.push(from);
+                                }
+                            }
+                        }
+                    }
+                    shortest.confine(kept);
+                    *race = Race::Over;
+                    #[cfg(test)]
+                    tests::confined();
+                    return Ok(Raced::Kept);
+                }
+                if hops.max.is_some_and(|max| walked >= max) {
+                    return Ok(Raced::Nothing);
+                }
+                *side = usize::from(sides[1].layer().len() < sides[0].layer().len());
+                *at = 0;
+                continue;
+            };
+            let node = *node;
+            let mut full = false;
+            while let Some(adjacent) = adjacents.next()? {
+                if env.stops(1) {
+                    return env.stopped();
+                }
+                if !self.used.contains(&adjacent.relationship)
+                    && env.relationship_matches(
+                        adjacent.relationship,
+                        relationship,
+                        row,
+                        &self.fixed,
+                    )?
+                    && sides[*side].reach(node, adjacent.relationship, adjacent.other)
+                {
+                    let held = shortest
+                        .bytes()
+                        .saturating_add(sides[0].bytes())
+                        .saturating_add(sides[1].bytes());
+                    if env.fits(held).is_err() {
+                        full = true;
+                        break;
+                    }
+                }
+            }
+            if full {
+                break true;
+            }
+            if let Some((_, adjacents)) = hop.take() {
+                self.recycle_hop(adjacents);
+            }
+            *at += 1;
+        };
+        if full {
+            *race = Race::Over;
+        }
+        Ok(Raced::On)
     }
 
     #[allow(
@@ -1313,6 +1566,49 @@ impl<'s> Search<'s> {
         while let Some(adjacent) = adjacents.next()? {
             if env.stops(1) {
                 return env.stopped();
+            }
+            if self.used.contains(&adjacent.relationship)
+                || !env.relationship_matches(
+                    adjacent.relationship,
+                    relationship,
+                    row,
+                    &self.fixed,
+                )?
+            {
+                continue;
+            }
+            if shortest.reach(node, adjacent.relationship, adjacent.other) {
+                env.fits(shortest.bytes())?;
+            }
+            if target == Some(adjacent.other) {
+                shortest.last_layer = true;
+                found = true;
+            }
+        }
+        Ok(found)
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "a layer of the search needs both the search and the pattern state"
+    )]
+    fn reach_kept<T: ReadTransaction>(
+        &self,
+        env: &Env<'_, T>,
+        node: NodeId,
+        relationship: &'s RelationshipPattern,
+        adjacents: &mut Hop,
+        shortest: &mut Shortest,
+        target: Option<NodeId>,
+        row: &Row,
+    ) -> Result<bool, Error> {
+        let mut found = false;
+        while let Some(adjacent) = adjacents.next()? {
+            if env.stops(1) {
+                return env.stopped();
+            }
+            if !shortest.keeps(adjacent.other) {
+                continue;
             }
             if self.used.contains(&adjacent.relationship)
                 || !env.relationship_matches(

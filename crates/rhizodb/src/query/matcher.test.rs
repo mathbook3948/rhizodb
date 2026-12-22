@@ -16,6 +16,23 @@ thread_local! {
     static ARRIVED: Cell<usize> = const { Cell::new(0) };
     static STARTED: Cell<usize> = const { Cell::new(0) };
     static WHOLE_WHERE_ALONE: Cell<bool> = const { Cell::new(false) };
+    static WIDE: Cell<Option<usize>> = const { Cell::new(None) };
+    static CONFINED: Cell<usize> = const { Cell::new(0) };
+}
+
+pub(crate) fn wide() -> Option<usize> {
+    WIDE.with(Cell::get)
+}
+
+pub(crate) fn confined() {
+    CONFINED.with(|confined| confined.set(confined.get() + 1));
+}
+
+fn racing_after<R>(wide: usize, run: impl FnOnce() -> R) -> R {
+    WIDE.with(|held| held.set(Some(wide)));
+    let result = run();
+    WIDE.with(|held| held.set(None));
+    result
 }
 
 pub(crate) fn started() {
@@ -692,4 +709,90 @@ fn conditions_tested_early_and_held_nodes_give_the_matches_of_testing_each_whole
         passed += usize::from(whole.is_ok_and(|rows| !rows.is_empty()));
     }
     assert!(passed > 0, "no sampled query gave a row");
+}
+
+fn sampled_graph(rng: &mut test_scale::Rng) -> (Database, i64) {
+    let db = crate::OpenOptions::new().threads(1).in_memory().unwrap();
+    let most = *rng.pick(&[5, 12, 40]);
+    let nodes = 2 + rng.below(most) as i64;
+    for i in 0..nodes {
+        let label = *rng.pick(&["N", "N", "N:M"]);
+        db.execute(
+            &format!("INSERT (:{label} {{i: $i}})"),
+            &Parameters::from([("i", i)]),
+        )
+        .unwrap();
+    }
+    if rng.chance(3, 4) {
+        db.execute("CREATE INDEX n_i FOR (n:N) ON (n.i)", &Parameters::new())
+            .unwrap();
+    }
+    let spread = *rng.pick(&[1, 2, 4]);
+    for _ in 0..rng.below(nodes as u64 * spread + 1) {
+        let rel_type = *rng.pick(&["K", "K", "K", "L"]);
+        db.execute(
+            &format!(
+                "MATCH (a:N {{i: $a}}), (b:N {{i: $b}}) INSERT (a)-[:{rel_type} {{w: $w}}]->(b)"
+            ),
+            &Parameters::new()
+                .with("a", rng.below(nodes as u64) as i64)
+                .with("b", rng.below(nodes as u64) as i64)
+                .with("w", rng.below(3) as i64),
+        )
+        .unwrap();
+    }
+    (db, nodes)
+}
+
+const WALK: &str = "[n IN nodes(p) | n.i], [r IN relationships(p) | id(r)]";
+
+const SHORTEST: [&str; 20] = [
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = shortestPath((a)-[:K*]->(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = allShortestPaths((a)-[:K*]->(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = allShortestPaths((a)-[*]-(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = shortestPath((a)<-[*]-(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = shortestPath((a)-[:K|L*2..]-(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = allShortestPaths((a)-[*..3]->(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = allShortestPaths((a)-[*0..]-(b)) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = shortestPath((a)-[* {w: 1}]-(b)) RETURN",
+    "MATCH p = shortestPath((a:N {i: $s})-[:K*]->(b:N {i: $t})) RETURN",
+    "MATCH p = allShortestPaths((a:N {i: $s})-[*]-(b:N {i: $t})) RETURN",
+    "MATCH p = allShortestPaths((a:N {i: $s})-[*2..4]-(b:N {i: $t})) RETURN",
+    "MATCH p = shortestPath((a:N {i: $s})<-[*0..]-(b:N {i: $t})) RETURN",
+    "MATCH p = allShortestPaths((a:N {i: $s})-[*]->(b:M)) RETURN",
+    "MATCH p = shortestPath((a:N)-[*]->(b:N {i: $t})) RETURN a.i,",
+    "MATCH (b:N {i: $t}) MATCH p = allShortestPaths((a:N {i: $s})-[:K*]-(b)), (a)-[r]->() RETURN id(r),",
+    "MATCH (a:N {i: $s}) OPTIONAL MATCH p = shortestPath((a)-[*]->(b:N {i: $t})) RETURN a.i,",
+    "MATCH p = ANY SHORTEST (a:N {i: $s})-[:K*]->(b:N {i: $t}) RETURN",
+    "MATCH p = ALL SHORTEST (a:N {i: $s})-[*]-(b:N {i: $t}) RETURN",
+    "MATCH (a:N {i: $s}), (b:N {i: $t}) MATCH p = ALL SHORTEST (a)-[:K|L*]->(b) RETURN",
+    "MATCH (b:N {i: $t}) MATCH p = ANY SHORTEST (a:N {i: $s})-[*2..]-(b) RETURN",
+];
+
+#[test]
+fn a_search_from_both_ends_gives_the_shortest_walks_a_search_from_the_start_gives() {
+    let mut rng = test_scale::Rng(test_scale::seed());
+    let mut rows = 0;
+    let before = CONFINED.with(Cell::get);
+    for _ in 0..test_scale::cases(80) {
+        let (db, nodes) = sampled_graph(&mut rng);
+        for query in SHORTEST {
+            let query = format!("{query} {WALK}");
+            let parameters = Parameters::new()
+                .with("s", rng.below(nodes as u64) as i64)
+                .with("t", rng.below(nodes as u64 + 1) as i64);
+            let alone = racing_after(usize::MAX, || outcome(&db, &query, &parameters));
+            for wide in [0, 3, 17] {
+                let raced = racing_after(wide, || outcome(&db, &query, &parameters));
+                assert_eq!(
+                    raced, alone,
+                    "{query} with {parameters:?} racing after {wide}"
+                );
+            }
+            assert_eq!(outcome(&db, &query, &parameters), alone, "{query}");
+            rows += alone.map_or(0, |rows| rows.len());
+        }
+    }
+    assert!(rows > 0, "no sampled query gave a row");
+    assert!(CONFINED.with(Cell::get) > before, "no search was confined");
 }
