@@ -189,10 +189,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Some((token, id)) => {
                     by_name.insert(token, id);
                 }
-                None => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::TokenByName,
-                    key,
-                }),
+                None => violations.push(IntegrityViolation::undecodable(Table::TokenByName, key)),
             }
         }
         let mut by_id = BTreeMap::new();
@@ -208,10 +205,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Some((token, name)) => {
                     by_id.insert(token, name);
                 }
-                None => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::TokenById,
-                    key,
-                }),
+                None => violations.push(IntegrityViolation::undecodable(Table::TokenById, key)),
             }
         }
         let tags: BTreeSet<u8> = by_name
@@ -250,10 +244,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Some((id, labels)) => {
                     by_id.insert(LabelSetId(id), labels);
                 }
-                None => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::LabelSets,
-                    key,
-                }),
+                None => violations.push(IntegrityViolation::undecodable(Table::LabelSets, key)),
             }
         }
         let mut by_key = BTreeMap::new();
@@ -262,10 +253,10 @@ impl<T: ReadTransaction> GraphTx<T> {
                 (Ok(_), Ok((set, _))) => {
                     by_key.insert(key, set.0);
                 }
-                _ => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::LabelSetByTokens,
+                _ => violations.push(IntegrityViolation::undecodable(
+                    Table::LabelSetByTokens,
                     key,
-                }),
+                )),
             }
         }
         for (id, labels) in &by_id {
@@ -377,10 +368,9 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Ok(Some((group, Part::Delta(_)))) => {
                     groups.entry(group).or_default().deltas.push((key, value));
                 }
-                Ok(None) | Err(_) => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::NodeChunks,
-                    key,
-                }),
+                Ok(None) | Err(_) => {
+                    violations.push(IntegrityViolation::undecodable(Table::NodeChunks, key))
+                }
             }
         }
         for (group, stored) in &groups {
@@ -497,10 +487,10 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Ok(chunk) if !self.relationship_chunks.contains_key(&chunk) => chunk,
                 Ok(_) => continue,
                 Err(_) => {
-                    violations.push(IntegrityViolation::Undecodable {
-                        table: Table::RelationshipChunks,
+                    violations.push(IntegrityViolation::undecodable(
+                        Table::RelationshipChunks,
                         key,
-                    });
+                    ));
                     continue;
                 }
             };
@@ -519,10 +509,10 @@ impl<T: ReadTransaction> GraphTx<T> {
                 });
             match decoded {
                 Ok(records) => relationships.extend(records),
-                Err(_) => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::RelationshipChunks,
+                Err(_) => violations.push(IntegrityViolation::undecodable(
+                    Table::RelationshipChunks,
                     key,
-                }),
+                )),
             }
         }
         for (&chunk, edit) in &self.relationship_chunks {
@@ -561,10 +551,7 @@ impl<T: ReadTransaction> GraphTx<T> {
                     }
                     stored.insert(rel_type, count);
                 }
-                _ => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Metadata,
-                    key,
-                }),
+                _ => violations.push(IntegrityViolation::undecodable(Table::Metadata, key)),
             }
         }
         for (rel_type, change) in &self.relationship_counts {
@@ -593,10 +580,7 @@ impl<T: ReadTransaction> GraphTx<T> {
         for (key, value) in self.transaction.scan_prefix(Table::Adjacency, &[])? {
             match adjacency::parse_key(&key) {
                 Ok((id, _)) => segments.entry(id).or_default().push((key, value)),
-                Err(_) => violations.push(IntegrityViolation::Undecodable {
-                    table: Table::Adjacency,
-                    key,
-                }),
+                Err(_) => violations.push(IntegrityViolation::undecodable(Table::Adjacency, key)),
             }
         }
         let mut entries = Adjacency::new();
@@ -789,10 +773,10 @@ impl<T: ReadTransaction> GraphTx<T> {
                 Some(bytes) => match decode_u64(&bytes) {
                     Ok(next) => next,
                     Err(_) => {
-                        violations.push(IntegrityViolation::Undecodable {
-                            table: Table::Metadata,
-                            key: key.to_vec(),
-                        });
+                        violations.push(IntegrityViolation::undecodable(
+                            Table::Metadata,
+                            key.to_vec(),
+                        ));
                         return Ok(());
                     }
                 },

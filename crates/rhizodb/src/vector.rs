@@ -210,6 +210,19 @@ fn truncated(value: f64, kind: CoordinateType) -> Result<i64, VectorError> {
     }
 }
 
+macro_rules! each_kind {
+    ($coordinates:expr, $values:ident => $body:expr) => {
+        match $coordinates {
+            Coordinates::Integer8($values) => $body,
+            Coordinates::Integer16($values) => $body,
+            Coordinates::Integer32($values) => $body,
+            Coordinates::Integer64($values) => $body,
+            Coordinates::Float32($values) => $body,
+            Coordinates::Float64($values) => $body,
+        }
+    };
+}
+
 impl Vector {
     /// The vector of `values` as coordinates of `kind`. Floats are rounded to the nearest
     /// single-precision number for `Float32`.
@@ -322,14 +335,7 @@ impl Vector {
 
     /// The number of coordinates.
     pub fn dimension(&self) -> usize {
-        match &self.coordinates {
-            Coordinates::Integer8(values) => values.len(),
-            Coordinates::Integer16(values) => values.len(),
-            Coordinates::Integer32(values) => values.len(),
-            Coordinates::Integer64(values) => values.len(),
-            Coordinates::Float32(values) => values.len(),
-            Coordinates::Float64(values) => values.len(),
-        }
+        each_kind!(&self.coordinates, values => values.len())
     }
 
     /// The coordinates as floats.
@@ -372,26 +378,9 @@ impl Vector {
     /// The coordinates as little-endian bytes, `width` bytes each.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.dimension() * self.coordinate_type().width());
-        match &self.coordinates {
-            Coordinates::Integer8(values) => {
-                out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-            }
-            Coordinates::Integer16(values) => {
-                out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-            }
-            Coordinates::Integer32(values) => {
-                out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-            }
-            Coordinates::Integer64(values) => {
-                out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-            }
-            Coordinates::Float32(values) => {
-                out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-            }
-            Coordinates::Float64(values) => {
-                out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
-            }
-        }
+        each_kind!(&self.coordinates, values => {
+            out.extend(values.iter().flat_map(|value| value.to_le_bytes()));
+        });
         out
     }
 
