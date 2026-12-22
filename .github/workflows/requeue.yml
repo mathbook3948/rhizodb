@@ -1,0 +1,52 @@
+name: requeue
+
+on:
+  workflow_run:
+    workflows: [check, foreign-file-systems, nightly, random]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  requeue:
+    name: Start the jobs again that GitHub cancelled because no runner was free
+    if: ${{ contains(fromJSON('["cancelled", "failure"]'), github.event.workflow_run.conclusion) && github.event.workflow_run.run_attempt < 6 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          EVENT: ${{ github.event.workflow_run.event }}
+          COMMIT: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          stopped="$(gh api "$repo/actions/runs/$RUN/jobs?filter=latest&per_page=100" --jq \
+            '.jobs[] | select(.conclusion | IN("success", "skipped", "neutral") | not) | "\(.id) \(.conclusion) \(.runner_id // 0)"')"
+          if [ -z "$stopped" ]; then
+            echo "No job is left to start again"
+            exit 0
+          fi
+          while read -r job conclusion runner; do
+            notes="$(gh api "$repo/check-runs/$job/annotations" --jq '.[].message')"
+            if [ "$conclusion $runner" != "cancelled 0" ] || [[ "$notes" != *"was not acquired by Runner"* ]]; then
+              echo "Job $job stopped for another reason than a missing runner"
+              exit 0
+            fi
+          done <<< "$stopped"
+          if [ "$EVENT" = push ] || [ "$EVENT" = pull_request ]; then
+            heads="$(gh api "$repo/commits/$COMMIT/branches-where-head" --jq '.[].name')"
+            if ! grep -qxF -- "$BRANCH" <<< "$heads"; then
+              echo "Commit $COMMIT is no longer the head of $BRANCH, whose newer run this one would cancel"
+              exit 0
+            fi
+          fi
+          gh api -X POST "$repo/actions/runs/$RUN/rerun-failed-jobs"
+          echo "Started the jobs of run $RUN again"

@@ -27,6 +27,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - A failure found on `main` is fixed in a new pull request.
 - On Windows the crate's unit tests use mimalloc, since the system heap slows many threads copying large buffers to a crawl, while the library leaves the allocator to its host.
 - On Windows test jobs keep temporary files on the runner's temporary drive, since syncs on the system drive are far slower.
+- A check, nightly, random, or file system run that GitHub cancelled for want of a free runner alone is started again, up to six attempts.
 - The multi-process refusal tests also run through network and FUSE mounts over the loopback, nightly and on pull requests that change the code they test.
 - macOS has no FUSE job, since macFUSE needs a kernel or file system extension that a hosted runner cannot approve.
 
