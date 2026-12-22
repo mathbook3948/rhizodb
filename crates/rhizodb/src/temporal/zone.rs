@@ -25,6 +25,15 @@ impl NamedZone {
     /// The zone listed under `name`, matched without regard to case.
     pub(crate) fn find(name: &str) -> Option<NamedZone> {
         let rules = TimeZone::get(name).ok()?;
+        let name = rules.iana_name()?.to_owned();
+        Some(NamedZone { name, rules })
+    }
+
+    /// The zone a stored datetime names. An earlier release took the database's placeholder for
+    /// an unknown zone, `Etc/Unknown` in any letter case, as a zone and stored the spelling it
+    /// was given, so that spelling reads back as UTC under the same name.
+    pub(crate) fn stored(name: &str) -> Option<NamedZone> {
+        let rules = TimeZone::get(name).ok()?;
         let name = rules.iana_name().unwrap_or(name).to_owned();
         Some(NamedZone { name, rules })
     }
