@@ -23,7 +23,7 @@ use crate::query::plan::RelationshipPattern;
 use crate::query::plan::Step;
 use crate::query::reach::Arrival;
 use crate::query::reach::Reach;
-use crate::query::shortest::Nodes;
+use crate::query::shortest;
 use crate::query::shortest::Shortest;
 use crate::query::stream::Sure;
 use crate::storage::ReadTransaction;
@@ -1484,20 +1484,19 @@ impl<'s> Search<'s> {
                     if walked < hops.min {
                         return Ok(Raced::Nothing);
                     }
-                    let mut kept = Nodes::default();
-                    kept.extend(met.iter().copied());
-                    for side in sides.iter() {
-                        let mut pending = met.clone();
-                        while let Some(node) = pending.pop() {
-                            for from in side.froms(node) {
-                                if kept.insert(from) {
-                                    pending.push(from);
-                                }
-                            }
-                        }
-                    }
-                    shortest.confine(kept);
+                    let held = shortest
+                        .bytes()
+                        .saturating_add(sides[0].bytes())
+                        .saturating_add(sides[1].bytes())
+                        .saturating_add(met.capacity().saturating_mul(size_of::<NodeId>()));
+                    let kept = shortest::between(sides, &met, |bytes| {
+                        env.fits(held.saturating_add(bytes)).is_ok()
+                    });
                     *race = Race::Over;
+                    let Some(kept) = kept else {
+                        return Ok(Raced::On);
+                    };
+                    shortest.confine(kept);
                     #[cfg(test)]
                     tests::confined();
                     return Ok(Raced::Kept);

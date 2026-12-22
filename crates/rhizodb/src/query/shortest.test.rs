@@ -109,3 +109,51 @@ fn a_confined_search_keeps_its_end_and_tells_which_nodes_it_may_reach() {
     assert!(!search.confined());
     assert_eq!(search.goal, None);
 }
+
+fn diamond(width: u64) -> ([Shortest; 2], Vec<NodeId>) {
+    let (start, end) = (NodeId(0), NodeId(width + 1));
+    let mut sides = [Shortest::default(), Shortest::default()];
+    sides[0].begin(Selector::AllShortest, start);
+    sides[1].begin(Selector::AllShortest, end);
+    for middle in 1..=width {
+        assert!(sides[0].reach(start, RelationshipId(middle), NodeId(middle)));
+        assert!(sides[1].reach(end, RelationshipId(width + middle), NodeId(middle)));
+    }
+    assert!(sides[0].reach(start, RelationshipId(3 * width), NodeId(width + 2)));
+    assert!(sides[0].advance());
+    assert!(sides[1].advance());
+    let met = (1..=width).map(NodeId).collect();
+    (sides, met)
+}
+
+#[test]
+fn the_nodes_between_two_searches_are_those_on_a_way_back_from_where_they_met() {
+    let (sides, met) = diamond(40);
+    let kept = between(&sides, &met, |_| true).expect("everything fits");
+    let mut kept: Vec<u64> = kept.into_iter().map(|node| node.0).collect();
+    kept.sort_unstable();
+    assert_eq!(kept, (0..=41).collect::<Vec<u64>>());
+}
+
+#[test]
+fn the_nodes_between_two_searches_are_counted_as_they_grow_and_given_up_once_they_do_not_fit() {
+    let (sides, met) = diamond(5_000);
+    let mut asked = Vec::new();
+    let kept = between(&sides, &met, |bytes| {
+        asked.push(bytes);
+        true
+    })
+    .expect("everything fits");
+    let most = asked.iter().copied().max().expect("the set was counted");
+    assert!(most >= kept.capacity() * (size_of::<NodeId>() + 1));
+    assert!(asked[0] >= met.len() * size_of::<NodeId>());
+    assert!(asked.len() > 2, "the set was counted only {asked:?}");
+
+    let mut asked = 0;
+    let refused = between(&sides, &met, |bytes| {
+        asked += 1;
+        bytes < most / 2
+    });
+    assert!(refused.is_none());
+    assert!(asked > 1);
+}
