@@ -46,6 +46,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `avg` of finite floats is finite. Before, a running sum past about 1.8e308 made it `Infinity`, as in `UNWIND [1.7e308, 1.7e308] AS x RETURN avg(x)`. `sum` still overflows to `Infinity`.
 - `stDev` and `stDevP` give a deviation that fits a float when the squared deviations do not: values near 1e200 gave `Infinity` and values near 1e-200 gave `0.0`.
 - `percentileCont` interpolates between two values whose difference overflows, and returns the value itself when the percentile falls exactly on one. Before, `UNWIND [-1.0e308, 1.0e308] AS x RETURN percentileCont(x, 0.25)` gave `Infinity`, and an infinite value at the percentile gave `NaN`.
+- The smallest floats convert to strings as Java writes them, with the two digits nearest the number where one digit is enough to tell it from its neighbors: `toString(5e-324)` gives `4.9E-324`, not `5.0E-324`, and a `FLOAT32` coordinate of the smallest size displays as `1.4E-45`. Eight `FLOAT` values below `1e-322` and the single-precision values below about `1e-43` change, and each text still reads back as the same number.
 
 ## 0.6.1
 
