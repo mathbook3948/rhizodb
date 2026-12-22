@@ -1,8 +1,10 @@
 use std::cell::Cell;
 use std::cell::OnceCell;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::hash::Hasher;
 use std::mem::size_of;
+use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -39,6 +41,7 @@ const FEWEST_TESTS: u64 = 64;
 const BUDGET_SHARE: usize = 4;
 const SCANS_PER_TABLE: usize = 4;
 const HASHED_STEPS: usize = 256;
+const FRESH_BYTES: usize = 4 * size_of::<(u64, NodeId)>();
 
 /// The join that finds the start nodes of the first of `parts` by the values of their
 /// properties, from its property map and the conjuncts of `filter`, or `None` when no equality
@@ -274,6 +277,33 @@ pub(crate) struct Joins {
     spent: Cell<u64>,
     parts: RefCell<Vec<(Slot, State)>>,
     tables: OnceCell<Arc<Tables>>,
+    fresh: RefCell<Vec<Fresh>>,
+}
+
+#[derive(Debug)]
+struct Fresh {
+    table: Arc<Table>,
+    nodes: HashMap<u64, Vec<NodeId>>,
+}
+
+/// The joins an environment counts in: its own, or those of the clause that made it, which
+/// outlive it.
+#[derive(Debug)]
+pub(crate) enum Counted<'a> {
+    Own(Joins),
+    Lent(&'a Joins),
+}
+
+impl Deref for Counted<'_> {
+    type Target = Joins;
+
+    #[inline(always)]
+    fn deref(&self) -> &Joins {
+        match self {
+            Counted::Own(joins) => joins,
+            Counted::Lent(joins) => joins,
+        }
+    }
 }
 
 impl Joins {
@@ -283,6 +313,41 @@ impl Joins {
             tables: OnceCell::from(tables),
             ..Self::default()
         }
+    }
+
+    /// Whether the joins hold anything a write could leave out of date: a part that was
+    /// searched, or a table.
+    #[inline]
+    pub(crate) fn began(&self) -> bool {
+        self.tables.get().is_some() || !self.parts.borrow().is_empty()
+    }
+
+    /// Whether the one part searched so far never looks its start nodes up in a table.
+    #[inline]
+    pub(crate) fn refused(&self) -> bool {
+        matches!(self.parts.borrow().first(), Some((_, State::Refused)))
+    }
+
+    /// Whether a table hashes the nodes by the property `key`, so a write of that property to a
+    /// node leaves the table out of date.
+    pub(crate) fn hashes(&self, key: Token<PropertyKey>) -> bool {
+        self.tables.get().is_some_and(|tables| {
+            let held = tables.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.tables
+                .iter()
+                .any(|((_, keys), table)| table.is_some() && keys.contains(&key))
+        })
+    }
+
+    /// Whether a table holds the nodes of one label, so a node that gains or loses a label
+    /// may leave the table out of date.
+    pub(crate) fn hashes_a_label(&self) -> bool {
+        self.tables.get().is_some_and(|tables| {
+            let held = tables.held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.tables
+                .iter()
+                .any(|((label, _), table)| table.is_some() && label.is_some())
+        })
     }
 
     /// The tables of the statement.
@@ -314,6 +379,12 @@ impl<T: ReadTransaction> Env<'_, T> {
             Some(join) if self.joins.tested.get() >= FEWEST_TESTS => self.prepared(part, join),
             _ => Ok(None),
         }
+    }
+
+    /// Whether `part` never looks its start nodes up in a table, whatever the rows: it has no
+    /// join, or something else already finds its start nodes.
+    pub(crate) fn never_joins(&self, part: &PatternPart) -> Result<bool, Error> {
+        Ok(part.join.is_none() || self.searched(part)?)
     }
 
     /// Whether the start nodes of `found`, a match of one pattern part, come from a lookup.
@@ -525,9 +596,82 @@ impl<T: ReadTransaction> Env<'_, T> {
         #[cfg(test)]
         tests::looked_up();
         match (&lookup.table, hasher) {
-            (Some(table), Some(hasher)) if !null => table.nodes(hasher.finish(), below),
+            (Some(table), Some(hasher)) if !null => {
+                let hash = hasher.finish();
+                let mut nodes = table.nodes(hash, below)?;
+                let fresh = self.joins.fresh.borrow();
+                if let Some(fresh) = fresh.iter().find(|fresh| Arc::ptr_eq(&fresh.table, table))
+                    && let Some(created) = fresh.nodes.get(&hash)
+                {
+                    if nodes.len().saturating_add(created.len()) >= below {
+                        return None;
+                    }
+                    nodes.extend_from_slice(created);
+                }
+                Some(nodes)
+            }
             _ => Some(Vec::new()),
         }
+    }
+
+    /// Adds the node `id`, which the statement just created with `labels`, to each table that
+    /// would have held it had it been built now, so the lookups that follow find the node. Says
+    /// `false` when the joins cannot be kept in step with the node and must be begun again:
+    /// a lookup had no table because no node held one of its properties, or the tables with
+    /// the node pass their share of the memory a query may hold.
+    pub(crate) fn joins_created(&self, id: NodeId, labels: &[Token<Label>]) -> Result<bool, Error> {
+        let absent = |(_, state): &(Slot, State)| matches!(state, State::Ready(lookup) if lookup.table.is_none());
+        if self.joins.parts.borrow().iter().any(absent) {
+            return Ok(false);
+        }
+        let Some(tables) = self.joins.tables.get() else {
+            return Ok(true);
+        };
+        let mut held = tables.held.lock().unwrap_or_else(PoisonError::into_inner);
+        let share = self.limits.query_bytes / BUDGET_SHARE;
+        let mut added = 0usize;
+        for ((label, keys), table) in &held.tables {
+            let Some(table) = table else {
+                continue;
+            };
+            if label.is_some_and(|label| !labels.contains(&label)) {
+                continue;
+            }
+            let tokens: Vec<Option<Token<PropertyKey>>> = keys.iter().copied().map(Some).collect();
+            let group = self.tx.scan_group(id, &tokens)?;
+            let mut hasher = table.seed.hasher();
+            let mut holds_all = true;
+            for column in 0..tokens.len() {
+                match group.cell(id, column)? {
+                    Some(cell) => Probe::of_cell(cell)?.hash(&mut hasher),
+                    None => {
+                        holds_all = false;
+                        break;
+                    }
+                }
+            }
+            if !holds_all {
+                continue;
+            }
+            let mut fresh = self.joins.fresh.borrow_mut();
+            let at = match fresh
+                .iter()
+                .position(|fresh| Arc::ptr_eq(&fresh.table, table))
+            {
+                Some(at) => at,
+                None => {
+                    fresh.push(Fresh {
+                        table: Arc::clone(table),
+                        nodes: HashMap::new(),
+                    });
+                    fresh.len() - 1
+                }
+            };
+            fresh[at].nodes.entry(hasher.finish()).or_default().push(id);
+            added = added.saturating_add(FRESH_BYTES);
+        }
+        held.bytes = held.bytes.saturating_add(added);
+        Ok(held.bytes <= share)
     }
 }
 

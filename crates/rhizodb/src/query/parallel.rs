@@ -39,6 +39,7 @@ use super::eval::Env;
 use super::eval::Row;
 use super::exec;
 use super::exec::counted_label;
+use super::join::Counted;
 use super::join::Joins;
 use super::plan::Expr;
 use super::plan::Items;
@@ -713,7 +714,7 @@ impl<'q> Split<'q, '_> {
             };
             let worker = Env {
                 morsel: Some(&morsel),
-                joins: Joins::sharing(Arc::clone(tables)),
+                joins: Counted::Own(Joins::sharing(Arc::clone(tables))),
                 ..Env::new(
                     tx, slots, parameters, now, &graveyard, &patterns, tokens, limits,
                 )

@@ -38,6 +38,7 @@ use super::datum::Datum;
 use super::datum::Limits;
 use super::functions;
 use super::functions::Function;
+use super::join::Counted;
 use super::join::Joins;
 use super::parallel::Morsel;
 use super::plan::AggregateFunction;
@@ -104,7 +105,7 @@ pub(crate) struct Env<'a, T: ReadTransaction> {
     /// starts reads it.
     pub(crate) node_counts: RefCell<Vec<(Option<Token<Label>>, u64)>>,
     /// The pattern parts joined by a table of their start nodes so far.
-    pub(crate) joins: Joins,
+    pub(crate) joins: Counted<'a>,
     /// Set on a worker of a parallel read, which starts its first pattern from these nodes only.
     pub(crate) morsel: Option<&'a Morsel<'a>>,
     /// Per slot, what every value it holds is known to be.
@@ -212,7 +213,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
             check: None,
             caches,
             node_counts: RefCell::default(),
-            joins: Joins::default(),
+            joins: Counted::Own(Joins::default()),
             morsel: None,
             holds: &[],
             held: Cell::new(0),
