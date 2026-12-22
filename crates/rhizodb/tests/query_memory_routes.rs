@@ -370,6 +370,57 @@ fn the_rows_of_an_earlier_part_count_while_a_later_part_of_a_union_runs() {
 }
 
 #[test]
+fn the_records_of_the_elements_a_result_returns_count_toward_the_budget() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(BUDGET)
+            .in_memory()
+            .unwrap();
+        let text = Parameters::new().with("s", Value::String("x".repeat(20_000)));
+        for _ in 0..4 {
+            db.execute("UNWIND range(1, 50) AS i CREATE (:Big {s: $s})", &text)
+                .unwrap();
+        }
+        db.execute(
+            "MATCH (a:Big) WITH a LIMIT 100 CREATE (a)-[:B {s: $s}]->(:End)",
+            &text,
+        )
+        .unwrap();
+        for text in [
+            "MATCH (n:Big) RETURN n",
+            "MATCH (:Big)-[r:B]->() RETURN r",
+            "MATCH p = (:Big)-[:B]->() RETURN p",
+            "MATCH (n:Big) RETURN collect(n)",
+            "MATCH (n:Big) RETURN {n: n}",
+            "MATCH (n:Big) SET n.t = 1 RETURN n",
+            "MATCH (:Big)-[r:B]->() SET r.t = 1 RETURN [r]",
+        ] {
+            fails_before_its_heap_grows(&db, text);
+        }
+        assert_eq!(
+            count(&db, "MATCH (n) WHERE n.t IS NOT NULL RETURN count(n)"),
+            Value::Integer(0)
+        );
+        let fitting = db
+            .execute(
+                "MATCH (n:Big)-[r:B]->() WITH n, r LIMIT 10 RETURN n, r",
+                &none(),
+            )
+            .unwrap();
+        assert_eq!(fitting.rows().len(), 10);
+        let tx = db.begin_read().unwrap();
+        let mut statement = tx.prepare("MATCH (n:Big) RETURN n", &none()).unwrap();
+        assert_eq!(
+            statement.rows().filter(Result::is_ok).count(),
+            200,
+            "rows read one at a time are the reader's once it has them"
+        );
+    }
+}
+
+#[test]
 fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
     let small = graph(OpenOptions::new().max_query_bytes(BUDGET));
     let large = graph(OpenOptions::new());
@@ -413,6 +464,9 @@ fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
          } RETURN x, i",
         "MATCH (m:M) WHERE m.i <= 3 \
          RETURN m.i, COUNT { MATCH (n:M) WHERE n.i < m.i RETURN n UNION MATCH (n:M) WHERE n.i > 990 RETURN n }",
+        "MATCH (m:M) WHERE m.i <= 20 RETURN m, [m], {m: m}",
+        "MATCH p = (h:Hub)-[r:H]->(m) WHERE m.i <= 5 RETURN p, r",
+        "MATCH (m:M) WHERE m.i <= 5 SET m.z = 1 RETURN m",
         "MATCH (m:M) WHERE m.i > 900 DETACH DELETE m RETURN count(m)",
         "MATCH (h:Hub) DETACH DELETE h RETURN count(h)",
         "MATCH (m:M) RETURN count(m), sum(m.t), sum(m.seen), sum(m.u), sum(m.v)",

@@ -585,7 +585,7 @@ fn result_row<T: ReadTransaction>(
     )?;
     let values = row
         .into_iter()
-        .map(|value| env.value(value, graveyard))
+        .map(|value| env.value::<true>(value, graveyard))
         .collect::<Result<Vec<_>, Error>>()?;
     env.charge(moving)?;
     Ok(values)

@@ -445,7 +445,7 @@ fn table_call(clause: &ReadClause) -> bool {
 
 fn values<T: ReadTransaction>(env: &Env<'_, T>, row: Row) -> Result<Vec<Value>, Error> {
     row.into_iter()
-        .map(|value| env.value(value, env.graveyard))
+        .map(|value| env.value::<false>(value, env.graveyard))
         .collect()
 }
 

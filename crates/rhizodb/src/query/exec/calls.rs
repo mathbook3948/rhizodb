@@ -251,7 +251,7 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
     fn call_host(&self, procedure: &Procedure, args: Vec<Datum>) -> Result<Rows, Error> {
         let args = args
             .into_iter()
-            .map(|arg| self.value(arg, self.graveyard))
+            .map(|arg| self.value::<false>(arg, self.graveyard))
             .collect::<Result<Vec<_>, _>>()?;
         let results = (procedure.body)(&args)
             .map_err(|source| {
