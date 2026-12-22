@@ -469,3 +469,90 @@ fn within_bbox_checks_each_coordinate_and_crosses_the_antimeridian() {
         int(1)
     );
 }
+
+#[test]
+fn a_distance_is_measured_when_its_squares_leave_the_float_range() {
+    let db = db();
+    let origin = "point({x: 0, y: 0})";
+    assert_eq!(
+        single(
+            &db,
+            &format!("RETURN point.distance(point({{x: 1e200, y: 0}}), {origin})")
+        ),
+        float(1e200)
+    );
+    for (from, to, expected) in [
+        ("point({x: 3e-200, y: 4e-200})", origin, 5e-200),
+        ("point({x: 3e200, y: -4e200})", origin, 5e200),
+        (
+            "point({x: 1e200, y: 1e200, z: 1e200})",
+            "point({x: 0, y: 0, z: 0})",
+            1.732_050_807_568_877_2e200,
+        ),
+        (
+            "point({x: 1e-200, y: 1e-200, z: 1e-200})",
+            "point({x: 0, y: 0, z: 0})",
+            1.732_050_807_568_877_2e-200,
+        ),
+        (
+            "point({longitude: 0, latitude: 0, height: 0})",
+            "point({longitude: 0, latitude: 0, height: 1e200})",
+            1e200,
+        ),
+    ] {
+        let Value::Float(distance) = single(&db, &format!("RETURN point.distance({from}, {to})"))
+        else {
+            panic!("the distance from {from} to {to} is not a float");
+        };
+        assert!(
+            (distance / expected - 1.0).abs() < 1e-15,
+            "the distance from {from} to {to} is {distance}, not {expected}"
+        );
+    }
+    assert_eq!(
+        single(
+            &db,
+            "RETURN point.distance(point({x: -1e308, y: 0}), point({x: 1e308, y: 0}))"
+        ),
+        float(f64::INFINITY)
+    );
+}
+
+#[test]
+fn a_distance_whose_squares_stay_in_the_float_range_keeps_its_bits() {
+    let db = db();
+    for (from, to, expected) in [
+        (
+            "point({x: 1.5, y: -2.25})",
+            "point({x: 4.75, y: 0.1})",
+            4.010_610_926_031_095,
+        ),
+        (
+            "point({x: 0.1, y: 0.2, z: 0.3})",
+            "point({x: 1.1, y: 2.2, z: 3.3})",
+            3.741_657_386_773_941_3,
+        ),
+        ("point({x: 3, y: 4})", "point({x: 0, y: 0})", 5.0),
+        (
+            "point({x: 1e150, y: 1e150})",
+            "point({x: 0, y: 0})",
+            1.414_213_562_373_095e150,
+        ),
+        (
+            "point({longitude: 12.5, latitude: 55.6, height: 10})",
+            "point({longitude: 13.4, latitude: 52.5, height: 1200})",
+            350_094.316_878_977,
+        ),
+        (
+            "point({longitude: 12.5, latitude: 55.6})",
+            "point({longitude: 13.4, latitude: 52.5})",
+            350_059.089_479_218_06,
+        ),
+    ] {
+        assert_eq!(
+            single(&db, &format!("RETURN point.distance({from}, {to})")),
+            float(expected),
+            "the distance from {from} to {to}"
+        );
+    }
+}

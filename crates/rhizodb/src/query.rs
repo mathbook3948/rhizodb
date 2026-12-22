@@ -20,6 +20,7 @@ pub(crate) mod fuzz;
 mod join;
 mod keys;
 mod lookup;
+mod magnitude;
 mod matcher;
 mod members;
 mod operators;

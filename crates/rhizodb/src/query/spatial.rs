@@ -8,6 +8,7 @@ use crate::spatial::Point;
 use super::datum::Datum;
 use super::functions::Function;
 use super::functions::invalid_value;
+use super::magnitude::length;
 
 /// A spatial function.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -190,13 +191,12 @@ const EARTH_RADIUS_METERS: f64 = 6_378_140.0;
 
 fn distance(from: &Point, to: &Point) -> f64 {
     if !from.crs().is_geographic() {
-        let squares: f64 = from
-            .coordinates()
-            .iter()
-            .zip(to.coordinates())
-            .map(|(a, b)| (b - a) * (b - a))
-            .sum();
-        return squares.sqrt();
+        let mut differences = [0.0; 3];
+        let axes = from.coordinates().iter().zip(to.coordinates());
+        for (difference, (a, b)) in differences.iter_mut().zip(axes) {
+            *difference = b - a;
+        }
+        return length(&differences[..from.coordinates().len()]);
     }
     let (from_latitude, to_latitude) = (from.y().to_radians(), to.y().to_radians());
     let latitude = to_latitude - from_latitude;
@@ -211,7 +211,7 @@ fn distance(from: &Point, to: &Point) -> f64 {
         (Some(from_height), Some(to_height)) => {
             let arc = angle * (EARTH_RADIUS_METERS + (from_height + to_height) / 2.0);
             let rise = to_height - from_height;
-            (arc * arc + rise * rise).sqrt()
+            length(&[arc, rise])
         }
         _ => angle * EARTH_RADIUS_METERS,
     }
