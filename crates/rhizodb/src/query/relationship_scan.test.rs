@@ -40,7 +40,7 @@ fn agrees(query: &str, mut run: impl FnMut(&str) -> Outcome) -> bool {
     took
 }
 
-const QUERIES: [&str; 19] = [
+const QUERIES: [&str; 34] = [
     "MATCH ()-[r:T]->() RETURN count(*), count(r), count(r.p), sum(r.p), avg(r.p), min(r.p), max(r.p)",
     "MATCH (:A)-[r:T]->(:B) RETURN count(*), sum(r.p), max(r.q)",
     "MATCH (a:A)<-[r]-(b) RETURN count(a), count(b), sum(r.p), min(r.p)",
@@ -60,6 +60,21 @@ const QUERIES: [&str; 19] = [
     "MATCH ()<-[r:U]-() RETURN count(r), count(*)",
     "MATCH (a)-[r]->(b) RETURN count(a), count(r), count(b)",
     "MATCH ()-[r:Nope]->() RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE r.p > 3 RETURN count(*), sum(r.q)",
+    "MATCH ()-[r:T {p: 7}]->() RETURN count(*), max(r.q)",
+    "MATCH (:A)-[r]->() WHERE r.p <= -2 AND r.q <> 4 RETURN count(r), min(r.p)",
+    "MATCH ()-[r:U]->(:B) WHERE 10 > r.p AND r.q IS NOT NULL RETURN count(*), avg(r.q)",
+    "MATCH ()-[r]->() WHERE r.p IS NULL RETURN count(*), sum(r.q)",
+    "MATCH ()-[r:T]->() WHERE r.p >= -9223372036854775807 RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE r.p = 1.0 RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE r.p = null RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE r.p = r.q RETURN count(*)",
+    "MATCH ()-[r:T {p: 1, q: 2}]->() RETURN count(*)",
+    "MATCH ()-[r:T {p: -3}]->() WHERE r.q < 9 RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE r.p = 1 / 0 RETURN count(*)",
+    "MATCH (a)-[r:T]->() WHERE r.p < 5 AND a.k > 1 RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE r.p < 5 OR r.q > 1 RETURN count(*)",
+    "MATCH ()-[r:T]->() WHERE 1 < r.p < 9 RETURN count(*)",
 ];
 
 fn value(rng: &mut Rng, mixed: bool) -> Value {
@@ -226,6 +241,56 @@ fn values_whose_fold_depends_on_order_leave_it_to_the_row_path() {
             "{query} over {values} folded"
         );
     }
+}
+
+#[test]
+fn comparisons_of_integer_properties_fold() {
+    let db = database(4);
+    db.execute(
+        "UNWIND range(0, 999) AS i CREATE (:P)-[:T {p: i % 50, q: i}]->(:Q)",
+        &Parameters::new(),
+    )
+    .unwrap();
+    let parameters = Parameters::from([("least", 40)]);
+    for query in [
+        "MATCH ()-[r:T]->() WHERE r.p = 7 RETURN count(*)",
+        "MATCH (:P)-[r:T {p: 7}]->(:Q) RETURN count(*), sum(r.q)",
+        "MATCH ()-[r:T]->() WHERE r.p >= $least AND r.q < 500 RETURN count(*), max(r.q)",
+        "MATCH ()-[r:T]->() WHERE $least + 1 > r.p AND r.nope IS NULL RETURN min(r.q)",
+        "MATCH ()-[r:T]->() WHERE r.p <> 3 AND r.q IS NOT NULL RETURN avg(r.q)",
+    ] {
+        assert!(
+            agrees(query, |query| outcome(db.execute(query, &parameters))),
+            "{query} did not fold"
+        );
+    }
+}
+
+#[test]
+fn comparisons_a_fold_cannot_decide_leave_it_to_the_row_path() {
+    let db = database(1);
+    db.execute(
+        "UNWIND [3, null, 'a', 2.5, -4] AS v CREATE ()-[:T {p: v, q: 1}]->()",
+        &Parameters::new(),
+    )
+    .unwrap();
+    for query in [
+        "MATCH ()-[r:T]->() WHERE r.p > 0 RETURN count(*)",
+        "MATCH ()-[r:T {p: 'a'}]->() RETURN count(*)",
+        "MATCH ()-[r:T]->() WHERE r.q = 1.0 RETURN count(*)",
+        "MATCH ()-[r:T]->() WHERE r.q > 0 AND r.p <> 3 RETURN sum(r.q)",
+    ] {
+        assert!(
+            !agrees(query, |query| outcome(
+                db.execute(query, &Parameters::new())
+            )),
+            "{query} folded"
+        );
+    }
+    assert!(agrees(
+        "MATCH ()-[r:T]->() WHERE r.q > 0 AND r.p IS NOT NULL RETURN count(*)",
+        |query| outcome(db.execute(query, &Parameters::new()))
+    ));
 }
 
 #[test]

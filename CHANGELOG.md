@@ -7,6 +7,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 ### Changed
 
 - A variable-length relationship with no upper bound, such as `MATCH (a:Person {id: $id})-[:KNOWS*]->(b) RETURN DISTINCT b` or `WHERE EXISTS { (a)-[:PART_OF*]->(b) }`, reads each relationship once when the query only asks which nodes the walks end at. It used to walk every trail, whose number grows exponentially with the relationships in a graph with cycles, so a query over 20,000 people who each know 10 others did not finish in 20 seconds and now takes about 90 ms. This applies when the `MATCH` holds no other relationship, names neither the relationships nor a path, and its rows go to `DISTINCT`, to aggregates that are each `DISTINCT`, `min`, or `max`, or to `EXISTS`. The rows and their order stay the same.
+- An aggregate over the relationships of a type that keeps only some of them by their own integer properties, such as `MATCH ()-[k:KNOWS]->() WHERE k.since >= 2020 RETURN count(*)` or `MATCH (:Person)-[k:KNOWS {since: 2020}]->(:Person) RETURN count(*), avg(k.weight)`, reads the stored relationships in one pass instead of walking from every start node. Over 200,000 relationships it takes about 1 ms instead of 40 to 120 ms. The result stays the same, and a property that holds anything but integers is compared row by row as before.
 
 ## 0.6.1
 

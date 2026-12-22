@@ -268,7 +268,7 @@ fn test(op: ComparisonOp, value: &Expr) -> Option<SeekTest> {
     Some(SeekTest::Compare(bound, value.clone()))
 }
 
-fn mirror(op: ComparisonOp) -> ComparisonOp {
+pub(crate) fn mirror(op: ComparisonOp) -> ComparisonOp {
     match op {
         ComparisonOp::Less => ComparisonOp::Greater,
         ComparisonOp::LessEqual => ComparisonOp::GreaterEqual,
