@@ -1519,8 +1519,8 @@ impl<'s> Search<'s> {
             Some(goal) => goal,
             None => {
                 let sought = match part.others.first() {
-                    Some(other) if other.start.slot == step.node.slot => {
-                        env.seek_within(other, row, 1)?
+                    Some(other) if other.head.start.slot == step.node.slot => {
+                        env.seek_within(&other.head, row, 1)?
                     }
                     _ => None,
                 };

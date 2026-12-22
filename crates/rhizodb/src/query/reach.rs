@@ -174,7 +174,6 @@ fn mark(patterns: &mut [PatternPart]) {
         for step in &mut part.steps {
             step.relationship.distinct_ends = true;
         }
-        mark(&mut part.others);
     }
 }
 

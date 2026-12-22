@@ -1,9 +1,11 @@
 use std::collections::HashSet;
+use std::sync::OnceLock;
 
 use crate::gql::ast::Direction;
 
 use super::plan::Group;
 use super::plan::NodePattern;
+use super::plan::Other;
 use super::plan::PatternPart;
 use super::plan::RelationshipPattern;
 use super::plan::Seek;
@@ -21,7 +23,7 @@ use super::seek::independent;
 /// which another order may not have reached yet.
 pub(crate) fn orient(part: &mut PatternPart, seeks: impl Fn(&PatternPart) -> Vec<Seek>) {
     let introduced = introduced(part);
-    let own: HashSet<Slot> = introduced.iter().copied().collect();
+    let own = sorted(&introduced);
     let movable = std::iter::once(&part.start.properties)
         .chain(
             part.steps
@@ -35,7 +37,7 @@ pub(crate) fn orient(part: &mut PatternPart, seeks: impl Fn(&PatternPart) -> Vec
         && !part.start.bound
         && let Some(at) = (1..count).find(|at| {
             let node = node_at(part, *at);
-            node.bound && !own.contains(&node.slot)
+            node.bound && own.binary_search(&node.slot).is_err()
         })
     {
         *part = anchored(part, at, &own);
@@ -45,13 +47,28 @@ pub(crate) fn orient(part: &mut PatternPart, seeks: impl Fn(&PatternPart) -> Vec
         return;
     }
     part.others = (1..count)
-        .filter(|at| !seeks(&first_hop(part, *at, &own)).is_empty())
-        .map(|at| {
-            let mut other = anchored(part, at, &own);
-            other.seeks = seeks(&other);
-            other
+        .filter_map(|at| {
+            let mut head = first_hop(part, at, &own);
+            head.seeks = seeks(&head);
+            (!head.seeks.is_empty()).then(|| Other {
+                head,
+                at,
+                walk: OnceLock::new(),
+            })
         })
         .collect();
+}
+
+impl Other {
+    /// The whole of `part`, which lists this start, begun at it.
+    pub(crate) fn walk(&self, part: &PatternPart) -> &PatternPart {
+        self.walk.get_or_init(|| {
+            let own = sorted(&introduced(part));
+            let mut walk = anchored(part, self.at, &own);
+            walk.seeks = self.head.seeks.clone();
+            Box::new(walk)
+        })
+    }
 }
 
 fn introduced(part: &PatternPart) -> Vec<Slot> {
@@ -69,6 +86,12 @@ fn introduced(part: &PatternPart) -> Vec<Slot> {
     own
 }
 
+fn sorted(slots: &[Slot]) -> Vec<Slot> {
+    let mut sorted = slots.to_vec();
+    sorted.sort_unstable();
+    sorted
+}
+
 fn node_at(part: &PatternPart, at: usize) -> &NodePattern {
     match at {
         0 => &part.start,
@@ -76,14 +99,14 @@ fn node_at(part: &PatternPart, at: usize) -> &NodePattern {
     }
 }
 
-fn first_met(node: &NodePattern, own: &HashSet<Slot>) -> NodePattern {
+fn first_met(node: &NodePattern, own: &[Slot]) -> NodePattern {
     NodePattern {
-        bound: node.bound && !own.contains(&node.slot),
+        bound: node.bound && own.binary_search(&node.slot).is_err(),
         ..node.clone()
     }
 }
 
-fn first_hop(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart {
+fn first_hop(part: &PatternPart, at: usize, own: &[Slot]) -> PatternPart {
     PatternPart {
         path: None,
         selector: part.selector,
@@ -101,7 +124,7 @@ fn first_hop(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart 
     }
 }
 
-fn anchored(part: &PatternPart, at: usize, own: &HashSet<Slot>) -> PatternPart {
+fn anchored(part: &PatternPart, at: usize, own: &[Slot]) -> PatternPart {
     let mut seen = HashSet::new();
     let mut walked = |node: &NodePattern| {
         let mut met = first_met(node, own);
