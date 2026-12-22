@@ -43,6 +43,9 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - `point.distance` gives the distance between two Cartesian points whenever it fits a float. Before, the squares it summed overflowed or underflowed first, so `point.distance(point({x: 1e200, y: 0}), point({x: 0, y: 0}))` gave `Infinity` and two points `5e-200` apart gave `0.0`. The same holds for the height difference of two geographic points with heights. A distance that was right before keeps every bit.
 - `vector_norm` and `vector_distance` give a result that fits single precision even when a square or product on the way does not. Before, `vector_norm(vector([1e30, 0], 2, FLOAT32), EUCLIDEAN)` gave `Infinity`, the cosine distance of that vector to itself gave `NaN`, and the cosine distance of `vector([1e-30, 0], 2, FLOAT32)` to itself gave null, as if it were a zero vector. A result whose sums stay in the single-precision range keeps every bit.
 - `vector.similarity.cosine` of two lists gives their similarity when the squares of their numbers overflow or underflow a float, where it gave null before, as in `vector.similarity.cosine([1e200, 0], [1e200, 0])`.
+- `avg` of finite floats is finite. Before, a running sum past about 1.8e308 made it `Infinity`, as in `UNWIND [1.7e308, 1.7e308] AS x RETURN avg(x)`. `sum` still overflows to `Infinity`.
+- `stDev` and `stDevP` give a deviation that fits a float when the squared deviations do not: values near 1e200 gave `Infinity` and values near 1e-200 gave `0.0`.
+- `percentileCont` interpolates between two values whose difference overflows, and returns the value itself when the percentile falls exactly on one. Before, `UNWIND [-1.0e308, 1.0e308] AS x RETURN percentileCont(x, 0.25)` gave `Infinity`, and an infinite value at the percentile gave `NaN`.
 
 ## 0.6.1
 

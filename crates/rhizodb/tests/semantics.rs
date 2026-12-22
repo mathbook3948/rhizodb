@@ -1871,3 +1871,211 @@ fn coalesce_evaluates_no_argument_after_the_first_that_is_not_null() {
         assert_eq!(error_kind(&db, query), kind, "{query}");
     }
 }
+
+fn floats(db: &rhizodb::Database, query: &str) -> Vec<f64> {
+    run(db, query)[0]
+        .iter()
+        .map(|value| match value {
+            Value::Float(number) => *number,
+            other => panic!("{query} returned {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn an_average_of_finite_floats_is_finite_when_their_sum_is_not() {
+    let db = db();
+    for (numbers, expected) in [
+        ("[1.7e308, 1.7e308]", 1.7e308),
+        ("[1.0e308, 1.5e308]", 1.25e308),
+        ("[-1.7e308, -1.7e308]", -1.7e308),
+        ("[1.7e308, 1.7e308, -1.7e308, -1.7e308]", 0.0),
+        ("[1.7e308, 1.7e308, -1.7e308, -1.7e308, 1.0]", 0.2),
+        ("[1.7e308, 1, 1.7e308, 2]", 8.5e307),
+    ] {
+        assert_eq!(
+            single(&db, &format!("UNWIND {numbers} AS x RETURN avg(x)")),
+            float(expected),
+            "avg of {numbers}"
+        );
+    }
+    let largest = "1.7976931348623157e308";
+    for count in 2..=24 {
+        let numbers = vec![largest; count].join(", ");
+        let average = floats(&db, &format!("UNWIND [{numbers}] AS x RETURN avg(x)"))[0];
+        assert!(
+            average.is_finite() && (average / f64::MAX - 1.0).abs() < 1e-15,
+            "avg of {count} times the largest float is {average}"
+        );
+    }
+    for (numbers, expected) in [
+        ("[1.7e308, 1.7e308, 1.0 / 0.0]", f64::INFINITY),
+        ("[1.7e308, 1.7e308, -1.0 / 0.0]", f64::NEG_INFINITY),
+        ("[1.0 / 0.0, 1.0]", f64::INFINITY),
+    ] {
+        assert_eq!(
+            single(&db, &format!("UNWIND {numbers} AS x RETURN avg(x)")),
+            float(expected),
+            "avg of {numbers}"
+        );
+    }
+    for numbers in [
+        "[1.7e308, 1.7e308, 0.0 / 0.0]",
+        "[1.7e308, 1.7e308, 1.0 / 0.0, -1.0 / 0.0]",
+        "[1.0 / 0.0, -1.0 / 0.0]",
+    ] {
+        assert!(
+            floats(&db, &format!("UNWIND {numbers} AS x RETURN avg(x)"))[0].is_nan(),
+            "avg of {numbers}"
+        );
+    }
+    assert_eq!(
+        single(
+            &db,
+            "UNWIND [1.7e308, 1.7e308, -1.7e308] AS x RETURN sum(x)"
+        ),
+        float(f64::INFINITY),
+        "a sum past the float range stays infinite"
+    );
+}
+
+#[test]
+fn a_deviation_is_measured_when_the_squares_leave_the_float_range() {
+    let db = db();
+    for (numbers, sample, population) in [
+        ("[1e200, 3e200, 2e200]", 1e200, 8.164_965_809_277_26e199),
+        (
+            "[1e-200, 3e-200, 2e-200]",
+            1e-200,
+            8.164_965_809_277_26e-201,
+        ),
+        (
+            "[1.7e308, 1.7e308, -1.7e308]",
+            f64::INFINITY,
+            1.602_775_370_689_507_7e308,
+        ),
+        (
+            "[1.5e300, -2.5e300, 3.25e299, 1e-300]",
+            1.682_430_657_313_004e300,
+            1.457_027_689_338_812_7e300,
+        ),
+    ] {
+        let measured = floats(
+            &db,
+            &format!("UNWIND {numbers} AS x RETURN stDev(x), stDevP(x)"),
+        );
+        for (measured, expected) in measured.into_iter().zip([sample, population]) {
+            assert!(
+                measured == expected || (measured / expected - 1.0).abs() < 1e-14,
+                "the deviation of {numbers} is {measured}, not {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_continuous_percentile_interpolates_without_leaving_the_float_range() {
+    let db = db();
+    for (numbers, percentile, expected) in [
+        ("[-1.0e308, 1.0e308]", "0.25", -5.0e307),
+        ("[-1.7e308, 1.7e308]", "0.5", 0.0),
+        ("[1.0 / 0.0]", "0.5", f64::INFINITY),
+        ("[1.0, 1.0 / 0.0]", "1.0", f64::INFINITY),
+        ("[1.0, 1.0 / 0.0]", "0.0", 1.0),
+        ("[1.0, 1.0 / 0.0]", "0.5", f64::INFINITY),
+        ("[5.0, 1.0 / 0.0, -1.0 / 0.0]", "0.25", f64::NEG_INFINITY),
+        ("[5.0, 1.0 / 0.0, -1.0 / 0.0]", "0.5", 5.0),
+        ("[5.0, 1.0 / 0.0, -1.0 / 0.0]", "0.75", f64::INFINITY),
+        ("[-1.0 / 0.0, -1.0 / 0.0]", "0.5", f64::NEG_INFINITY),
+    ] {
+        assert_eq!(
+            single(
+                &db,
+                &format!("UNWIND {numbers} AS x RETURN percentileCont(x, {percentile})")
+            ),
+            float(expected),
+            "percentileCont({numbers}, {percentile})"
+        );
+    }
+}
+
+#[test]
+fn aggregates_over_numbers_within_the_float_range_keep_their_bits() {
+    let db = db();
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND [0.1, 0.7, 0.3, 0.9, 0.11, 0.13, 0.17] AS x RETURN avg(x), stDev(x), \
+             stDevP(x), percentileCont(x, 0.33), percentileCont(x, 0.5), percentileCont(x, 0.0), \
+             percentileCont(x, 1.0), percentileCont(x, 0.9)"
+        ),
+        [vec![
+            float(0.344_285_714_285_714_25),
+            float(0.323_566_435_365_657_3),
+            float(0.299_564_309_473_281_66),
+            float(0.1296),
+            float(0.17),
+            float(0.1),
+            float(0.9),
+            float(0.78),
+        ]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND [1, 2, 4, 8, 9007199254740993, -3] AS x RETURN avg(x), stDev(x), stDevP(x), \
+             percentileCont(x, 0.33), percentileCont(x, 0.75)"
+        ),
+        [vec![
+            float(1_501_199_875_790_167.3),
+            float(3_677_173_697_615_390.0),
+            float(3_356_784_970_081_049.5),
+            float(1.650_000_000_000_000_1),
+            float(7.0),
+        ]]
+    );
+    assert_eq!(
+        run(
+            &db,
+            "UNWIND [1.5e300, -2.5e300, 3.25e299, 1e-300] AS x RETURN avg(x), \
+             percentileCont(x, 0.4)"
+        ),
+        [vec![float(-1.6875e299), float(6.500_000_000_000_006_5e298)]]
+    );
+}
+
+#[test]
+fn aggregates_past_the_float_range_agree_on_one_thread_and_on_four() {
+    let serial = rhizodb::OpenOptions::new().threads(1).in_memory().unwrap();
+    let parallel = parallel_options().in_memory().unwrap();
+    let load = "UNWIND range(0, 199) AS i CREATE (:M {g: i % 3, f: CASE i % 4 WHEN 0 THEN 1.7e308 \
+                WHEN 1 THEN 1.6e308 WHEN 2 THEN -1.7e308 ELSE toFloat(i) END})";
+    for db in [&serial, &parallel] {
+        run(db, load);
+    }
+    for query in [
+        "MATCH (m:M) RETURN avg(m.f), stDevP(m.f), percentileCont(m.f, 0.3)",
+        "MATCH (m:M) RETURN m.g AS g, avg(m.f), stDev(m.f), percentileCont(m.f, 0.7) ORDER BY g",
+        "MATCH (m:M) RETURN avg(DISTINCT m.f), count(m.f)",
+    ] {
+        let alone = run(&serial, query);
+        assert_eq!(
+            format!("{alone:?}"),
+            format!("{:?}", run(&parallel, query)),
+            "{query}"
+        );
+        for row in &alone {
+            for value in row {
+                assert!(
+                    !matches!(value, Value::Float(number) if !number.is_finite()),
+                    "{query} gave {row:?}"
+                );
+            }
+        }
+    }
+    let Value::Float(average) = single(&serial, "MATCH (m:M) RETURN avg(m.f)") else {
+        panic!("the average is not a float");
+    };
+    let expected = 1.6e308 / 4.0;
+    assert!((average / expected - 1.0).abs() < 1e-12, "{average}");
+}
