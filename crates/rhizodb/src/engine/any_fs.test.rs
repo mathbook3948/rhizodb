@@ -758,3 +758,89 @@ fn an_install_over_a_database_claims_the_file_it_installed_and_frees_the_one_it_
     );
     drop(installed);
 }
+
+// ast-grep-ignore
+// Two opens that each found no file can create a database and a database at its side file's name at once, as neither saw the other, so an open that creates its file looks again once the file is there and refuses before it opens it, which leaves the other database whole. The new file it leaves is its own to move away, as it cannot tell that no other open took it meanwhile.
+#[test]
+fn an_open_whose_side_file_name_took_a_database_while_it_created_its_file_refuses() {
+    type Open = fn(&Path, EngineOptions) -> Result<Engine<AnyFs>, EngineError>;
+    let opens: [(&str, Open); 2] = [
+        ("exclusive-open-named", open_path),
+        ("shared-open-resolved", open_path_shared),
+    ];
+    for (point, open) in opens {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("graph");
+        let other = directory.path().join("graph-shm");
+        let racing = other.clone();
+        crate::engine::crash_point::die_at(Some((
+            point,
+            1,
+            Box::new(move || {
+                open_path(&racing, EngineOptions::default())
+                    .unwrap()
+                    .close()
+                    .unwrap();
+            }),
+        )));
+        let refused = open(&path, EngineOptions::default())
+            .err()
+            .unwrap_or_else(|| panic!("{point}: the open took the other database's name"));
+        assert!(
+            matches!(&refused, EngineError::Io(error) if error.kind() == io::ErrorKind::InvalidInput),
+            "{point}: {refused}"
+        );
+        std::fs::remove_file(&path).unwrap();
+        open_path(&other, EngineOptions::default())
+            .unwrap_or_else(|error| panic!("{point}: the other database: {error}"))
+            .close()
+            .unwrap();
+    }
+}
+
+// ast-grep-ignore
+// The look that tells whether a file beside the path holds a database opens and closes a descriptor of it, which off Linux drops the classic fcntl locks this process holds on the file, so it reads neither a file an open of this process holds nor that open's side file. A classic whole-file lock on another descriptor stands in for those locks on Linux, as in the tests above, and the side file holds a database's bytes, so only an open of it could tell.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_look_for_a_database_beside_a_path_keeps_the_processs_classic_locks() {
+    let directory = tempfile::tempdir().unwrap();
+    let directory = std::fs::canonicalize(directory.path()).unwrap();
+    let path = directory.join("graph");
+    open_path(&path, EngineOptions::default())
+        .unwrap()
+        .close()
+        .unwrap();
+    std::fs::copy(&path, directory.join("graph-shm")).unwrap();
+    let held = OsFs::read_only(&directory, "graph").unwrap();
+    let lock = |name: &str| {
+        let open = || {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(directory.join(name))
+                .unwrap()
+        };
+        let file = open();
+        rustix::fs::fcntl_lock(&file, rustix::fs::FlockOperation::LockShared).unwrap();
+        (file, open())
+    };
+    let (_database, database) = lock("graph");
+    let (_side, side) = lock("graph-shm");
+    let locked = |other: &std::fs::File| {
+        rhizodb_shm::held_elsewhere(other, 0, 1, rhizodb_shm::Lock::Exclusive).unwrap()
+    };
+    assert!(locked(&database) && locked(&side));
+    let place = |name: &str| Place {
+        directory: directory.clone(),
+        name: name.into(),
+    };
+    refuse_a_name_two_databases_take(&place("graph-shm"), true)
+        .expect_err("the side file's name beside an open database");
+    refuse_a_name_two_databases_take(&place("graph"), true)
+        .expect("an open database beside its side file");
+    refuse_a_name_two_databases_take(&place("graph-shm-shm"), false)
+        .expect("a name after the side file of an open database");
+    assert!(locked(&database), "the look closed the database file");
+    assert!(locked(&side), "the look closed the side file");
+    drop(held);
+}

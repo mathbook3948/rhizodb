@@ -427,15 +427,57 @@ pub(crate) fn staging_name(name: &str) -> String {
     format!(".{name}.creating")
 }
 
+/// A file that an open of a database file takes for one of its own, which it may remove or
+/// overwrite whatever the file holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Beside {
+    /// Its session's side file.
+    Side,
+    /// The name its creation is staged under.
+    Staging,
+    /// The segment of its log with this sequence number.
+    Segment(u64),
+}
+
+impl Beside {
+    /// How an open of the database file `name` takes the file `other` of its directory for one
+    /// of its own, or `None` when it leaves that name alone. Letter case is ignored, as a volume
+    /// may ignore it.
+    pub(crate) fn of(name: &str, other: &str) -> Option<Self> {
+        let (name, other) = (name.to_lowercase(), other.to_lowercase());
+        if other == super::session::side_name(&name) {
+            Some(Self::Side)
+        } else if other == staging_name(&name) {
+            Some(Self::Staging)
+        } else {
+            super::wal::segment_sequence(&name, &other).map(Self::Segment)
+        }
+    }
+
+    /// The name an open of the database file `name` gives this file.
+    pub(crate) fn name(self, name: &str) -> String {
+        match self {
+            Self::Side => super::session::side_name(name),
+            Self::Staging => staging_name(name),
+            Self::Segment(sequence) => super::wal::segment_name(name, sequence),
+        }
+    }
+}
+
 /// Whether an open of the database file `name` takes the file `other` of its directory for one
-/// of its own, which it may remove whatever the file holds: its session's side file, a segment
-/// of its log, or the name its creation is staged under. Letter case is ignored, as a volume may
-/// ignore it.
+/// of its own, which it may remove whatever the file holds. Letter case is ignored, as a volume
+/// may ignore it.
 pub(crate) fn keeps_beside(name: &str, other: &str) -> bool {
-    let (name, other) = (name.to_lowercase(), other.to_lowercase());
-    other == super::session::side_name(&name)
-        || other == staging_name(&name)
-        || super::wal::segment_sequence(&name, &other).is_some()
+    Beside::of(name, other).is_some()
+}
+
+/// Whether `name` is a name that the creation of some database file is staged under, in any
+/// letter case.
+pub(crate) fn stages_a_creation(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.strip_prefix('.')
+        .and_then(|rest| rest.strip_suffix(".creating"))
+        .is_some_and(|staged| !staged.is_empty())
 }
 
 // ast-grep-ignore

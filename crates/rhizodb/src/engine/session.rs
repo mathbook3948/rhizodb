@@ -230,6 +230,13 @@ pub(crate) fn side_name(name: &str) -> String {
     format!("{name}-shm")
 }
 
+/// The name of the database file whose side file `name` is, in any letter case of the ending, or
+/// `None` for a name that is no side file's.
+pub(crate) fn side_owner(name: &str) -> Option<&str> {
+    let (owner, ending) = name.split_at_checked(name.len().checked_sub("-shm".len())?)?;
+    (ending.eq_ignore_ascii_case("-shm") && !owner.is_empty()).then_some(owner)
+}
+
 /// An open that elected itself or joined, before it read the database file, which gives up
 /// its locks when dropped before [`Elected::finish`], and as the first process also removes the
 /// side file, since no process of the session can be using it.

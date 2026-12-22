@@ -1,4 +1,5 @@
 use std::io;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -11,14 +12,20 @@ use super::block_file::BlockFile;
 use super::block_file::BlockSize;
 use super::block_file::FileSystem;
 use super::error::EngineError;
+use super::header::MAGIC;
+use super::layout::BLOCK;
 use super::mem_fs::MemFile;
 use super::mem_fs::MemFs;
+use super::os_fs::Claim;
 use super::os_fs::OsFile;
 use super::os_fs::OsFs;
 use super::session::SideFile;
+use super::session::side_owner;
 use super::snapshot::install;
+use super::store::Beside;
 use super::store::Engine;
 use super::store::EngineOptions;
+use super::store::stages_a_creation;
 use super::store::staging_name;
 use super::stray_log;
 use super::stray_log::Place;
@@ -26,6 +33,7 @@ use super::stray_log::Verdict;
 use super::stray_log::adopt;
 use super::wal::segment_files;
 use super::wal::segment_name;
+use super::wal_format::SEGMENT_MAGIC;
 
 /// The file system a database lives on: a directory of the operating system's, or memory.
 #[derive(Debug)]
@@ -219,6 +227,7 @@ impl Resolved {
             Some(real) => (real, true),
             None => (Place::of_missing_file(file)?, false),
         };
+        refuse_a_name_two_databases_take(&real, stored)?;
         let given = if file == path {
             real.clone()
         } else {
@@ -380,6 +389,139 @@ fn other_names_with_a_log(
     Ok(found)
 }
 
+// ast-grep-ignore
+// Refuses, before the open writes or removes anything, a place that a database beside it takes for one of its own files, and a place whose own side file or log segment name holds a database, since an open of either removes or overwrites such a file whatever it holds. A database is told by what the file holds, so a file that merely has such a name refuses nothing, and neither do the side file and the segments of the database itself. The name a creation is staged under is the exception: what an interrupted creation or install left there is a whole database file, so it never refuses the database it was staged for, and no database is created under such a name instead. Each name is spelled as the open would spell it and the volume says whether that reaches the other file, so letter case counts only where the volume ignores it. An open that creates the file looks again once the file is there, so of two processes that create such a pair at once the one whose file came second refuses, having written nothing but its own new file.
+fn refuse_a_name_two_databases_take(place: &Place, stored: bool) -> io::Result<()> {
+    if !stored && stages_a_creation(&place.name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "no database is created at {}, a name under which the creation of another \
+                 database is staged, which removes whatever lies there",
+                place.path().display()
+            ),
+        ));
+    }
+    let own = place.path();
+    for entry in std::fs::read_dir(&place.directory)? {
+        let Ok(name) = entry?.file_name().into_string() else {
+            continue;
+        };
+        let other = Place {
+            directory: place.directory.clone(),
+            name,
+        };
+        if let Some(kept) = Beside::of(&other.name, &place.name) {
+            let spelled = kept.name(&other.name);
+            let reaches = if stored {
+                std::fs::canonicalize(place.directory.join(&spelled))
+                    .ok()
+                    .as_deref()
+                    == Some(&own)
+            } else {
+                spelled == place.name || may_ignore_case(&other)
+            };
+            if reaches && holds_a_database(&other)? {
+                return Err(taken_by_two(&own, &other.path(), &own));
+            }
+        }
+        if let Some(kept) = Beside::of(&place.name, &other.name)
+            && kept != Beside::Staging
+        {
+            let spelled = place.directory.join(kept.name(&place.name));
+            let reached = std::fs::canonicalize(spelled).ok();
+            if reached.is_some()
+                && reached == std::fs::canonicalize(other.path()).ok()
+                && holds_a_database(&other)?
+            {
+                return Err(taken_by_two(&own, &own, &other.path()));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn taken_by_two(path: &Path, database: &Path, kept: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "cannot open {}: a database at {} keeps a file of its own at {}, which it removes \
+             or overwrites whatever the file holds, and a database lies there, so move one of \
+             the two to another directory or give it another name",
+            path.display(),
+            database.display(),
+            kept.display()
+        ),
+    )
+}
+
+// ast-grep-ignore
+// Whether the volume may store a name that differs from this file's only in letter case as this very file, asked of the file under its name with the case of every ASCII letter turned. A name without such a letter cannot tell, and counts as one the volume may fold.
+fn may_ignore_case(file: &Place) -> bool {
+    let turned: String = file
+        .name
+        .chars()
+        .map(|letter| {
+            if letter.is_ascii_lowercase() {
+                letter.to_ascii_uppercase()
+            } else {
+                letter.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    turned == file.name
+        || std::fs::canonicalize(file.directory.join(turned))
+            .is_ok_and(|reached| std::fs::canonicalize(file.path()).is_ok_and(|own| own == reached))
+}
+
+// ast-grep-ignore
+// Whether the file at `place` holds a database: one of its two header slots starts with the magic of a database file, which neither a side file nor a log segment does, or it is empty beside a log of its own. Reading it opens and closes a descriptor, which drops every classic `fcntl` lock this process holds on the file, so the look claims the file, and the database whose side file its name is, for as long as it reads: a file an open of this process holds is a database unread, and the side file of one is none. On Windows a file that another open locks whole refuses the read, and only a database is locked whole.
+fn holds_a_database(place: &Place) -> io::Result<bool> {
+    let path = place.path();
+    let absent = |error: &io::Error| {
+        error.kind() == io::ErrorKind::NotFound
+            || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
+    };
+    let metadata = match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return Ok(false),
+        Err(error) if absent(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let _claim = match Claim::take(path.clone()) {
+        Ok(claim) => claim,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
+        Err(error) if absent(&error) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let _owner = match side_owner(&place.name).map(|owner| Claim::take(place.directory.join(owner)))
+    {
+        Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+        Some(Ok(claim)) => Some(claim),
+        Some(Err(_)) | None => None,
+    };
+    if metadata.len() == 0 {
+        return Ok(!place.segments()?.is_empty());
+    }
+    let mut start = Vec::new();
+    let read = std::fs::File::open(&path).and_then(|file| {
+        file.take((BLOCK + MAGIC.len()) as u64)
+            .read_to_end(&mut start)
+    });
+    match read {
+        Ok(_) => {}
+        Err(error) if absent(&error) => return Ok(false),
+        Err(error) if cfg!(windows) && error.raw_os_error() == Some(LOCK_VIOLATION) => {
+            return Ok(true);
+        }
+        Err(error) => return Err(error),
+    }
+    let slot = |at: usize| start.get(at..at + MAGIC.len()) == Some(&MAGIC[..]);
+    Ok(slot(0) || (slot(BLOCK) && !start.starts_with(&SEGMENT_MAGIC)))
+}
+
+const LOCK_VIOLATION: i32 = 33;
+
 fn refuse_hard_links(real: &Path) -> io::Result<()> {
     let links = link_count(real)?;
     if links > 1 {
@@ -533,6 +675,7 @@ pub(crate) fn open_path_shared(
         }
     } else if creating {
         super::store::create_database_if_missing(&OsFs::new(&real.directory), &real.name)?;
+        refuse_a_name_two_databases_take(real, true)?;
     }
     let started = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(1);
