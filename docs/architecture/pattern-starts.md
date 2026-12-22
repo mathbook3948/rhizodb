@@ -17,6 +17,13 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A `MATCH` of several pattern parts tests a condition of its `WHERE` once the parts it reads are matched, before it searches the parts after them, when the condition is one of the operands that `AND` joins at the top of the `WHERE` and cannot fail.
 - A pattern part after the first that is a lone node pattern, whose labels and properties read nothing its `MATCH` binds, keeps the nodes it matches at its second search and gives those again afterwards, up to a bound, unless an index looks the part up from an earlier part.
 - A part whose start nodes a lookup finds tests conditions early only from its second match, so a match whose every part a lookup finds once does no extra work.
+- A part whose start node an equality ties to a value that differs from row to row, with no index or ID lookup to serve it, finds its start nodes in a hash table of those properties, which the statement builds from the nodes of the label and drops when it ends.
+- A table is built only once the part was searched before and the statement tested about as many nodes as the label holds, so a statement never spends much more on a table than on the tests it already did.
+- A table holds hashes and node IDs but no values, so its size does not depend on what the properties hold, and a node it gives is tested in full like any other.
+- A lookup gives nodes in ID order and is used only where nothing the clause evaluates on a node can fail, so the rows of the match, their order, and its errors are those of testing every node.
+- A part that keeps its nodes looks them up in a table only for a match where the table gives fewer nodes than it keeps.
+- The tables of a statement take at most a quarter of its memory budget and do not count toward the rows it holds, and a part whose table would pass that tests every node.
+- Threads that share a read share its tables.
 - The nodes a part keeps are bounded so that a search holds a fixed amount of memory for it, and a part that matches more is searched each time.
 - Only the first sixteen parts of a `MATCH` test conditions early or keep nodes, since the search tracks them in a small set of bits, and the parts after them wait for whole matches.
 - Testing a condition early and keeping the nodes of a part change neither the rows of a match nor their order.
@@ -26,4 +33,5 @@ A match that always begins at the leftmost node reads every node of its label, o
 
 - A pattern with no bound node and no lookup begins at its leftmost node even when a later label holds far fewer nodes, since the engine keeps no relationship counts per node to tell whether that start reads less.
 - The order of pattern parts in one `MATCH` stays as written.
-- A part that a condition ties to an earlier part by equality, with no index on its property, is still tested node by node for each match of the parts before it, since no part is hashed by a property.
+- A part tied by equality is still tested node by node for each match before it when another condition can fail, such as `b.k % 7 = 1`, when only a node after the leftmost one or a relationship is tied, since beginning there would reorder the rows, and when `IN` ties it.
+- `MERGE` tests every node of the label for each row when no index serves its pattern.

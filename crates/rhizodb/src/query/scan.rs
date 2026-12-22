@@ -504,8 +504,7 @@ impl<'c> Arg<'c> {
 
     fn probe(self) -> Result<Probe<'c>, Error> {
         Ok(match self {
-            Arg::Cell(Cell::Str(text)) => Probe::Text(text),
-            Arg::Cell(cell) => Probe::Value(Cow::Owned(cell_datum(cell)?)),
+            Arg::Cell(cell) => Probe::of_cell(cell)?,
             Arg::Datum(datum) => Probe::Value(datum),
         })
     }
@@ -1045,7 +1044,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
 
     fn scanned<'q>(
         &self,
-        scan: &NodeScan<'_>,
+        scan: &NodeScan<'q>,
         rows: Input<'q>,
         tokens: Cow<'q, [Option<Token<PropertyKey>>]>,
     ) -> Result<Scanned<'q, 'a>, Error> {
@@ -1062,6 +1061,13 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
         }
         let morsel = self.morsel_of(scan.part);
         scanned.source = match (scanned.rows.rows(), morsel) {
+            ([row], None)
+                if matches!(scanned.rows, Input::Many(_))
+                    && let Some(lookup) = self.join(scan.part)?
+                    && let Some(ids) = self.joined_nodes(scan.part, &lookup, row, usize::MAX) =>
+            {
+                Source::listed(Ids::Listed(ids), None)
+            }
             ([_], None) => match scan.label {
                 Some(label) => match self.label_token(label)? {
                     Some(token) => Source::groups(Some(token)),
@@ -1069,17 +1075,8 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
                 },
                 None => Source::groups(None),
             },
-            (_, morsel) => Source::Listed {
-                ids: match morsel {
-                    Some(ids) => Ids::Morsel(ids),
-                    None => Ids::Listed(self.scanned_ids(scan)?),
-                },
-                input: 0,
-                start: 0,
-                held: 0,
-                end: None,
-                groups: Vec::new(),
-            },
+            (_, Some(ids)) => Source::listed(Ids::Morsel(ids), None),
+            (_, None) => Source::listed(Ids::Listed(self.scanned_ids(scan)?), Some(scan.part)),
         };
         Ok(scanned)
     }
@@ -1148,7 +1145,7 @@ impl<'a, T: ReadTransaction> Env<'a, T> {
     /// The rows of [`Env::scan_match`] from `rows` that `plan` scans for, read one at a time.
     pub(crate) fn scan_rows<'q>(
         &self,
-        plan: ScanPlan<'_>,
+        plan: ScanPlan<'q>,
         rows: Input<'q>,
     ) -> Result<ScanRows<'q, 'a>, Error> {
         let ScanPlan {
@@ -1767,13 +1764,13 @@ impl Input<'_> {
 pub(crate) struct Scanned<'q, 'a> {
     tokens: Cow<'q, [Option<Token<PropertyKey>>]>,
     rows: Input<'q>,
-    source: Source<'a>,
+    source: Source<'q, 'a>,
     /// The chunk the scan stands at, as positions in the nodes of the source's row group.
     pub(crate) chunk: std::ops::Range<usize>,
 }
 
 /// Where a node scan finds its nodes, and which row group it reads.
-pub(crate) enum Source<'a> {
+pub(crate) enum Source<'q, 'a> {
     Done,
     /// The row groups of a label, or of every node, for a single row, read one at a time from
     /// the group `next` on. `ids` are the nodes of `group`.
@@ -1786,9 +1783,12 @@ pub(crate) enum Source<'a> {
     /// The nodes `ids` for each row from `input` on. The row's scan stands at `start` in `ids`,
     /// at the start of the `held`th row group it reads, which ends at `end` once the scan began
     /// it. A scan for more than one row keeps the row groups it read in `groups` for the rows
-    /// after.
+    /// after. A row after the first reads only the nodes in `joined`, in place of `ids`, when
+    /// a lookup of `part` finds them, and every row group is in `groups` by then.
     Listed {
         ids: Ids<'a>,
+        part: Option<&'q PatternPart>,
+        joined: Option<Vec<NodeId>>,
         input: usize,
         start: usize,
         held: usize,
@@ -1797,7 +1797,20 @@ pub(crate) enum Source<'a> {
     },
 }
 
-impl Source<'_> {
+impl<'q, 'a> Source<'q, 'a> {
+    fn listed(ids: Ids<'a>, part: Option<&'q PatternPart>) -> Self {
+        Self::Listed {
+            ids,
+            part: part.filter(|part| part.join.is_some()),
+            joined: None,
+            input: 0,
+            start: 0,
+            held: 0,
+            end: None,
+            groups: Vec::new(),
+        }
+    }
+
     fn groups(label: Option<Token<Label>>) -> Self {
         Self::Groups {
             label,
@@ -1859,6 +1872,7 @@ impl<'a> Scanned<'_, 'a> {
             }),
             Source::Listed {
                 ids,
+                joined,
                 input,
                 held,
                 end,
@@ -1866,7 +1880,7 @@ impl<'a> Scanned<'_, 'a> {
                 ..
             } => end.map(|_| Chunk {
                 group: &groups[*held].0,
-                nodes: &ids[self.chunk.clone()],
+                nodes: &joined.as_deref().unwrap_or(ids)[self.chunk.clone()],
                 row: &rows[*input],
                 input: *input,
             }),
@@ -1905,6 +1919,8 @@ impl<'a> Scanned<'_, 'a> {
             },
             Source::Listed {
                 ids,
+                part,
+                joined,
                 input,
                 start,
                 held,
@@ -1913,7 +1929,7 @@ impl<'a> Scanned<'_, 'a> {
             } => loop {
                 if let Some(at) = *end {
                     if chunk.end < at {
-                        break &ids[..at];
+                        break &joined.as_deref().unwrap_or(ids)[..at];
                     }
                     *start = at;
                     *held += 1;
@@ -1923,12 +1939,36 @@ impl<'a> Scanned<'_, 'a> {
                 if *input == rows.len() {
                     return Ok(false);
                 }
-                let Some(first) = ids.get(*start) else {
+                if *start == 0
+                    && let Some(part) = part
+                {
+                    *joined = match env.join(part)? {
+                        Some(lookup) if *input > 0 => {
+                            if env.stops(1) {
+                                return env.stopped();
+                            }
+                            env.joined_nodes(part, &lookup, &rows[*input], usize::MAX)
+                        }
+                        _ => None,
+                    };
+                }
+                let listed: &[NodeId] = joined.as_deref().unwrap_or(ids);
+                let Some(first) = listed.get(*start) else {
                     *input += 1;
                     *start = 0;
                     *held = 0;
                     continue;
                 };
+                if joined.is_some() {
+                    let in_group = crate::graph::row_group(*first);
+                    let same = |node: &NodeId| crate::graph::row_group(*node) == in_group;
+                    *held = groups.partition_point(|(_, end)| {
+                        crate::graph::row_group(ids[end - 1]) < in_group
+                    });
+                    *end = Some(*start + listed[*start..].partition_point(same));
+                    *chunk = *start..*start;
+                    continue;
+                }
                 if groups.len() == *held {
                     if rows.len() == 1 {
                         groups.clear();
@@ -1947,6 +1987,7 @@ impl<'a> Scanned<'_, 'a> {
         };
         let from = chunk.end;
         *chunk = from..ids.len().min(from + SCAN_STEPS);
+        env.joins.scanned(chunk.len());
         if env.stops(steps(&ids[chunk.clone()])) {
             return env.stopped();
         }

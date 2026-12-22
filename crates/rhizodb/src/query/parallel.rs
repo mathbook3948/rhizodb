@@ -5,6 +5,7 @@ use std::num::NonZeroUsize;
 use std::ops::Deref;
 use std::ops::Range;
 use std::ptr;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::sync::PoisonError;
@@ -38,6 +39,7 @@ use super::eval::Env;
 use super::eval::Row;
 use super::exec;
 use super::exec::counted_label;
+use super::join::Joins;
 use super::plan::Expr;
 use super::plan::Items;
 use super::plan::MatchClause;
@@ -693,6 +695,7 @@ impl<'q> Split<'q, '_> {
             env.limits,
             env.holds,
         );
+        let tables = env.joins.tables();
         let work = |budget: usize| {
             let _ledger = now.ledger.enter();
             let graveyard = Graveyard::default();
@@ -710,6 +713,7 @@ impl<'q> Split<'q, '_> {
             };
             let worker = Env {
                 morsel: Some(&morsel),
+                joins: Joins::sharing(Arc::clone(tables)),
                 ..Env::new(
                     tx, slots, parameters, now, &graveyard, &patterns, tokens, limits,
                 )

@@ -309,6 +309,29 @@ pub(crate) struct PatternPart {
     pub(crate) settles: Vec<Expr>,
     /// Set when the part matches the same nodes after every match of the parts before it.
     pub(crate) repeats: Option<Repeats>,
+    /// Set when equalities tie properties of the start node to values that differ from row to
+    /// row, so a table of those properties finds the start nodes when no index does.
+    pub(crate) join: Option<Box<Join>>,
+}
+
+/// The equalities a [`PatternPart`] joins its start node by, and everything else the clause
+/// evaluates once the part has a start node, which must not fail on a node that a lookup skips.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Join {
+    /// Each property of the start node, and which of `given` it equals in every match.
+    pub(crate) keys: Vec<(String, usize)>,
+    /// What gives the same value or error for every start node of the part.
+    pub(crate) given: Vec<Operand>,
+    /// What may differ from one start node to the next.
+    pub(crate) varying: Vec<Operand>,
+}
+
+/// An expression that a [`Join`] looks at, and whether it is read as a condition, which fails
+/// on a value that is neither a boolean nor null.
+#[derive(Clone, Debug)]
+pub(crate) struct Operand {
+    pub(crate) expr: Expr,
+    pub(crate) condition: bool,
 }
 
 /// A pattern part that matches the same nodes after every match of the parts before it: a
