@@ -31,7 +31,7 @@ Every layer above storage, from the executor to the TCK adapter, depends on how 
 - Temporal values follow openCypher, with nanosecond precision on the proleptic Gregorian calendar.
 - A datetime keeps its instant and either a UTC offset or an IANA zone name, and derives a named zone's offset from the zone's rules at its instant.
 - Time-zone rules come from the IANA database bundled into the build, so results do not depend on the host.
-- A point keeps its coordinate reference system and two or three finite coordinates, and a geographic point keeps its latitude and longitude in range rather than wrapping them.
+- A point keeps its coordinate reference system and two or three finite coordinates, and a geographic point refuses a latitude out of range and wraps a longitude into range.
 
 ## Open
 
