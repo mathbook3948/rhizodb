@@ -53,6 +53,8 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 - A `MATCH` of more than 16 comma-separated pattern parts, such as `MATCH (a0:L), (a1:L), ..., (a31:L) WHERE a0.k = 1 AND a1.k = 1 AND ...`, tests each condition once the parts it reads are matched, whichever parts those are. Only the first 16 parts did, and the parts after them were searched as a cross product, so over a label of 6 nodes a match of 24 parts took 11 s and one of 32 parts did not finish. Both now take under 10 ms.
 - A long path pattern whose nodes or relationships carry property maps or a `WHERE`, such as `MATCH (:L {k: 1})-[:R {w: 2}]->(:L {k: 1})-...`, takes memory in proportion to its length. The plan held a copy of the whole pattern for each node that an ID or index lookup might serve, so a pattern of 2,000 hops took 1.6 GiB and 2.3 s to plan. It now takes a few MiB and about 20 ms, and the pattern begun at another node is made when a match first begins there.
 
+- A `COLLECT { }` subquery stops gathering once its list passes `max_value_items` or `max_value_bytes`, and the values it has gathered count toward `max_query_bytes` while it runs. Before, `RETURN COLLECT { MATCH (a), (b) RETURN a.id }` kept a value for every row the subquery gave and tested the list only at the end, so a subquery of many rows held them all before it failed, and under a small `max_query_bytes` it did not fail at all. A subquery whose later row fails still fails with that row's error, and a list that fits its limits is unchanged.
+
 ## 0.6.1
 
 Released on 2026-12-22.

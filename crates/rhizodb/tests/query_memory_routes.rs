@@ -208,6 +208,80 @@ fn the_relationships_a_detach_delete_gathers_count_toward_the_budget() {
 }
 
 #[test]
+fn a_collect_subquery_stops_gathering_once_its_list_passes_a_limit() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    for threads in [1, 4] {
+        let db = graph(OpenOptions::new().threads(threads).max_value_items(1000));
+        for text in [
+            "RETURN size(COLLECT { MATCH (a:M), (b:M) RETURN a.i })",
+            "RETURN size(COLLECT { MATCH (a:M), (b:M) RETURN 10 / a.i })",
+            "MATCH (h:Hub) RETURN h, COLLECT { MATCH (a:M), (b:M) RETURN [a.i, b.i] }",
+        ] {
+            let (held, result) = heap::peak_growth(|| db.execute(text, &none()).map(drop));
+            assert_eq!(
+                result.map_err(|error| error.kind()),
+                Err(ErrorKind::NumberOutOfRange),
+                "{text}"
+            );
+            assert!(
+                (held as usize) <= ROOM,
+                "{text} held {held} bytes before it failed at a list of 1,001 items"
+            );
+        }
+        let error = db
+            .execute(
+                "RETURN COLLECT { MATCH (a:M), (b:M) RETURN 1 / (a.i - 1000) }",
+                &none(),
+            )
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            ErrorKind::DivisionByZero,
+            "a row past the limit that fails still fails the subquery first"
+        );
+        assert_eq!(
+            count(&db, "RETURN size(COLLECT { MATCH (a:M) RETURN a.i })"),
+            Value::Integer(1000)
+        );
+        let error = db
+            .execute("RETURN size(COLLECT { MATCH (a) RETURN id(a) })", &none())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NumberOutOfRange);
+        assert_eq!(
+            count(&db, "RETURN VALUE { RETURN range(1, 1000) AS all }"),
+            count(&db, "RETURN range(1, 1000)")
+        );
+    }
+}
+
+#[test]
+fn a_collect_subquery_counts_the_values_it_gathers_toward_the_budget() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    for threads in [1, 4] {
+        let db = graph(OpenOptions::new().threads(threads).max_query_bytes(BUDGET));
+        for text in [
+            "RETURN size(COLLECT { MATCH (a:M), (b:M) RETURN a.i })",
+            "RETURN size(COLLECT { MATCH (a:M), (b:M) RETURN 10 / a.i })",
+            "RETURN size(COLLECT { UNWIND range(1, 3000000) AS x RETURN x })",
+            "MATCH (h:Hub) RETURN size(COLLECT { MATCH (a:M), (b:M) RETURN [a.i, b.i, h] })",
+        ] {
+            fails_before_its_heap_grows(&db, text);
+        }
+        assert_eq!(
+            db.execute(
+                "UNWIND range(1, 200) AS z \
+                 RETURN sum(size(COLLECT { MATCH (a:M) RETURN a.i + z }))",
+                &none()
+            )
+            .unwrap()
+            .rows()[0][0],
+            Value::Integer(200_000),
+            "the values of a subquery that ended no longer count"
+        );
+    }
+}
+
+#[test]
 fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
     let small = graph(OpenOptions::new().max_query_bytes(BUDGET));
     let large = graph(OpenOptions::new());
@@ -230,6 +304,10 @@ fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
          RETURN x, v",
         "UNWIND range(0, 20) AS i MATCH (n) WHERE id(n) = i CREATE (n)-[:Z]->(q:Q {i: i}) \
          RETURN i, q.i",
+        "UNWIND range(1, 3) AS x RETURN x, COLLECT { MATCH (m:M) WHERE m.i <= 50 RETURN m.i * x }",
+        "MATCH (m:M) WHERE m.i <= 3 \
+         RETURN m.i, VALUE { MATCH (n:M) WHERE n.i = m.i + 1 RETURN n.i }, \
+         COUNT { MATCH (n:M) WHERE n.i > m.i }, EXISTS { MATCH (n:M) WHERE n.i < m.i }",
         "MATCH (m:M) WHERE m.i > 900 DETACH DELETE m RETURN count(m)",
         "MATCH (h:Hub) DETACH DELETE h RETURN count(h)",
         "MATCH (m:M) RETURN count(m), sum(m.t), sum(m.seen), sum(m.u), sum(m.v)",
