@@ -26,10 +26,11 @@ jobs:
           EVENT: ${{ github.event.workflow_run.event }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
           BRANCH: ${{ github.event.workflow_run.head_branch }}
+          GATE: check (ubuntu-latest)
         run: |
           repo="repos/$GITHUB_REPOSITORY"
           stopped="$(gh api "$repo/actions/runs/$RUN/jobs?filter=latest&per_page=100" --jq \
-            '.jobs[] | select(.conclusion | IN("success", "skipped", "neutral") | not) | "\(.id) \(.conclusion) \(.runner_id // 0)"')"
+            '.jobs[] | select(((.name == env.GATE and .conclusion == "failure") or (.conclusion | IN("success", "skipped", "neutral"))) | not) | "\(.id) \(.conclusion) \(.runner_id // 0)"')"
           if [ -z "$stopped" ]; then
             echo "No job is left to start again"
             exit 0
