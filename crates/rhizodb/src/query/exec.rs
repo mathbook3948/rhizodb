@@ -17,6 +17,7 @@ use crate::temporal::Clocks;
 
 use super::budget::result_row_bytes;
 use super::budget::row_bytes;
+use super::budget::rows_bytes;
 use super::compare::sort_order;
 use super::datum::Datum;
 use super::datum::Holder;
@@ -143,13 +144,17 @@ pub(crate) fn read_program<T: ReadTransaction>(
     )
     .with_holds(&program.holds);
     env.check_closed(&program.closed)?;
+    let held = env.held.get();
     let rows = run(
         program,
         env.program_parts(program)?,
         &now.stop,
-        |clauses, rows| read(&env, &clauses.iter().collect::<Vec<_>>(), rows),
-        |clauses, rows, output| env.finish_match(clauses, rows, output),
+        &mut (),
+        |(), clauses, rows| read(&env, &clauses.iter().collect::<Vec<_>>(), rows),
+        |(), clauses, rows, output| env.finish_match(clauses, rows, output),
+        |(), rows| env.charge(rows_bytes(rows)),
     )?;
+    env.held.set(held);
     now.stop.check()?;
     materialize(&env, &graveyard, &program.columns, rows)
 }
@@ -180,13 +185,18 @@ pub(crate) fn run_write<W: WriteTransaction>(
             None => &program.parts,
             Some(_) => writer.env().program_parts(program)?,
         };
-        run(
+        let held = writer.held;
+        let rows = run(
             program,
             parts,
             &now.stop,
-            |clauses, rows| writer.step(clauses, rows),
-            |_, rows, _| Ok(Err(rows)),
-        )
+            writer,
+            |writer, clauses, rows| writer.step(clauses, rows),
+            |_, _, rows, _| Ok(Err(rows)),
+            |writer, rows| writer.hold_all(rows),
+        )?;
+        writer.held = held;
+        Ok(rows)
     })?;
     run_of.results(&*tx, &graveyard, rows)
 }
@@ -291,41 +301,51 @@ impl WriteRun<'_> {
 
 pub(crate) type Outputs = Result<Rows, Rows>;
 
-pub(crate) fn run<C>(
+/// The output rows of `program`, whose `parts` run one after another and are then combined.
+/// `by` runs them: `apply` applies the first of the clauses left in a part, `finish` gives the
+/// outputs of a part from its last clauses where it can, and `hold` counts the outputs of a
+/// part toward what the query may hold while a later part runs. The caller lets go of what
+/// `hold` counted once it has the rows.
+pub(crate) fn run<C, X>(
     program: &Program<C>,
     parts: &[Pipeline<C>],
     stop: &Stop,
-    mut apply: impl FnMut(&[C], Rows) -> Result<(Rows, usize), Error>,
-    mut finish: impl FnMut(&[C], Rows, &[Slot]) -> Result<Outputs, Error>,
+    by: &mut X,
+    mut apply: impl FnMut(&mut X, &[C], Rows) -> Result<(Rows, usize), Error>,
+    mut finish: impl FnMut(&mut X, &[C], Rows, &[Slot]) -> Result<Outputs, Error>,
+    mut hold: impl FnMut(&mut X, &[Row]) -> Result<(), Error>,
 ) -> Result<Rows, Error> {
     let left = stop::first_steps();
     let mut results = Vec::new();
-    'parts: for part in parts {
-        let mut part_rows = Rows::new();
+    'parts: for (at, part) in parts.iter().enumerate() {
         let mut rows = Rows::one(vec![Datum::Null; program.slot_count]);
         let mut clauses = part.clauses.as_slice();
-        while !clauses.is_empty() {
-            if !part.output.is_empty() {
-                match finish(clauses, rows, &part.output)? {
-                    Ok(outputs) => {
-                        results.push(outputs);
-                        continue 'parts;
+        let outputs = 'outputs: {
+            while !clauses.is_empty() {
+                if !part.output.is_empty() {
+                    match finish(by, clauses, rows, &part.output)? {
+                        Ok(outputs) => break 'outputs outputs,
+                        Err(back) => rows = back,
                     }
-                    Err(back) => rows = back,
                 }
+                let (next, applied) = apply(by, clauses, rows)?;
+                rows = next;
+                clauses = clauses.get(applied.max(1)..).unwrap_or_default();
             }
-            let (next, applied) = apply(clauses, rows)?;
-            rows = next;
-            clauses = clauses.get(applied.max(1)..).unwrap_or_default();
+            if part.output.is_empty() {
+                continue 'parts;
+            }
+            let mut outputs = Rows::new();
+            let mut output = Output::new(&part.output);
+            for row in stop.walk(&left, rows) {
+                outputs.push(output.take(row?));
+            }
+            outputs
+        };
+        if at + 1 < parts.len() {
+            hold(by, &outputs)?;
         }
-        if part.output.is_empty() {
-            continue;
-        }
-        let mut output = Output::new(&part.output);
-        for row in stop.walk(&left, rows) {
-            part_rows.push(output.take(row?));
-        }
-        results.push(part_rows);
+        results.push(outputs);
     }
     combine(program.combine, results, stop, &left)
 }
@@ -661,19 +681,24 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
 
     /// The output rows of `program` run whole on one thread, its parts combined.
     pub(crate) fn program_rows(&self, program: &Program<ReadClause>) -> Result<Rows, Error> {
-        run(
+        let held = self.held.get();
+        let rows = run(
             program,
             self.program_parts(program)?,
             &self.now.stop,
-            |clauses, rows| {
+            &mut (),
+            |(), clauses, rows| {
                 self.read_run(
                     &clauses.iter().collect::<Vec<_>>(),
                     rows,
                     |clauses, streamed, rows| self.read_clauses_at(clauses, streamed, rows),
                 )
             },
-            |clauses, rows, output| self.finish_match(clauses, rows, output),
-        )
+            |(), clauses, rows, output| self.finish_match(clauses, rows, output),
+            |(), rows| self.charge(rows_bytes(rows)),
+        )?;
+        self.held.set(held);
+        Ok(rows)
     }
 
     /// [`Env::read_clauses`], given what [`Env::streamed`] gives for `clauses`.

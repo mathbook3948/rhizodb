@@ -439,12 +439,13 @@ impl OpenOptions {
     /// reads, the sets of `DISTINCT`, the rows and keys of a sort, and the groups of an
     /// aggregate with the values its aggregates keep, such as the items of `collect`, the values
     /// a `DISTINCT` aggregate has seen, and the values of a percentile. A `COLLECT { }`
-    /// subquery counts the values it has gathered while it runs. An updating clause
-    /// counts the rows it gives the same way, and a `DELETE` counts the records of what it
-    /// deleted for as long as the query can still return them, and the relationships a
-    /// `DETACH DELETE` finds until it has deleted them. The tables that a query
-    /// builds to join nodes by a property with no index do not count, and take at most a quarter
-    /// of this in addition.
+    /// subquery counts the values it has gathered while it runs, and the rows that a part of
+    /// a `UNION` or another set operation gave count while the parts after it run. An updating
+    /// clause counts the rows it gives the same way, and a `DELETE` counts the records of what
+    /// it deleted for as long as the query can still return them, and the relationships a
+    /// `DETACH DELETE` finds until it has deleted them. The tables that a query builds to join
+    /// nodes by a property with no index do not count, and take at most a quarter of this in
+    /// addition.
     ///
     /// ```
     /// use rhizodb::ErrorKind;

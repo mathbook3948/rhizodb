@@ -205,14 +205,16 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
             program,
             &program.parts,
             &self.env.now.stop,
-            |clauses, rows| {
+            &mut (),
+            |(), clauses, rows| {
                 self.enter_part(program, clauses);
                 self.read_run(&clauses.iter().collect::<Vec<_>>(), rows)
             },
-            |clauses, rows, _| {
+            |(), clauses, rows, _| {
                 self.enter_part(program, clauses);
                 self.finish_match(clauses, rows)
             },
+            |(), _| Ok(()),
         )?;
         Ok(self.finish())
     }
@@ -222,11 +224,13 @@ impl<'e, 'a, T: ReadTransaction> Explainer<'e, 'a, T> {
             program,
             &program.parts,
             &self.env.now.stop,
-            |clauses, rows| {
+            &mut (),
+            |(), clauses, rows| {
                 self.enter_part(program, clauses);
                 self.write_step(clauses, rows)
             },
-            |_, rows, _| Ok(Err(rows)),
+            |(), _, rows, _| Ok(Err(rows)),
+            |(), _| Ok(()),
         )?;
         Ok(self.finish())
     }

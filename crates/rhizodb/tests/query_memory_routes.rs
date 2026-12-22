@@ -281,6 +281,94 @@ fn a_collect_subquery_counts_the_values_it_gathers_toward_the_budget() {
     }
 }
 
+// A query of `parts` parts joined by `kind`, each giving 50 rows that hold 8,000 bytes of text
+// of their own, with `first` as a clause of the first part.
+fn combined(parts: usize, kind: &str, first: &str) -> String {
+    (0..parts)
+        .map(|part| {
+            let first = if part == 0 { first } else { "" };
+            format!("MATCH (w:Wide) {first} RETURN w.s AS s, {part} AS part")
+        })
+        .collect::<Vec<_>>()
+        .join(kind)
+}
+
+#[test]
+fn the_rows_of_an_earlier_part_count_while_a_later_part_of_a_union_runs() {
+    let _measuring = MEASURING.lock().unwrap_or_else(PoisonError::into_inner);
+    for threads in [1, 4] {
+        let db = OpenOptions::new()
+            .threads(threads)
+            .max_query_bytes(BUDGET)
+            .in_memory()
+            .unwrap();
+        db.execute(
+            "UNWIND range(1, 50) AS i CREATE (:Wide {i: i, s: $s})",
+            &Parameters::new().with("s", Value::String("x".repeat(8000))),
+        )
+        .unwrap();
+        for kind in [" UNION ", " EXCEPT ALL ", " INTERSECT ", " OTHERWISE "] {
+            let read = combined(40, kind, "");
+            for text in [
+                read.clone(),
+                combined(40, kind, "SET w.t = 1"),
+                format!("CALL {{ {read} }} RETURN count(*)"),
+                format!("UNWIND [1] AS z CALL (z) {{ {read} }} RETURN count(*)"),
+                format!("RETURN COUNT {{ {read} }}"),
+                format!("CREATE (:T) WITH 1 AS z CALL {{ {read} }} RETURN count(*)"),
+                format!("CREATE (:T) WITH 1 AS z CALL (z) {{ {read} }} RETURN count(*)"),
+                format!(
+                    "CALL {{ {} }} RETURN count(*)",
+                    combined(40, kind, "SET w.t = 1")
+                ),
+                format!(
+                    "UNWIND [1] AS z CALL (z) {{ {} }} RETURN count(*)",
+                    combined(40, kind, "SET w.t = z")
+                ),
+            ] {
+                fails_before_its_heap_grows(&db, &text);
+            }
+        }
+        for text in [
+            combined(40, " UNION ALL ", ""),
+            combined(40, " UNION ALL ", "SET w.t = 1"),
+        ] {
+            fails_before_its_heap_grows(&db, &text);
+        }
+        let (held, result) = heap::peak_growth(|| {
+            let tx = db.begin_read().unwrap();
+            let mut statement = tx.prepare(&combined(40, " UNION ", ""), &none()).unwrap();
+            statement.rows().collect::<Result<Vec<_>, _>>().map(drop)
+        });
+        assert_eq!(
+            result.map_err(|error| error.kind()),
+            Err(ErrorKind::QueryMemoryExceeded)
+        );
+        assert!(
+            (held as usize) <= ROOM,
+            "a streamed union held {held} bytes before it failed"
+        );
+        assert_eq!(
+            count(
+                &db,
+                "MATCH (n) WHERE n:T OR n.t IS NOT NULL RETURN count(n)"
+            ),
+            Value::Integer(0)
+        );
+        assert_eq!(
+            count(
+                &db,
+                &format!(
+                    "UNWIND range(1, 30) AS z CALL (z) {{ {} }} RETURN count(*)",
+                    combined(2, " UNION ", "WHERE w.i <= 20")
+                )
+            ),
+            Value::Integer(60),
+            "the rows of the parts of a subquery that ended no longer count"
+        );
+    }
+}
+
 #[test]
 fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
     let small = graph(OpenOptions::new().max_query_bytes(BUDGET));
@@ -308,6 +396,23 @@ fn a_query_that_fits_its_budget_gives_the_rows_it_gives_without_one() {
         "MATCH (m:M) WHERE m.i <= 3 \
          RETURN m.i, VALUE { MATCH (n:M) WHERE n.i = m.i + 1 RETURN n.i }, \
          COUNT { MATCH (n:M) WHERE n.i > m.i }, EXISTS { MATCH (n:M) WHERE n.i < m.i }",
+        "MATCH (m:M) WHERE m.i <= 100 RETURN m.i AS i UNION MATCH (m:M) WHERE m.i > 950 RETURN m.i - 950 AS i",
+        "MATCH (m:M) WHERE m.i <= 100 RETURN m.i AS i UNION ALL MATCH (m:M) WHERE m.i > 950 RETURN m.i - 950 AS i",
+        "MATCH (m:M) WHERE m.i <= 100 RETURN m.i AS i EXCEPT MATCH (m:M) WHERE m.i > 950 RETURN m.i - 950 AS i",
+        "MATCH (m:M) WHERE m.i <= 100 SET m.w = 1 RETURN m.i AS i \
+         INTERSECT ALL MATCH (m:M) WHERE m.i > 950 RETURN m.i - 950 AS i",
+        "MATCH (m:M) WHERE m.i > 1000000 RETURN m.i AS i OTHERWISE MATCH (m:M) WHERE m.i <= 9 RETURN m.i AS i",
+        "UNWIND range(1, 3) AS x CALL (x) { \
+         MATCH (m:M) WHERE m.i <= 40 RETURN m.i AS i UNION MATCH (m:M) WHERE m.i <= x RETURN -m.i AS i \
+         } RETURN x, i",
+        "CALL { MATCH (m:M) WHERE m.i <= 40 RETURN m.i AS i EXCEPT MATCH (m:M) WHERE m.i <= 7 RETURN m.i AS i } \
+         RETURN i",
+        "UNWIND range(1, 3) AS x CALL (x) { \
+         MATCH (m:M) WHERE m.i <= 40 SET m.y = x RETURN m.i AS i \
+         UNION MATCH (m:M) WHERE m.i <= x RETURN -m.i AS i \
+         } RETURN x, i",
+        "MATCH (m:M) WHERE m.i <= 3 \
+         RETURN m.i, COUNT { MATCH (n:M) WHERE n.i < m.i RETURN n UNION MATCH (n:M) WHERE n.i > 990 RETURN n }",
         "MATCH (m:M) WHERE m.i > 900 DETACH DELETE m RETURN count(m)",
         "MATCH (h:Hub) DETACH DELETE h RETURN count(h)",
         "MATCH (m:M) RETURN count(m), sum(m.t), sum(m.seen), sum(m.u), sum(m.v)",

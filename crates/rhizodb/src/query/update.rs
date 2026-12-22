@@ -366,15 +366,18 @@ impl<W: WriteTransaction> Writer<'_, W> {
                     let from = out.len();
                     let given = row_bytes(&row, Holder::Row);
                     let mut parts = Vec::new();
-                    for branch in writer.env().chosen(call, &row)? {
+                    let branches = writer.env().chosen(call, &row)?;
+                    let held = writer.held;
+                    for (at, branch) in branches.iter().enumerate() {
                         let inner = writer.run(&branch.clauses, Rows::one(row.clone()))?;
-                        parts.push(branch_rows(
-                            branch,
-                            inner,
-                            &writer.now.stop,
-                            &writer.caches.ticks.0,
-                        )?);
+                        let part =
+                            branch_rows(branch, inner, &writer.now.stop, &writer.caches.ticks.0)?;
+                        if at + 1 < branches.len() {
+                            writer.hold_all(&part)?;
+                        }
+                        parts.push(part);
                     }
+                    writer.held = held;
                     extend_row(
                         call,
                         row,
@@ -406,7 +409,8 @@ impl<W: WriteTransaction> Writer<'_, W> {
         )
     }
 
-    fn hold_all(&mut self, rows: &[Row]) -> Result<(), Error> {
+    /// Counts `rows`, which the statement holds from here on, toward what it may hold.
+    pub(crate) fn hold_all(&mut self, rows: &[Row]) -> Result<(), Error> {
         self.charge(rows_bytes(rows))
     }
 
