@@ -3,11 +3,12 @@
 //! macOS runners are the scarce ones, so a pull request waits for one only when a file it changes
 //! can behave differently there. A Rust source cannot when it is no part of the storage engine or
 //! the shared memory crate, calls no file, process, or operating system module of the standard
-//! library, and has no build condition that names a platform, neither inside the file nor on the
-//! `mod` line that brings it in. The benchmark and differential crates are checked on Linux alone.
-//! Fixtures, data files, docs, and guard rules are checked out byte for byte on every system. Every
-//! other file, such as a manifest, a tool version, or the check workflow, counts as able to. The
-//! main branch runs every system on every push, so what this lets through is seen there.
+//! library, opens nothing in a temporary folder, does not read the system clock, and has no build
+//! condition that names a platform, neither inside the file nor on the `mod` line that brings it in.
+//! The benchmark and differential crates are checked on Linux alone. Fixtures, data files, docs, and
+//! guard rules are checked out byte for byte on every system. Every other file, such as a manifest,
+//! a tool version, or the check workflow, counts as able to. The main branch runs every system on
+//! every push, so what this lets through is seen there.
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
@@ -26,7 +27,8 @@ const PLATFORM_WORDS: [&str; 9] = [
     "windows",
     "unix",
 ];
-const SYSTEM_MODULES: [&str; 3] = ["std::fs", "std::os", "std::process"];
+const SYSTEM_MODULES: [&str; 3] = ["fs", "os", "process"];
+const SYSTEM_WORDS: [&str; 4] = ["tempfile", "TempDir", "temp_dir", "SystemTime"];
 const SYSTEM_SOURCES: [&str; 3] = [
     "crates/rhizodb/src/engine",
     "crates/rhizodb/src/storage",
@@ -57,7 +59,7 @@ impl Platform {
     fn of(sources: &BTreeMap<String, String>) -> Self {
         let mut platform = Self::default();
         for (path, text) in sources {
-            if names_a_platform(text) || SYSTEM_MODULES.iter().any(|name| text.contains(name)) {
+            if names_a_platform(text) || uses_the_system(text) {
                 platform.files.insert(path.clone());
             }
             let Some((folder, file)) = path.rsplit_once('/') else {
@@ -112,6 +114,15 @@ fn needs_every_system(changed: &[&str], sources: &BTreeMap<String, String>) -> b
     })
 }
 
+fn uses_the_system(text: &str) -> bool {
+    words(text).any(|word| SYSTEM_WORDS.contains(&word))
+        || text.split("std::").skip(1).any(|used| {
+            let used = enclosed(used, '{', '}')
+                .unwrap_or_else(|| used.split(|letter| !in_a_word(letter)).next().unwrap_or(""));
+            words(used).any(|word| SYSTEM_MODULES.contains(&word))
+        })
+}
+
 fn names_a_platform(text: &str) -> bool {
     if text.contains(BUILD_SCRIPT_CONDITION) {
         return true;
@@ -132,9 +143,15 @@ fn names_a_platform(text: &str) -> bool {
 }
 
 fn has_platform_word(condition: &str) -> bool {
-    condition
-        .split(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
-        .any(|word| PLATFORM_WORDS.contains(&word))
+    words(condition).any(|word| PLATFORM_WORDS.contains(&word))
+}
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter| !in_a_word(letter))
+}
+
+fn in_a_word(letter: char) -> bool {
+    letter.is_alphanumeric() || letter == '_'
 }
 
 fn enclosed(text: &str, open: char, close: char) -> Option<&str> {

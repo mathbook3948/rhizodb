@@ -173,6 +173,11 @@ fn a_source_that_calls_the_operating_system_runs_on_every_system() {
         "use std::fs::File;",
         "fn id() -> u32 { std::process::id() }",
         "use std::os::fd::AsFd;",
+        "use std::{fs, io};",
+        "use std::{\n    collections::BTreeMap,\n    process::{Command, Stdio},\n};",
+        "/// let folder = tempfile::tempdir()?;\npub fn open() {}",
+        "fn path(folder: &TempDir) {}",
+        "fn now() { std::time::SystemTime::now(); }",
     ] {
         let sources = tree(&[("crates/reader/src/a.rs", text)]);
 
@@ -181,6 +186,15 @@ fn a_source_that_calls_the_operating_system_runs_on_every_system() {
             "{text}"
         );
     }
+}
+
+#[test]
+fn a_source_that_only_computes_stays_on_linux() {
+    let text =
+        "use std::{fmt, io};\nuse std::collections::BTreeMap;\nfn a(fs: &SimFs, process: u8) {}";
+    let sources = tree(&[("crates/reader/src/a.rs", text)]);
+
+    assert!(!needs_every_system(&["crates/reader/src/a.rs"], &sources));
 }
 
 #[test]
