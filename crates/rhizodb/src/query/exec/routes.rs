@@ -215,7 +215,10 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         let Some(scan) = self.relationship_scan(found, keys, aggregates, rows.len()) else {
             return Ok(None);
         };
-        let Some(groups) = self.relationship_groups(scan, keys, aggregates, run)? else {
+        let Some(row) = rows.first() else {
+            return Ok(None);
+        };
+        let Some(groups) = self.relationship_groups(scan, keys, aggregates, row, run)? else {
             return Ok(None);
         };
         let rows = groups.finish(self, finals)?;
@@ -279,9 +282,12 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         #[cfg(test)]
         let chosen = route.operator();
         if let GroupRoute::RelationshipChunks(scan) = route {
-            if let Some(groups) = self.relationship_groups(scan, keys, aggregates, |prepared| {
-                prepared.fold_all(self.tx, &self.now.stop)
-            })? {
+            if let Some(row) = rows.first()
+                && let Some(groups) =
+                    self.relationship_groups(scan, keys, aggregates, row, |prepared| {
+                        prepared.fold_all(self.tx, &self.now.stop)
+                    })?
+            {
                 #[cfg(test)]
                 crate::query::explain::taken(chosen);
                 return Ok(groups);

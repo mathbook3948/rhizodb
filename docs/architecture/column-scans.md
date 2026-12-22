@@ -13,6 +13,7 @@ Node properties are stored as typed columns per row group, but the executor eval
 - Any condition or pattern a scan cannot evaluate leaves the whole clause to the row-at-a-time path rather than splitting it between the two.
 - A value read by a scan is the value the transaction sees, its own uncommitted changes included.
 - An aggregate over every relationship of a type folds stored chunks only for values whose result no order of rows can change, and leaves anything else to the row-at-a-time path.
+- That fold also takes a `WHERE` or a property map that compares properties of the relationship with integers that no row changes, or tests them for null, and leaves the clause to the row-at-a-time path once a compared property holds a value that is not an integer.
 
 ## Open
 

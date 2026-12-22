@@ -1,4 +1,5 @@
 use crate::error::Error;
+use crate::gql::ast::ComparisonOp;
 use crate::gql::ast::Direction;
 use crate::gql::ast::LabelExpr;
 use crate::graph::GraphError;
@@ -16,7 +17,9 @@ use crate::storage::StorageError;
 
 use super::aggregate::Folded;
 use super::aggregate::Groups;
+use super::datum::Datum;
 use super::eval::Env;
+use super::eval::Row;
 use super::plan::Aggregate;
 use super::plan::AggregateFunction;
 use super::plan::Expr;
@@ -24,6 +27,9 @@ use super::plan::MatchClause;
 use super::plan::NodePattern;
 use super::plan::Slot;
 use super::scan::row_at_a_time;
+use super::seek::conjuncts;
+use super::seek::fixed;
+use super::seek::mirror;
 use super::stop::Stop;
 use super::stop::first_steps;
 
@@ -31,15 +37,23 @@ const MAGNITUDE_NO_SUM_ORDER_OVERFLOWS: u128 = i64::MAX as u128;
 const MAGNITUDE_EVERY_FLOAT_SUM_IS_EXACT: u128 = 1 << f64::MANTISSA_DIGITS;
 
 /// `MATCH (a)-[r:T]->(b)`, one directed hop of fixed length whose ends have at most one label
-/// and no property map, with no `WHERE`, fed into an aggregating projection without keys whose
-/// aggregates count rows or read properties of `r`. The relationships are read chunk by chunk in
-/// ID order rather than from each start node.
+/// and no property map, fed into an aggregating projection without keys whose aggregates count
+/// rows or read properties of `r`. A `WHERE` or a property map of `r` may only compare
+/// properties of `r` with values that no row changes, or test them for null. The relationships
+/// are read chunk by chunk in ID order rather than from each start node.
 pub(crate) struct RelationshipScan<'q> {
     rel_type: Option<&'q str>,
     source: Option<&'q str>,
     target: Option<&'q str>,
     keys: Vec<&'q str>,
     folds: Vec<Fold>,
+    tests: Vec<(usize, Test<&'q Expr>)>,
+}
+
+#[derive(Clone, Copy)]
+enum Test<V> {
+    Null(bool),
+    Compares(ComparisonOp, V),
 }
 
 #[derive(Clone, Copy)]
@@ -86,12 +100,7 @@ impl<'q> RelationshipScan<'q> {
         keys: &[(Expr, Slot)],
         aggregates: &'q [(Aggregate, Slot)],
     ) -> Option<Self> {
-        if found.optional
-            || found.filter.is_some()
-            || found.by_id.is_some()
-            || !keys.is_empty()
-            || row_at_a_time()
-        {
+        if found.optional || found.by_id.is_some() || !keys.is_empty() || row_at_a_time() {
             return None;
         }
         let [part] = found.patterns.as_slice() else {
@@ -104,7 +113,6 @@ impl<'q> RelationshipScan<'q> {
         if part.path.is_some()
             || relationship.bound
             || relationship.length.is_some()
-            || relationship.properties.is_some()
             || part.start.slot == step.node.slot
         {
             return None;
@@ -122,6 +130,57 @@ impl<'q> RelationshipScan<'q> {
         };
         let bound = [part.start.slot, relationship.slot, step.node.slot];
         let mut keys: Vec<&str> = Vec::new();
+        let mut column = |key: &'q str| match keys.iter().position(|held| *held == key) {
+            Some(at) => Some(at),
+            None if keys.len() < SCANNED_RELATIONSHIP_KEYS => {
+                keys.push(key);
+                Some(keys.len() - 1)
+            }
+            None => None,
+        };
+        let own = |expr: &'q Expr| match expr {
+            Expr::Property(base, key) if matches!(base.as_ref(), Expr::Slot(slot) if *slot == relationship.slot) => {
+                Some(key.as_str())
+            }
+            _ => None,
+        };
+        let mut tests = Vec::new();
+        match &relationship.properties {
+            None => {}
+            Some(Expr::Map(entries)) => {
+                for (key, value) in entries {
+                    if !fixed(value) {
+                        return None;
+                    }
+                    tests.push((column(key)?, Test::Compares(ComparisonOp::Equal, value)));
+                }
+            }
+            Some(_) => return None,
+        }
+        if let Some(filter) = &found.filter {
+            for conjunct in conjuncts(filter) {
+                tests.push(match conjunct {
+                    Expr::IsNull { operand, negated } => {
+                        (column(own(operand)?)?, Test::Null(!negated))
+                    }
+                    Expr::Comparison(left, rest) => {
+                        let [(op, right)] = rest.as_slice() else {
+                            return None;
+                        };
+                        match (own(left), own(right)) {
+                            (Some(key), None) if fixed(right) => {
+                                (column(key)?, Test::Compares(*op, right))
+                            }
+                            (None, Some(key)) if fixed(left) => {
+                                (column(key)?, Test::Compares(mirror(*op), left.as_ref()))
+                            }
+                            _ => return None,
+                        }
+                    }
+                    _ => return None,
+                });
+            }
+        }
         let mut folds = Vec::with_capacity(aggregates.len());
         for (aggregate, _) in aggregates {
             if bound
@@ -131,22 +190,10 @@ impl<'q> RelationshipScan<'q> {
                 folds.push(Fold::Rows);
                 continue;
             }
-            let Some(Expr::Property(base, key)) = &aggregate.argument else {
-                return None;
-            };
-            if !matches!(base.as_ref(), Expr::Slot(slot) if *slot == relationship.slot)
-                || aggregate.extra.is_some()
-            {
+            if aggregate.extra.is_some() {
                 return None;
             }
-            let at = match keys.iter().position(|held| held == key) {
-                Some(at) => at,
-                None if keys.len() < SCANNED_RELATIONSHIP_KEYS => {
-                    keys.push(key);
-                    keys.len() - 1
-                }
-                None => return None,
-            };
+            let at = column(own(aggregate.argument.as_ref()?)?)?;
             folds.push(match (aggregate.function, aggregate.distinct) {
                 (AggregateFunction::Count, false) => Fold::Count(at),
                 (AggregateFunction::Sum, false) => Fold::Sum(at, MAGNITUDE_NO_SUM_ORDER_OVERFLOWS),
@@ -164,6 +211,7 @@ impl<'q> RelationshipScan<'q> {
             target,
             keys,
             folds,
+            tests,
         })
     }
 }
@@ -188,6 +236,7 @@ pub(crate) struct Prepared {
     target: Option<Labeled>,
     same: bool,
     tokens: Vec<Option<Token<PropertyKey>>>,
+    tests: Vec<(usize, Test<i64>)>,
 }
 
 /// What [`Prepared::fold`] found in one run of chunks: the rows it kept, and for each fold its
@@ -236,6 +285,30 @@ impl Prepared {
                 }
                 (None, None) => present,
             };
+            let kept = self.tests.iter().try_fold(kept, |kept, (at, test)| {
+                let column = &batch.columns[*at];
+                match *test {
+                    Test::Null(true) => Ok(kept & !column.held),
+                    Test::Null(false) => Ok(kept & column.held),
+                    Test::Compares(op, value) => {
+                        let held = kept & column.held;
+                        if held & !column.integers != 0 {
+                            return Err(Halt::Unordered);
+                        }
+                        Ok(fitting(held, |slot| {
+                            let found = column.values[slot];
+                            match op {
+                                ComparisonOp::Equal => found == value,
+                                ComparisonOp::NotEqual => found != value,
+                                ComparisonOp::Less => found < value,
+                                ComparisonOp::LessEqual => found <= value,
+                                ComparisonOp::Greater => found > value,
+                                ComparisonOp::GreaterEqual => found >= value,
+                            }
+                        }))
+                    }
+                }
+            })?;
             partial.rows += kept.count_ones() as usize;
             for ((fold, folded), magnitude) in self
                 .folds
@@ -325,6 +398,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         scan: RelationshipScan<'_>,
         keys: &'p [(Expr, Slot)],
         aggregates: &'p [(Aggregate, Slot)],
+        row: &Row,
         run: impl FnOnce(&Prepared) -> Result<Option<Partial>, Error>,
     ) -> Result<Option<Groups<'p>>, Error> {
         let mut groups = self.groups(keys, aggregates);
@@ -341,6 +415,7 @@ impl<T: ReadTransaction> Env<'_, T> {
         };
         if scan.source.is_none()
             && scan.target.is_none()
+            && scan.tests.is_empty()
             && scan.folds.iter().all(|fold| matches!(fold, Fold::Rows))
         {
             let count = self.tx.count_relationships(rel_type)?;
@@ -352,6 +427,19 @@ impl<T: ReadTransaction> Env<'_, T> {
             }
             groups.fold(folded);
             return Ok(Some(groups));
+        }
+        let mut tests = Vec::with_capacity(scan.tests.len());
+        for (at, test) in scan.tests {
+            tests.push((
+                at,
+                match test {
+                    Test::Null(null) => Test::Null(null),
+                    Test::Compares(op, value) => match self.eval(value, row) {
+                        Ok(Datum::Integer(value)) => Test::Compares(op, value),
+                        _ => return Ok(None),
+                    },
+                },
+            ));
         }
         let Some(source) = self.labeled(scan.source)? else {
             groups.fold(empty);
@@ -380,6 +468,7 @@ impl<T: ReadTransaction> Env<'_, T> {
             target,
             same,
             tokens,
+            tests,
         };
         let Some(partial) = run(&prepared)? else {
             return Ok(None);
