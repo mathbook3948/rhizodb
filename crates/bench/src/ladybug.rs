@@ -209,29 +209,6 @@ impl Session for LadybugSession<'_> {
         Ok(())
     }
 
-    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError> {
-        self.walk(query, None)
-    }
-
-    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError> {
-        let mut ids = Vec::new();
-        self.walk(query, Some(&mut ids))?;
-        Ok(ids)
-    }
-
-    fn begin(&mut self) -> Result<(), EngineError> {
-        self.connection
-            .query("BEGIN TRANSACTION")
-            .map_err(failed)
-            .map(drop)
-    }
-
-    fn commit(&mut self) -> Result<(), EngineError> {
-        self.connection.query("COMMIT").map_err(failed).map(drop)
-    }
-}
-
-impl LadybugSession<'_> {
     fn walk(
         &mut self,
         query: &Query<'_>,
@@ -258,6 +235,17 @@ impl LadybugSession<'_> {
             fingerprint.absorb(hasher);
         }
         Ok(fingerprint)
+    }
+
+    fn begin(&mut self) -> Result<(), EngineError> {
+        self.connection
+            .query("BEGIN TRANSACTION")
+            .map_err(failed)
+            .map(drop)
+    }
+
+    fn commit(&mut self) -> Result<(), EngineError> {
+        self.connection.query("COMMIT").map_err(failed).map(drop)
     }
 }
 

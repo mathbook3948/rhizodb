@@ -277,26 +277,6 @@ impl Session for SqliteSession {
         Ok(())
     }
 
-    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError> {
-        self.walk(query, None)
-    }
-
-    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError> {
-        let mut ids = Vec::new();
-        self.walk(query, Some(&mut ids))?;
-        Ok(ids)
-    }
-
-    fn begin(&mut self) -> Result<(), EngineError> {
-        self.connection.execute_batch("BEGIN").map_err(failed)
-    }
-
-    fn commit(&mut self) -> Result<(), EngineError> {
-        self.connection.execute_batch("COMMIT").map_err(failed)
-    }
-}
-
-impl SqliteSession {
     fn walk(
         &mut self,
         query: &Query<'_>,
@@ -344,6 +324,14 @@ impl SqliteSession {
             fingerprint.absorb(hasher);
         }
         Ok(fingerprint)
+    }
+
+    fn begin(&mut self) -> Result<(), EngineError> {
+        self.connection.execute_batch("BEGIN").map_err(failed)
+    }
+
+    fn commit(&mut self) -> Result<(), EngineError> {
+        self.connection.execute_batch("COMMIT").map_err(failed)
     }
 }
 

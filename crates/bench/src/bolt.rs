@@ -531,34 +531,6 @@ impl Session for BoltSession<'_> {
         Ok(())
     }
 
-    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError> {
-        self.walk(query, None)
-    }
-
-    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError> {
-        let mut ids = Vec::new();
-        self.walk(query, Some(&mut ids))?;
-        Ok(ids)
-    }
-
-    fn begin(&mut self) -> Result<(), EngineError> {
-        self.transaction = Some(
-            self.runtime
-                .block_on(self.graph.start_txn())
-                .map_err(failed)?,
-        );
-        Ok(())
-    }
-
-    fn commit(&mut self) -> Result<(), EngineError> {
-        match self.transaction.take() {
-            Some(transaction) => self.runtime.block_on(transaction.commit()).map_err(failed),
-            None => Ok(()),
-        }
-    }
-}
-
-impl BoltSession<'_> {
     fn walk(
         &mut self,
         query: &Query<'_>,
@@ -603,6 +575,22 @@ impl BoltSession<'_> {
             }
             Ok(fingerprint)
         })
+    }
+
+    fn begin(&mut self) -> Result<(), EngineError> {
+        self.transaction = Some(
+            self.runtime
+                .block_on(self.graph.start_txn())
+                .map_err(failed)?,
+        );
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), EngineError> {
+        match self.transaction.take() {
+            Some(transaction) => self.runtime.block_on(transaction.commit()).map_err(failed),
+            None => Ok(()),
+        }
     }
 }
 

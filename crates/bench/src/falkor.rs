@@ -310,26 +310,6 @@ impl Session for FalkorSession {
         Ok(())
     }
 
-    fn run(&mut self, query: &Query<'_>) -> Result<Fingerprint, EngineError> {
-        self.walk(query, None)
-    }
-
-    fn ids(&mut self, query: &Query<'_>) -> Result<Vec<i64>, EngineError> {
-        let mut ids = Vec::new();
-        self.walk(query, Some(&mut ids))?;
-        Ok(ids)
-    }
-
-    fn begin(&mut self) -> Result<(), EngineError> {
-        Ok(())
-    }
-
-    fn commit(&mut self) -> Result<(), EngineError> {
-        Ok(())
-    }
-}
-
-impl FalkorSession {
     fn walk(
         &mut self,
         query: &Query<'_>,
@@ -351,6 +331,14 @@ impl FalkorSession {
             fingerprint.absorb(hasher);
         }
         Ok(fingerprint)
+    }
+
+    fn begin(&mut self) -> Result<(), EngineError> {
+        Ok(())
+    }
+
+    fn commit(&mut self) -> Result<(), EngineError> {
+        Ok(())
     }
 }
 
