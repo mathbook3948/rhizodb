@@ -36,6 +36,7 @@ A match that always begins at the leftmost node reads every node of its label, o
 - A search for the shortest walks to one end node, which is bound already or is the only node a lookup of the end's pattern finds, also searches from that end once it has read more than a short search reads, and then begins again among the nodes on the shortest walks between the two, which gives the walks of the search from the start alone in the same order.
 - The search from both ends reads no more than the search from the start has read so far, and the two take turns, since the end may have far more relationships than the start and nothing says so before they are read.
 - A search whose one end is its own start runs from the start alone, since the two sides would begin on the same node and meet before any relationship is read.
+- The search for the circuits of an undirected `ALL SHORTEST` reaches a node once for each relationship of the start, so its time and memory grow with the start's degree times the nodes within the circuit's length, and the query's limits stop it.
 - A hop to a node that is bound already reads the relationships at that node instead when the node it comes from has more than a few dozen and the bound node has fewer, since the relationships between two nodes are listed under both in the same order.
 
 ## Open
