@@ -16,7 +16,7 @@ use super::header::MAGIC;
 use super::layout::BLOCK;
 use super::mem_fs::MemFile;
 use super::mem_fs::MemFs;
-use super::os_fs::Claim;
+use super::os_fs::Look;
 use super::os_fs::OsFile;
 use super::os_fs::OsFs;
 use super::session::SideFile;
@@ -475,7 +475,7 @@ fn may_ignore_case(file: &Place) -> bool {
 }
 
 // ast-grep-ignore
-// Whether the file at `place` holds a database: one of its two header slots starts with the magic of a database file, which neither a side file nor a log segment does, or it is empty beside a log of its own. Reading it opens and closes a descriptor, which drops every classic `fcntl` lock this process holds on the file, so the look claims the file, and the database whose side file its name is, for as long as it reads: a file an open of this process holds is a database unread, and the side file of one is none. On Windows a file that another open locks whole refuses the read, and only a database is locked whole.
+// Whether the file at `place` holds a database: one of its two header slots starts with the magic of a database file, which neither a side file nor a log segment does, or it is empty beside a log of its own. Reading it opens and closes a descriptor, which drops every classic `fcntl` lock this process holds on the file, so it holds a `Look` at the file, and at the database whose side file its name is, for as long as it reads: a file an open of this process holds is a database unread, and the side file of one is none, while another look at either changes no answer. On Windows a file that another open locks whole refuses the read, and only a database is locked whole.
 fn holds_a_database(place: &Place) -> io::Result<bool> {
     let path = place.path();
     let absent = |error: &io::Error| {
@@ -488,18 +488,18 @@ fn holds_a_database(place: &Place) -> io::Result<bool> {
         Err(error) if absent(&error) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let _claim = match Claim::take(path.clone()) {
-        Ok(claim) => claim,
+    let _look = match Look::at(&path) {
+        Ok(look) => look,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(true),
         Err(error) if absent(&error) => return Ok(false),
         Err(error) => return Err(error),
     };
-    let _owner = match side_owner(&place.name).map(|owner| Claim::take(place.directory.join(owner)))
-    {
+    let _owner = match side_owner(&place.name).map(|owner| Look::at(&place.directory.join(owner))) {
         Some(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-        Some(Ok(claim)) => Some(claim),
+        Some(Ok(look)) => Some(look),
         Some(Err(_)) | None => None,
     };
+    super::crash_point::reached("beside-file-looked-at");
     if metadata.len() == 0 {
         return Ok(!place.segments()?.is_empty());
     }

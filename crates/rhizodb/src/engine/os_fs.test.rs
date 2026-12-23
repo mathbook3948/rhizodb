@@ -106,3 +106,36 @@ fn creating_a_database_that_lies_at_the_name_keeps_the_processs_classic_locks_on
         "creation closed a descriptor of the database file it found"
     );
 }
+
+// ast-grep-ignore
+// A look closes a descriptor of the file, which would drop the classic fcntl locks of an open off Linux, so a claim waits until the last look ended instead of failing as if the file were open, and a look at a claimed file is refused.
+#[test]
+fn a_claim_waits_for_every_look_at_the_file_and_then_refuses_the_next_look() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph.rhizo");
+    fs::write(&path, [0; 512]).unwrap();
+    let first = Look::at(&path).unwrap();
+    let second = Look::at(&path).unwrap();
+    let ended = AtomicBool::new(false);
+    let claim = thread::scope(|scope| {
+        let claiming = scope.spawn(|| {
+            let claim = Claim::take(path.clone()).unwrap();
+            assert!(ended.load(Ordering::SeqCst), "a look still ran");
+            claim
+        });
+        drop(first);
+        thread::sleep(Duration::from_millis(20));
+        ended.store(true, Ordering::SeqCst);
+        drop(second);
+        claiming.join().unwrap()
+    });
+    assert_eq!(
+        Look::at(&path).unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    drop(claim);
+    drop(Look::at(&path).unwrap());
+    drop(Claim::take(path).unwrap());
+}
