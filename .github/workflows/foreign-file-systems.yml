@@ -2,7 +2,7 @@ name: foreign-file-systems
 
 on:
   schedule:
-    - cron: "41 4 * * *"
+    - cron: "41 18 * * *"
   workflow_dispatch:
   pull_request:
     paths:
