@@ -1,11 +1,14 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::fs::File;
 use std::fs::TryLockError;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Condvar;
 use std::sync::Mutex;
+use std::sync::MutexGuard;
 use std::sync::PoisonError;
 #[cfg(not(rhizodb_loom))]
 use std::sync::atomic::AtomicU64;
@@ -55,27 +58,90 @@ impl Claimed {
     }
 }
 
-static OPEN_FILES: Mutex<BTreeSet<FileId>> = Mutex::new(BTreeSet::new());
+static USED_FILES: Mutex<BTreeMap<FileId, Use>> = Mutex::new(BTreeMap::new());
+
+static LOOK_ENDED: Condvar = Condvar::new();
+
+#[derive(Debug)]
+enum Use {
+    Claimed,
+    Looked(NonZeroUsize),
+}
+
+fn used_files() -> MutexGuard<'static, BTreeMap<FileId, Use>> {
+    USED_FILES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn already_open() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "the database file is already open in this process",
+    )
+}
 
 /// Keeps this process to one open of a file by identity, since locks of one process need not
-/// conflict, and keeps a check that opens and closes a descriptor of the file away from it while
-/// an open of the file holds classic `fcntl` locks, which closing any descriptor drops.
+/// conflict, and keeps every [`Look`] at the file away while an open of it holds classic `fcntl`
+/// locks, which closing any descriptor drops.
 #[derive(Debug)]
 pub(crate) struct Claim(FileId);
 
 impl Claim {
-    /// Claims the file `path` names, or fails with [`io::ErrorKind::WouldBlock`] while this
-    /// process already holds it.
+    /// Claims the file `path` names, once no look of this process reads it any more, or fails
+    /// with [`io::ErrorKind::WouldBlock`] while this process already claims it.
     pub(crate) fn take(path: PathBuf) -> io::Result<Self> {
         let id = path_id(&path)?;
-        let mut held = OPEN_FILES.lock().unwrap_or_else(PoisonError::into_inner);
-        if !held.insert(id) {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "the database file is already open in this process",
-            ));
+        let mut used = LOOK_ENDED
+            .wait_while(used_files(), |used| {
+                matches!(used.get(&id), Some(Use::Looked(_)))
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        if used.contains_key(&id) {
+            return Err(already_open());
         }
+        used.insert(id, Use::Claimed);
         Ok(Self(id))
+    }
+}
+
+/// Lets a check open, read, and close a descriptor of a file that no open of this process
+/// holds. Any number of looks at one file run at once, as none holds a lock another could drop,
+/// and an open that claims the file waits for them, so a look is never mistaken for an open. A
+/// look must not outlast the check, and its thread must not claim the file meanwhile.
+#[derive(Debug)]
+pub(crate) struct Look(FileId);
+
+impl Look {
+    /// Starts a look at the file `path` names, or fails with [`io::ErrorKind::WouldBlock`] while
+    /// this process claims it.
+    pub(crate) fn at(path: &Path) -> io::Result<Self> {
+        let id = path_id(path)?;
+        let mut used = used_files();
+        let looks = match used.get(&id) {
+            Some(Use::Claimed) => return Err(already_open()),
+            Some(Use::Looked(looks)) => looks.saturating_add(1),
+            None => NonZeroUsize::MIN,
+        };
+        used.insert(id, Use::Looked(looks));
+        Ok(Self(id))
+    }
+}
+
+impl Drop for Look {
+    fn drop(&mut self) {
+        let mut used = used_files();
+        let others = match used.get(&self.0) {
+            Some(Use::Looked(looks)) => NonZeroUsize::new(looks.get() - 1),
+            Some(Use::Claimed) | None => None,
+        };
+        match others {
+            Some(looks) => {
+                used.insert(self.0, Use::Looked(looks));
+            }
+            None => {
+                used.remove(&self.0);
+                LOOK_ENDED.notify_all();
+            }
+        }
     }
 }
 
@@ -101,18 +167,12 @@ fn path_id(path: &Path) -> io::Result<FileId> {
 #[cfg(test)]
 /// Whether an open of this process claims the file of identity `id`.
 pub(crate) fn is_claimed(id: &FileId) -> bool {
-    OPEN_FILES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .contains(id)
+    matches!(used_files().get(id), Some(Use::Claimed))
 }
 
 impl Drop for Claim {
     fn drop(&mut self) {
-        OPEN_FILES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.0);
+        used_files().remove(&self.0);
     }
 }
 

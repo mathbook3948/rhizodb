@@ -10,6 +10,7 @@ use super::block_file::SECTOR_SIZE;
 use super::error::EngineError;
 use super::layout::WAL_BLOCK;
 use super::os_fs::Claim;
+use super::os_fs::Look;
 use super::os_fs::OsFile;
 use super::os_fs::OsFs;
 use super::store::Engine;
@@ -112,7 +113,7 @@ pub(crate) enum Verdict {
 
 /// What the segments named after `stray` hold, as [`Verdict`] tells, for the file at `real`.
 pub(crate) fn holds_the_log(real: &Place, stray: &Place) -> Result<Verdict, EngineError> {
-    let _claim = Claim::take(real.path())?;
+    let _look = Look::at(&real.path())?;
     let sector = BlockSize::new(SECTOR_SIZE).ok_or(EngineError::TooLarge)?;
     let database = OsFs::new(&real.directory).open(&real.name, sector)?;
     holds_the_log_read_through(&database, stray)

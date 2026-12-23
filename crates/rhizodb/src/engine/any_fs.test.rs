@@ -844,3 +844,28 @@ fn the_look_for_a_database_beside_a_path_keeps_the_processs_classic_locks() {
     assert!(locked(&side), "the look closed the side file");
     drop(held);
 }
+
+// ast-grep-ignore
+// Threads that open one path at once each look at the files beside it, the log of the open that won among them, so a look that meets another thread's look at the same segment must not take it for an open that holds a database there. The second look runs in the middle of the first, on its thread, which stands in for the other thread.
+#[test]
+fn two_looks_at_one_log_segment_at_once_refuse_neither_open() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("graph");
+    let open = open_path(&path, EngineOptions::default()).unwrap();
+    let met = Rc::new(Cell::new(false));
+    let (racing, meets) = (path.clone(), Rc::clone(&met));
+    crate::engine::crash_point::die_at(Some((
+        "beside-file-looked-at",
+        1,
+        Box::new(move || {
+            meets.set(true);
+            Resolved::of(&racing).expect("the look within the other look");
+        }),
+    )));
+    Resolved::of(&path).expect("the look around the other look");
+    crate::engine::crash_point::die_at(None);
+    assert!(met.get(), "the open looked at no file beside the path");
+    open.close().unwrap();
+}
