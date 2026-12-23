@@ -307,3 +307,30 @@ fn the_name_procedures_list_labels_and_types_in_use_and_every_property_key() {
     );
     db.check().unwrap();
 }
+
+#[test]
+fn a_row_of_the_wrong_width_fails_the_call_though_the_query_stops_before_it() {
+    let db = with_procedures();
+    db.register_procedure(
+        Procedure::new("test.short", |_| {
+            Ok(vec![vec![int(0)], vec![int(1)], Vec::new(), vec![int(3)]].into())
+        })
+        .output("value"),
+    )
+    .unwrap();
+    for query in [
+        "CALL test.short() YIELD value RETURN value",
+        "CALL test.short() YIELD value RETURN value LIMIT 2",
+        "CALL test.short() YIELD value RETURN value LIMIT 0",
+        "CALL test.short() YIELD value WITH value LIMIT 1 RETURN count(*)",
+        "RETURN EXISTS { CALL test.short() YIELD value RETURN value }",
+        "CALL test.short() YIELD value WITH value LIMIT 1 CREATE (:Kept {value: value})",
+    ] {
+        assert_eq!(
+            error_kind(&db, query),
+            ErrorKind::ProcedureFailed,
+            "{query}"
+        );
+    }
+    assert_eq!(single(&db, "MATCH (n:Kept) RETURN count(n)"), int(0));
+}

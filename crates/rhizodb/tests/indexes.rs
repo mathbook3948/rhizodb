@@ -1387,3 +1387,34 @@ fn an_index_that_fails_in_a_write_transaction_rolls_all_of_it_back() {
         ErrorKind::IndexNotFound
     );
 }
+
+#[test]
+fn a_keyword_prefix_that_ends_in_a_sigma_finds_every_term_that_starts_with_it() {
+    let db = db();
+    run(
+        &db,
+        "CREATE FULLTEXT INDEX words FOR (d:Doc) ON EACH [d.text]",
+    );
+    run(
+        &db,
+        "CREATE (:Doc {id: 1, text: 'ΟΔΟΣ'}), (:Doc {id: 2, text: 'ΟΔΟΣΑ'}), \
+         (:Doc {id: 3, text: 'οδοσα'}), (:Doc {id: 4, text: 'οδος'})",
+    );
+    for (query, found) in [
+        ("ΟΔΟΣ*", vec![1, 2, 3, 4]),
+        ("οδοσ*", vec![1, 2, 3, 4]),
+        ("οδος*", vec![1, 2, 3, 4]),
+        ("οδο*", vec![1, 2, 3, 4]),
+        ("οδος", vec![1, 4]),
+        ("οδοσ", vec![1, 4]),
+        ("ΟΔΟΣΑ", vec![2, 3]),
+    ] {
+        let rows = run_with(
+            &db,
+            "CALL db.index.keyword.queryNodes('words', $query, 10) YIELD node \
+             RETURN node.id ORDER BY node.id",
+            &parameters(&[("query", string(query))]),
+        );
+        assert_eq!(ints(&rows), found, "{query}");
+    }
+}

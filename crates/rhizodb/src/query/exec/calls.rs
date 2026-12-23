@@ -51,21 +51,9 @@ impl CallRows<'_> {
             return Ok(None);
         };
         let call = self.call;
-        let signature = call.callee.signature();
         for result in self.results.by_ref() {
             if env.stops(1) {
                 return env.stopped();
-            }
-            if result.len() != signature.outputs.len() {
-                return Err(Error::new(
-                    ErrorKind::ProcedureFailed,
-                    format!(
-                        "procedure `{}` returned a row of {} values for {} outputs",
-                        signature.name,
-                        result.len(),
-                        signature.outputs.len()
-                    ),
-                ));
             }
             let mut next = row.clone();
             for (index, slot) in &call.yields {
@@ -283,6 +271,18 @@ impl<'e, T: ReadTransaction> Env<'e, T> {
         }
         if pace.finish() {
             return self.stopped();
+        }
+        let outputs = procedure.signature.outputs.len();
+        if let Some(row) = rows.iter().find(|row| outputs > 0 && row.len() != outputs) {
+            return Err(Error::new(
+                ErrorKind::ProcedureFailed,
+                format!(
+                    "procedure `{}` returned a row of {} values for {} outputs",
+                    procedure.signature.name,
+                    row.len(),
+                    outputs
+                ),
+            ));
         }
         Ok(rows)
     }
