@@ -4,7 +4,10 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::is_nfkc_quick;
 use unicode_segmentation::UnicodeSegmentation;
 
-const VERSION: u32 = 10;
+const VERSION: u32 = 11;
+
+const SIGMA: char = '\u{3c3}';
+const FINAL_SIGMA: char = '\u{3c2}';
 
 const PROBE: &str = concat!(
     "Don't stop at 3.14, e-mail_me or ŌΔΟΣ İstanbul STRAßE Ǆemal ᲛᲐᲠᲗ ᏣᎳᎩ Ꭰ. ",
@@ -264,12 +267,16 @@ impl<F: FnMut(&str, u32)> Scan<F> {
         let pushed = !trimmed.is_empty();
         if pushed {
             self.lowered.clear();
-            if trimmed.contains('\u{3a3}') {
-                self.lowered.extend(trimmed.to_lowercase().nfkc());
-            } else {
-                self.lowered
-                    .extend(trimmed.chars().flat_map(char::to_lowercase).nfkc());
-            }
+            self.lowered.extend(
+                trimmed
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .map(|letter| match letter {
+                        FINAL_SIGMA => SIGMA,
+                        letter => letter,
+                    })
+                    .nfkc(),
+            );
             (self.emit)(&self.lowered, self.next);
             self.emitted += 1;
             self.next = after(self.next, 1);

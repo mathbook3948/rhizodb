@@ -1920,7 +1920,7 @@ fn keyword_index_rows_hold_the_bytes_they_always_held() {
         }
     }
     assert_eq!(rows, [382, 387, 1]);
-    assert_eq!(hash.finish(), 0x32bc_77ef_5618_bf3f);
+    assert_eq!(hash.finish(), 0xd312_1edd_4b23_9fac);
 }
 
 proptest! {
