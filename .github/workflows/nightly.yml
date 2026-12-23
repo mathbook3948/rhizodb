@@ -2,7 +2,7 @@ name: nightly
 
 on:
   schedule:
-    - cron: "17 16 * * *"
+    - cron: "17 11 * * *"
   workflow_dispatch:
 
 permissions:
