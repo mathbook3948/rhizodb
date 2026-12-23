@@ -19,7 +19,7 @@ The randomized, crash, and stress tests took most of the time of the check that 
 - Fuzz targets build once and then run side by side, one per CPU, for the same time each as when they ran one after another.
 - A nightly run repeats the storage and integration tests at many times the cases, beside soak, fuzz, loom, advisory, and every-engine benchmark jobs.
 - The nightly macOS tests run one job at a time, so the nightly holds one macOS runner at a time.
-- The scheduled runs are set for the hours with the fewest open pull requests, since their macOS jobs hold a runner for hours.
+- The scheduled runs are set so that they start in quiet hours whether GitHub starts them on time or as late as it has, since their macOS jobs hold a runner for hours.
 - Benchmark engines whose C++ builds take too long for every pull request run only nightly.
 - Every task that checks the code runs from some workflow, and only tasks that measure the engine or rewrite repository files run on demand.
 - Randomized and nightly runs on `main` keep one issue per failing test, with the seed it ran, and reopen that issue when the test fails again.
