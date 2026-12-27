@@ -61,7 +61,7 @@ files:
   - "**/*.sh"
   - .githooks/*
 ignores:
-  - .claude/skills/**
+  - .agents/skills/**
 rule:
   kind: comment
   not:
@@ -77,7 +77,7 @@ files:
   - "**/*.yml"
   - "**/*.yaml"
 ignores:
-  - .claude/skills/**
+  - .agents/skills/**
 rule:
   kind: comment
   not:

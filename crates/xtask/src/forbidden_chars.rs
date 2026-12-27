@@ -3,7 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 const VENDORED_PREFIXES: [&str; 3] = [
-    ".claude/skills/",
+    ".agents/skills/",
     "crates/tck/vendor/",
     "crates/tck/passing.txt",
 ];

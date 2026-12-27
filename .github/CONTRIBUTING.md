@@ -46,7 +46,7 @@ The checks enforce these rules, so you do not need to remember them:
 - Code has no comments. Doc comments are only for public API contracts.
 - Unit tests live in a sibling `<name>.test.rs` file.
 - Files in the repository do not use en dashes, em dashes, middle dots, or CJK angle and corner brackets.
-- Each file in `docs/` follows the template in `docs/CLAUDE.md`. After you add or rename a document, run `mise run docs` to rebuild the index.
+- Each file in `docs/` follows the template in `docs/AGENTS.md`. After you add or rename a document, run `mise run docs` to rebuild the index.
 
 ## Deeper test tiers
 

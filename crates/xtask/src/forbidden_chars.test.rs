@@ -30,7 +30,7 @@ fn allows_ascii_punctuation() {
 
 #[test]
 fn skips_vendored_skills_and_tck_files() {
-    assert!(is_vendored(".claude/skills/rigor-mode/SKILL.md"));
+    assert!(is_vendored(".agents/skills/rigor-mode/SKILL.md"));
     assert!(is_vendored(
         "crates/tck/vendor/opencypher/features/Match1.feature"
     ));
