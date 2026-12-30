@@ -4,6 +4,8 @@
 
 **Structural decisions** protect option value. **Code-level decisions** protect simplicity.
 
+**Success criteria first.** For a new project or large task, write 1-2 lines before coding. Name an observable metric or falsifiable predicate.
+
 **Data structures first.** Get the data shape right before writing logic. Define core types early, trace every access pattern, and choose structures that match the dominant paths.
 
 At code level, DRY the structure, not every line. Types and data models should converge. Three similar statements still beat a premature abstraction. Prefer explicit over clever. Test behavior and edge cases, not line counts.
