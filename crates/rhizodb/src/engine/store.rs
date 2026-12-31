@@ -649,7 +649,9 @@ impl<F: FileSystem + 'static> Engine<F> {
         self.shared.follow_epoch.load(Ordering::SeqCst)
     }
 
-    /// Runs `run` while no catch-up changes what a new reader reads.
+    /// Runs `run` while no catch-up changes what a new reader reads. `run` must not wait for a
+    /// lock that a commit holds, since a commit that starts a checkpoint catches up and so waits
+    /// for `run` to end.
     pub(crate) fn with_follow_held<R>(&self, run: impl FnOnce() -> R) -> R {
         let _held = self
             .shared

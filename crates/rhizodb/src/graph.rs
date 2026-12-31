@@ -865,18 +865,29 @@ impl<S: Storage> Graph<S> {
 
     pub(crate) fn read(&self) -> Result<GraphTx<S::Read<'_>>, GraphError> {
         self.catch_up()?;
-        let writing_here = lock(&self.writers.slot).writer == Some(thread::current().id());
+        if lock(&self.writers.slot).writer != Some(thread::current().id()) {
+            self.refresh_followed()?;
+        }
         self.storage.with_follow_held(|| {
-            let epoch = self.storage.follow_epoch();
-            if epoch != self.followed.load(Ordering::SeqCst) && !writing_here {
-                self.apply_outside(true, false, |_| ())?;
-                self.followed.store(epoch, Ordering::SeqCst);
-            }
-            self.read_followed()
+            let shares = self.storage.follow_epoch() == self.followed.load(Ordering::SeqCst);
+            self.read_followed(shares)
         })
     }
 
-    fn read_followed(&self) -> Result<GraphTx<S::Read<'_>>, GraphError> {
+    // ast-grep-ignore
+    // The epoch is read first, so a catch-up that ends meanwhile leaves what readers share marked as behind.
+    fn refresh_followed(&self) -> Result<(), GraphError> {
+        let epoch = self.storage.follow_epoch();
+        if epoch != self.followed.load(Ordering::SeqCst) {
+            self.apply_outside(true, false, |_| ())?;
+            self.followed.fetch_max(epoch, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
+    // ast-grep-ignore
+    // A read that a catch-up overtook since the refresh shares nothing and reads its own snapshot, rather than refresh again under the follow gate, where it would wait for a commit that itself waits for the gate.
+    fn read_followed(&self, shares: bool) -> Result<GraphTx<S::Read<'_>>, GraphError> {
         let upgrades = self.upgrades.load(Ordering::SeqCst);
         self.ready()?;
         #[cfg(test)]
@@ -889,19 +900,21 @@ impl<S: Storage> Graph<S> {
         self.ready()?;
         let waited = self.upgrades.load(Ordering::SeqCst) != upgrades;
         let definitions = Arc::clone(&lock(&committed.definitions));
-        let index_definitions =
-            if before.is_multiple_of(2) && committed.changes.load(Ordering::SeqCst) == before {
-                OnceLock::from(definitions)
-            } else {
-                OnceLock::new()
-            };
+        let index_definitions = if shares
+            && before.is_multiple_of(2)
+            && committed.changes.load(Ordering::SeqCst) == before
+        {
+            OnceLock::from(definitions)
+        } else {
+            OnceLock::new()
+        };
         let tx = GraphTx::new(
             transaction,
             Shared {
                 index_definitions,
                 tokens: Arc::clone(&self.committed_tokens),
                 label_sets: Arc::clone(&self.committed_label_sets),
-                committed: Some(Arc::clone(&self.committed_groups)),
+                committed: shares.then(|| Arc::clone(&self.committed_groups)),
                 writer: None,
                 catalog: None,
             },

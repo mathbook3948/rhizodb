@@ -367,7 +367,8 @@ pub(crate) trait Storage {
     }
 
     /// Runs `run` while this store catches up with nothing, so the follow epoch `run` reads still
-    /// holds for a read transaction it begins.
+    /// holds for a read transaction it begins. `run` must not wait for a lock that a commit holds,
+    /// since a commit may wait for `run` to end.
     fn with_follow_held<R>(&self, run: impl FnOnce() -> R) -> R
     where
         Self: Sized,
