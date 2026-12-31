@@ -15,6 +15,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 ### Fixed
 
+- In a session that `OpenOptions::multi_process` opens, a read that began while another thread of its process committed could make both wait for each other forever when that commit started a checkpoint. The commit kept the session's write lock, so writers in every process waited too. A read no longer holds off the checkpoint while it waits for the commit.
 - A backup of a database that has a replication history, made with `Database::backup_to`, opened as a replica that refused every write, and promoting it left a file that no later open could read. The backup is a new database, so it no longer carries the history of the file it was copied from and opens as a writer.
 - `Database::acknowledge` with a position past the last change the database holds no longer makes a later commit panic in a build that checks for integer overflow.
 - `Database::compact` left removed values in a database file of more than one extent, which is 4 MiB. The copy that packs the file places extents where older ones lay and wrote only the blocks it needed, so the rest of such an extent kept the older bytes. A compaction now writes zeros over every block of the file that its data does not use and no snapshot holds, and syncs the file before it returns.

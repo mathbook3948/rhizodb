@@ -1,6 +1,7 @@
 //! Runs the isolation history of `isolation.rs` across several writing processes of one
 //! multi-process session at once, each with threads of its own, and checks the whole history
-//! for isolation anomalies. Processes take the session's write lock in turn and read each
+//! for isolation anomalies. The log limit is small, so commits start checkpoints beside reads all
+//! along. Processes take the session's write lock in turn and read each
 //! other's commits, so the history must still be strictly serializable, with real-time order
 //! taken from the clock every process of the machine shares, which the test checks never went
 //! back and kept pace with a monotonic clock while the children ran. Every wait on a child is bounded.
@@ -36,6 +37,7 @@ const PROCESSES: u64 = 3;
 const THREADS_PER_PROCESS: u64 = 2;
 const FAST_TRANSACTIONS_PER_THREAD: u64 = 80;
 const PATIENCE: Duration = Duration::from_secs(120);
+const LOG_BYTES: u64 = 1 << 20;
 const CLOCK_DRIFT: Duration = Duration::from_millis(250);
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 
@@ -48,7 +50,9 @@ fn counted_wall() -> Moment {
 }
 
 fn writer_options() -> OpenOptions {
-    OpenOptions::new().multi_process(true)
+    OpenOptions::new()
+        .multi_process(true)
+        .checkpoint_log_bytes(LOG_BYTES)
 }
 
 fn encode(txn: &Txn) -> String {
