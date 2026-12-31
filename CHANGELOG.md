@@ -8,7 +8,7 @@ All notable changes to `rhizodb` are recorded here. The format follows [Keep a C
 
 Released on 2026-12-31.
 
-Processes that share a database no longer hang when a read and a commit that starts a checkpoint meet. Walks of any length, `shortestPath`, `MERGE` without an index, `IN` on long lists, and matches between two known nodes are faster, and the memory limit of a query now counts rows and values it used to miss.
+Processes that share a database no longer hang when a read and a commit that starts a checkpoint meet. Walks with no upper bound whose query asks only where they end, `shortestPath`, `MERGE` without an index, `IN` on long lists, and matches between two known nodes are faster, and the memory limit of a query now counts rows and values it used to miss.
 
 ### Changed
 
