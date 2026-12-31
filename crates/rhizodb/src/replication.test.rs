@@ -1981,9 +1981,13 @@ mod shared {
     }
 
     fn open_rolling(fs: &SimFs, replica: bool) -> Database {
+        open_limited(fs, replica, 1 << 30)
+    }
+
+    fn open_limited(fs: &SimFs, replica: bool, memtable_limit: u64) -> Database {
         let options = EngineOptions {
             segment_target: 4096,
-            memtable_limit: 1 << 30,
+            memtable_limit,
             wal_limit: 64 << 10,
             checkpoint: CheckpointMode::Inline,
             ..EngineOptions::default()
@@ -2309,5 +2313,60 @@ mod shared {
             "changes_since read its position and terms while the follow gate was held"
         );
         assert_eq!(read.unwrap(), position);
+    }
+
+    #[test]
+    fn a_read_beside_a_commit_that_starts_a_checkpoint_lets_the_commit_end() {
+        let fs = SimFs::new();
+        let other = open_rolling(&fs, false);
+        let db = Arc::new(open_limited(&fs, false, 0));
+        insert_rows(&other, 0);
+        let (durable, at_durable) = mpsc::channel::<()>();
+        let (reading, saw_reading) = mpsc::channel::<()>();
+        let (finished, saw_finish) = mpsc::channel::<&str>();
+        let writer = {
+            let db = Arc::clone(&db);
+            let finished = finished.clone();
+            thread::spawn(move || {
+                let mut tx = db.begin_write().unwrap();
+                tx.execute("INSERT (:N {round: 1})", &Parameters::new())
+                    .unwrap();
+                crash_point::die_at(Some((
+                    "commit-durable",
+                    1,
+                    Box::new(move || {
+                        durable.send(()).unwrap();
+                        saw_reading.recv().unwrap();
+                        thread::sleep(Duration::from_millis(100));
+                    }),
+                )));
+                tx.commit().unwrap();
+                finished.send("commit").unwrap();
+            })
+        };
+        let reader = {
+            let db = Arc::clone(&db);
+            thread::spawn(move || {
+                at_durable.recv().unwrap();
+                reading.send(()).unwrap();
+                let tx = db.begin_read().unwrap();
+                let rows = tx
+                    .execute("MATCH (n:N) RETURN count(*)", &Parameters::new())
+                    .unwrap();
+                finished.send("read").unwrap();
+                rows.rows()[0][0].clone()
+            })
+        };
+        for _ in 0..2 {
+            saw_finish
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the commit and the read wait for each other");
+        }
+        writer.join().unwrap();
+        let seen = reader.join().unwrap();
+        assert!(
+            [20, 21].map(crate::Value::Integer).contains(&seen),
+            "the read saw {seen:?} nodes"
+        );
     }
 }
