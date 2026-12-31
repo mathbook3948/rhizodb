@@ -2337,7 +2337,6 @@ mod shared {
                     Box::new(move || {
                         durable.send(()).unwrap();
                         saw_reading.recv().unwrap();
-                        thread::sleep(Duration::from_millis(100));
                     }),
                 )));
                 tx.commit().unwrap();
@@ -2348,7 +2347,11 @@ mod shared {
             let db = Arc::clone(&db);
             thread::spawn(move || {
                 at_durable.recv().unwrap();
-                reading.send(()).unwrap();
+                crash_point::die_at(Some((
+                    "group-states-awaited",
+                    1,
+                    Box::new(move || reading.send(()).unwrap()),
+                )));
                 let tx = db.begin_read().unwrap();
                 let rows = tx
                     .execute("MATCH (n:N) RETURN count(*)", &Parameters::new())
@@ -2367,6 +2370,34 @@ mod shared {
         assert!(
             [20, 21].map(crate::Value::Integer).contains(&seen),
             "the read saw {seen:?} nodes"
+        );
+    }
+
+    #[test]
+    fn a_read_that_a_catch_up_overtakes_finds_the_indexes_of_its_own_snapshot() {
+        let fs = SimFs::new();
+        let other = open_rolling(&fs, false);
+        let db = Arc::new(open_rolling(&fs, false));
+        let overtaken = Arc::clone(&db);
+        crash_point::die_at(Some((
+            "followed-refreshed",
+            1,
+            Box::new(move || {
+                other
+                    .execute(
+                        "CREATE INDEX overtaking FOR (n:N) ON (n.round)",
+                        &Parameters::new(),
+                    )
+                    .unwrap();
+                overtaken.graph.storage().catch_up().unwrap();
+            }),
+        )));
+        let tx = db.graph.read().unwrap();
+        crash_point::die_at(None);
+        assert_eq!(
+            tx.index_definitions().unwrap().len(),
+            1,
+            "the read missed the new index"
         );
     }
 }

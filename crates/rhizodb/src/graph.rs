@@ -868,6 +868,7 @@ impl<S: Storage> Graph<S> {
         if lock(&self.writers.slot).writer != Some(thread::current().id()) {
             self.refresh_followed()?;
         }
+        crate::engine::crash_point::reached("followed-refreshed");
         self.storage.with_follow_held(|| {
             let shares = self.storage.follow_epoch() == self.followed.load(Ordering::SeqCst);
             self.read_followed(shares)
@@ -982,6 +983,7 @@ impl<S: Storage> Graph<S> {
         if lock(&self.writers.slot).writer == Some(thread::current().id()) {
             return Err(GraphError::WriterOnThisThread);
         }
+        crate::engine::crash_point::reached("group-states-awaited");
         lock(&self.committed_groups).begin_outside();
         let outside = EndOutside(self);
         let applied = self.apply_untracked(indexes, waits, work);
