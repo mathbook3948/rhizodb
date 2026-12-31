@@ -174,6 +174,37 @@ fn a_query_that_tells_walks_apart_still_gets_each() {
     }
 }
 
+const TRAILS: usize = 20_000;
+
+// ast-grep-ignore
+// The reference walks every trail, whose number grows as a factorial with the relationships between a few nodes, so ten of them between two nodes give millions, and the walk fails for its memory instead of giving an answer to compare with.
+fn few_trails(nodes: usize, relationships: &[(usize, usize)]) -> bool {
+    let mut trails = 0;
+    let mut open: Vec<(usize, u64)> = (0..nodes).map(|start| (start, 0)).collect();
+    while let Some((node, taken)) = open.pop() {
+        for (index, &(from, to)) in relationships.iter().enumerate() {
+            let next = match node {
+                _ if taken & (1 << index) != 0 => continue,
+                _ if node == from => to,
+                _ if node == to => from,
+                _ => continue,
+            };
+            trails += 1;
+            if trails > TRAILS {
+                return false;
+            }
+            open.push((next, taken | (1 << index)));
+        }
+    }
+    true
+}
+
+#[test]
+fn a_sampled_graph_has_few_trails_from_all_its_nodes_together() {
+    assert!(few_trails(2, &[(0, 1); 6]));
+    assert!(!few_trails(2, &[(0, 1); 8]));
+}
+
 fn sampled_graph(rng: &mut test_scale::Rng) -> (Database, Database) {
     let dbs = (
         OpenOptions::new().threads(1).in_memory().unwrap(),
@@ -198,16 +229,24 @@ fn sampled_graph(rng: &mut test_scale::Rng) -> (Database, Database) {
     if rng.chance(1, 2) {
         run("CREATE INDEX n_i FOR (n:N) ON (n.i)", &Parameters::new());
     }
+    let mut relationships = Vec::new();
     for _ in 0..rng.below(11) {
         let rel_type = rng.pick(&["K", "K", "K", "L"]);
+        let [from, to] = [0; 2].map(|_| rng.below(nodes as u64));
+        let weight = rng.below(3) as i64;
+        relationships.push((from as usize, to as usize));
+        if !few_trails(nodes as usize, &relationships) {
+            relationships.pop();
+            continue;
+        }
         run(
             &format!(
                 "MATCH (a:N {{i: $a}}), (b:N {{i: $b}}) INSERT (a)-[:{rel_type} {{w: $w}}]->(b)"
             ),
             &Parameters::new()
-                .with("a", rng.below(nodes as u64) as i64)
-                .with("b", rng.below(nodes as u64) as i64)
-                .with("w", rng.below(3) as i64),
+                .with("a", from as i64)
+                .with("b", to as i64)
+                .with("w", weight),
         );
     }
     dbs
